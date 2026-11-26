@@ -139,8 +139,16 @@ input per clip and builds:
   is video-only. `speed != 1` uses an `atempo` chain (0.5–2.0 factors).
 - Encoding uses the same hardware selection as recording
   (NVENC → QSV → AMF → MF → x264) with export-quality settings.
-- The UI snapshots the timeline and runs the export on a worker thread. The
-  timer reports elapsed seconds and the final status.
+- The UI snapshots the timeline and runs the export on a worker thread.
+- FFmpeg runs with `-progress pipe:1 -nostats`; the worker reads the progress
+  stream and reports `out_time_us` against the timeline's total output duration.
+  The timer shows `Exporting… N%`.
+- Clicking Export while a job is running cancels it. The worker kills FFmpeg,
+  closes the pipes and process handle, and the status becomes `Export cancelled`
+  with the button back at `Export…`. A partially written output file is left in
+  place.
+- Progress and cancellation are polled through a small mutex-protected control
+  struct, so the UI thread never blocks on FFmpeg or the worker.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a

@@ -2,7 +2,7 @@
 
 Headless FFmpeg renderer for the studio timeline. It resolves source metadata,
 builds a `filter_complex` from the clips in order, and encodes a new MP4. All
-working state is local and the package never calls BUI, so `render` can run on a
+working state is local and the package never calls BUI, so renders can run on a
 worker thread.
 
 ## API
@@ -13,6 +13,27 @@ import "export"
 ok, err := export.render(sources, clips, "C:\\Videos\\export.mp4")
 ```
 
+`render` is a thin wrapper around `render_controlled` with no control object:
+
+```odin
+control: export.Render_Control
+ok, err := export.render_controlled(sources, clips, output, &control)
+
+progress := export.control_progress(&control)
+export.control_cancel(&control)
+cancelled := export.control_cancelled(&control)
+```
+
+- `Render_Control` holds a mutex, the last progress fraction, the cancel flag and
+  the running process handle. Access it only through the functions above; each
+  call holds the mutex briefly.
+- `control_progress` returns 0..1. Progress comes from FFmpeg's
+  `-progress pipe:1` output (`out_time_us`, with `out_time_ms` as a fallback)
+  divided by the sum of the clips' output durations.
+- `control_cancel` only sets the flag. The worker notices it while draining the
+  pipes, kills FFmpeg once, and `render_controlled` returns
+  `false, "export cancelled"`. The partial output file is not deleted.
+- `render_controlled` keeps the same validation and error strings as `render`.
 - `Source.path` is required. Missing width, height, fps, duration, or audio
   information is filled in with `ffprobe`. `has_audio = false` is also treated as
   unknown and checked, because false is the zero value.
@@ -71,5 +92,8 @@ is audio, `-movflags +faststart`, and CFR at the first source's fps when known.
   effects, overlays, or per-clip frame rates.
 - `-fps_mode cfr` requires a recent FFmpeg. The bundled recorder FFmpeg supports
   it; an old system fallback may not.
-- No temporary files are created, but a failed FFmpeg run can leave a partial
-  output file.
+- The worker drains stdout (progress) and stderr (capped to the last 500 bytes for
+  errors) without blocking, sleeping 5 ms when both pipes are empty. It also polls
+  the process with a zero timeout so a missing pipe EOF cannot hang the export.
+- `control_cancel` kills FFmpeg, so a cancelled export is treated as a failure:
+  no temporary files are created, but the partial output file is left in place.

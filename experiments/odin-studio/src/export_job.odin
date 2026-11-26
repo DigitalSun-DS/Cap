@@ -23,6 +23,7 @@ Export_Job :: struct {
 	error:   string,
 	started: time.Time,
 	mutex:   sync.Mutex,
+	control: export.Render_Control,
 }
 
 export_job: Export_Job
@@ -36,6 +37,20 @@ export_job_seconds :: proc() -> int {
 		return 0
 	}
 	return int(time.duration_seconds(time.since(export_job.started)))
+}
+
+export_job_progress :: proc() -> f64 {
+	if !export_job_active() {
+		return 0
+	}
+	return export.control_progress(&export_job.control)
+}
+
+export_job_cancel :: proc() {
+	if !export_job_active() {
+		return
+	}
+	export.control_cancel(&export_job.control)
 }
 
 export_worker :: proc(t: ^thread.Thread) {
@@ -69,7 +84,7 @@ export_worker :: proc(t: ^thread.Thread) {
 		}
 	}
 
-	ok, err := export.render(sources, clips, job.output)
+	ok, err := export.render_controlled(sources, clips, job.output, &job.control)
 	sync.lock(&job.mutex)
 	job.ok = b32(ok)
 	job.error = err
@@ -94,6 +109,7 @@ export_job_start :: proc(timeline: ^Timeline, output: string) -> (ok: bool, err:
 	export_job.ok = false
 	export_job.done = false
 	export_job.started = time.now()
+	export_job.control = {}
 	sync.atomic_store(&export_job.running, true)
 
 	export_job.thread = thread.create(export_worker)
@@ -144,6 +160,7 @@ export_job_shutdown :: proc() {
 	if !export_job_active() {
 		return
 	}
+	export.control_cancel(&export_job.control)
 	if export_job.thread != nil {
 		thread.join(export_job.thread)
 		thread.destroy(export_job.thread)
@@ -165,7 +182,8 @@ export_job_shutdown :: proc() {
 
 export_timeline :: proc() {
 	if export_job_active() {
-		set_status("Export already running")
+		export_job_cancel()
+		set_status("Cancelling export…")
 		return
 	}
 	if len(editor.timeline.clips) == 0 {
@@ -220,10 +238,13 @@ export_timeline :: proc() {
 export_job_update :: proc() {
 	finished, ok, output, message := export_job_poll()
 	if finished {
+		cancelled := export.control_cancelled(&export_job.control)
 		if editor.export_button != nil {
 			bui.set_str(editor.export_button, "text", "Export…")
 		}
-		if ok {
+		if cancelled {
+			set_status("Export cancelled")
+		} else if ok {
 			set_status("Exported %s", string(filepath.base(output)))
 		} else {
 			set_status("Export failed: %s", message)
@@ -237,6 +258,10 @@ export_job_update :: proc() {
 		return
 	}
 	if export_job_active() {
-		set_status("Exporting… %ds", export_job_seconds())
+		if export.control_cancelled(&export_job.control) {
+			set_status("Cancelling export…")
+		} else {
+			set_status("Exporting… %d%%", int(export_job_progress() * 100))
+		}
 	}
 }

@@ -6,6 +6,8 @@ import "core:os"
 import "core:os/os2"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
 import "../recorder"
 
@@ -31,7 +33,54 @@ error_tail_limit :: 500
 @(private="package")
 duration_tolerance :: 0.05
 
+Render_Control :: struct {
+	mutex:       sync.Mutex,
+	progress:    f64,
+	cancel:      bool,
+	process:     os2.Process,
+	has_process: bool,
+}
+
+control_progress :: proc(control: ^Render_Control) -> f64 {
+	if control == nil {
+		return 0
+	}
+	sync.lock(&control.mutex)
+	defer sync.unlock(&control.mutex)
+	return clamp(control.progress, 0, 1)
+}
+
+control_cancel :: proc(control: ^Render_Control) {
+	if control == nil {
+		return
+	}
+	sync.lock(&control.mutex)
+	control.cancel = true
+	sync.unlock(&control.mutex)
+}
+
+control_cancelled :: proc(control: ^Render_Control) -> bool {
+	if control == nil {
+		return false
+	}
+	sync.lock(&control.mutex)
+	defer sync.unlock(&control.mutex)
+	return control.cancel
+}
+
 render :: proc(sources: []Source, clips: []Clip, output: string) -> (ok: bool, err: string) {
+	return render_controlled(sources, clips, output, nil)
+}
+
+render_controlled :: proc(
+	sources: []Source,
+	clips: []Clip,
+	output: string,
+	control: ^Render_Control,
+) -> (
+	ok: bool,
+	err: string,
+) {
 	if len(sources) == 0 {
 		return false, fmt.aprintf("no sources to export")
 	}
@@ -161,9 +210,20 @@ render :: proc(sources: []Source, clips: []Clip, output: string) -> (ok: bool, e
 	write_filter_graph(&filter_builder, clips, with_audio, out_width, out_height)
 	filter := strings.to_string(filter_builder)
 
+	total_duration := clips_output_duration(clips)
+
 	args: [dynamic]string
 	defer delete(args)
-	append(&args, recorder.ffmpeg_path(), "-hide_banner", "-loglevel", "warning")
+	append(
+		&args,
+		recorder.ffmpeg_path(),
+		"-hide_banner",
+		"-loglevel",
+		"warning",
+		"-progress",
+		"pipe:1",
+		"-nostats",
+	)
 	for clip in clips {
 		append(&args, "-i", resolved[clip.source].path)
 	}
@@ -186,17 +246,149 @@ render :: proc(sources: []Source, clips: []Clip, output: string) -> (ok: bool, e
 	}
 	append(&args, "-movflags", "+faststart", "-y", output)
 
-	state, stdout, stderr, run_err := os2.process_exec({command = args[:]}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return false, fmt.aprintf("ffmpeg could not start: %v", run_err)
+	if control_cancelled(control) {
+		return false, fmt.aprintf("export cancelled")
+	}
+
+	stdout_r, stdout_w, stdout_err := os2.pipe()
+	if stdout_err != nil {
+		return false, fmt.aprintf("ffmpeg stdout pipe failed: %v", stdout_err)
+	}
+	defer os2.close(stdout_r)
+
+	stderr_r, stderr_w, stderr_err := os2.pipe()
+	if stderr_err != nil {
+		return false, fmt.aprintf("ffmpeg stderr pipe failed: %v", stderr_err)
+	}
+	defer os2.close(stderr_r)
+
+	process: os2.Process
+	{
+		defer os2.close(stdout_w)
+		defer os2.close(stderr_w)
+		start_err: os2.Error
+		process, start_err = os2.process_start(
+			{command = args[:], stdout = stdout_w, stderr = stderr_w},
+		)
+		if start_err != nil {
+			return false, fmt.aprintf("ffmpeg could not start: %v", start_err)
+		}
+	}
+
+	if control != nil {
+		sync.lock(&control.mutex)
+		control.process = process
+		control.has_process = true
+		control.progress = 0
+		sync.unlock(&control.mutex)
+	}
+
+	buf: [4096]u8
+	tail_buf: [error_tail_limit]u8
+	tail_len := 0
+	line_buf: [128]u8
+	line_len := 0
+
+	stdout_done, stderr_done, cancelled, have_state := false, false, false, false
+	state: os2.Process_State
+	wait_err: os2.Error
+
+	for !stdout_done || !stderr_done {
+		drained := false
+
+		if !stdout_done {
+			has_data, peek_err := os2.pipe_has_data(stdout_r)
+			if peek_err != nil {
+				stdout_done = true
+			} else if has_data {
+				n, read_err := os2.read(stdout_r, buf[:])
+				if n > 0 {
+					drained = true
+					line_len = consume_progress(buf[:n], line_buf[:], line_len, control, total_duration)
+				}
+				if read_err != nil {
+					stdout_done = true
+				}
+			}
+		}
+
+		if !stderr_done {
+			has_data, peek_err := os2.pipe_has_data(stderr_r)
+			if peek_err != nil {
+				stderr_done = true
+			} else if has_data {
+				n, read_err := os2.read(stderr_r, buf[:])
+				if n > 0 {
+					drained = true
+					tail_len = append_stderr_tail(tail_buf[:], tail_len, buf[:n])
+				}
+				if read_err != nil {
+					stderr_done = true
+				}
+			}
+		}
+
+		if control != nil && !cancelled && control_cancelled(control) {
+			cancelled = true
+			sync.lock(&control.mutex)
+			if control.has_process {
+				_ = os2.process_kill(control.process)
+			}
+			sync.unlock(&control.mutex)
+		}
+
+		if drained {
+			continue
+		}
+		if stdout_done && stderr_done {
+			break
+		}
+
+		time.sleep(5 * time.Millisecond)
+		if !have_state {
+			checked, check_err := os2.process_wait(process, timeout=0)
+			if check_err == nil {
+				state = checked
+				have_state = true
+			}
+		}
+		// PeekNamedPipe can keep reporting an empty pipe without an EOF once the
+		// child is gone, so a zero-timeout wait decides when to stop reading.
+		if have_state && state.exited {
+			stdout_done = true
+			stderr_done = true
+		}
+	}
+
+	if !have_state {
+		if !cancelled && control_cancelled(control) {
+			cancelled = true
+			sync.lock(&control.mutex)
+			if control.has_process {
+				_ = os2.process_kill(control.process)
+			}
+			sync.unlock(&control.mutex)
+		}
+		state, wait_err = os2.process_wait(process)
+	}
+	if control != nil {
+		sync.lock(&control.mutex)
+		control.has_process = false
+		control.process = {}
+		sync.unlock(&control.mutex)
+	}
+	_ = os2.process_close(process)
+	if cancelled || control_cancelled(control) {
+		return false, fmt.aprintf("export cancelled")
+	}
+	if wait_err != nil {
+		return false, fmt.aprintf("ffmpeg could not be waited on: %v", wait_err)
 	}
 	if !state.exited {
 		return false, fmt.aprintf("ffmpeg did not exit")
 	}
 	if state.exit_code != 0 {
-		return false, process_failure("ffmpeg", state.exit_code, stderr)
+		return false, process_failure("ffmpeg", state.exit_code, tail_buf[:tail_len])
 	}
 
 	if !os.exists(output) {
@@ -445,6 +637,72 @@ first_line :: proc(data: []byte) -> string {
 @(private="package")
 is_finite :: proc(value: f64) -> bool {
 	return !math.is_nan(value) && !math.is_inf(value)
+}
+
+@(private="package")
+clips_output_duration :: proc(clips: []Clip) -> f64 {
+	total := 0.0
+	for clip in clips {
+		total += (clip.source_out - clip.source_in) / clip.speed
+	}
+	return total
+}
+
+@(private="package")
+consume_progress :: proc(
+	data: []byte,
+	line: []u8,
+	line_len: int,
+	control: ^Render_Control,
+	total: f64,
+) -> int {
+	remaining := line_len
+	for b in data {
+		if b == '\n' {
+			handle_progress_line(string(line[:remaining]), control, total)
+			remaining = 0
+		} else if remaining < len(line) {
+			line[remaining] = b
+			remaining += 1
+		}
+	}
+	return remaining
+}
+
+@(private="package")
+handle_progress_line :: proc(text: string, control: ^Render_Control, total: f64) {
+	if control == nil || total <= 0 {
+		return
+	}
+	value: string
+	if strings.has_prefix(text, "out_time_us=") {
+		value = text[len("out_time_us="):]
+	} else if strings.has_prefix(text, "out_time_ms=") {
+		// FFmpeg's out_time_ms is microseconds despite the name.
+		value = text[len("out_time_ms="):]
+	} else {
+		return
+	}
+	micros, parsed := strconv.parse_i64(strings.trim_space(value))
+	if !parsed {
+		return
+	}
+	seconds := max(f64(micros), 0) / 1_000_000
+	sync.lock(&control.mutex)
+	control.progress = clamp(seconds / total, 0, 1)
+	sync.unlock(&control.mutex)
+}
+
+@(private="package")
+append_stderr_tail :: proc(tail: []u8, tail_len: int, data: []byte) -> int {
+	if len(data) >= len(tail) {
+		copy(tail, data[len(data) - len(tail):])
+		return len(tail)
+	}
+	keep := min(tail_len, len(tail) - len(data))
+	copy(tail[:keep], tail[tail_len - keep:tail_len])
+	copy(tail[keep:keep + len(data)], data)
+	return keep + len(data)
 }
 
 @(private="package")

@@ -63,7 +63,7 @@ compatibility and a compositor-based export.
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; applied to preview and export | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
-| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC | Works for cuts; not a compositor; mixed-audio sources fall back to video-only |
+| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; mixed-audio sources fall back to video-only; cancelling leaves a partial file |
 | Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open; explicit Save | No autosave/debounce or migrations |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 
@@ -125,7 +125,7 @@ seek is also bounded.
    (`project-config.json` + `recording-meta.json`), including transitions and
    per-track data where supported.
 3. **Export parity**: move to a per-frame output→source render loop and add
-   overlays/audio mixing; add progress and cancellation.
+   overlays/audio mixing.
 4. **Capture polish**: window-resize scaling, a bounded frame queue, system
    audio, device pickers, multi-monitor area selection.
 5. **Camera** when it becomes a priority.
