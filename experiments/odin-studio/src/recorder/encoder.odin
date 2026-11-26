@@ -57,12 +57,14 @@ encoder_start :: proc(path: string, width, height, fps: int) -> (enc: Encoder, e
 	stdin_r := os2.new_file(uintptr(pipe_read), "")
 	stdin_w := os2.new_file(uintptr(pipe_write), "")
 
-	log_path := ".build/ffmpeg.log"
+	log_path := fmt.aprintf("%s.log", path)
 	log_file, log_err := os2.open(log_path, {.Write, .Create, .Trunc, .Inheritable})
 	if log_err != nil {
 		os2.close(stdin_r)
 		os2.close(stdin_w)
-		return {}, fmt.tprintf("ffmpeg log: %v", log_err)
+		err_text := fmt.tprintf("ffmpeg log %s: %v", log_path, log_err)
+		delete(log_path)
+		return {}, err_text
 	}
 
 	size_arg := fmt.aprintf("%dx%d", width, height)
@@ -95,7 +97,9 @@ encoder_start :: proc(path: string, width, height, fps: int) -> (enc: Encoder, e
 		os2.close(log_file)
 		delete(size_arg)
 		delete(fps_arg)
-		return {}, fmt.tprintf("ffmpeg start: %v", start_err)
+		err_text := fmt.tprintf("ffmpeg start: %v", start_err)
+		delete(log_path)
+		return {}, err_text
 	}
 
 	return Encoder {
@@ -140,11 +144,19 @@ encoder_finish :: proc(enc: ^Encoder) -> (ok: bool, err: string) {
 	delete(enc.size_arg)
 	delete(enc.fps_arg)
 
+	err_text := ""
 	if wait_err != nil {
-		return false, fmt.tprintf("ffmpeg wait: %v", wait_err)
+		err_text = fmt.tprintf("ffmpeg wait: %v", wait_err)
+	} else if !state.exited || state.exit_code != 0 {
+		err_text = fmt.tprintf("ffmpeg exited with %d (see %s)", state.exit_code, enc.log_path)
+	} else {
+		_ = os.remove(enc.log_path)
 	}
-	if !state.exited || state.exit_code != 0 {
-		return false, fmt.tprintf("ffmpeg exited with %d (see %s)", state.exit_code, enc.log_path)
+	delete(enc.log_path)
+	enc.log_path = ""
+
+	if err_text != "" {
+		return false, err_text
 	}
 	return true, ""
 }
@@ -163,6 +175,8 @@ encoder_abort :: proc(enc: ^Encoder) {
 	enc.started = false
 	delete(enc.size_arg)
 	delete(enc.fps_arg)
+	delete(enc.log_path)
+	enc.log_path = ""
 }
 
 mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, err: string) {
