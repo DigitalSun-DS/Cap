@@ -81,7 +81,9 @@ prefers `h264_nvenc`, then `h264_qsv`, `h264_amf`, `h264_mf`, and finally
 `libx264`. Hardware encoders are chosen once per process and reported in the UI.
 Quality is a maximum output height; FFmpeg scales only when the source is
 larger. Keyframes are emitted every second so paused seeks and final scrub
-commits decode at most one second of video.
+commits decode at most one second of video. The output carries a 1:1 sample
+aspect ratio (`setsar=1`) and uses `+faststart`; Media Foundation reads these
+files without a remux step.
 
 The capture loop is constant-rate. If a write stalls, it duplicates the last
 frame up to three times to keep the video clock close to wall-clock time; a

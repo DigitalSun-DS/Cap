@@ -7,7 +7,7 @@ acceptable for a local-only spike.
 
 ## Short version
 
-The Odin app already mirrors the important capture shape of the Rust app:
+The Odin app mirrors the important capture shape of the Rust app:
 
 - display, window and area targets;
 - two window semantics: follow the window (WGC item) or record its screen
@@ -19,10 +19,11 @@ The Odin app already mirrors the important capture shape of the Rust app:
 - a thumbnail-backed scrub preview that keeps the UI responsive while
   `BKVideo` decodes a keyframe seek.
 
-The big gaps are on the editor side: the Rust app has a full project/timeline
-model, per-track decoder service, playback with audio, trimming, transitions,
-multi-track timeline, export and crash recovery. The Odin app is still a
-single-clip viewer with a recorder.
+The editor now has the Rust timeline's core shape: sources and source-range
+clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
+project save/open and an FFmpeg export. The remaining gaps are transitions,
+multiple tracks, preview audio, a worker decoder/frame cache, Cap project
+compatibility and a compositor-based export.
 
 ## Capture
 
@@ -52,17 +53,18 @@ single-clip viewer with a recorder.
 
 | Concern | Rust | Odin today | Status / decision |
 |---|---|---|---|
-| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | None; one loaded MP4 | Gap |
-| Time model | Output time ↔ source time via `TimelineFrameMapping` | One source clip, view window in seconds | Gap |
-| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) | Works for one clip |
-| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause, timeline requests 16 ms frames | Works, no audio |
+| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed | Core clip model matches; no transitions/holds/tracks or Cap file compatibility |
+| Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
+| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12), one per source | Works for multi-clip too; seeks still synchronous |
+| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame | Works, no audio |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | BUI video is muted; no audio preview | Gap |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG thumbnail filmstrip while dragging; exact `BKVideo` seek on release; 150 ms seek fallback | Good perceived responsiveness; not frame-accurate during drag |
-| Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bar, playhead, drag, zoom | Minimal but responsive |
-| Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | None | Gap |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG thumbnail filmstrip per source; exact `BKVideo` seek on release; 150 ms fallback | Good perceived responsiveness; not frame-accurate during drag |
+| Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
+| Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
+| Speed | Per-clip timescale 0.25–8 with audio modes | Modelled and applied to preview/export; no UI control | Gap |
 | Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
-| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | None | Gap |
-| Persistence | Atomic project save, migrations, debounced writes | None | Gap |
+| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC | Works for cuts; not a compositor; mixed-audio sources fall back to video-only |
+| Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open; explicit Save | No autosave/debounce or migrations |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 
 ## Scrub architecture in Odin
@@ -101,22 +103,29 @@ seek is also bounded.
 
 ## Deliberate non-parity for now
 
-- No project JSON, multi-clip timeline, trims, transitions, undo, export.
+- No transitions, fullscreen text holds, overlays, captions, keyboard tracks or
+  per-clip audio modes.
+- No Cap `project-config.json`/`recording-meta.json` import/export; the Odin
+  project file is a simpler source + clip schema.
 - No system audio, microphone device picker, audio preview or A/V master clock.
 - No camera capture; the camera toggle was removed rather than left fake.
 - No window/display thumbnails, source cards, permissions onboarding, crash
   recovery, tray/hotkeys or library.
-- No GPU crop/compositing; capture is CPU readback into FFmpeg.
+- No GPU crop/compositing; capture is CPU readback into FFmpeg and export is an
+  FFmpeg filter graph rather than a compositor.
+- Export is video-only when any used source lacks audio; there is no silence
+  fill for mixed sources.
 
 ## Suggested next slices
 
-1. **Timeline model**: source-range clips, an `outputTime -> sourceTime` map,
-   one or more clips, trim handles, split/delete, undo, project JSON.
-2. **Decoder/preview service**: a worker-owned FFmpeg or Media Foundation
-   reader with a frame cache and latest-wins requests, replacing the filmstrip
-   for frame-accurate drag and playback audio.
-3. **Export**: reuse the timeline map and preview render path; add an offline
-   frame loop and AAC.
+1. **Decoder/preview service**: a worker-owned FFmpeg or Media Foundation reader
+   with a frame cache and latest-wins requests, replacing the filmstrip for
+   frame-accurate drag, and a preview audio path.
+2. **Project compatibility**: read and write Cap project directories
+   (`project-config.json` + `recording-meta.json`), including transitions and
+   per-track data where supported.
+3. **Export parity**: move to a per-frame output→source render loop and add
+   overlays/audio mixing; add progress and cancellation.
 4. **Capture polish**: window-resize scaling, a bounded frame queue, system
    audio, device pickers, multi-monitor area selection.
 5. **Camera** when it becomes a priority.
@@ -131,5 +140,6 @@ Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
 
 Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
 `src/recorder/source.odin`, `src/recorder/session.odin`,
-`src/recorder/encoder.odin`, `src/area_select.odin`, `src/editor.odin`,
+`src/recorder/encoder.odin`, `src/area_select.odin`, `src/timeline.odin`,
+`src/editor.odin`, `src/export/export.odin`, `src/export_job.odin`,
 `src/thumbs.odin`.

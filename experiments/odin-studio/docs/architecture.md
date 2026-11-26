@@ -26,15 +26,25 @@ The short version:
 
 ## Editor architecture
 
-`src/editor.odin` currently owns one loaded recording:
+`src/timeline.odin` owns the editable model; `src/editor.odin` owns preview,
+playback and the custom timeline node; `src/export/` renders the same ranges.
+See [`editor.md`](editor.md) for the full model and formulas.
 
 ```
-Editor
-  BKVideo                     Media Foundation source reader (BUI)
-  preview frame               video node + native image node for scrub
-  timeline custom node        ruler, clip bar, playhead, drag, wheel zoom
-  Thumb_Set                   background FFmpeg JPEG filmstrip
+Timeline
+  sources[]                 path, duration, size, fps, audio flag
+  clips[]                   source, source_in, source_out, speed, name
+editor
+  BKVideo per source        attached to the preview when its clip is active
+  timeline custom node      ruler, clip bars, trim handles, playhead
+  Thumb_Set per source      background JPEG filmstrip
+  undo/redo                 clip-list snapshots
 ```
+
+The timeline is gapless: a clip's output start is the sum of the previous clip
+durations. A clip's duration is `(source_out - source_in) / speed`, matching the
+Rust `TimelineSegment`. Seeking maps output time to source time; playback maps
+the active video clock back to output time and advances at clip boundaries.
 
 `BKVideo` is a Media Foundation source reader. A seek repositions to a keyframe
 and decodes forward synchronously on the UI thread; the displayed frame is
@@ -50,12 +60,12 @@ JPEG filmstrip at 1–4 thumbs/second and, during a drag:
    resumes if it was playing.
 
 If thumbnails are not ready, the fallback is a throttled `BKVideo` seek every
-150 ms. A one-second GOP keeps the final exact seek short.
+150 ms. A one-second GOP keeps the final exact seek short. Preview audio remains
+muted because BUI's video has no audio path.
 
-The timeline is a BUI custom node drawn with `BUI_raster_*`. Pointer capture is
-handled by BUI's custom-node grab, so dragging outside the track keeps working.
-The view is `view_start` + `view_seconds` (a visible-seconds transform, not a
-pixel scale).
+Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
+snapshots. A trim drag records one snapshot at pointer-down and drops it if the
+drag did not change anything.
 
 ## Verified building blocks
 
@@ -68,9 +78,9 @@ pixel scale).
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic | miniaudio | system audio, device picker, streaming writer |
 | Editor preview | BUI Media Foundation video + JPEG scrub filmstrip | worker decoder with frame cache |
-| Timeline | one clip, ruler, playhead, zoom, scrub | project model, trims, split, multi-clip |
-| Project files | none | `project-config.json` compatibility |
-| Export | none | offline renderer |
+| Timeline | source-range clips, trims, split, delete, undo, zoom, multi-clip | speed UI, snapping, transitions |
+| Project files | `.capodin.json` atomic save/open | Cap `project-config.json` import |
+| Export | FFmpeg `trim`/`concat` graph, worker thread, hardware H.264 | shared compositor path |
 | Camera | none | Media Foundation source reader (phase 3) |
 
 ## Phases
@@ -81,19 +91,25 @@ pixel scale).
    mic; AAC mux. Quality uses a maximum height and FFmpeg scaling.
 3. **Camera** — Media Foundation source reader; composite the camera bubble.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through
-   a worker decoder, open/save local projects. First slice done: one clip,
-   preview, drag/zoom, thumbnail scrub. Trimming, multi-clip projects and save
-   are next.
+   a worker decoder, open/save local projects. Done: multi-clip source-range
+   model, output↔source mapping, trim/split/delete, undo/redo, project JSON,
+   cross-clip playback and thumbnail scrub. Next: speed UI, snapping, Cap
+   project import.
 5. **Export and shell polish** — offline renderer, presets, settings,
-   permissions, tray, hotkeys.
+   permissions, tray, hotkeys. First export slice done: FFmpeg trim/concat with
+   hardware H.264 and optional AAC. Next: a renderer that shares the preview's
+   per-frame mapping and composites overlays.
 
 ## Project format
 
-Cap's existing `project-config.json` is the reference. Reusing it keeps old
-Studio recordings openable during the transition; a cleaner format can replace
-it once the editor model is stable. The Rust clip model is the shape to copy:
-a clip is a source range (`start`, `end`, `timescale`) referencing a recording
-segment, and output layout is derived rather than stored per clip.
+The Odin app writes a versioned `.capodin.json` containing sources and
+source-range clips. Paths are absolute, a relative path is resolved against the
+project file, and saves are atomic. It deliberately copies the Rust clip
+semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
+offsets) but is not yet a Cap `project-config.json` + `recording-meta.json`
+directory. Cap project import/export is the next persistence slice; reusing the
+existing directory format keeps old Studio recordings openable during the
+transition.
 
 ## Performance notes
 

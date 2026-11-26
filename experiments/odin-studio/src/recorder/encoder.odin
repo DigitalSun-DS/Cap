@@ -89,6 +89,46 @@ ffmpeg_path :: proc() -> string {
 	return "ffmpeg"
 }
 
+ffprobe_path :: proc() -> string {
+	if env := os.get_env("CAP_FFPROBE"); env != "" {
+		return env
+	}
+
+	exe_dir := filepath.dir(os.args[0])
+	candidates := [?]string{
+		filepath.join([]string{exe_dir, "ffprobe.exe"}) or_else "",
+		filepath.join([]string{exe_dir, "..", "..", "..", "target", "ffmpeg", "bin", "ffprobe.exe"}) or_else "",
+	}
+	for candidate in candidates {
+		if candidate != "" && os.exists(candidate) {
+			return candidate
+		}
+	}
+	return "ffprobe"
+}
+
+encoder_export_nvenc := []string{"-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"}
+encoder_export_qsv := []string{"-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20"}
+encoder_export_amf := []string{"-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22"}
+encoder_export_mf := []string{"-c:v", "h264_mf", "-rate_control", "quality", "-quality", "80"}
+encoder_export_x264 := []string{"-c:v", "libx264", "-preset", "medium", "-crf", "18"}
+
+encoder_export_args :: proc(kind: Encoder_Kind) -> []string {
+	switch kind {
+	case .NVENC:
+		return encoder_export_nvenc
+	case .QSV:
+		return encoder_export_qsv
+	case .AMF:
+		return encoder_export_amf
+	case .MF:
+		return encoder_export_mf
+	case .X264, .Auto:
+		return encoder_export_x264
+	}
+	return encoder_export_x264
+}
+
 encoder_codec_name :: proc(kind: Encoder_Kind) -> string {
 	switch kind {
 	case .NVENC:
@@ -200,7 +240,9 @@ encoder_start :: proc(
 	gop_arg := fmt.aprintf("%d", max(fps, 1))
 	scale_arg := ""
 	if out_w != in_w || out_h != in_h {
-		scale_arg = fmt.aprintf("scale=%d:%d:flags=fast_bilinear", out_w, out_h)
+		scale_arg = fmt.aprintf("scale=%d:%d:flags=fast_bilinear,setsar=1", out_w, out_h)
+	} else {
+		scale_arg = fmt.aprintf("setsar=1")
 	}
 
 	args: [dynamic]string

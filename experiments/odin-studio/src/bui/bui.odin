@@ -184,6 +184,7 @@ foreign bui_kit {
 	BK_context_new :: proc "c" (root: ^BKNode) -> ^BKContext ---
 	BK_context_free :: proc "c" (ctx: ^BKContext) ---
 	BK_context_set_host :: proc "c" (ctx: ^BKContext, host: ^BKHost) ---
+	BK_bind :: proc "c" (ctx: ^BKContext, combo: cstring, ref: rawptr) ---
 	BK_window_supported :: proc "c" () -> c.int ---
 	BK_window_new :: proc "c" (ctx: ^BKContext, title: cstring, width, height: c.int) -> ^BKWindow ---
 	BK_window_close :: proc "c" (win: ^BKWindow) ---

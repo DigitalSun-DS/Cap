@@ -14,6 +14,7 @@ import win32 "core:sys/windows"
 import stbi "vendor:stb/image"
 
 import "bui"
+import "export"
 import "recorder"
 
 App :: struct {
@@ -52,6 +53,12 @@ scratch: [512]u8
 
 quality_items := [3]cstring{"1080p", "1440p", "4K"}
 fps_items := [3]cstring{"30 fps", "60 fps", "120 fps"}
+
+ACTION_UNDO :: uintptr(1)
+ACTION_REDO :: uintptr(2)
+ACTION_SAVE :: uintptr(3)
+ACTION_EXPORT :: uintptr(4)
+ACTION_OPEN :: uintptr(5)
 
 label :: proc(text: cstring) -> ^bui.BKNode {
 	n := bui.node("label")
@@ -279,17 +286,53 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.zoom_in, "weight", 0)
 	bui.add(controls, editor.zoom_in)
 
+	editor.split_button = button("Split")
+	bui.set_num(editor.split_button, "weight", 0)
+	bui.add(controls, editor.split_button)
+
+	editor.delete_button = button("Delete")
+	bui.set_num(editor.delete_button, "weight", 0)
+	bui.add(controls, editor.delete_button)
+
+	editor.undo_button = button("Undo")
+	bui.set_num(editor.undo_button, "weight", 0)
+	bui.add(controls, editor.undo_button)
+
+	editor.redo_button = button("Redo")
+	bui.set_num(editor.redo_button, "weight", 0)
+	bui.add(controls, editor.redo_button)
+
 	spacer := label("")
 	bui.set_num(spacer, "weight", 1)
 	bui.add(controls, spacer)
 	bui.add(body, controls)
 
+	project_row := bui.node("row")
+	bui.set_num(project_row, "spacing", 6)
+
+	editor.open_project_button = button("Open project")
+	bui.set_num(editor.open_project_button, "weight", 0)
+	bui.add(project_row, editor.open_project_button)
+
+	editor.save_button = button("Save")
+	bui.set_num(editor.save_button, "weight", 0)
+	bui.add(project_row, editor.save_button)
+
+	editor.export_button = button("Export…")
+	bui.set_num(editor.export_button, "weight", 0)
+	bui.add(project_row, editor.export_button)
+
+	project_spacer := label("")
+	bui.set_num(project_spacer, "weight", 1)
+	bui.add(project_row, project_spacer)
+	bui.add(body, project_row)
+
 	timeline := bui.node("custom")
 	bui.set_num(timeline, "height", 5)
 	bui.add(body, timeline)
-	editor.timeline = timeline
+	editor.timeline_node = timeline
 
-	bui.add(body, label("Drag to seek · wheel to zoom"))
+	bui.add(body, label("Click timeline · drag edges to trim · S split · Delete removes · Ctrl+Z undo · Ctrl+S save"))
 	return p
 }
 
@@ -532,6 +575,63 @@ open_recording :: proc() {
 	focus_main_window()
 }
 
+open_project :: proc() {
+	filters := [2]cstring{"Cap Odin project\t*.capodin.json", "All files\t*"}
+	paths: [^]cstring
+	count := bui.BK_file_dialog(
+		"Open project",
+		0,
+		nil,
+		nil,
+		cast([^]cstring)&filters[0],
+		len(filters),
+		0,
+		&paths,
+	)
+	if count > 0 && paths != nil && paths[0] != nil {
+		editor_open_project(string(paths[0]))
+	}
+	if paths != nil {
+		bui.BK_file_dialog_free(paths)
+	}
+	focus_main_window()
+}
+
+save_project :: proc() {
+	if editor.project_path != "" {
+		_ = editor_save_project(editor.project_path)
+		focus_main_window()
+		return
+	}
+
+	filters := [2]cstring{"Cap Odin project\t*.capodin.json", "All files\t*"}
+	initial := fmt.aprintf("%s.capodin.json", editor.project_name)
+	defer delete(initial)
+	paths: [^]cstring
+	count := bui.BK_file_dialog(
+		"Save project",
+		1,
+		nil,
+		strings.clone_to_cstring(initial, context.temp_allocator),
+		cast([^]cstring)&filters[0],
+		len(filters),
+		0,
+		&paths,
+	)
+	if count > 0 && paths != nil && paths[0] != nil {
+		path := string(paths[0])
+		if !strings.has_suffix(path, ".capodin.json") {
+			path = fmt.aprintf("%s.capodin.json", path)
+			defer delete(path)
+		}
+		_ = editor_save_project(path)
+	}
+	if paths != nil {
+		bui.BK_file_dialog_free(paths)
+	}
+	focus_main_window()
+}
+
 toggle_recording :: proc() {
 	if recorder.session_active() {
 		path, err := recorder.session_stop()
@@ -715,16 +815,43 @@ on_click :: proc(node: ^bui.BKNode) {
 		editor_zoom_center(1.0 / 1.5)
 	} else if node == editor.zoom_out {
 		editor_zoom_center(1.5)
+	} else if node == editor.split_button {
+		editor_split_at_playhead()
+	} else if node == editor.delete_button {
+		editor_delete_selected()
+	} else if node == editor.undo_button {
+		editor_undo()
+	} else if node == editor.redo_button {
+		editor_redo()
+	} else if node == editor.open_project_button {
+		open_project()
+	} else if node == editor.save_button {
+		save_project()
+	} else if node == editor.export_button {
+		export_timeline()
 	}
 }
 
-emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, _: rawptr, a: f64, _: f64) {
+emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64, _: f64) {
 	context = runtime.default_context()
 	switch kind {
 	case bui.BK_EV_CLICK:
 		on_click(node)
 	case bui.BK_EV_CHANGE:
 		on_change(node, a)
+	case bui.BK_EV_CALL:
+		switch uintptr(ref) {
+		case ACTION_UNDO:
+			editor_undo()
+		case ACTION_REDO:
+			editor_redo()
+		case ACTION_SAVE:
+			save_project()
+		case ACTION_EXPORT:
+			export_timeline()
+		case ACTION_OPEN:
+			open_recording()
+		}
 	case:
 	}
 }
@@ -734,8 +861,9 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if recorder.session_active() {
 		update_clock()
 	}
+	export_job_update()
 	if win != nil {
-		bui.BK_window_timer(win, 1000)
+		bui.BK_window_timer(win, export_job_active() ? 250 : 1000)
 	}
 }
 
@@ -846,8 +974,150 @@ run_mux_test :: proc() {
 	fmt.println("mux-test", ok, err)
 }
 
-run_thumbs_test :: proc(path: string) {
-	set: Thumb_Set
+run_project_test :: proc(path: string, keep := false) {
+	if path == "" {
+		fmt.eprintln("project-test: pass --open <video>")
+		return
+	}
+	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	if probe_err != "" {
+		fmt.eprintln("project-test probe:", probe_err)
+		delete(probe_err)
+		return
+	}
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(
+		&timeline,
+		path,
+		duration,
+		f64(width),
+		f64(height),
+		fps,
+		has_audio,
+	)
+	mid := clamp(duration * 0.5, 0, max(duration - MIN_CLIP_SECONDS, 0))
+	_ = timeline_add_clip(&timeline, source, 0, mid, 1)
+	if duration > mid + MIN_CLIP_SECONDS {
+		_ = timeline_add_clip(&timeline, source, mid, duration, 1)
+	}
+
+	project_path := filepath.join([]string{work_dir(), "project-test.capodin.json"}) or_else "project-test.capodin.json"
+	defer delete(project_path)
+	if !keep {
+		defer os.remove(project_path)
+	}
+	ok, err := project_save(project_path, &timeline, "project-test")
+	if !ok {
+		fmt.eprintln("project-test save:", err)
+		return
+	}
+	loaded, name, loaded_ok, load_err := project_load(project_path)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !loaded_ok {
+		fmt.eprintln("project-test load:", load_err)
+		return
+	}
+	fmt.println(
+		"project-test ok",
+		name,
+		"sources",
+		len(loaded.sources),
+		"clips",
+		len(loaded.clips),
+		"duration",
+		timeline_duration(&loaded),
+	)
+	if keep {
+		fmt.println("project-test file:", project_path)
+	}
+}
+
+run_export_test :: proc(path: string) {
+	if path == "" {
+		fmt.eprintln("export-test: pass --open <video>")
+		return
+	}
+	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	if probe_err != "" {
+		fmt.eprintln("export-test probe:", probe_err)
+		delete(probe_err)
+		return
+	}
+	if duration <= MIN_CLIP_SECONDS * 2 {
+		fmt.eprintln("export-test: clip is too short")
+		return
+	}
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(
+		&timeline,
+		path,
+		duration,
+		f64(width),
+		f64(height),
+		fps,
+		has_audio,
+	)
+	mid := duration * 0.5
+	_ = timeline_add_clip(&timeline, source, 0, mid, 1)
+	_ = timeline_add_clip(&timeline, source, mid, duration, 1)
+
+	output := filepath.join([]string{work_dir(), "export-test.mp4"}) or_else "export-test.mp4"
+	started, start_err := export_job_start(&timeline, output)
+	if !started {
+		fmt.eprintln("export-test start:", start_err)
+		return
+	}
+
+	job_ok := false
+	job_output := ""
+	job_message := ""
+	for _ in 0 ..< 2400 {
+		finished, ok, produced, message := export_job_poll()
+		if finished {
+			job_ok = ok
+			job_output = produced
+			job_message = message
+			break
+		}
+		time.sleep(50 * time.Millisecond)
+	}
+	if job_output == "" {
+		export_job_shutdown()
+		fmt.eprintln("export-test timed out")
+		return
+	}
+	defer delete(job_output)
+	defer delete(job_message)
+	if !job_ok {
+		fmt.eprintln("export-test failed:", job_message)
+		return
+	}
+
+	out_duration, out_width, out_height, out_fps, out_audio, out_err := export.probe_media(job_output)
+	if out_err != "" {
+		fmt.eprintln("export-test output probe:", out_err)
+		delete(out_err)
+		return
+	}
+	fmt.println(
+		"export-test ok",
+		job_output,
+		"duration",
+		out_duration,
+		"size",
+		out_width,
+		out_height,
+		"fps",
+		out_fps,
+		"audio",
+		out_audio,
+	)
+}
+
+run_thumbs_test :: proc(path: string) {	set: Thumb_Set
 	thumbs_start(&set, path, 2.0)
 	time.sleep(2 * time.Second)
 	fmt.println("thumbs ready", thumbs_ready(&set), "count", set.count, "failed", set.failed, "fps", set.fps)
@@ -932,6 +1202,10 @@ main :: proc() {
 	mux_test := false
 	record_test := false
 	thumbs_test := false
+	timeline_test_flag := false
+	project_test := false
+	export_test := false
+	keep_project := false
 	list_sources_flag := false
 	for arg in os.args {
 		if arg == "--smoke" {
@@ -955,6 +1229,18 @@ main :: proc() {
 		if arg == "--thumbs-test" {
 			thumbs_test = true
 		}
+		if arg == "--timeline-test" {
+			timeline_test_flag = true
+		}
+		if arg == "--project-test" {
+			project_test = true
+		}
+		if arg == "--export-test" {
+			export_test = true
+		}
+		if arg == "--keep-project" {
+			keep_project = true
+		}
 		if arg == "--list-sources" {
 			list_sources_flag = true
 		}
@@ -970,6 +1256,7 @@ main :: proc() {
 	}
 
 	open_path := ""
+	open_project_path := ""
 	record_source := recorder.Source {kind = .Display, display_index = 0}
 	record_seconds := 1
 	record_fps := 30
@@ -977,6 +1264,9 @@ main :: proc() {
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--open" && i + 1 < len(os.args) {
 			open_path = os.args[i + 1]
+			i += 1
+		} else if os.args[i] == "--open-project" && i + 1 < len(os.args) {
+			open_project_path = os.args[i + 1]
 			i += 1
 		} else if os.args[i] == "--record-seconds" && i + 1 < len(os.args) {
 			record_seconds = max(arg_int(os.args[i + 1], 1), 1)
@@ -1025,6 +1315,21 @@ main :: proc() {
 		return
 	}
 
+	if timeline_test_flag {
+		timeline_test()
+		return
+	}
+
+	if project_test {
+		run_project_test(open_path, keep_project)
+		return
+	}
+
+	if export_test {
+		run_export_test(open_path)
+		return
+	}
+
 	if list_sources_flag {
 		list_sources()
 		return
@@ -1065,26 +1370,32 @@ main :: proc() {
 			app.windows = nil
 		}
 	}
-	if open_path != "" {
-		editor_load(open_path)
-	}
-
 	app.ctx = bui.BK_context_new(app.root)
 	host := bui.BKHost {
 		emit = emit,
 	}
 	bui.BK_context_set_host(app.ctx, &host)
+	bui.BK_bind(app.ctx, "ctrl+z", rawptr(ACTION_UNDO))
+	bui.BK_bind(app.ctx, "ctrl+shift+z", rawptr(ACTION_REDO))
+	bui.BK_bind(app.ctx, "ctrl+y", rawptr(ACTION_REDO))
+	bui.BK_bind(app.ctx, "ctrl+s", rawptr(ACTION_SAVE))
+	bui.BK_bind(app.ctx, "ctrl+e", rawptr(ACTION_EXPORT))
+	bui.BK_bind(app.ctx, "ctrl+o", rawptr(ACTION_OPEN))
 
 	// The kit applies a theme to the context it exists in; setting it before
 	// `BK_context_new` leaves the new context on the default (light) theme.
 	bui.BK_set_theme("dark")
 
 	if shot {
-		if open_path != "" {
+		if open_project_path != "" {
+			editor_open_project(open_project_path)
+		} else if open_path != "" {
+			editor_load(open_path)
 			time.sleep(600 * time.Millisecond)
 		}
 		shot_path := filepath.join([]string{work_dir(), "shot.png"}) or_else "shot.png"
 		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
+		export_job_shutdown()
 		editor_unload()
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
@@ -1108,6 +1419,7 @@ main :: proc() {
 	if smoke {
 		bui.BK_window_render_now(app.win)
 		fmt.println("smoke ok: native window created and rendered")
+		export_job_shutdown()
 		editor_unload()
 		bui.BK_window_free(app.win)
 		bui.BK_context_free(app.ctx)
@@ -1118,9 +1430,16 @@ main :: proc() {
 	bui.BK_window_set_gpu(app.win, 1)
 	bui.BK_window_timer(app.win, 1000)
 
+	if open_project_path != "" {
+		editor_open_project(open_project_path)
+	} else if open_path != "" {
+		editor_load(open_path)
+	}
+
 	fmt.println("BUI", string(bui.BK_version_string()))
 	bui.BK_window_run()
 
+	export_job_shutdown()
 	editor_unload()
 	bui.BK_window_free(app.win)
 	bui.BK_context_free(app.ctx)

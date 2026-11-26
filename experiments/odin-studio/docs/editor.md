@@ -1,0 +1,158 @@
+# Editor and timeline
+
+The editor is a local, single-source-of-truth timeline in `src/timeline.odin`
+with the UI, preview and playback in `src/editor.odin`. Export uses the same
+clip ranges through `src/export/`.
+
+## Model
+
+A project has one or more **sources** (MP4 files) and an ordered list of
+**clips**. A clip references a source and stores a half-open source range plus a
+playback speed:
+
+```odin
+Timeline_Clip :: struct {
+	source:     int,
+	source_in:  f64, // seconds in the source
+	source_out: f64, // seconds in the source
+	speed:      f64, // source seconds per output second
+	name:       string,
+}
+```
+
+The timeline is gapless: clip output positions are derived from the order, not
+stored. For clip `i`:
+
+```text
+duration_i = (source_out_i - source_in_i) / speed_i
+start_i    = sum(duration_0 .. duration_(i-1))
+source(t)  = source_in_i + (t - start_i) * speed_i
+```
+
+A playhead is global output time. `timeline_at` finds the clip containing that
+time and returns the source time; at exactly a clip boundary the next clip wins.
+The last frame of the timeline maps to `source_out` of the last clip.
+
+This matches the Rust `TimelineSegment` math (`(end - start) / timescale`) and
+the derived `clipTimelineOffsets`. Transitions and fullscreen text holds are not
+implemented, so output offsets are a plain running sum.
+
+## Editing
+
+- **Seek / scrub**: click or drag inside the track. During a drag the preview
+  uses the source filmstrip; release commits one exact `BKVideo` seek.
+- **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
+  writes the source range; there is no gap and later clips move because output
+  offsets are derived. The minimum source span is 0.1 s (Rust also has a
+  zoom-dependent 20 px floor and transition clearance).
+- **Split**: `S` or the Split button cuts at the playhead. The boundary source
+  time becomes the first clip's `source_out` and the second clip's `source_in`.
+  Splits closer than the minimum span to either edge are rejected.
+- **Delete**: `Delete`, Backspace or the Delete button removes the selected clip
+  and closes the gap (ripple delete). The last remaining clip cannot be deleted,
+  matching Rust's guard.
+- **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
+  Snapshots contain the clip list only, capped at 64 entries. Playhead and
+  selection are not restored; they are clamped to the new timeline. A trim drag
+  pushes one snapshot at pointer-down and drops it if nothing changed.
+- **Project shortcuts**: `Ctrl+S` saves, `Ctrl+E` opens the export dialog and
+  `Ctrl+O` opens a recording. The same actions are on the buttons. BUI's global
+  bindings only fire when no widget has focus, so the timeline also handles the
+  shortcuts itself.
+- **Speed** is in the model and preview (`BK_video_set_rate`) but there is no
+  speed control in the UI yet. Audio is muted in preview regardless.
+
+## Preview and playback
+
+Each source gets one `BKVideo` on first use. Only the active clip's video is
+attached to the preview node. The video is created from the Windows short path
+(`GetShortPathNameW`) so long paths and non-ASCII directories are less likely to
+confuse Media Foundation.
+
+Playback is driven by the clip mapping, not by the raw video clock:
+
+1. seek the active video to the mapped source time and call `play`;
+2. each custom-node frame maps `BK_video_time` back to output time;
+3. when the video reaches `source_out`, advance to the next clip and seek/play;
+4. at the last clip, pause at the timeline duration.
+
+`BKVideo` has no audio path, so preview is silent. Scrubbing still uses
+`thumbs.odin`: a JPEG filmstrip is generated per source in the background and
+shown on a native image node while dragging. Exact seeks happen on release.
+
+## Project files
+
+The app saves a single JSON file (`.capodin.json`) next to whatever location the
+user chooses:
+
+```json
+{
+  "version": 1,
+  "name": "capture-20261126-190343",
+  "sources": [
+    {
+      "path": "C:\\Users\\me\\Videos\\Cap Odin\\capture-20261126-190343.mp4",
+      "duration": 6.0,
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "hasAudio": true
+    }
+  ],
+  "clips": [
+    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.0 },
+    { "recordingSegment": 0, "timescale": 1.0, "start": 3.0, "end": 6.0 }
+  ]
+}
+```
+
+Paths are absolute. Relative source paths are resolved against the project file
+when loading. Saving writes a `.tmp` file and atomically renames it over the
+destination. Loading fails rather than silently dropping missing media.
+
+This is an Odin-only schema for now. It is shaped like the Rust timeline
+(`recordingSegment`, `timescale`, `start`, `end`, derived output) but it is not
+a Cap `project-config.json` and does not include `recording-meta.json`, camera,
+cursor, transitions or overlay tracks. Importing an existing Cap project is a
+separate slice.
+
+## Export
+
+`src/export/` renders the timeline with one FFmpeg `filter_complex`. It opens one
+input per clip and builds:
+
+```text
+[k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
+     scale=W:H:force_original_aspect_ratio=decrease,
+     pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[vk]
+[k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,atempo=<chain>[ak]
+[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vout][aout]
+```
+
+- Output size comes from the first clip's source, rounded to even dimensions.
+- Output fps comes from the first source when known and is forced with
+  `-fps_mode cfr`.
+- Audio is included only when every used source has audio; otherwise the export
+  is video-only. `speed != 1` uses an `atempo` chain (0.5–2.0 factors).
+- Encoding uses the same hardware selection as recording
+  (NVENC → QSV → AMF → MF → x264) with export-quality settings.
+- The UI snapshots the timeline and runs the export on a worker thread. The
+  timer reports elapsed seconds and the final status.
+
+This is not the Rust renderer, which composites every output frame through the
+editor pipeline. It is equivalent for straight cuts at speed 1 and is a
+deliberate first export slice. Partially written files remain if FFmpeg fails.
+
+## Headless checks
+
+```powershell
+.\.build\cap-studio.exe --timeline-test
+.\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
+```
+
+`--timeline-test` exercises split, trim, delete, mapping and JSON round-trip on a
+synthetic source. `--project-test` probes a real MP4, saves and reloads a project.
+`--export-test` runs the worker and probes the produced MP4.

@@ -4,46 +4,93 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:path/filepath"
+import "core:strings"
 import "core:time"
 
 import "base:runtime"
 
-import "bui"
+import win32 "core:sys/windows"
 
-Editor :: struct {
+import "bui"
+import "export"
+
+Drag_Mode :: enum {
+	None,
+	Scrub,
+	Trim_Start,
+	Trim_End,
+}
+
+Media :: struct {
 	video:          ^bui.BKVideo,
 	video_src:      []u8,
-	path:           string,
-	clip_name:      string,
+	thumbs:         Thumb_Set,
+	thumbs_started: bool,
+	loaded:         bool,
+	failed:         bool,
+}
+
+Editor_Snapshot :: struct {
+	clips: []Timeline_Clip,
+}
+
+Editor :: struct {
+	timeline:       Timeline,
+	media:          [dynamic]^Media,
+	selected:       int,
+	active_clip:    int,
+	active_source:  int,
+	preview_media:  int,
+	playhead:       f64,
+	playing:        bool,
+	waiting_duration: bool,
+	did_fit:        bool,
+	project_path:   string,
+	project_name:   string,
+	dirty:          bool,
+
+	video:          ^bui.BKVideo,
 	preview:        ^bui.BKNode,
 	preview_frame:  ^bui.BKNode,
 	scrub_image:    ^bui.BKNode,
-	timeline:       ^bui.BKNode,
+	timeline_node:  ^bui.BKNode,
 	play_button:    ^bui.BKNode,
 	time_label:     ^bui.BKNode,
 	length_label:   ^bui.BKNode,
 	fit_button:     ^bui.BKNode,
 	zoom_in:        ^bui.BKNode,
 	zoom_out:       ^bui.BKNode,
-	duration:       f64,
+	split_button:   ^bui.BKNode,
+	delete_button:  ^bui.BKNode,
+	undo_button:    ^bui.BKNode,
+	redo_button:    ^bui.BKNode,
+	open_project_button: ^bui.BKNode,
+	save_button:    ^bui.BKNode,
+	export_button:  ^bui.BKNode,
+
 	view_start:     f64,
 	view_seconds:   f64,
-	dragging:       bool,
+	timeline_draw_w: f32,
+	drag_mode:      Drag_Mode,
+	drag_clip:      int,
+	drag_anchor:    f64,
+	drag_origin:    Timeline_Clip,
+	drag_changed:   bool,
+	drag_was_playing: bool,
 	scrubbing:      bool,
 	scrub_shown:    bool,
 	scrub_time:     f64,
-	was_playing:    bool,
-	fitted:         bool,
 	last_label:     time.Time,
 	last_seek:      time.Time,
 	last_thumb:     int,
-	thumbs:         Thumb_Set,
-	thumbs_started: bool,
-	loaded:         bool,
+	undo:           [dynamic]Editor_Snapshot,
+	redo:           [dynamic]Editor_Snapshot,
 }
 
 editor: Editor
 timeline_class: bui.BKCustomClass
+
+MAX_UNDO :: 64
 
 theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
 	color: [4]f32
@@ -102,6 +149,19 @@ ruler_step :: proc(seconds: f64, pixels: f32) -> f64 {
 }
 
 TIMELINE_INSET :: f32(10)
+TRIM_HANDLE_PIXELS :: f32(10)
+
+timeline_node_width :: proc() -> f32 {
+	if editor.timeline_draw_w > 0 {
+		return editor.timeline_draw_w
+	}
+	if editor.timeline_node == nil {
+		return 0
+	}
+	rect: [4]c.int
+	bui.BK_node_rect(editor.timeline_node, &rect[0])
+	return f32(rect[2])
+}
 
 timeline_time_at :: proc(x: f32, width: f32) -> f64 {
 	track_w := width - TIMELINE_INSET * 2
@@ -119,95 +179,152 @@ timeline_x_at :: proc(seconds: f64, width: f32) -> f32 {
 	return f32((seconds - editor.view_start) / editor.view_seconds) * width
 }
 
+editor_duration :: proc() -> f64 {
+	return timeline_duration(&editor.timeline)
+}
+
 editor_display_time :: proc() -> f64 {
-	if editor.scrubbing {
-		return editor.scrub_time
-	}
-	if editor.video != nil {
-		return bui.BK_video_time(editor.video)
-	}
-	return 0
+	return clamp(editor.playhead, 0, editor_duration())
 }
 
-timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [^]c.int) {
-	context = runtime.default_context()
-	x := f32(rect[0])
-	y := f32(rect[1])
-	w := f32(rect[2])
-	h := f32(rect[3])
-	if w <= 1 || h <= 1 {
-		return
+editor_clip_source :: proc(index: int) -> ^Timeline_Source {
+	if index < 0 || index >= len(editor.timeline.clips) {
+		return nil
 	}
-
-	background := theme_rgba("panel_back")
-	line_color := theme_rgba("text", 0.18)
-	text_color := theme_rgba("text", 0.75)
-	accent := theme_rgba("selection")
-	bui.BUI_raster_round_rect(r, x, y, w, h, 4, &background[0])
-
-	if !editor.loaded || editor.duration <= 0 {
-		message := "No recording loaded — record a clip or open one"
-		if editor.loaded {
-			message = "Loading recording…"
-		}
-		size := f32(11)
-		text_w := f32(len(message)) * size * 0.6
-		draw_text(r, x + (w - text_w) * 0.5, y + h * 0.5 + 4, message, size, text_color)
-		return
+	source_index := editor.timeline.clips[index].source
+	if source_index < 0 || source_index >= len(editor.timeline.sources) {
+		return nil
 	}
+	return &editor.timeline.sources[source_index]
+}
 
-	inset := TIMELINE_INSET
-	track_x := x + inset
-	track_w := w - inset * 2
-	view_end := editor.view_start + editor.view_seconds
-
-	step := ruler_step(editor.view_seconds, track_w)
-	first := math.ceil(editor.view_start / step) * step
-	label_buf: [32]u8
-	t := first
-	for t <= view_end + 0.001 {
-		tx := track_x + timeline_x_at(t, track_w)
-		bui.BUI_raster_line(r, tx, y + 6, tx, y + h - 6, 1, &line_color[0])
-		draw_text(r, tx + 3, y + 16, ruler_label(t, step < 1.0, label_buf[:]), 10, text_color)
-		t += step
+editor_clip_name :: proc(index: int) -> string {
+	if index < 0 || index >= len(editor.timeline.clips) {
+		return ""
 	}
+	clip := editor.timeline.clips[index]
+	if clip.name != "" {
+		return clip.name
+	}
+	if source := editor_clip_source(index); source != nil {
+		return source.name
+	}
+	return "Clip"
+}
 
-	clip_start := max(editor.view_start, 0)
-	clip_end := min(view_end, editor.duration)
-	if clip_end > clip_start {
-		x0 := track_x + timeline_x_at(clip_start, track_w)
-		x1 := track_x + timeline_x_at(clip_end, track_w)
-		bar_y := y + h * 0.46
-		bar_h := h * 0.32
-		bar_color := theme_rgba("selection", 0.55)
-		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &bar_color[0])
-		if x1 - x0 > 70 {
-			name := editor.clip_name
-			if name == "" {
-				name = filepath.base(editor.path)
+editor_media_ensure :: proc(index: int) -> ^Media {	for len(editor.media) <= index {
+		append(&editor.media, new(Media))
+	}
+	if index < 0 {
+		return nil
+	}
+	return editor.media[index]
+}
+
+media_video_path :: proc(path: string) -> []u8 {
+	resolved := path
+	wide := win32.utf8_to_utf16(path, context.temp_allocator)
+	if len(wide) > 0 {
+		short: [1024]u16
+		length := win32.GetShortPathNameW(
+			cast(win32.LPCWSTR)raw_data(wide),
+			cast(win32.LPCWSTR)&short[0],
+			len(short),
+		)
+		if length > 0 && length < len(short) {
+			text, err := win32.utf16_to_utf8(short[:length], context.temp_allocator)
+			if err == nil && text != "" {
+				resolved = text
 			}
-			draw_text(r, x0 + 6, bar_y + bar_h * 0.68, name, 10, theme_rgba("text"))
 		}
 	}
-
-	current := editor_display_time()
-	px := track_x + timeline_x_at(current, track_w)
-	if px >= track_x - 1 && px <= track_x + track_w + 1 {
-		bui.BUI_raster_line(r, px, y + 4, px, y + h - 4, 2, &accent[0])
-	}
+	src := make([]u8, len(resolved) + 1)
+	copy(src, resolved)
+	src[len(resolved)] = 0
+	return src
 }
 
-editor_refresh_thumb :: proc(at: f64) {
-	if !thumbs_ready(&editor.thumbs) || editor.scrub_image == nil {
+editor_media_load :: proc(index: int) -> ^Media {
+	media := editor_media_ensure(index)
+	if media == nil || index < 0 || index >= len(editor.timeline.sources) {
+		return nil
+	}
+	if media.loaded || media.failed {
+		return media
+	}
+
+	source := &editor.timeline.sources[index]
+	src := media_video_path(source.path)
+	video := bui.BK_video_new(cstring(raw_data(src)))
+	if video == nil {
+		delete(src)
+		media.failed = true
+		return media
+	}
+	bui.BK_video_pause(video)
+	bui.BK_video_set_controls(video, 0)
+	bui.BK_video_set_loop(video, 0)
+	bui.BK_video_seek(video, 0)
+
+	duration := bui.BK_video_duration(video)
+	if duration > 0 {
+		source.duration = duration
+	}
+	width, height: c.int
+	if bui.BK_video_size(video, &width, &height) != 0 && width > 0 && height > 0 {
+		source.width = int(width)
+		source.height = int(height)
+	}
+
+	media.video = video
+	media.video_src = src
+	media.loaded = true
+	return media
+}
+
+editor_media_attach :: proc(index: int) {
+	media := editor_media_load(index)
+	if media == nil || media.video == nil {
+		editor.video = nil
+		if editor.preview != nil && editor.preview_media != -1 {
+			bui.BK_node_set_video(editor.preview, nil, 0)
+			editor.preview_media = -1
+		}
 		return
 	}
-	buf: [512]u8
-	path, index := thumbs_path_at(&editor.thumbs, at, buf[:])
-	if path == nil || index == editor.last_thumb {
+	if editor.preview != nil && editor.preview_media != index {
+		bui.BK_node_set_video(editor.preview, media.video, bui.BK_FIT_CONTAIN)
+		editor.preview_media = index
+	}
+	editor.video = media.video
+	editor.active_source = index
+}
+
+editor_start_thumbs :: proc(index: int) {
+	if index < 0 || index >= len(editor.timeline.sources) {
 		return
 	}
-	editor.last_thumb = index
-	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
+	source := &editor.timeline.sources[index]
+	if source.duration <= 0 || source.path == "" {
+		return
+	}
+	media := editor_media_ensure(index)
+	if media == nil || media.thumbs_started {
+		return
+	}
+	media.thumbs_started = true
+	thumbs_start(&media.thumbs, source.path, source.duration)
+}
+
+editor_active_thumbs :: proc() -> ^Thumb_Set {
+	if editor.active_source < 0 || editor.active_source >= len(editor.media) {
+		return nil
+	}
+	media := editor.media[editor.active_source]
+	if media == nil {
+		return nil
+	}
+	return &media.thumbs
 }
 
 editor_show_video :: proc() {
@@ -238,146 +355,18 @@ editor_show_scrub :: proc() {
 	}
 }
 
-editor_scrub_to :: proc(x: f32) {
-	if editor.video == nil || editor.timeline == nil {
+editor_refresh_thumb :: proc(at: f64) {
+	set := editor_active_thumbs()
+	if set == nil || !thumbs_ready(set) || editor.scrub_image == nil {
 		return
 	}
-	rect: [4]c.int
-	bui.BK_node_rect(editor.timeline, &rect[0])
-	width := f32(rect[2])
-	t := timeline_time_at(x, width)
-	if editor.duration > 0 {
-		t = clamp(t, 0, editor.duration)
-	}
-	editor.scrub_time = t
-
-	if thumbs_ready(&editor.thumbs) {
-		if !editor.scrub_shown {
-			editor_show_scrub()
-		}
-		editor_refresh_thumb(t)
-	} else {
-		if editor.scrub_shown {
-			editor_show_video()
-		}
-		if time.since(editor.last_seek) > 150*time.Millisecond {
-			bui.BK_video_seek(editor.video, t)
-			editor.last_seek = time.now()
-		}
-	}
-
-	editor_update_labels()
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-		bui.BK_custom_request_frame(editor.timeline, 16)
-	}
-}
-
-editor_begin_scrub :: proc(x: f32) {
-	if editor.video == nil {
+	buf: [512]u8
+	path, index := thumbs_path_at(set, at, buf[:])
+	if path == nil || index == editor.last_thumb {
 		return
 	}
-	editor.scrubbing = true
-	editor.was_playing = bui.BK_video_state(editor.video) == bui.BK_VIDEO_PLAYING
-	if editor.was_playing {
-		bui.BK_video_pause(editor.video)
-	}
-	editor.last_seek = {}
-	editor.last_thumb = -1
-	if thumbs_ready(&editor.thumbs) {
-		editor_show_scrub()
-	} else {
-		editor_show_video()
-	}
-	editor_scrub_to(x)
-}
-
-editor_end_scrub :: proc() {
-	if !editor.scrubbing {
-		return
-	}
-	editor.scrubbing = false
-	editor_show_video()
-	if editor.video != nil {
-		bui.BK_video_seek(editor.video, editor.scrub_time)
-	}
-	editor_update_labels()
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-		bui.BK_custom_request_frame(editor.timeline, 16)
-	}
-	if editor.was_playing {
-		bui.BK_video_play(editor.video)
-		editor_update_play_button()
-	}
-	editor.was_playing = false
-}
-
-editor_zoom :: proc(anchor_x: f32, factor: f64) {
-	if editor.timeline == nil || editor.view_seconds <= 0 {
-		return
-	}
-	rect: [4]c.int
-	bui.BK_node_rect(editor.timeline, &rect[0])
-	width := f32(rect[2])
-	if width <= 0 {
-		return
-	}
-
-	anchor_t := timeline_time_at(anchor_x, width)
-	upper := max(editor.duration, 1) * 4
-	new_seconds := clamp(editor.view_seconds * factor, 0.25, upper)
-	track_w := max(width - TIMELINE_INSET * 2, 1)
-	anchor_ratio := clamp((anchor_x - TIMELINE_INSET) / track_w, 0, 1)
-	editor.view_seconds = new_seconds
-	editor.view_start = anchor_t - f64(anchor_ratio) * new_seconds
-	if editor.duration > 0 {
-		max_start := max(editor.duration - new_seconds, 0)
-		editor.view_start = clamp(editor.view_start, 0, max_start)
-	} else if editor.view_start < 0 {
-		editor.view_start = 0
-	}
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-	}
-}
-
-timeline_event :: proc "c" (_: rawptr, _: ^bui.BKNode, e: ^bui.BKCustomEvent) -> c.int {
-	context = runtime.default_context()
-	switch e.type {
-	case bui.BK_CUSTOM_PRESS:
-		if e.button != 1 {
-			return 0
-		}
-		editor.dragging = true
-		editor_begin_scrub(e.x)
-		return 1
-	case bui.BK_CUSTOM_MOTION:
-		if editor.dragging {
-			editor_scrub_to(e.x)
-			return 1
-		}
-	case bui.BK_CUSTOM_RELEASE:
-		if editor.dragging {
-			editor.dragging = false
-			editor_end_scrub()
-			return 1
-		}
-	case bui.BK_CUSTOM_WHEEL:
-		factor := math.pow(1.2, -f64(e.wheel_y))
-		editor_zoom(e.x, factor)
-		return 1
-	case bui.BK_CUSTOM_KEY:
-		if e.keysym != nil {
-			key := string(e.keysym)
-			if key == "space" {
-				editor_toggle_play()
-				return 1
-			}
-		}
-	case:
-	}
-	return 0
+	editor.last_thumb = index
+	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
 }
 
 editor_update_labels :: proc() {
@@ -392,7 +381,7 @@ editor_update_labels :: proc() {
 
 	if editor.length_label != nil {
 		length_buf: [32]u8
-		length := time_short(editor.duration, length_buf[:len(length_buf) - 1])
+		length := time_short(editor_duration(), length_buf[:len(length_buf) - 1])
 		length_buf[len(length)] = 0
 		bui.set_str(editor.length_label, "text", cstring(&length_buf[0]))
 	}
@@ -404,185 +393,1040 @@ editor_update_play_button :: proc() {
 		return
 	}
 	text: cstring = "Play"
-	if editor.video != nil && bui.BK_video_state(editor.video) == bui.BK_VIDEO_PLAYING {
+	if editor.playing {
 		text = "Pause"
 	}
 	bui.set_str(editor.play_button, "text", text)
 }
 
-timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
-	context = runtime.default_context()
+editor_invalidate_timeline :: proc() {
+	if editor.timeline_node != nil {
+		bui.BK_node_invalidate(editor.timeline_node)
+		bui.BK_custom_request_frame(editor.timeline_node, 16)
+	}
+}
+
+editor_sync_playhead :: proc() {
+	if editor.video == nil || editor.active_clip < 0 || editor.active_clip >= len(editor.timeline.clips) {
+		return
+	}
+	clip := editor.timeline.clips[editor.active_clip]
+	video_time := bui.BK_video_time(editor.video)
+	if video_time < clip.source_in - 0.05 || video_time > clip.source_out + 0.05 {
+		return
+	}
+	local := (video_time - clip.source_in) / clip_speed(clip)
+	editor.playhead = timeline_clip_start(&editor.timeline, editor.active_clip) + max(local, 0)
+}
+
+editor_set_active_source :: proc(index: int) {
+	if index < 0 || index >= len(editor.timeline.sources) {
+		return
+	}
+	media := editor_media_load(index)
+	if media == nil {
+		return
+	}
+	if editor.active_source != index {
+		editor.last_thumb = -1
+		editor.last_seek = {}
+	}
+	editor.active_source = index
+	editor_media_attach(index)
+	editor_start_thumbs(index)
+	if editor.timeline.sources[index].duration <= 0 {
+		editor.waiting_duration = true
+	}
+}
+
+editor_show_time :: proc(output: f64, exact: bool) -> (clip_index: int, source_time: f64) {
+	clip_index, source_time = timeline_at(&editor.timeline, output)
+	if clip_index < 0 {
+		return -1, 0
+	}
+	clip := editor.timeline.clips[clip_index]
+	editor_set_active_source(clip.source)
+	editor.active_clip = clip_index
+	editor.playhead = clamp(output, 0, editor_duration())
+	editor.scrub_time = editor.playhead
+
+	if editor.playing && editor.video != nil {
+		bui.BK_video_set_rate(editor.video, clip_speed(clip))
+	}
+	if exact && editor.video != nil {
+		if !editor.scrubbing {
+			editor_show_video()
+		}
+		bui.BK_video_seek(editor.video, source_time)
+		editor.last_seek = time.now()
+	}
+	editor_update_labels()
+	editor_invalidate_timeline()
+	return
+}
+
+editor_ensure_clip_media :: proc(index: int) -> bool {
+	if index < 0 || index >= len(editor.timeline.clips) {
+		return false
+	}
+	clip := editor.timeline.clips[index]
+	media := editor_media_load(clip.source)
+	return media != nil && media.video != nil
+}
+
+editor_scrub_to :: proc(x: f32) {
+	if editor.timeline_node == nil || len(editor.timeline.clips) == 0 {
+		return
+	}
+	width := timeline_node_width()
+	if width <= 0 {
+		return
+	}
+	t := clamp(timeline_time_at(x, width), 0, editor_duration())
+	clip_index, source_time := timeline_at(&editor.timeline, t)
+	if clip_index < 0 {
+		return
+	}
+	clip := editor.timeline.clips[clip_index]
+	editor_set_active_source(clip.source)
+	editor.active_clip = clip_index
+	editor.playhead = t
+	editor.scrub_time = t
+
+	set := editor_active_thumbs()
+	if set != nil && thumbs_ready(set) {
+		if !editor.scrub_shown {
+			editor_show_scrub()
+		}
+		editor_refresh_thumb(source_time)
+	} else {
+		if editor.scrub_shown {
+			editor_show_video()
+		}
+		if time.since(editor.last_seek) > 150 * time.Millisecond {
+			if editor.video != nil {
+				bui.BK_video_seek(editor.video, source_time)
+			}
+			editor.last_seek = time.now()
+		}
+	}
+
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
+
+editor_begin_scrub :: proc(x: f32) {
+	if len(editor.timeline.clips) == 0 {
+		return
+	}
+	editor.scrubbing = true
+	editor.drag_was_playing = editor.playing
+	if editor.playing {
+		editor_sync_playhead()
+		editor.playing = false
+		if editor.video != nil {
+			bui.BK_video_pause(editor.video)
+		}
+	}
+	editor.last_seek = {}
+	editor.last_thumb = -1
+	set := editor_active_thumbs()
+	if set != nil && thumbs_ready(set) {
+		editor_show_scrub()
+	} else {
+		editor_show_video()
+	}
+	editor_scrub_to(x)
+}
+
+editor_end_scrub :: proc() {
+	if !editor.scrubbing {
+		return
+	}
+	editor.scrubbing = false
+	editor_show_video()
+	editor_show_time(editor.playhead, true)
+	if editor.drag_was_playing {
+		editor_play_from(editor.playhead)
+	}
+	editor.drag_was_playing = false
+	editor_update_play_button()
+}
+
+editor_play_from :: proc(output: f64) {
+	duration := editor_duration()
+	if duration <= 0 || len(editor.timeline.clips) == 0 {
+		return
+	}
+	start := output
+	if start >= duration - 0.01 {
+		start = 0
+	}
+	clip_index, source_time := timeline_at(&editor.timeline, start)
+	if clip_index < 0 {
+		return
+	}
+	clip := editor.timeline.clips[clip_index]
+	editor_set_active_source(clip.source)
 	if editor.video == nil {
 		return
 	}
+	editor_show_video()
+	editor.active_clip = clip_index
+	editor.playhead = clamp(start, 0, duration)
+	editor.playing = true
+	bui.BK_video_pause(editor.video)
+	bui.BK_video_seek(editor.video, source_time)
+	bui.BK_video_set_rate(editor.video, clip_speed(clip))
+	bui.BK_video_play(editor.video)
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
 
-	if !editor.fitted {
-		duration := bui.BK_video_duration(editor.video)
-		if duration > 0 {
-			editor.duration = duration
-			editor.fitted = true
-			editor_fit()
-			editor_start_thumbs()
-			editor_update_labels()
-		} else if bui.BK_video_state(editor.video) == bui.BK_VIDEO_ERROR {
-			editor.fitted = true
-		}
-	}
-
-	if editor.scrubbing {
-		if thumbs_ready(&editor.thumbs) {
-			if !editor.scrub_shown {
-				editor_show_scrub()
-			}
-			if editor.last_thumb < 0 {
-				editor_refresh_thumb(editor.scrub_time)
-			}
-		}
-		bui.BK_custom_request_frame(node, 16)
+editor_pause :: proc() {
+	if !editor.playing {
 		return
 	}
-
-	state := bui.BK_video_state(editor.video)
-	if state == bui.BK_VIDEO_PLAYING {
-		bui.BK_custom_request_frame(node, 16)
-		if time.since(editor.last_label) > 100 * time.Millisecond {
-			editor_update_labels()
-		}
-	} else if state == bui.BK_VIDEO_ENDED {
+	editor_sync_playhead()
+	editor.playing = false
+	if editor.video != nil {
 		bui.BK_video_pause(editor.video)
-		editor_update_play_button()
-		editor_update_labels()
-	} else if state == bui.BK_VIDEO_LOADING {
-		bui.BK_custom_request_frame(node, 50)
+	}
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
+
+editor_toggle_play :: proc() {
+	if len(editor.timeline.clips) == 0 {
+		return
+	}
+	if editor.scrubbing {
+		editor_end_scrub()
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	} else {
+		editor_play_from(editor.playhead)
 	}
 }
 
 editor_fit :: proc() {
 	editor.view_start = 0
-	editor.view_seconds = max(editor.duration, 1)
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-	}
+	editor.view_seconds = max(editor_duration(), 1)
+	editor.did_fit = true
+	editor_invalidate_timeline()
 }
 
-editor_start_thumbs :: proc() {
-	if editor.thumbs_started || editor.path == "" || editor.duration <= 0 {
+editor_zoom :: proc(anchor_x: f32, factor: f64) {
+	if editor.timeline_node == nil || editor.view_seconds <= 0 {
 		return
 	}
-	editor.thumbs_started = true
-	thumbs_start(&editor.thumbs, editor.path, editor.duration)
-}
-
-editor_toggle_play :: proc() {
-	if editor.video == nil {
+	width := timeline_node_width()
+	if width <= 0 {
 		return
 	}
-	if editor.scrubbing {
-		editor_end_scrub()
-	}
-	state := bui.BK_video_state(editor.video)
-	if state == bui.BK_VIDEO_PLAYING {
-		bui.BK_video_pause(editor.video)
-	} else {
-		if editor.duration > 0 && bui.BK_video_time(editor.video) >= editor.duration - 0.05 {
-			bui.BK_video_seek(editor.video, 0)
-		}
-		bui.BK_video_play(editor.video)
-	}
-	editor_update_play_button()
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-		bui.BK_custom_request_frame(editor.timeline, 16)
-	}
-}
 
-editor_unload :: proc() {
-	thumbs_stop(&editor.thumbs)
-	if editor.preview != nil {
-		bui.BK_node_set_video(editor.preview, nil, 0)
+	anchor_t := timeline_time_at(anchor_x, width)
+	upper := max(editor_duration(), 1) * 4
+	new_seconds := clamp(editor.view_seconds * factor, 0.25, upper)
+	track_w := max(width - TIMELINE_INSET * 2, 1)
+	anchor_ratio := clamp((anchor_x - TIMELINE_INSET) / track_w, 0, 1)
+	editor.view_seconds = new_seconds
+	editor.view_start = anchor_t - f64(anchor_ratio) * new_seconds
+	if editor_duration() > 0 {
+		max_start := max(editor_duration() - new_seconds, 0)
+		editor.view_start = clamp(editor.view_start, 0, max_start)
+	} else if editor.view_start < 0 {
+		editor.view_start = 0
 	}
-	if editor.video != nil {
-		bui.BK_video_free(editor.video)
-		editor.video = nil
-	}
-	if editor.video_src != nil {
-		delete(editor.video_src)
-		editor.video_src = nil
-	}
-	if editor.clip_name != "" {
-		delete(editor.clip_name)
-		editor.clip_name = ""
-	}
-	editor.loaded = false
-	editor.fitted = false
-	editor.scrubbing = false
-	editor.duration = 0
-	editor.view_start = 0
-	editor.view_seconds = 1
-	if editor.path != "" {
-		delete(editor.path)
-		editor.path = ""
-	}
-	editor.thumbs_started = false
-	editor.last_thumb = -1
-	if editor.scrub_image != nil {
-		bui.BK_node_set_image_source(editor.scrub_image, nil, bui.BK_FIT_CONTAIN)
-	}
-	editor_show_video()
-	editor_update_play_button()
-	editor_update_labels()
-}
-
-editor_load :: proc(path: string) {
-	editor_unload()
-	src_bytes := make([]u8, len(path) + 1)
-	copy(src_bytes, path)
-	src_bytes[len(path)] = 0
-	video := bui.BK_video_new(cstring(raw_data(src_bytes)))
-	if video == nil {
-		delete(src_bytes)
-		set_status("Could not open %s", string(filepath.base(path)))
-		return
-	}
-	bui.BK_video_pause(video)
-	bui.BK_video_set_controls(video, 0)
-	bui.BK_video_set_loop(video, 0)
-	bui.BK_video_seek(video, 0)
-
-	editor.video = video
-	editor.video_src = src_bytes
-	editor.path = fmt.aprintf("%s", path)
-	editor.clip_name = fmt.aprintf("%s", filepath.base(path))
-	editor.loaded = true
-	editor.duration = bui.BK_video_duration(video)
-	editor.view_start = 0
-	editor.view_seconds = max(editor.duration, 1)
-	editor.fitted = editor.duration > 0
-	editor.last_label = {}
-	editor.last_seek = {}
-	editor.last_thumb = -1
-
-	if editor.preview != nil {
-		bui.BK_node_set_video(editor.preview, video, bui.BK_FIT_CONTAIN)
-	}
-	if editor.fitted {
-		editor_start_thumbs()
-	}
-	editor_update_play_button()
-	editor_update_labels()
-	if editor.timeline != nil {
-		bui.BK_node_invalidate(editor.timeline)
-		bui.BK_custom_request_frame(editor.timeline, 50)
-	}
+	editor_invalidate_timeline()
 }
 
 editor_zoom_center :: proc(factor: f64) {
-	if editor.timeline == nil {
+	if editor.timeline_node == nil {
 		return
 	}
-	rect: [4]c.int
-	bui.BK_node_rect(editor.timeline, &rect[0])
-	editor_zoom(f32(rect[2]) * 0.5, factor)
+	editor_zoom(timeline_node_width() * 0.5, factor)
+}
+
+editor_snapshot_take :: proc() -> Editor_Snapshot {
+	snapshot := Editor_Snapshot {
+		clips = make([]Timeline_Clip, len(editor.timeline.clips)),
+	}
+	for clip, i in editor.timeline.clips {
+		snapshot.clips[i] = clip
+		snapshot.clips[i].name = strings.clone(clip.name)
+	}
+	return snapshot
+}
+
+editor_snapshot_free :: proc(snapshot: ^Editor_Snapshot) {
+	for clip in snapshot.clips {
+		delete(clip.name)
+	}
+	delete(snapshot.clips)
+	snapshot^ = {}
+}
+
+editor_snapshot_apply :: proc(snapshot: ^Editor_Snapshot) {
+	for clip in editor.timeline.clips {
+		delete(clip.name)
+	}
+	delete(editor.timeline.clips)
+	editor.timeline.clips = nil
+	for clip in snapshot.clips {
+		append(&editor.timeline.clips, clip)
+	}
+	delete(snapshot.clips)
+	snapshot.clips = nil
+	editor.selected = clamp(editor.selected, -1, len(editor.timeline.clips) - 1)
+	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
+	editor.playhead = clamp(editor.playhead, 0, editor_duration())
+}
+
+editor_stack_push :: proc(stack: ^[dynamic]Editor_Snapshot, snapshot: Editor_Snapshot) {
+	if len(stack) >= MAX_UNDO {
+		editor_snapshot_free(&stack[0])
+		for i in 0 ..< len(stack) - 1 {
+			stack[i] = stack[i + 1]
+		}
+		pop(stack)
+	}
+	append(stack, snapshot)
+}
+
+editor_push_undo :: proc() {
+	editor_stack_push(&editor.undo, editor_snapshot_take())
+	for &snapshot in editor.redo {
+		editor_snapshot_free(&snapshot)
+	}
+	clear(&editor.redo)
+}
+
+editor_commit_edit :: proc() {
+	timeline_clamp(&editor.timeline)
+	if len(editor.timeline.clips) == 0 {
+		editor.selected = -1
+		editor.active_clip = -1
+		editor.playhead = 0
+		editor.playing = false
+		if editor.video != nil {
+			bui.BK_video_pause(editor.video)
+		}
+		editor_update_play_button()
+		editor_update_labels()
+		editor_invalidate_timeline()
+		return
+	}
+	editor.selected = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
+	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
+	editor.playhead = clamp(editor.playhead, 0, editor_duration())
+	editor.dirty = true
+	if editor.did_fit {
+		editor_invalidate_timeline()
+	}
+}
+
+editor_split_at_playhead :: proc() {
+	if len(editor.timeline.clips) == 0 {
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	editor_push_undo()
+	new_index, ok := timeline_split(&editor.timeline, editor.playhead)
+	if !ok {
+		editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
+		pop(&editor.undo)
+		set_status("Split needs the playhead inside a clip")
+		return
+	}
+	editor.selected = new_index
+	editor.active_clip = new_index
+	editor_commit_edit()
+	editor_show_time(editor.playhead, true)
+	split_buf: [32]u8
+	set_status("Split at %s", time_short(editor.playhead, split_buf[:]))
+	editor_invalidate_timeline()
+}
+
+editor_delete_selected :: proc() {
+	if editor.selected < 0 || editor.selected >= len(editor.timeline.clips) {
+		set_status("Select a clip to delete")
+		return
+	}
+	if len(editor.timeline.clips) <= 1 {
+		set_status("Keep at least one clip")
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	editor_push_undo()
+	if !timeline_delete(&editor.timeline, editor.selected) {
+		editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
+		pop(&editor.undo)
+		return
+	}
+	editor.active_clip = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
+	editor.selected = editor.active_clip
+	editor.playhead = min(editor.playhead, editor_duration())
+	editor_commit_edit()
+	editor_show_time(editor.playhead, true)
+	set_status("Clip deleted")
+	editor_invalidate_timeline()
+}
+
+editor_undo :: proc() {
+	if len(editor.undo) == 0 {
+		set_status("Nothing to undo")
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	editor_stack_push(&editor.redo, editor_snapshot_take())
+	remove_last := len(editor.undo) - 1
+	editor_snapshot_apply(&editor.undo[remove_last])
+	editor_snapshot_free(&editor.undo[remove_last])
+	pop(&editor.undo)
+	editor.dirty = true
+	editor_show_time(editor.playhead, true)
+	set_status("Undo")
+	editor_invalidate_timeline()
+}
+
+editor_redo :: proc() {
+	if len(editor.redo) == 0 {
+		set_status("Nothing to redo")
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	editor_stack_push(&editor.undo, editor_snapshot_take())
+	remove_last := len(editor.redo) - 1
+	editor_snapshot_apply(&editor.redo[remove_last])
+	editor_snapshot_free(&editor.redo[remove_last])
+	pop(&editor.redo)
+	editor.dirty = true
+	editor_show_time(editor.playhead, true)
+	set_status("Redo")
+	editor_invalidate_timeline()
+}
+
+editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
+	if index < 0 || index >= len(editor.timeline.clips) {
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	width := timeline_node_width()
+	editor.drag_mode = begin ? .Trim_Start : .Trim_End
+	editor.drag_clip = index
+	editor.drag_origin = editor.timeline.clips[index]
+	editor.drag_anchor = timeline_time_at(x, width)
+	editor.drag_changed = false
+	editor.selected = index
+	editor_push_undo()
+	editor.last_thumb = -1
+}
+
+editor_drag_trim :: proc(x: f32) {
+	if editor.drag_clip < 0 || editor.drag_clip >= len(editor.timeline.clips) || editor.timeline_node == nil {
+		return
+	}
+	width := timeline_node_width()
+	now := timeline_time_at(x, width)
+	speed := clip_speed(editor.drag_origin)
+	delta := (now - editor.drag_anchor) * speed
+	clip := editor.timeline.clips[editor.drag_clip]
+	source_time := clip.source_in
+	if editor.drag_mode == .Trim_Start {
+		new_in := editor.drag_origin.source_in + delta
+		if !timeline_trim_start(&editor.timeline, editor.drag_clip, new_in) && !editor.drag_changed {
+			return
+		}
+		source_time = editor.timeline.clips[editor.drag_clip].source_in
+		editor.playhead = timeline_clip_start(&editor.timeline, editor.drag_clip)
+	} else if editor.drag_mode == .Trim_End {
+		new_out := editor.drag_origin.source_out + delta
+		if !timeline_trim_end(&editor.timeline, editor.drag_clip, new_out) && !editor.drag_changed {
+			return
+		}
+		source_time = editor.timeline.clips[editor.drag_clip].source_out
+		editor.playhead = timeline_clip_end(&editor.timeline, editor.drag_clip)
+	}
+	editor.drag_changed = true
+	editor.active_clip = editor.drag_clip
+	editor.scrub_time = source_time
+	editor_set_active_source(editor.timeline.clips[editor.drag_clip].source)
+
+	set := editor_active_thumbs()
+	if set != nil && thumbs_ready(set) {
+		if !editor.scrub_shown {
+			editor_show_scrub()
+		}
+		editor_refresh_thumb(source_time)
+	} else if editor.video != nil {
+		if editor.scrub_shown {
+			editor_show_video()
+		}
+		if time.since(editor.last_seek) > 100 * time.Millisecond {
+			bui.BK_video_seek(editor.video, source_time)
+			editor.last_seek = time.now()
+		}
+	}
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
+
+editor_end_trim :: proc() {
+	if editor.drag_clip < 0 || editor.drag_clip >= len(editor.timeline.clips) {
+		editor.drag_mode = .None
+		return
+	}
+	if !editor.drag_changed {
+		if len(editor.undo) > 0 {
+			editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
+			pop(&editor.undo)
+		}
+		editor.drag_mode = .None
+		editor.drag_clip = -1
+		editor_show_video()
+		return
+	}
+	editor.drag_mode = .None
+	editor.drag_clip = -1
+	editor_show_video()
+	editor_commit_edit()
+	editor_show_time(editor.playhead, true)
+	set_status("Trimmed clip")
+}
+
+timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [^]c.int) {
+	context = runtime.default_context()
+	x := f32(rect[0])
+	y := f32(rect[1])
+	w := f32(rect[2])
+	h := f32(rect[3])
+	if w <= 1 || h <= 1 {
+		return
+	}
+
+	background := theme_rgba("panel_back")
+	line_color := theme_rgba("text", 0.18)
+	text_color := theme_rgba("text", 0.75)
+	accent := theme_rgba("selection")
+	editor.timeline_draw_w = w
+	bui.BUI_raster_round_rect(r, x, y, w, h, 4, &background[0])
+
+	duration := editor_duration()
+	if len(editor.timeline.clips) == 0 || duration <= 0 {
+		message := "No recording loaded — record a clip or open one"
+		if len(editor.timeline.clips) > 0 {
+			message = "Loading recording…"
+		}
+		size := f32(11)
+		text_w := f32(len(message)) * size * 0.6
+		draw_text(r, x + (w - text_w) * 0.5, y + h * 0.5 + 4, message, size, text_color)
+		return
+	}
+
+	inset := TIMELINE_INSET
+	track_x := x + inset
+	track_w := w - inset * 2
+	view_end := editor.view_start + editor.view_seconds
+
+	step := ruler_step(editor.view_seconds, track_w)
+	first := math.ceil(editor.view_start / step) * step
+	label_buf: [32]u8
+	t := first
+	for t <= view_end + 0.001 {
+		tx := track_x + timeline_x_at(t, track_w)
+		bui.BUI_raster_line(r, tx, y + 6, tx, y + h - 6, 1, &line_color[0])
+		draw_text(r, tx + 3, y + 16, ruler_label(t, step < 1.0, label_buf[:]), 10, text_color)
+		t += step
+	}
+
+	bar_y := y + h * 0.46
+	bar_h := h * 0.32
+	for clip, index in editor.timeline.clips {
+		start := timeline_clip_start(&editor.timeline, index)
+		end := start + clip_duration(clip)
+		if end < editor.view_start || start > view_end {
+			continue
+		}
+		x0 := track_x + timeline_x_at(start, track_w)
+		x1 := track_x + timeline_x_at(end, track_w)
+		if x1 - x0 < 1 {
+			x1 = x0 + 1
+		}
+		selected := index == editor.selected
+		bar_color := theme_rgba("selection", selected ? 0.82 : 0.55)
+		if selected {
+			accent_bar := accent
+			bui.BUI_raster_round_rect(r, x0 - 2, bar_y - 2, x1 - x0 + 4, bar_h + 4, 4, &accent_bar[0])
+			bar_color = theme_rgba("selection", 0.9)
+		}
+		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &bar_color[0])
+		if x1 - x0 > 56 {
+			draw_text(r, x0 + 6, bar_y + bar_h * 0.68, editor_clip_name(index), 10, theme_rgba("text"))
+			speed := clip_speed(clip)
+			if speed != 1 && x1 - x0 > 110 {
+				speed_buf: [16]u8
+				speed_label := fmt.bprintf(speed_buf[:], "%.2fx", speed)
+				draw_text(r, x1 - 42, bar_y + bar_h * 0.68, speed_label, 9, theme_rgba("text", 0.65))
+			}
+		}
+		if selected {
+			handle := accent
+			bui.BUI_raster_line(r, x0 + 2, bar_y + 3, x0 + 2, bar_y + bar_h - 3, 3, &handle[0])
+			bui.BUI_raster_line(r, x1 - 2, bar_y + 3, x1 - 2, bar_y + bar_h - 3, 3, &handle[0])
+		}
+	}
+
+	current := editor_display_time()
+	px := track_x + timeline_x_at(current, track_w)
+	if px >= track_x - 1 && px <= track_x + track_w + 1 {
+		bui.BUI_raster_line(r, px, y + 4, px, y + h - 4, 2, &accent[0])
+	}
+}
+
+timeline_hit :: proc(x: f32, width: f32) -> (index: int, edge: int) {
+	track_w := width - TIMELINE_INSET * 2
+	if track_w <= 0 {
+		return -1, 0
+	}
+	for clip, i in editor.timeline.clips {
+		start := timeline_clip_start(&editor.timeline, i)
+		end := start + clip_duration(clip)
+		x0 := timeline_x_at(start, track_w) + TIMELINE_INSET
+		x1 := timeline_x_at(end, track_w) + TIMELINE_INSET
+		if x < x0 - TRIM_HANDLE_PIXELS || x > x1 + TRIM_HANDLE_PIXELS {
+			continue
+		}
+		if abs(x - x0) <= TRIM_HANDLE_PIXELS {
+			return i, -1
+		}
+		if abs(x1 - x) <= TRIM_HANDLE_PIXELS {
+			return i, 1
+		}
+		if x >= x0 && x <= x1 {
+			return i, 0
+		}
+	}
+	return -1, 0
+}
+
+timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent) -> c.int {
+	context = runtime.default_context()
+	switch e.type {
+	case bui.BK_CUSTOM_PRESS:
+		if e.button != 1 || len(editor.timeline.clips) == 0 {
+			return 0
+		}
+		index, edge := timeline_hit(e.x, timeline_node_width())
+		if index >= 0 {
+			editor.selected = index
+			if edge == -1 {
+				editor_begin_trim(index, true, e.x)
+				return 1
+			}
+			if edge == 1 {
+				editor_begin_trim(index, false, e.x)
+				return 1
+			}
+		} else {
+			editor.selected = -1
+		}
+		editor.drag_mode = .Scrub
+		editor_begin_scrub(e.x)
+		return 1
+	case bui.BK_CUSTOM_MOTION:
+		if editor.drag_mode == .Scrub {
+			editor_scrub_to(e.x)
+			return 1
+		}
+		if editor.drag_mode == .Trim_Start || editor.drag_mode == .Trim_End {
+			editor_drag_trim(e.x)
+			return 1
+		}
+		_, edge := timeline_hit(e.x, timeline_node_width())
+		bui.BK_custom_set_cursor(node, edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)
+	case bui.BK_CUSTOM_RELEASE:
+		if editor.drag_mode == .Scrub {
+			editor.drag_mode = .None
+			editor_end_scrub()
+			return 1
+		}
+		if editor.drag_mode == .Trim_Start || editor.drag_mode == .Trim_End {
+			editor_end_trim()
+			return 1
+		}
+	case bui.BK_CUSTOM_WHEEL:
+		factor := math.pow(1.2, -f64(e.wheel_y))
+		editor_zoom(e.x, factor)
+		return 1
+	case bui.BK_CUSTOM_KEY:
+		if e.keysym == nil {
+			return 0
+		}
+		key := string(e.keysym)
+		ctrl := (e.mods & bui.BK_CTRL) != 0
+		shift := (e.mods & bui.BK_SHIFT) != 0
+		switch key {
+		case "space":
+			editor_toggle_play()
+			return 1
+		case "Delete", "BackSpace":
+			editor_delete_selected()
+			return 1
+		case "s":
+			if ctrl {
+				save_project()
+			} else {
+				editor_split_at_playhead()
+			}
+			return 1
+		case "e":
+			if ctrl {
+				export_timeline()
+				return 1
+			}
+		case "o":
+			if ctrl {
+				open_recording()
+				return 1
+			}
+		case "z":
+			if ctrl {
+				if shift {
+					editor_redo()
+				} else {
+					editor_undo()
+				}
+				return 1
+			}
+		case "y":
+			if ctrl {
+				editor_redo()
+				return 1
+			}
+		case "Escape":
+			editor.selected = -1
+			editor_invalidate_timeline()
+			return 1
+		case "Home":
+			editor_pause()
+			editor_show_time(0, true)
+			return 1
+		case "End":
+			editor_pause()
+			editor_show_time(editor_duration(), true)
+			return 1
+		case "Left", "Right":
+			editor_pause()
+			step := shift ? 1.0 : 1.0 / 30.0
+			if key == "Left" {
+				step = -step
+			}
+			editor_show_time(clamp(editor.playhead + step, 0, editor_duration()), true)
+			return 1
+		}
+	case:
+	}
+	return 0
+}
+
+timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
+	context = runtime.default_context()
+
+	if editor.waiting_duration && editor.active_source >= 0 && editor.active_source < len(editor.media) {
+		media := editor.media[editor.active_source]
+		if media != nil && media.video != nil {
+			duration := bui.BK_video_duration(media.video)
+			if duration > 0 {
+				editor.timeline.sources[editor.active_source].duration = duration
+				if len(editor.timeline.clips) == 1 {
+					clip := &editor.timeline.clips[0]
+					if clip.source == editor.active_source && clip.source_out <= 1.01 {
+						clip.source_out = duration
+					}
+				}
+				editor.waiting_duration = false
+				timeline_clamp(&editor.timeline)
+				editor_fit()
+				editor_start_thumbs(editor.active_source)
+				editor_show_time(editor.playhead, true)
+			} else if bui.BK_video_state(media.video) == bui.BK_VIDEO_ERROR {
+				editor.waiting_duration = false
+				set_status("The preview could not open this video")
+			}
+		}
+		if editor.waiting_duration {
+			bui.BK_custom_request_frame(node, 100)
+		}
+	}
+
+	if editor.playing {
+		if editor.video == nil || editor.active_clip < 0 || editor.active_clip >= len(editor.timeline.clips) {
+			editor_pause()
+			return
+		}
+		state := bui.BK_video_state(editor.video)
+		clip := editor.timeline.clips[editor.active_clip]
+		video_time := bui.BK_video_time(editor.video)
+
+		if state == bui.BK_VIDEO_ERROR {
+			editor_pause()
+			set_status("The preview video could not be decoded")
+			return
+		}
+		if state == bui.BK_VIDEO_ENDED || video_time >= clip.source_out - 0.004 {
+			next := editor.active_clip + 1
+			if next < len(editor.timeline.clips) {
+				editor_play_from(timeline_clip_start(&editor.timeline, next))
+			} else {
+				editor.playing = false
+				if editor.video != nil {
+					bui.BK_video_pause(editor.video)
+				}
+				editor.playhead = editor_duration()
+				editor_update_play_button()
+				editor_update_labels()
+				editor_invalidate_timeline()
+				return
+			}
+		} else if state == bui.BK_VIDEO_PLAYING {
+			local := max((video_time - clip.source_in) / clip_speed(clip), 0)
+			output := timeline_clip_start(&editor.timeline, editor.active_clip) + local
+			if output > editor.playhead {
+				editor.playhead = clamp(output, 0, editor_duration())
+			}
+		}
+
+		if editor.playing {
+			bui.BK_custom_request_frame(node, 16)
+			if time.since(editor.last_label) > 100 * time.Millisecond {
+				editor_update_labels()
+			}
+		}
+		return
+	}
+
+	if editor.scrubbing {
+		set := editor_active_thumbs()
+		if set != nil && thumbs_ready(set) && editor.last_thumb < 0 {
+			editor_refresh_thumb(editor.scrub_time)
+		}
+		bui.BK_custom_request_frame(node, 16)
+	}
+}
+
+editor_load_recording :: proc(path: string, name: string = "") {
+	editor_unload()
+	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	if probe_err != "" {
+		duration = 0
+		width = 0
+		height = 0
+		fps = 0
+		has_audio = false
+	}
+	source_index := timeline_add_source(
+		&editor.timeline,
+		path,
+		duration,
+		f64(width),
+		f64(height),
+		fps,
+		has_audio,
+	)
+	editor_media_load(source_index)
+	if source_index >= 0 && source_index < len(editor.timeline.sources) {
+		source := &editor.timeline.sources[source_index]
+		editor.waiting_duration = source.duration <= 0
+		duration := source.duration
+		if duration <= 0 {
+			duration = 1
+		}
+		_ = timeline_add_clip(&editor.timeline, source_index, 0, duration, 1)
+	}
+
+	editor.project_name = strings.clone(name)
+	if editor.project_name == "" {
+		base := filepath.base(path)
+		stem := strings.trim_suffix(base, filepath.ext(base))
+		editor.project_name = strings.clone(stem)
+	}
+	editor.project_path = ""
+	editor.dirty = false
+	editor.selected = 0
+	editor.active_clip = 0
+	editor.active_source = source_index
+	editor.playhead = 0
+	editor.preview_media = -1
+	editor.did_fit = false
+	editor.last_label = {}
+	editor.last_seek = {}
+	editor.last_thumb = -1
+	editor.active_clip = 0
+
+	editor_set_active_source(source_index)
+	editor_show_time(0, true)
+	editor_fit()
+	editor_start_thumbs(source_index)
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
+
+editor_load :: proc(path: string) {
+	editor_load_recording(path)
+}
+
+editor_open_project :: proc(path: string) {
+	timeline, name, ok, err := project_load(path)
+	if !ok {
+		set_status("Open project failed: %s", err)
+		return
+	}
+	editor_unload()
+	editor.timeline = timeline
+	for &source in editor.timeline.sources {
+		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 {
+			continue
+		}
+		duration, width, height, fps, has_audio, probe_err := export.probe_media(source.path)
+		if probe_err != "" {
+			continue
+		}
+		if source.duration <= 0 {
+			source.duration = duration
+		}
+		if source.width <= 0 || source.height <= 0 {
+			source.width = width
+			source.height = height
+		}
+		if source.fps <= 0 {
+			source.fps = fps
+		}
+		source.has_audio = source.has_audio || has_audio
+	}
+	timeline_clamp(&editor.timeline)
+	editor.project_name = name
+	editor.project_path = strings.clone(path)
+	editor.dirty = false
+	editor.selected = 0
+	editor.active_clip = 0
+	editor.active_source = editor.timeline.clips[0].source
+	editor.playhead = 0
+	editor.preview_media = -1
+	editor.did_fit = true
+	editor.waiting_duration = editor.timeline.sources[editor.active_source].duration <= 0
+
+	editor_media_load(editor.active_source)
+	editor_set_active_source(editor.active_source)
+	editor_fit()
+	editor_show_time(0, true)
+	editor_start_thumbs(editor.active_source)
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+	set_status("Opened project %s", editor.project_name)
+}
+
+editor_save_project :: proc(path: string) -> bool {
+	if path == "" {
+		set_status("Choose where to save the project")
+		return false
+	}
+	ok, err := project_save(path, &editor.timeline, editor.project_name)
+	if !ok {
+		set_status("Save project failed: %s", err)
+		return false
+	}
+	if editor.project_path != "" {
+		delete(editor.project_path)
+	}
+	editor.project_path = strings.clone(path)
+	editor.dirty = false
+	set_status("Saved project %s", string(filepath.base(path)))
+	return true
+}
+
+editor_unload :: proc() {
+	for media in editor.media {
+		if media == nil {
+			continue
+		}
+		thumbs_stop(&media.thumbs)
+		if media.video != nil {
+			bui.BK_video_free(media.video)
+			media.video = nil
+		}
+		if media.video_src != nil {
+			delete(media.video_src)
+		}
+		free(media)
+	}
+	delete(editor.media)
+	editor.media = nil
+
+	for &snapshot in editor.undo {
+		editor_snapshot_free(&snapshot)
+	}
+	for &snapshot in editor.redo {
+		editor_snapshot_free(&snapshot)
+	}
+	delete(editor.undo)
+	delete(editor.redo)
+	editor.undo = nil
+	editor.redo = nil
+
+	timeline_clear(&editor.timeline)
+	if editor.project_path != "" {
+		delete(editor.project_path)
+		editor.project_path = ""
+	}
+	if editor.project_name != "" {
+		delete(editor.project_name)
+		editor.project_name = ""
+	}
+
+	if editor.preview != nil {
+		bui.BK_node_set_video(editor.preview, nil, 0)
+	}
+	if editor.scrub_image != nil {
+		bui.BK_node_set_image_source(editor.scrub_image, nil, bui.BK_FIT_CONTAIN)
+	}
+	editor.video = nil
+	editor.preview_media = -1
+	editor.active_source = -1
+	editor.active_clip = -1
+	editor.selected = -1
+	editor.playing = false
+	editor.scrubbing = false
+	editor.drag_mode = .None
+	editor.drag_clip = -1
+	editor.playhead = 0
+	editor.view_start = 0
+	editor.view_seconds = 1
+	editor.timeline_draw_w = 0
+	editor.dirty = false
+	editor.waiting_duration = false
+	editor.did_fit = false
+	editor.last_thumb = -1
+	editor_show_video()
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
 }
 
 editor_init :: proc() {
@@ -596,9 +1440,9 @@ editor_init :: proc() {
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 	}
-	if editor.timeline != nil {
-		_ = bui.BK_custom_set(editor.timeline, &timeline_class, nil)
-		bui.BK_custom_set_cursor(editor.timeline, bui.BK_CURSOR_EW)
+	if editor.timeline_node != nil {
+		_ = bui.BK_custom_set(editor.timeline_node, &timeline_class, nil)
+		bui.BK_custom_set_cursor(editor.timeline_node, bui.BK_CURSOR_EW)
 	}
 	editor.last_thumb = -1
 	editor_update_play_button()
