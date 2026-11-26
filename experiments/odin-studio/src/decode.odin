@@ -3,7 +3,10 @@ package main
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:os/os2"
+import "core:strconv"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -14,12 +17,18 @@ import "bui"
 import "recorder"
 
 SCRUB_FRAME_WIDTH :: 640
-SCRUB_CACHE_LIMIT :: 24
+SCRUB_CACHE_LIMIT :: 48
+SCRUB_BATCH_FRAMES :: 24
 
 Decode_Cache_Entry :: struct {
 	key:  string,
 	ib:   ^bui.BKImBuf,
 	used: int,
+}
+
+Decoded_Frame :: struct {
+	frame: int,
+	ib:    ^bui.BKImBuf,
 }
 
 Decode_Service :: struct {
@@ -28,7 +37,10 @@ Decode_Service :: struct {
 	running:        b32,
 	stop:           b32,
 	requests:       int,
+	batches:        int,
 	cache:          [dynamic]Decode_Cache_Entry,
+	batch_dirs:     [dynamic]string,
+	dir:            string,
 	request_path:   string,
 	request_time:   f64,
 	request_fps:    f64,
@@ -55,11 +67,221 @@ scrub_frame_index :: proc(at: f64, fps: f64) -> int {
 	if math.is_nan(rate) || math.is_inf(rate) || rate < 1 || rate > 240 {
 		rate = 30
 	}
-	return int(at * rate + 0.5)
+	return int(at * rate)
 }
 
 decode_key :: proc(source: int, frame: int) -> string {
 	return fmt.aprintf("%d:%d", source, frame)
+}
+
+decode_cache_find :: proc(source: int, frame: int) -> ^bui.BKImBuf {
+	key := decode_key(source, frame)
+	defer delete(key)
+	for &entry in decode.cache {
+		if entry.key == key {
+			return entry.ib
+		}
+	}
+	return nil
+}
+
+decode_cache_add :: proc(source: int, frame: int, ib: ^bui.BKImBuf, used: int) {
+	key := decode_key(source, frame)
+	for &entry in decode.cache {
+		if entry.key == key {
+			delete(key)
+			bui.BK_imbuf_free(ib)
+			return
+		}
+	}
+	append(&decode.cache, Decode_Cache_Entry{key = key, ib = ib, used = used})
+	if len(decode.cache) <= SCRUB_CACHE_LIMIT {
+		return
+	}
+	oldest := -1
+	for entry, index in decode.cache {
+		if entry.ib == decode.front || entry.ib == decode.ready_ib {
+			continue
+		}
+		if oldest < 0 || entry.used < decode.cache[oldest].used {
+			oldest = index
+		}
+	}
+	if oldest >= 0 {
+		bui.BK_imbuf_free(decode.cache[oldest].ib)
+		delete(decode.cache[oldest].key)
+		ordered_remove(&decode.cache, oldest)
+	}
+}
+
+decode_run_batch :: proc(
+	service: ^Decode_Service,
+	source: int,
+	path: string,
+	frame: int,
+	fps: f64,
+	gen: u64,
+) -> bool {
+	first := max(frame - 3, 0)
+	start_seconds: [32]u8
+	start_text := fmt.bprintf(start_seconds[:], "%.6f", f64(first) / fps)
+	fps_text: [32]u8
+	fps_arg := fmt.bprintf(fps_text[:], "%.6f", fps)
+	service.batches += 1
+	batch_dir := fmt.aprintf("%s\\batch-%06d", service.dir, service.batches)
+	defer delete(batch_dir)
+	if len(service.batch_dirs) >= 4 {
+		oldest := service.batch_dirs[0]
+		_ = os2.remove_all(oldest)
+		delete(oldest)
+		ordered_remove(&service.batch_dirs, 0)
+	}
+	append(&service.batch_dirs, fmt.aprintf("%s", batch_dir))
+	if err := os.make_directory(batch_dir); err != nil {
+		service.batches -= 1
+		return false
+	}
+
+	scale_filter := fmt.aprintf("fps=%s,scale=%d:-2", fps_arg, SCRUB_FRAME_WIDTH)
+	pattern := fmt.aprintf("%s\\f-%%d.jpg", batch_dir)
+	count_arg := fmt.aprintf("%d", SCRUB_BATCH_FRAMES)
+	args := []string{
+		recorder.ffmpeg_path(),
+		"-hide_banner",
+		"-loglevel", "error",
+		"-copyts",
+		"-ss", start_text,
+		"-i", path,
+		"-frames:v", count_arg,
+		"-an", "-sn", "-dn",
+		"-vf", scale_filter,
+		"-frame_pts", "1",
+		"-f", "image2",
+		"-q:v", "4",
+		"-y", pattern,
+	}
+	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
+	delete(count_arg)
+	delete(scale_filter)
+	delete(pattern)
+	delete(stdout)
+	delete(stderr)
+	if run_err != nil || !state.exited || state.exit_code != 0 {
+		return false
+	}
+
+	files, dir_err := os2.read_all_directory_by_path(batch_dir, context.temp_allocator)
+	if dir_err != nil {
+		return false
+	}
+
+	decoded: [dynamic]Decoded_Frame
+	defer {
+		for &item in decoded {
+			if item.ib != nil {
+				bui.BK_imbuf_free(item.ib)
+			}
+		}
+		delete(decoded)
+	}
+
+	for file in files {
+		if file.type != .Regular {
+			continue
+		}
+		name := file.name
+		if !strings.has_prefix(name, "f-") || !strings.has_suffix(name, ".jpg") {
+			continue
+		}
+		number_text := name[2:len(name) - 4]
+		number, parsed := strconv.parse_int(number_text)
+		if !parsed {
+			continue
+		}
+		path_text, _ := strings.clone_to_cstring(file.fullpath, context.temp_allocator)
+		ib := bui.BK_imbuf_load(path_text, SCRUB_FRAME_WIDTH, 0)
+		if ib == nil {
+			continue
+		}
+		append(&decoded, Decoded_Frame{frame = number, ib = ib})
+	}
+	if len(decoded) == 0 {
+		return false
+	}
+
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	if service.request_gen != gen || bool(sync.atomic_load(&service.stop)) {
+		return false
+	}
+	for &item in decoded {
+		decode_cache_add(source, item.frame, item.ib, service.requests)
+		item.ib = nil
+	}
+	if ib := decode_cache_find(source, frame); ib != nil {
+		service.ready_ib = ib
+		service.ready_time = f64(frame) / fps
+		service.ready_source = source
+		service.ready_gen = gen
+		service.ready = true
+		return true
+	}
+	return false
+}
+
+decode_run_single :: proc(
+	service: ^Decode_Service,
+	source: int,
+	path: string,
+	frame: int,
+	fps: f64,
+	gen: u64,
+) -> bool {
+	seconds: [32]u8
+	time_text := fmt.bprintf(seconds[:], "%.6f", max(f64(frame) / fps - 0.5 / fps, 0))
+	scale_filter := fmt.aprintf("scale=%d:-2", SCRUB_FRAME_WIDTH)
+	args := []string{
+		recorder.ffmpeg_path(),
+		"-hide_banner",
+		"-loglevel", "error",
+		"-ss", time_text,
+		"-i", path,
+		"-frames:v", "1",
+		"-an", "-sn", "-dn",
+		"-vf", scale_filter,
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"-q:v", "4",
+		"-",
+	}
+	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
+	delete(scale_filter)
+	delete(stderr)
+	ib: ^bui.BKImBuf
+	if run_err == nil && state.exited && state.exit_code == 0 && len(stdout) > 0 {
+		ib = bui.BK_imbuf_decode(raw_data(stdout), c.size_t(len(stdout)), SCRUB_FRAME_WIDTH, 0)
+	}
+	delete(stdout)
+	if ib == nil {
+		return false
+	}
+
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	if service.request_gen != gen || bool(sync.atomic_load(&service.stop)) {
+		bui.BK_imbuf_free(ib)
+		return false
+	}
+	decode_cache_add(source, frame, ib, service.requests)
+	if entry := decode_cache_find(source, frame); entry != nil {
+		service.ready_ib = entry
+		service.ready_time = f64(frame) / fps
+		service.ready_source = source
+		service.ready_gen = gen
+		service.ready = true
+		return true
+	}
+	return false
 }
 
 decode_worker :: proc(t: ^thread.Thread) {
@@ -98,94 +320,26 @@ decode_worker :: proc(t: ^thread.Thread) {
 			continue
 		}
 
-		key := decode_key(source, frame)
 		cached := false
 		sync.lock(&service.mutex)
-		for &entry in service.cache {
-			if entry.key == key {
-				entry.used = service.requests
-				if service.request_gen == gen {
-					service.ready_ib = entry.ib
-					service.ready_time = at
-					service.ready_source = source
-					service.ready_gen = gen
-					service.ready = true
-				}
-				cached = true
-				break
-			}
-		}
-		sync.unlock(&service.mutex)
-		delete(key)
-		if cached {
-			delete(path)
-			continue
-		}
-
-		seconds: [32]u8
-		time_text := fmt.bprintf(seconds[:], "%.6f", max(at, 0))
-		scale_filter := fmt.aprintf("scale=%d:-2", SCRUB_FRAME_WIDTH)
-		args := []string{
-			recorder.ffmpeg_path(),
-			"-hide_banner",
-			"-loglevel", "error",
-			"-ss", time_text,
-			"-i", path,
-			"-frames:v", "1",
-			"-an", "-sn", "-dn",
-			"-vf", scale_filter,
-			"-f", "image2pipe",
-			"-vcodec", "mjpeg",
-			"-q:v", "4",
-			"-",
-		}
-		state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-		delete(scale_filter)
-		defer delete(stderr)
-		defer delete(path)
-
-		ib: ^bui.BKImBuf
-		if run_err == nil && state.exited && state.exit_code == 0 && len(stdout) > 0 {
-			ib = bui.BK_imbuf_decode(raw_data(stdout), c.size_t(len(stdout)), SCRUB_FRAME_WIDTH, 0)
-		}
-		delete(stdout)
-		if ib == nil {
-			continue
-		}
-
-		sync.lock(&service.mutex)
-		if service.request_gen == gen && !bool(sync.atomic_load(&service.stop)) {
-			entry := Decode_Cache_Entry {
-				key  = decode_key(source, frame),
-				ib   = ib,
-				used = service.requests,
-			}
-			append(&service.cache, entry)
-			if len(service.cache) > SCRUB_CACHE_LIMIT {
-				oldest := -1
-				for cached_entry, index in service.cache {
-					if cached_entry.ib == service.front || cached_entry.ib == service.ready_ib {
-						continue
-					}
-					if oldest < 0 || cached_entry.used < service.cache[oldest].used {
-						oldest = index
-					}
-				}
-				if oldest >= 0 {
-					bui.BK_imbuf_free(service.cache[oldest].ib)
-					delete(service.cache[oldest].key)
-					ordered_remove(&service.cache, oldest)
-				}
-			}
+		if ib := decode_cache_find(source, frame); ib != nil {
 			service.ready_ib = ib
 			service.ready_time = at
 			service.ready_source = source
 			service.ready_gen = gen
 			service.ready = true
-		} else {
-			bui.BK_imbuf_free(ib)
+			cached = true
 		}
 		sync.unlock(&service.mutex)
+		if cached {
+			delete(path)
+			continue
+		}
+
+		if !decode_run_batch(service, source, path, frame, fps, gen) {
+			_ = decode_run_single(service, source, path, frame, fps, gen)
+		}
+		delete(path)
 	}
 }
 
@@ -193,11 +347,25 @@ decode_start :: proc() {
 	if bool(sync.atomic_load(&decode.running)) {
 		return
 	}
+	temp, temp_err := os2.temp_directory(context.allocator)
+	if temp_err != nil {
+		return
+	}
+	defer delete(temp)
+	decode.dir = fmt.aprintf("%s\\cap-odin-scrub-%d", temp, time.time_to_unix_nano(time.now()))
+	if err := os.make_directory(decode.dir); err != nil {
+		delete(decode.dir)
+		decode.dir = ""
+		return
+	}
 	decode.stop = false
 	sync.atomic_store(&decode.running, true)
 	decode.thread = thread.create(decode_worker)
 	if decode.thread == nil {
 		sync.atomic_store(&decode.running, false)
+		_ = os2.remove_all(decode.dir)
+		delete(decode.dir)
+		decode.dir = ""
 		return
 	}
 	decode.thread.data = rawptr(&decode)
@@ -223,16 +391,26 @@ decode_stop :: proc() {
 		delete(decode.last_key)
 		decode.last_key = ""
 	}
-	clear_cache()
+	decode_clear_cache()
+	for dir in decode.batch_dirs {
+		delete(dir)
+	}
+	delete(decode.batch_dirs)
+	decode.batch_dirs = nil
 	decode.ready_ib = nil
 	decode.front = nil
 	decode.has_request = false
 	decode.ready = false
 	sync.unlock(&decode.mutex)
+	if decode.dir != "" {
+		_ = os2.remove_all(decode.dir)
+		delete(decode.dir)
+		decode.dir = ""
+	}
 	sync.atomic_store(&decode.running, false)
 }
 
-clear_cache :: proc() {
+decode_clear_cache :: proc() {
 	for &entry in decode.cache {
 		bui.BK_imbuf_free(entry.ib)
 		delete(entry.key)
@@ -297,7 +475,7 @@ decode_invalidate :: proc(source: int) {
 	sync.lock(&decode.mutex)
 	defer sync.unlock(&decode.mutex)
 	if source < 0 {
-		clear_cache()
+		decode_clear_cache()
 		decode.ready_ib = nil
 		decode.front = nil
 		decode.ready = false
@@ -333,7 +511,7 @@ decode_test :: proc(path: string) {
 	}
 	decode_start()
 	defer decode_stop()
-	times := [3]f64{0.0, 0.25, 0.75}
+	times := [4]f64{0.0, 0.25, 0.75, 1.25}
 	for at in times {
 		started := time.now()
 		decode_request(0, path, at, 30)
