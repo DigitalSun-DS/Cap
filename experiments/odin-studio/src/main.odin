@@ -1144,10 +1144,27 @@ run_export_test :: proc(path: string) {
 	_ = timeline_add_clip(&timeline, source, 0, mid, 1)
 	_ = timeline_add_clip(&timeline, source, mid, duration, 1)
 
+	run_export_job(&timeline)
+}
+
+run_export_project_test :: proc(path: string) {
+	timeline, name, loaded, load_err := project_load(path)
+	if !loaded {
+		fmt.eprintln("export-test project:", load_err)
+		delete(load_err)
+		return
+	}
+	defer timeline_clear(&timeline)
+	delete(name)
+	run_export_job(&timeline)
+}
+
+run_export_job :: proc(timeline: ^Timeline) {
 	output := filepath.join([]string{work_dir(), "export-test.mp4"}) or_else "export-test.mp4"
-	started, start_err := export_job_start(&timeline, output)
+	started, start_err := export_job_start(timeline, output)
 	if !started {
 		fmt.eprintln("export-test start:", start_err)
+		delete(start_err)
 		return
 	}
 
@@ -1492,7 +1509,11 @@ main :: proc() {
 	}
 
 	if export_test {
-		run_export_test(open_path)
+		if open_project_path != "" {
+			run_export_project_test(open_project_path)
+		} else {
+			run_export_test(open_path)
+		}
 		return
 	}
 

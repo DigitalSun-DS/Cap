@@ -59,12 +59,12 @@ per-track data, a compositor-based export and camera.
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame; anchored rate clock drops frames or seeks | Works, no audio |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio playback device fed by an FFmpeg PCM ring buffer per clip; 500 ms drift check | Works for embedded audio; no separate mic/system tracks or 40 ms resync |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker streaming exact frames from one FFmpeg `image2pipe` session, latest-wins, eight-frame prefetch, 48-frame cache, condition-variable wakeups | Drag median 10–12 ms and p95 14–16 ms decode-ready on 1080p60; backward/far jumps still pay 110–170 ms to restart FFmpeg (see `performance.md`) |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker streaming exact frames from one FFmpeg `image2pipe` session, latest-wins, eight-frame prefetch, 48-frame cache, condition-variable wakeups | Drag median 10–13 ms and p95 14–25 ms decode-ready on 1080p60; backward/far jumps still pay 110–170 ms to restart FFmpeg (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
-| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; mixed-audio sources fall back to video-only; cancelling leaves a partial file |
+| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + AAC with silence fill for sources without audio; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; cancelling leaves a partial file |
 | Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save; atomic Cap project write | No migrations; Cap writer is display-only and never updates the opened project |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 
@@ -133,8 +133,6 @@ that preroll is bounded.
   recovery, tray/hotkeys or library.
 - No GPU crop/compositing; capture is CPU readback into FFmpeg and export is an
   FFmpeg filter graph rather than a compositor.
-- Export is video-only when any used source lacks audio; there is no silence
-  fill for mixed sources.
 
 ## Suggested next slices
 

@@ -197,17 +197,9 @@ render_controlled :: proc(
 		return false, fmt.aprintf("the first clip's source is too small to export")
 	}
 
-	with_audio := true
-	for clip in clips {
-		if !resolved[clip.source].has_audio {
-			with_audio = false
-			break
-		}
-	}
-
 	filter_builder := strings.builder_make()
 	defer strings.builder_destroy(&filter_builder)
-	write_filter_graph(&filter_builder, clips, with_audio, out_width, out_height)
+	write_filter_graph(&filter_builder, clips, resolved[:], out_width, out_height)
 	filter := strings.to_string(filter_builder)
 
 	total_duration := clips_output_duration(clips)
@@ -228,11 +220,7 @@ render_controlled :: proc(
 		append(&args, "-i", resolved[clip.source].path)
 	}
 	append(&args, "-filter_complex", filter)
-	if with_audio {
-		append(&args, "-map", "[vout]", "-map", "[aout]")
-	} else {
-		append(&args, "-map", "[vout]")
-	}
+	append(&args, "-map", "[vout]", "-map", "[aout]")
 	kind := recorder.encoder_pick()
 	bitrate_args: recorder.Encoder_Export_Args
 	defer recorder.encoder_export_args_destroy(&bitrate_args)
@@ -251,9 +239,7 @@ render_controlled :: proc(
 	} else {
 		append(&args, ..recorder.encoder_export_args(kind))
 	}
-	if with_audio {
-		append(&args, "-c:a", "aac", "-b:a", "192k")
-	}
+	append(&args, "-c:a", "aac", "-b:a", "192k")
 
 	fps_buf: [16]u8
 	fps_arg := ""
@@ -438,9 +424,10 @@ probe_media :: proc(
 }
 
 @(private="package")
-write_filter_graph :: proc(	builder: ^strings.Builder,
+write_filter_graph :: proc(
+	builder: ^strings.Builder,
 	clips: []Clip,
-	with_audio: bool,
+	sources: []Source,
 	width, height: int,
 ) {
 	for clip, index in clips {
@@ -469,35 +456,34 @@ write_filter_graph :: proc(	builder: ^strings.Builder,
 			index,
 		)
 
-		if with_audio {
+		strings.write_byte(builder, ';')
+		if sources[clip.source].has_audio {
 			fmt.sbprintf(
 				builder,
-				";[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS",
+				"[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
 				index,
 				clip.source_in,
 				clip.source_out,
 			)
 			write_atempo(builder, clip.speed)
 			fmt.sbprintf(builder, "[a%d]", index)
+		} else {
+			duration := (clip.source_out - clip.source_in) / max(clip.speed, 0.0001)
+			fmt.sbprintf(
+				builder,
+				"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d]",
+				duration,
+				index,
+			)
 		}
 	}
 
 	strings.write_byte(builder, ';')
 	for index in 0 ..< len(clips) {
 		fmt.sbprintf(builder, "[v%d]", index)
-		if with_audio {
-			fmt.sbprintf(builder, "[a%d]", index)
-		}
+		fmt.sbprintf(builder, "[a%d]", index)
 	}
-	fmt.sbprintf(
-		builder,
-		"concat=n=%d:v=1:a=%d[vout]",
-		len(clips),
-		with_audio ? 1 : 0,
-	)
-	if with_audio {
-		strings.write_string(builder, "[aout]")
-	}
+	fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(clips))
 }
 
 @(private="package")

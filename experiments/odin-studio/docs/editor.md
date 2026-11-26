@@ -200,8 +200,8 @@ and `project_path` stays empty, so **Save** prompts for a new `.capodin.json`
 instead of writing `recording-meta.json` or `project-config.json`. Transitions,
 camera, cursor, separate microphone/system audio, keyboard, zoom, text,
 fullscreen holds and the remaining Cap tracks are deliberately ignored. Export
-therefore uses display video only and is video-only when the display files have
-no embedded audio.
+therefore uses display video and its embedded audio only; missing audio is
+filled with silence.
 
 ```powershell
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
@@ -307,17 +307,23 @@ input per clip and builds:
 [k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
      scale=W:H:force_original_aspect_ratio=decrease,
      pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[vk]
-[k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,atempo=<chain>[ak]
+[k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,
+     aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=<chain>[ak]
 [v0][a0][v1][a1]...concat=n=N:v=1:a=1[vout][aout]
 ```
+
+Sources without audio get an `anullsrc` segment of the clip's output duration,
+so the export always has an AAC track.
 
 - Output size comes from the first clip's source, rounded to even dimensions.
 - Output fps comes from the first source when known and is forced with
   `-fps_mode cfr`.
-- Audio is included only when every used source has audio; otherwise the export
-  is video-only. `speed != 1` uses an `atempo` chain (0.5–2.0 factors).
+- `speed != 1` uses an `atempo` chain (0.5–2.0 factors). Every audio segment is
+  normalized to 48 kHz FLTP stereo before `concat`.
 - Encoding uses the same hardware selection as recording
-  (NVENC → QSV → AMF → MF → x264) with export-quality settings.
+  (NVENC → QSV → AMF → MF → x264) with export-quality settings. `CAP_EXPORT_BPP`
+  switches to a bits-per-pixel bitrate target, matching Rust's Social/Web
+  presets.
 - The UI snapshots the timeline and runs the export on a worker thread.
 - FFmpeg runs with `-progress pipe:1 -nostats`; the worker reads the progress
   stream and reports `out_time_us` against the timeline's total output duration.
@@ -342,6 +348,7 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
 .\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
@@ -354,11 +361,13 @@ clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two hal
 writes and inspects a temporary Cap project,
 reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
 the JSON, name, source count, clip count, duration and source-range survival, and
-removes the fixture. `--export-test` runs the worker and probes the produced MP4.
+removes the fixture. `--export-test` runs the worker and probes the produced MP4;
+with `--open-project` it exports that saved timeline instead of building one from
+a video, which is also how mixed-audio silence fill is checked.
 `--rate-test` opens the window, plays the clip at `--rate-speed` (default 2×)
 and logs the source time and playhead every 500 ms; the source time should advance
 at the requested multiple of wall time until the clip ends. `--scrub-benchmark`
 drives the exact-frame worker through five regions, waits for each requested
 frame, and prints seek, median and p95 latencies; it measures decode-ready frames,
-not UI composition. See [`performance.md`](performance.md) for the first Rust
+not UI composition. See [`performance.md`](performance.md) for the Rust
 comparison.

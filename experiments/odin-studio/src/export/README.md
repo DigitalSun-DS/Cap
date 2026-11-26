@@ -46,8 +46,9 @@ cancelled := export.control_cancelled(&control)
 
 ## Filter graph
 
-Each clip `k` gets its own `-i <path>` input and uses input stream `[k:v]` (and
-`[k:a]` when audio is available):
+Each clip `k` gets its own `-i <path>` input and uses input stream `[k:v]`.
+Sources with audio use `[k:a]`; sources without it get an `anullsrc` segment of
+the clip's output duration:
 
 ```text
 [k:v]trim=start=<source_in>:end=<source_out>,setpts=(PTS-STARTPTS)/<speed>,
@@ -55,41 +56,41 @@ Each clip `k` gets its own `-i <path>` input and uses input stream `[k:v]` (and
      pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[vk]
 
 [k:a]atrim=start=<source_in>:end=<source_out>,asetpts=PTS-STARTPTS,
+     aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,
      atempo=<factors>[ak]
+
+anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=<clip_duration>,
+     asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[ak]
 ```
 
 `setpts=PTS-STARTPTS` is used unchanged for speed 1. Audio `atempo` factors are
-chained within FFmpeg's 0.5..2.0 range, and are only added when every source has
-audio. The segments are then joined with:
+chained within FFmpeg's 0.5..2.0 range. Every segment is normalized to 48 kHz
+fltp stereo so `concat` sees a matching layout:
 
 ```text
 [v0][a0][v1][a1]...concat=n=N:v=1:a=1[vout][aout]
 ```
 
-or, for a video-only export:
-
-```text
-[v0][v1]...concat=n=N:v=1:a=0[vout]
-```
-
 The concat outputs are mapped explicitly. Encoding uses
-`recorder.encoder_export_args(recorder.encoder_pick())`, AAC at 192k when there
-is audio, `-movflags +faststart`, and CFR at the first source's fps when known.
+`recorder.encoder_export_args(recorder.encoder_pick())` by default, or a
+bits-per-pixel target from `CAP_EXPORT_BPP` via
+`recorder.encoder_export_bitrate_args`; audio is AAC at 192k,
+`-movflags +faststart`, and CFR at the first source's fps when known.
 
 ## Limitations and risks
 
 - Every clip opens its own input, even when clips share a source. Very long
   timelines can exceed the Windows command-line length limit.
-- A single source without audio makes the whole export video-only.
-- Audio sample rate and channel layout are not normalized. FFmpeg usually
-  auto-converts matching layouts; mixed layouts or audio shorter than the video
-  trim can desync.
+- A source without audio gets a silent AAC segment, so the output always has an
+  audio track.
+- Audio shorter than the video trim can still shorten that concat segment; the
+  timeline normally clamps clips to the reported source duration.
 - `trim` runs before `setpts`, so sources with a non-zero starting PTS may trim
   from the wrong offset. Recordings made by this studio start at zero.
 - A clip end may overrun the reported source duration by up to 50 ms to absorb
   container and frame rounding; larger overruns are rejected.
-- Output is H.264 MP4 with optional AAC audio. There are no transitions,
-  effects, overlays, or per-clip frame rates.
+- Output is H.264 MP4 with AAC audio (silent for sources without audio). There
+  are no transitions, effects, overlays, or per-clip frame rates.
 - `-fps_mode cfr` requires a recent FFmpeg. The bundled recorder FFmpeg supports
   it; an old system fallback may not.
 - The worker drains stdout (progress) and stderr (capped to the last 500 bytes for

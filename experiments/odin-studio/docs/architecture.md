@@ -113,7 +113,7 @@ drag did not change anything.
    Cap project writing.
 5. **Export and shell polish** — offline renderer, presets, settings,
    permissions, tray, hotkeys. First export slice done: FFmpeg trim/concat with
-   hardware H.264 and optional AAC. Next: a renderer that shares the preview's
+   hardware H.264 and AAC with silence fill. Next: a renderer that shares the preview's
    per-frame mapping and composites overlays.
 
 ## Project format

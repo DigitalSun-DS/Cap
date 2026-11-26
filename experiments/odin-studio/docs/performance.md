@@ -12,8 +12,9 @@ comparison.
 - Fixture: a 32.433 s, 1920x1080, 60 fps H.264 capture from `Videos/Cap Odin`,
   stripped to video only, placed in a one-segment Cap project. Frame count:
   1946.
-- Three runs per case, sequentially, with no compiler or other benchmark
-  running. Values below are medians with the observed range where useful.
+- At least three runs per case, sequentially, with no compiler or other benchmark
+  running. The scrub figure combines two three-run sessions (before and after
+  the long exports) and is reported as a range.
 
 ## Scrub / drag
 
@@ -25,17 +26,19 @@ pixel work and favors Rust on what is actually measured.
 
 | Metric | Odin | Rust |
 |---|---:|---:|
-| Drag median | 10.2–11.5 ms | 11.2 ms |
-| Drag p95 | 14.2–16.2 ms | 20.9 ms |
+| Drag median | 10–13 ms | 11.2 ms |
+| Drag p95 | 14–25 ms | 20.9 ms |
 | Region seek | 108–166 ms | 40–88 ms (median 49 ms) |
 | Work per frame | 640x360 JPEG, no compositor | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
 The Odin benchmark issued 156 requests over a warmup and five regions, and
 restarted FFmpeg only six times (once per region). All 150 drag steps reused the
-live stream. Four-frame steps decode four 1080p frames at about 2.5 ms per
+live stream. Four-frame steps decode four 1080p frames at roughly 2.5–3.3 ms per
 frame, including JPEG encode, pipe read and `BK_imbuf_decode`; the median is
-inside a 60 Hz frame interval and p95 is about one frame.
+inside a 60 Hz frame interval and p95 is one to one-and-a-half frames. The
+spread widened on later runs as the laptop warmed, so compare the range rather
+than a single session.
 
 The path has moved in three steps:
 
@@ -43,7 +46,7 @@ The path has moved in three steps:
 |---|---:|---:|---:|
 | Batch per miss, polled | 15.6 ms | ~900 ms | ~800 ms |
 | Batch per miss, condition variables and per-file cleanup | 0.04–0.05 ms | 292–387 ms | 230–310 ms |
-| Live MJPEG stream | 10.2–11.5 ms | 14.2–16.2 ms | 108–166 ms |
+| Live MJPEG stream | 10–13 ms | 14–25 ms | 108–166 ms |
 
 The 0.04 ms median in the middle row was a cache hit; cold misses dominated p95
 and were not usable at 60 Hz.
@@ -82,11 +85,11 @@ achieved bitrate. Odin's encoder arguments mirror Rust's NVENC export options
 | Pipeline | Wall | CPU | Peak RSS | Size | Bitrate |
 |---|---:|---:|---:|---:|---:|
 | Rust Social | 113.2 s | 121.0 s | 756 MB | 34.9 MB | 8.60 Mbps |
-| Odin NVENC, bpp 0.12 | 6.76 s | 23.6 s | 738 MB | 33.8 MB | 8.34 Mbps |
+| Odin NVENC, bpp 0.12 | 6.96 s | 25.3 s | 735 MB | 33.8 MB | 8.35 Mbps |
 | Rust Web | 99.5 s | 107.3 s | 727 MB | 29.4 MB | 7.24 Mbps |
-| Odin NVENC, bpp 0.07 | 7.29 s | 26.0 s | 735 MB | 29.4 MB | 7.25 Mbps |
+| Odin NVENC, bpp 0.07 | 6.59 s | 24.6 s | 739 MB | 29.4 MB | 7.26 Mbps |
 
-Odin is 14–17x faster wall-clock and uses 4–5x less CPU at
+Odin is 15–16x faster wall-clock and uses 4–5x less CPU at
 essentially the same output size. The peak RSS values are close, but Odin's is
 the sum of the separate `cap-studio` and `ffmpeg` peaks, while Rust's is one
 process. These are pipeline differences: Odin runs a trim/concat filter graph
@@ -102,16 +105,16 @@ Odin SSIM 0.99699), likely through GPU RGB-to-NV12 conversion or resampling.
 Sampled frames from both are visually indistinguishable. The SSIM numbers only
 show that the Odin path preserves the source pixels more exactly.
 
-The earlier Maximum comparison (Rust 76.4 s/46.6 MB, Odin CQ20 8.34 s/23.5 MB)
-was not quality-matched and is superseded by these pairs. It remains useful
-only as the default-settings result.
+The earlier Maximum comparison (Rust 76.4 s/46.6 MB, Odin CQ20 8.34 s/23.5 MB,
+before silence fill) was not quality-matched and is superseded by these pairs.
+It remains useful only as the default-settings result.
 
-Caveats: Rust's muxer logged an AAC track even though the fixture had no
-microphone (likely silent), while Odin reported `audio false`; Rust also logged
-Media Foundation read errors after the last frame, though every output was
-valid. CPU and RSS were sampled externally at 100 ms, so the short Odin runs
-are approximate; Rust's longer runs are more stable. The export table is one
-fresh-process run per pipeline, unlike the three-run scrub medians above.
+Caveats: both outputs now carry an AAC track. Odin fills the fixture's missing
+source audio with silence; Rust's log also showed a likely-silent AAC track.
+Rust logged Media Foundation read errors after the last frame, though every
+output was valid. CPU and RSS were sampled externally at 100 ms, so the short
+Odin runs are approximate; Rust's longer runs are more stable. The export table
+is one fresh-process run per pipeline, unlike the three-run scrub medians above.
 
 ## Reproduce
 

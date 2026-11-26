@@ -53,8 +53,8 @@ separate mic/system tracks and the other Cap tracks, and Save still writes
 plays audio embedded in the source MP4; separate Cap microphone/system tracks are
 silent. Exact-frame scrubbing streams JPEGs from one FFmpeg session per source,
 so forward drags stay inside a frame interval; a jump outside its 24-frame
-catch-up restarts FFmpeg and costs roughly 110–170 ms on 1080p60. Export falls
-back to video-only when any source lacks audio; transitions,
+catch-up restarts FFmpeg and costs roughly 110–170 ms on 1080p60. Export fills
+missing source audio with silence; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
 1903+; audio buffers are capped at 10 minutes; system audio records the default
 output only. Window capture errors
@@ -102,6 +102,7 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
 .\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
