@@ -1,5 +1,6 @@
 .build/
 src/lib/
+tools/*/out/
 *.exe
 *.pdb
 *.ilk

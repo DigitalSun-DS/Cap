@@ -3,11 +3,14 @@ package main
 import "core:c"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
+import "core:time"
 import "base:runtime"
 
 import stbi "vendor:stb/image"
 
 import "bui"
+import "recorder"
 
 App :: struct {
 	root:           ^bui.BKNode,
@@ -29,8 +32,6 @@ App :: struct {
 	bitrate:        ^bui.BKNode,
 	hardware:       ^bui.BKNode,
 	project_name:   ^bui.BKNode,
-	recording:      bool,
-	seconds:        int,
 	dark:           bool,
 }
 
@@ -110,7 +111,8 @@ update_clock :: proc() {
 	if app.timer_label == nil {
 		return
 	}
-	s := fmt.bprintf(scratch[:len(scratch) - 1], "Recording %02d:%02d", app.seconds / 60, app.seconds % 60)
+	seconds := recorder.session_seconds()
+	s := fmt.bprintf(scratch[:len(scratch) - 1], "Recording %02d:%02d", seconds / 60, seconds % 60)
 	scratch[len(s)] = 0
 	bui.set_str(app.timer_label, "text", cstring(&scratch[0]))
 }
@@ -266,15 +268,32 @@ build_ui :: proc() -> ^bui.BKNode {
 }
 
 toggle_recording :: proc() {
-	if !app.recording {
-		app.recording = true
-		app.seconds = 0
-		bui.set_str(app.record_button, "text", "Stop")
-		set_status("Recording placeholder started — capture lands in phase 2")
-	} else {
-		app.recording = false
+	if recorder.session_active() {
+		path, err := recorder.session_stop()
 		bui.set_str(app.record_button, "text", "Record")
-		set_status("Stopped at %02d:%02d (placeholder)", app.seconds / 60, app.seconds % 60)
+		if err != "" {
+			set_status("Recording failed: %s", err)
+		} else {
+			set_status("Saved %s", string(filepath.base(path)))
+		}
+	} else {
+		fps := 30
+		if app.fps != nil {
+			switch int(bui.get_num(app.fps, "value")) {
+			case 1:
+				fps = 60
+			case 2:
+				fps = 120
+			}
+		}
+		path, err := recorder.session_start(fps)
+		if err != "" {
+			set_status("Record failed: %s", err)
+			update_clock()
+			return
+		}
+		bui.set_str(app.record_button, "text", "Stop")
+		set_status("Recording to %s", string(filepath.base(path)))
 	}
 	update_clock()
 }
@@ -354,8 +373,7 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, _: rawptr, a: f64, 
 
 on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	context = runtime.default_context()
-	if app.recording {
-		app.seconds += 1
+	if recorder.session_active() {
 		update_clock()
 	}
 	if win != nil {
@@ -403,9 +421,84 @@ render_shot :: proc(width, height: c.int, path: cstring) {
 	fmt.println("shot", string(path), "ok", ok)
 }
 
+run_encode_test :: proc() {
+	path := ".build/encode-test.mp4"
+	width, height, fps := 640, 360, 30
+	enc, err := recorder.encoder_start(path, width, height, fps)
+	if err != "" {
+		fmt.eprintln(err)
+		return
+	}
+
+	frame := make([]u8, width * height * 4)
+	defer delete(frame)
+	for f in 0 ..< 90 {
+		for y in 0 ..< height {
+			for x in 0 ..< width {
+				i := (y * width + x) * 4
+				frame[i + 0] = u8((x + f * 3) % 256)
+				frame[i + 1] = u8(y % 256)
+				frame[i + 2] = u8((f * 2) % 256)
+				frame[i + 3] = 255
+			}
+		}
+		if !recorder.encoder_write(&enc, frame) {
+			fmt.eprintln("encode-test: write failed")
+			recorder.encoder_abort(&enc)
+			return
+		}
+	}
+
+	ok, finish_err := recorder.encoder_finish(&enc)
+	if ok {
+		fmt.println("encode-test ok:", path)
+	} else {
+		fmt.eprintln("encode-test failed:", finish_err)
+	}
+}
+
+run_mic_test :: proc() {
+	m: recorder.Mic
+	if err := recorder.mic_start(&m); err != "" {
+		fmt.eprintln("mic-test:", err)
+		return
+	}
+	time.sleep(3 * time.Second)
+	recorder.mic_stop(&m)
+	samples := recorder.mic_samples(&m)
+	werr := recorder.write_wav(".build/mic-test.wav", samples)
+	fmt.printf("mic-test: %d samples, wav=%v\n", len(samples), werr)
+	recorder.mic_free(&m)
+}
+
+run_mux_test :: proc() {
+	ok, err := recorder.mux_audio(".build/encode-test.mp4", ".build/mic-test.wav", ".build/mux-test.mp4")
+	fmt.println("mux-test", ok, err)
+}
+
+run_record_test :: proc() {
+	started_path, err := recorder.session_start(30)
+	if err != "" {
+		fmt.eprintln("record-test:", err)
+		return
+	}
+	time.sleep(1 * time.Second)
+	path, stop_err := recorder.session_stop()
+	fmt.println("record-test started:", started_path)
+	if stop_err != "" {
+		fmt.eprintln("record-test stop:", stop_err)
+		return
+	}
+	fmt.println("record-test output:", path)
+}
+
 main :: proc() {
 	smoke := false
 	shot := false
+	encode_test := false
+	mic_test := false
+	mux_test := false
+	record_test := false
 	for arg in os.args {
 		if arg == "--smoke" {
 			smoke = true
@@ -413,6 +506,38 @@ main :: proc() {
 		if arg == "--shot" {
 			shot = true
 		}
+		if arg == "--encode-test" {
+			encode_test = true
+		}
+		if arg == "--mic-test" {
+			mic_test = true
+		}
+		if arg == "--mux-test" {
+			mux_test = true
+		}
+		if arg == "--record-test" {
+			record_test = true
+		}
+	}
+
+	if record_test {
+		run_record_test()
+		return
+	}
+
+	if mux_test {
+		run_mux_test()
+		return
+	}
+
+	if mic_test {
+		run_mic_test()
+		return
+	}
+
+	if encode_test {
+		run_encode_test()
+		return
 	}
 
 	app.dark = true

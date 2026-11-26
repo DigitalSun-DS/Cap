@@ -21,8 +21,9 @@ editing and local export. No server, account or cloud path exists in this app.
 
 1. **Shell (done)** — BUI window, demo capture/settings controls, theme switch,
    headless smoke and screenshot modes.
-2. **Capture to MP4** — Desktop Duplication at 30/60 fps, mic mix, encode via an
-   `ffmpeg.exe` subprocess first; local recording file.
+2. **Capture to MP4 (done)** — Desktop Duplication at the selected frame rate,
+   BGRA piped to FFmpeg `libx264`, mic mix through a WAV mux pass, CFR pacing.
+   Quality-based scaling and output presets are next.
 3. **Camera** — Media Foundation source reader; composite the camera bubble in
    D3D11.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through a

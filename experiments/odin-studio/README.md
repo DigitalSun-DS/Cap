@@ -12,11 +12,20 @@ change the Rust desktop app; it adds a parallel implementation under
 - **M1** — native Win32 window, BUI context, host callbacks, timer.
 - **M2** — Studio placeholder shell: capture panel, preview and timeline
   placeholders, demo settings, light/dark toggle, live recording clock.
+- **Phase 2** — real recording: DXGI Desktop Duplication (BGRA) → FFmpeg
+  `libx264` over stdin, microphone captured with miniaudio, AAC mux on stop,
+  CFR pacing at the selected frame rate. Files land in
+  `%USERPROFILE%\Videos\Cap Odin`.
 - Headless verification: `--smoke` creates and renders a native window;
-  `--shot` renders the same tree to `.build/shot.png`.
+  `--shot` renders the same tree to `.build/shot.png`; `--record-test` records
+  the desktop for 1 s; `--encode-test`, `--mic-test` and `--mux-test` exercise
+  the pipeline pieces.
 
-No capture, encoding, editing or export exists yet. Nothing in this app talks
-to a server.
+Known limits: the quality selector still records at the native desktop
+resolution, and capture is blocked by the OS (`E_ACCESSDENIED`) while the
+desktop shows protected/DRM content. The recorder wakes the display and holds
+off idle sleep while recording. The microphone buffer is capped at 10 minutes;
+video length is unbounded.
 
 ## Build
 
@@ -40,6 +49,10 @@ powershell -NoProfile -File build.ps1 -Rebuild
 # non-interactive checks
 .\.build\cap-studio.exe --smoke
 .\.build\cap-studio.exe --shot
+.\.build\cap-studio.exe --record-test
+.\.build\cap-studio.exe --encode-test
+.\.build\cap-studio.exe --mic-test
+.\.build\cap-studio.exe --mux-test
 ```
 
 BUI is a submodule pinned to tag `v0.5.1`. The build copies
@@ -51,9 +64,11 @@ BUI is a submodule pinned to tag `v0.5.1`. The build copies
 ```
 build.ps1              CMake + odin driver
 src/main.odin          app shell and demo state
+src/recorder/          capture, encoder, mic, session
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 docs/bui-api-notes.md  source-grounded C API reference
 docs/architecture.md   scope and engine plan
+tools/                 capture and microphone probes
 vendor/bui             BUI, pinned v0.5.1
 ```
 
