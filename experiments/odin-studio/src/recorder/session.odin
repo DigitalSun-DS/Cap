@@ -11,19 +11,22 @@ import "core:time"
 import "base:runtime"
 
 Session :: struct {
-	active:     bool,
-	enc:        Encoder,
-	mic:        Mic,
-	capture:    Capture,
-	worker:     ^thread.Thread,
-	stop:       b32,
-	fps:        int,
-	frames:     int,
-	started:    time.Time,
-	final_path: string,
-	video_path: string,
-	audio_path: string,
-	note:       string,
+	active:        bool,
+	enc:           Encoder,
+	mic:           Mic,
+	capture:       Capture,
+	worker:        ^thread.Thread,
+	stop:          b32,
+	ready:         i32,
+	go:            b32,
+	capture_error: [512]u8,
+	fps:           int,
+	frames:        int,
+	started:       time.Time,
+	final_path:    string,
+	video_path:    string,
+	audio_path:    string,
+	note:          string,
 }
 
 session: Session
@@ -43,6 +46,24 @@ recordings_dir :: proc() -> string {
 
 capture_worker :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
+
+	if err := capture_open(&session.capture); err != "" {
+		copy(session.capture_error[:], err)
+		if len(err) < len(session.capture_error) {
+			session.capture_error[len(err)] = 0
+		}
+		sync.atomic_store(&session.ready, i32(2))
+		return
+	}
+	sync.atomic_store(&session.ready, i32(1))
+
+	for !sync.atomic_load(&session.go) && !sync.atomic_load(&session.stop) {
+		time.sleep(1 * time.Millisecond)
+	}
+	if !sync.atomic_load(&session.go) {
+		capture_close(&session.capture)
+		return
+	}
 
 	interval := time.Second / time.Duration(max(session.fps, 1))
 	last := time.now()
@@ -67,6 +88,17 @@ capture_worker :: proc(_: ^thread.Thread) {
 		} else {
 			time.sleep(1 * time.Millisecond)
 		}
+	}
+
+	capture_close(&session.capture)
+}
+
+stop_worker :: proc() {
+	sync.atomic_store(&session.stop, true)
+	if session.worker != nil {
+		thread.join(session.worker)
+		thread.destroy(session.worker)
+		session.worker = nil
 	}
 }
 
@@ -93,18 +125,34 @@ session_start :: proc(fps: int) -> (path: string, err: string) {
 	session.fps = clamp(fps, 1, 120)
 	session.frames = 0
 	session.note = ""
-
-	if err = capture_open(&session.capture); err != "" {
-		return "", err
-	}
+	sync.atomic_store(&session.ready, i32(0))
+	sync.atomic_store(&session.go, false)
+	sync.atomic_store(&session.stop, false)
+	session.capture_error[0] = 0
 
 	dir := recordings_dir()
 	video_path := filepath.join([]string{dir, timestamped_name(".recording", ".part.mp4")}) or_else ""
 	final_path := filepath.join([]string{dir, timestamped_name("capture", ".mp4")}) or_else ""
 	audio_path := filepath.join([]string{dir, timestamped_name(".recording", ".part.wav")}) or_else ""
 	if video_path == "" || final_path == "" || audio_path == "" {
-		capture_close(&session.capture)
 		return "", "could not build the output path"
+	}
+
+	session.worker = thread.create(capture_worker)
+	thread.start(session.worker)
+
+	deadline := time.now()
+	for sync.atomic_load(&session.ready) == 0 && time.since(deadline) < 5*time.Second {
+		time.sleep(2 * time.Millisecond)
+	}
+	ready := sync.atomic_load(&session.ready)
+	if ready == 0 {
+		stop_worker()
+		return "", "capture initialization timed out"
+	}
+	if ready == 2 {
+		stop_worker()
+		return "", string(cstring(&session.capture_error[0]))
 	}
 
 	enc, enc_err := encoder_start(
@@ -114,7 +162,7 @@ session_start :: proc(fps: int) -> (path: string, err: string) {
 		session.fps,
 	)
 	if enc_err != "" {
-		capture_close(&session.capture)
+		stop_worker()
 		return "", enc_err
 	}
 
@@ -128,10 +176,8 @@ session_start :: proc(fps: int) -> (path: string, err: string) {
 	session.audio_path = audio_path
 	session.started = time.now()
 	session.frames = 0
-	sync.atomic_store(&session.stop, false)
-	session.worker = thread.create(capture_worker)
-	thread.start(session.worker)
 	session.active = true
+	sync.atomic_store(&session.go, true)
 	return final_path, ""
 }
 
@@ -140,13 +186,7 @@ session_stop :: proc() -> (path: string, err: string) {
 		return "", "not recording"
 	}
 
-	sync.atomic_store(&session.stop, true)
-	if session.worker != nil {
-		thread.join(session.worker)
-		thread.destroy(session.worker)
-		session.worker = nil
-	}
-	capture_close(&session.capture)
+	stop_worker()
 
 	encoded, enc_err := encoder_finish(&session.enc)
 	if !encoded {

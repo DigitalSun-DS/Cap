@@ -129,22 +129,17 @@ capture_create_duplication :: proc(c: ^Capture) -> string {
 	return ""
 }
 
-capture_attach_input_desktop :: proc() -> string {
+capture_attach_input_desktop :: proc() {
 	desktop := OpenInputDesktop(0, false, 0x10000000)
 	if desktop == nil {
-		return fmt.tprintf("OpenInputDesktop: %v", win32.GetLastError())
+		return
 	}
-	if !SetThreadDesktop(desktop) {
-		err := win32.GetLastError()
-		_ = CloseDesktop(desktop)
-		return fmt.tprintf("SetThreadDesktop: %v", err)
-	}
+	_ = SetThreadDesktop(desktop)
 	_ = CloseDesktop(desktop)
-	return ""
 }
 
 capture_wake_display :: proc() {
-	_ = win32.SendMessageW(
+	_ = win32.PostMessageW(
 		win32.HWND(uintptr(0xFFFF)),
 		WM_SYSCOMMAND,
 		win32.WPARAM(SC_MONITORPOWER),
@@ -154,9 +149,7 @@ capture_wake_display :: proc() {
 
 capture_open :: proc(c: ^Capture) -> string {
 	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-	if err := capture_attach_input_desktop(); err != "" {
-		return err
-	}
+	capture_attach_input_desktop()
 	_ = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
 	capture_wake_display()
 
