@@ -325,6 +325,10 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.save_button, "weight", 0)
 	bui.add(project_row, editor.save_button)
 
+	editor.save_cap_button = button("Save Cap…")
+	bui.set_num(editor.save_cap_button, "weight", 0)
+	bui.add(project_row, editor.save_cap_button)
+
 	editor.export_button = button("Export…")
 	bui.set_num(editor.export_button, "weight", 0)
 	bui.add(project_row, editor.export_button)
@@ -639,6 +643,27 @@ save_project :: proc() {
 	focus_main_window()
 }
 
+save_cap_project :: proc() {
+	paths: [^]cstring
+	count := bui.BK_file_dialog(
+		"Save Cap project",
+		2,
+		nil,
+		nil,
+		nil,
+		0,
+		0,
+		&paths,
+	)
+	if count > 0 && paths != nil && paths[0] != nil {
+		_ = editor_save_cap(string(paths[0]))
+	}
+	if paths != nil {
+		bui.BK_file_dialog_free(paths)
+	}
+	focus_main_window()
+}
+
 toggle_recording :: proc() {
 	if recorder.session_active() {
 		path, err := recorder.session_stop()
@@ -836,6 +861,8 @@ on_click :: proc(node: ^bui.BKNode) {
 		open_project()
 	} else if node == editor.save_button {
 		save_project()
+	} else if node == editor.save_cap_button {
+		save_cap_project()
 	} else if node == editor.export_button {
 		export_timeline()
 	}
@@ -870,6 +897,7 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if recorder.session_active() {
 		update_clock()
 	}
+	editor_autosave_tick()
 	export_job_update()
 	if win != nil {
 		bui.BK_window_timer(win, export_job_active() ? 250 : 1000)
@@ -1214,6 +1242,7 @@ main :: proc() {
 	timeline_test_flag := false
 	project_test := false
 	cap_project_test_flag := false
+	cap_write_test_flag := false
 	export_test := false
 	decode_test_flag := false
 	audio_test := false
@@ -1250,6 +1279,9 @@ main :: proc() {
 		}
 		if arg == "--cap-project-test" {
 			cap_project_test_flag = true
+		}
+		if arg == "--cap-write-test" {
+			cap_write_test_flag = true
 		}
 		if arg == "--export-test" {
 			export_test = true
@@ -1352,6 +1384,11 @@ main :: proc() {
 
 	if cap_project_test_flag {
 		cap_project_test(open_path)
+		return
+	}
+
+	if cap_write_test_flag {
+		cap_project_write_test(open_path)
 		return
 	}
 

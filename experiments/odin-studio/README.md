@@ -22,25 +22,30 @@ change the Rust desktop app; it adds a parallel implementation under
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
   delete, undo/redo, speed presets, a JPEG filmstrip plus worker-decoded exact
   scrub frames, preview audio for embedded tracks, zoom/Fit, Play/Pause, project
-  save/open (`.capodin.json`), and read-only opening of Rust Cap project
-  directories (`recording-meta.json` plus an optional `project-config.json`). A
-  finished recording loads automatically. A Cap project opens without being
-  written back; Save prompts for a new `.capodin.json`.
+  save/open (`.capodin.json`), opening Rust Cap project directories
+  (`recording-meta.json` plus an optional `project-config.json`), and
+  **Save Cap…**, which writes a new Cap-compatible project directory. A finished
+  recording loads automatically. A Cap project opens without being written
+  back; Save still prompts for a new `.capodin.json`.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC when the sources have audio.
 - **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
-  `--project-test`, `--cap-project-test`, `--export-test`, `--decode-test`,
-  `--audio-test`, `--scale-test`, `--encode-test`, `--mic-test`, `--mux-test`.
+  `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
+  `--decode-test`, `--audio-test`, `--scale-test`, `--encode-test`, `--mic-test`,
+  `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
 
-Known limits: Odin projects save as `.capodin.json`; Rust Cap project
-directories open read-only, but transitions, camera, cursor, separate mic/system
-audio and the other Cap tracks are ignored, and Save writes a new
-`.capodin.json` instead of the Cap files. Preview audio is best-effort and only
+Known limits: Odin projects save as `.capodin.json`. Rust Cap project
+directories open without being written back; **Save Cap…** writes a new
+display-only Cap project directory with the timeline clips, remapped recording
+segments and hardlinked or copied media. It points each segment's `mic` at the
+same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
+separate mic/system tracks and the other Cap tracks, and Save still writes
+`.capodin.json` unless Save Cap is used. Preview audio is best-effort and only
 plays audio embedded in the source MP4; separate Cap microphone/system tracks are
 silent. Export falls back to video-only when any source lacks audio; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
@@ -87,6 +92,7 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
+.\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
@@ -108,7 +114,7 @@ build.ps1              CMake + odin driver
 src/main.odin          app shell, source picker, recording actions
 src/timeline.odin      source-range clips, mapping, edits, project JSON
 src/editor.odin        preview, timeline, playback, scrub coordination
-src/cap_project.odin   read-only Cap recording-meta/project-config import
+src/cap_project.odin   Cap recording-meta/project-config import and write
 src/export/            FFmpeg timeline renderer (separate package)
 src/export_job.odin    background export worker and UI polling
 src/thumbs.odin        background JPEG filmstrip for scrubbing

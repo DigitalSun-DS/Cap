@@ -91,7 +91,7 @@ drag did not change anything.
 | Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | frame cache warmup |
 | Preview audio | miniaudio playback device fed by an FFmpeg PCM ring buffer, per clip | prebuffer/resync polish |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
-| Project files | `.capodin.json` atomic save/open | Cap `project-config.json` import |
+| Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
 | Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |
 | Camera | none | Media Foundation source reader (phase 3) |
 

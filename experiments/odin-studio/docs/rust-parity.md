@@ -21,10 +21,10 @@ The Odin app mirrors the important capture shape of the Rust app:
 
 The editor now has the Rust timeline's core shape: sources and source-range
 clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
-project save/open and an FFmpeg export. It also has a worker-owned exact-frame
-decoder and preview audio for embedded tracks. The remaining gaps are
-transitions, multiple tracks, writing Cap project directories, a
-compositor-based export and system audio.
+project save/open, a display-only Cap project writer and an FFmpeg export. It
+also has a worker-owned exact-frame decoder and preview audio for embedded
+tracks. The remaining gaps are transitions, multiple tracks, Cap transitions and
+per-track data, a compositor-based export and system audio.
 
 ## Capture
 
@@ -54,7 +54,7 @@ compositor-based export and system audio.
 
 | Concern | Rust | Odin today | Status / decision |
 |---|---|---|---|
-| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; read-only Cap project import | Core clip model matches; Cap projects open read-only, ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json` |
+| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; Cap project import and display-only write | Core clip model matches; Cap projects open ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json`; **Save Cap…** writes a new directory with remapped segments and placed media |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame | Works, no audio |
@@ -65,7 +65,7 @@ compositor-based export and system audio.
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; applied to preview and export | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
 | Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; mixed-audio sources fall back to video-only; cancelling leaves a partial file |
-| Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open; explicit Save | No autosave/debounce or migrations |
+| Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save; atomic Cap project write | No migrations; Cap writer is display-only and never updates the opened project |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 
 ## Scrub architecture in Odin
@@ -112,8 +112,11 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
 
 - No transitions, fullscreen text holds, overlays, captions, keyboard tracks or
   per-clip audio modes.
-- No Cap `project-config.json`/`recording-meta.json` import/export; the Odin
-  project file is a simpler source + clip schema.
+- Cap project writing is display-only: `Save Cap…` emits timeline clips and
+  remapped recording segments, omits transitions, holds, camera, cursor,
+  keyboard and the other tracks, and points a muxed segment's `mic` at the same
+  `display.mp4` as an off-spec shortcut. The Odin project file remains a simpler
+  source + clip schema.
 - No system audio or microphone device picker. Preview audio exists for embedded
   tracks but is best-effort: no sample-level A/V master clock and no separate
   microphone/system-track mixing.
@@ -129,9 +132,10 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
 
 1. **Preview audio polish**: tighter master-clock resync and prebuffering across
    clip cuts; system-audio capture is still missing.
-2. **Project compatibility**: write Cap project directories
-   (`project-config.json` + `recording-meta.json`), including media placement,
-   transitions and per-track data where supported.
+2. **Project compatibility**: extend the new Cap project writer
+   (`project-config.json` + `recording-meta.json` + media placement) with
+   transitions, holds and per-track data, and split muxed audio into separate
+   microphone/system files.
 3. **Export parity**: move to a per-frame output→source render loop and add
    overlays/audio mixing.
 4. **Capture polish**: a bounded frame queue, system audio, device pickers and
@@ -149,5 +153,5 @@ Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
 Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
 `src/recorder/source.odin`, `src/recorder/session.odin`,
 `src/recorder/encoder.odin`, `src/area_select.odin`, `src/timeline.odin`,
-`src/editor.odin`, `src/export/export.odin`, `src/export_job.odin`,
-`src/thumbs.odin`.
+`src/cap_project.odin`, `src/editor.odin`, `src/export/export.odin`,
+`src/export_job.odin`, `src/thumbs.odin`.

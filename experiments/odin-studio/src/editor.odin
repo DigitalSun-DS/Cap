@@ -48,6 +48,7 @@ Editor :: struct {
 	project_path:   string,
 	project_name:   string,
 	dirty:          bool,
+	last_edit:      time.Time,
 
 	video:          ^bui.BKVideo,
 	preview:        ^bui.BKNode,
@@ -67,6 +68,7 @@ Editor :: struct {
 	redo_button:    ^bui.BKNode,
 	open_project_button: ^bui.BKNode,
 	save_button:    ^bui.BKNode,
+	save_cap_button: ^bui.BKNode,
 	export_button:  ^bui.BKNode,
 
 	view_start:     f64,
@@ -850,6 +852,7 @@ editor_commit_edit :: proc() {
 	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
 	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 	editor.dirty = true
+	editor.last_edit = time.now()
 	if editor.did_fit {
 		editor_invalidate_timeline()
 	}
@@ -920,6 +923,7 @@ editor_undo :: proc() {
 	editor_snapshot_free(&editor.undo[remove_last])
 	pop(&editor.undo)
 	editor.dirty = true
+	editor.last_edit = time.now()
 	editor_show_time(editor.playhead, true)
 	set_status("Undo")
 	editor_invalidate_timeline()
@@ -939,6 +943,7 @@ editor_redo :: proc() {
 	editor_snapshot_free(&editor.redo[remove_last])
 	pop(&editor.redo)
 	editor.dirty = true
+	editor.last_edit = time.now()
 	editor_show_time(editor.playhead, true)
 	set_status("Redo")
 	editor_invalidate_timeline()
@@ -1534,9 +1539,11 @@ editor_open_project :: proc(path: string) {
 	}
 }
 
-editor_save_project :: proc(path: string) -> bool {
+editor_save_project :: proc(path: string, quiet := false) -> bool {
 	if path == "" {
-		set_status("Choose where to save the project")
+		if !quiet {
+			set_status("Choose where to save the project")
+		}
 		return false
 	}
 	ok, err := project_save(path, &editor.timeline, editor.project_name)
@@ -1544,12 +1551,52 @@ editor_save_project :: proc(path: string) -> bool {
 		set_status("Save project failed: %s", err)
 		return false
 	}
+	saved := strings.clone(path)
 	if editor.project_path != "" {
 		delete(editor.project_path)
 	}
-	editor.project_path = strings.clone(path)
+	editor.project_path = saved
 	editor.dirty = false
-	set_status("Saved project %s", string(filepath.base(path)))
+	if !quiet {
+		set_status("Saved project %s", string(filepath.base(path)))
+	}
+	return true
+}
+
+AUTOSAVE_SECONDS :: 2.0
+
+editor_autosave_tick :: proc() {
+	if !editor.dirty || editor.project_path == "" || editor.last_edit._nsec == 0 {
+		return
+	}
+	if time.duration_seconds(time.since(editor.last_edit)) < AUTOSAVE_SECONDS {
+		return
+	}
+	if !editor_save_project(editor.project_path, true) {
+		editor.last_edit = time.now()
+	}
+}
+
+editor_save_cap :: proc(directory: string) -> bool {
+	if directory == "" {
+		set_status("Choose a folder for the Cap project")
+		return false
+	}
+	name := cap_project_sanitize_name(editor.project_name)
+	defer delete(name)
+	buf: [512]u8
+	folder := fmt.bprintf(buf[:len(buf) - 1], "%s.cap", name)
+	path := filepath.join([]string{directory, folder}, context.temp_allocator) or_else ""
+	if path == "" {
+		set_status("Save Cap failed: could not resolve the project path")
+		return false
+	}
+	ok, err := cap_project_write(path, &editor.timeline, name)
+	if !ok {
+		set_status("Save Cap failed: %s", err)
+		return false
+	}
+	set_status("Saved Cap project %s", name)
 	return true
 }
 

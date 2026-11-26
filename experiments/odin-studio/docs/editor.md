@@ -136,13 +136,16 @@ user chooses:
 
 Paths are absolute. Relative source paths are resolved against the project file
 when loading. Saving writes a `.tmp` file and atomically renames it over the
-destination. Loading fails rather than silently dropping missing media.
+destination. Loading fails rather than silently dropping missing media. After an
+edit, a project that already has a path is autosaved in the background once it
+has been idle for two seconds; the status line stays quiet for autosaves. A Cap
+import has no `.capodin.json` path, so it never autosaves over Cap files.
 
 This is an Odin-only schema. It is shaped like the Rust timeline
 (`recordingSegment`, `timescale`, `start`, `end`, derived output) but is not a
 Cap `project-config.json`.
 
-### Cap projects (read-only)
+### Cap projects
 
 **Open project** also accepts a Rust Cap project directory:
 
@@ -182,8 +185,8 @@ takes precedence when it is greater than zero, otherwise the probed fps is used.
 Display `start_time` is not applied; sources are read from 0. Identical display
 paths share one timeline source.
 
-Opening a Cap project is read-only. The timeline is replaced in memory and
-`project_path` stays empty, so **Save** prompts for a new `.capodin.json`
+Opening a Cap project is non-destructive. The timeline is replaced in memory
+and `project_path` stays empty, so **Save** prompts for a new `.capodin.json`
 instead of writing `recording-meta.json` or `project-config.json`. Transitions,
 camera, cursor, separate microphone/system audio, keyboard, zoom, text,
 fullscreen holds and the remaining Cap tracks are deliberately ignored. Export
@@ -196,6 +199,94 @@ no embedded audio.
 
 `--cap-project-test` loads the project and prints its name, source count, clip
 count and duration.
+
+### Writing Cap projects
+
+**Save Cap…** in the editor project row opens a directory picker and writes:
+
+```text
+<chosen>/<sanitized project name>.cap/
+  recording-meta.json
+  project-config.json
+  content/segments/segment-0/display.mp4
+  content/segments/segment-1/display.mp4 ...
+```
+
+Only sources used by at least one clip are written. Recording segments are
+renumbered in source order, and every timeline clip is written with the new
+`recordingSegment`, its `speed` as `timescale`, and its exact source range as
+`start`/`end`; clip order is unchanged. Unused sources are dropped. Each
+segment directory gets its source media as `display.mp4`: a hardlink is tried
+first, then a full copy when the hardlink cannot be created (for example across
+volumes or filesystems). A hardlink shares storage with the original recording,
+so editing the original in place also changes the project. JSON is staged with
+a `.tmp` file and an atomic rename
+after the media is in place, so a failed write does not leave
+`recording-meta.json` pointing at missing media.
+
+`recording-meta.json` keeps the display metadata (`fps`, `start_time` 0) and
+adds `mic` only when the source has an embedded audio stream:
+
+```json
+{
+  "platform": "Windows",
+  "pretty_name": "Odin project",
+  "sharing": null,
+  "segments": [
+    {
+      "display": {
+        "path": "content/segments/segment-0/display.mp4",
+        "fps": 30,
+        "start_time": 0.0
+      },
+      "mic": {
+        "path": "content/segments/segment-0/display.mp4",
+        "start_time": 0.0
+      }
+    }
+  ],
+  "status": { "status": "Complete" }
+}
+```
+
+`project-config.json` writes the clip list and one empty alignment entry per
+recording segment:
+
+```json
+{
+  "timeline": {
+    "segments": [
+      { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.0 },
+      { "recordingSegment": 0, "timescale": 1.0, "start": 3.0, "end": 6.0, "name": "tail" }
+    ],
+    "zoomSegments": []
+  },
+  "clips": [
+    {
+      "index": 0,
+      "offsets": { "camera": 0.0, "mic": 0.0, "system_audio": 0.0 },
+      "offsetsAutoCalculated": true
+    }
+  ],
+  "clipAlignmentVersion": 1,
+  "screenMotionBlur": 1.0
+}
+```
+
+A clip name is written only when non-empty; a missing `name` is accepted by the
+loader and Cap. The display name is trimmed, path separators and
+`\ / : * ? " < > |` become `_`, and it is capped at 100 UTF-8 bytes (falling
+back to `Cap Odin project`). The writer refuses empty names, empty timelines,
+missing source media and a directory that already contains
+`recording-meta.json` or `project-config.json` before creating anything. A
+source without a probed fps is written as 30.
+
+Caveats: audio is not split out. A muxed recording points both `display.path`
+and `mic.path` at the same `display.mp4`, which Cap's readers accept but is
+off-spec. Camera, system audio, cursor, keyboard, `cursors`, `upload`,
+transitions, holds, zoom and the other Cap tracks are omitted. The writer
+produces display-only projects; opening one reproduces the same clip order,
+source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
@@ -238,10 +329,17 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 .\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
+.\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
 ```
 
 `--timeline-test` exercises split, trim, delete, mapping and JSON round-trip on a
 synthetic source. `--project-test` probes a real MP4, saves and reloads a project.
-`--export-test` runs the worker and probes the produced MP4.
+`--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
+clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
+writes and inspects a temporary Cap project,
+reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
+the JSON, name, source count, clip count, duration and source-range survival, and
+removes the fixture. `--export-test` runs the worker and probes the produced MP4.
