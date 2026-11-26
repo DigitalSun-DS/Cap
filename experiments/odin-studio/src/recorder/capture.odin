@@ -188,7 +188,6 @@ scale_test :: proc() {
 		0, 0, 255, 255,
 		255, 255, 255, 255,
 	}
-	defer delete(src)
 	dst := make([]u8, 4 * 8 * 4)
 	defer delete(dst)
 	scale_rgba_fit(src, 2, 2, dst, 4, 8)

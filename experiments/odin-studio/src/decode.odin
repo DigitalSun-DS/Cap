@@ -59,15 +59,18 @@ Decode_Service :: struct {
 
 decode: Decode_Service
 
+scrub_rate :: proc(fps: f64) -> f64 {
+	if math.is_nan(fps) || math.is_inf(fps) || fps < 1 || fps > 240 {
+		return 30
+	}
+	return fps
+}
+
 scrub_frame_index :: proc(at: f64, fps: f64) -> int {
 	if math.is_nan(at) || math.is_inf(at) || at <= 0 {
 		return 0
 	}
-	rate := fps
-	if math.is_nan(rate) || math.is_inf(rate) || rate < 1 || rate > 240 {
-		rate = 30
-	}
-	return int(at * rate)
+	return int(at * scrub_rate(fps))
 }
 
 decode_key :: proc(source: int, frame: int) -> string {
@@ -123,10 +126,11 @@ decode_run_batch :: proc(
 	gen: u64,
 ) -> bool {
 	first := max(frame - 3, 0)
+	rate := scrub_rate(fps)
 	start_seconds: [32]u8
-	start_text := fmt.bprintf(start_seconds[:], "%.6f", f64(first) / fps)
+	start_text := fmt.bprintf(start_seconds[:], "%.6f", f64(first) / rate)
 	fps_text: [32]u8
-	fps_arg := fmt.bprintf(fps_text[:], "%.6f", fps)
+	fps_arg := fmt.bprintf(fps_text[:], "%.6f", rate)
 	service.batches += 1
 	batch_dir := fmt.aprintf("%s\\batch-%06d", service.dir, service.batches)
 	defer delete(batch_dir)
@@ -220,7 +224,7 @@ decode_run_batch :: proc(
 	}
 	if ib := decode_cache_find(source, frame); ib != nil {
 		service.ready_ib = ib
-		service.ready_time = f64(frame) / fps
+		service.ready_time = f64(frame) / rate
 		service.ready_source = source
 		service.ready_gen = gen
 		service.ready = true
@@ -238,7 +242,8 @@ decode_run_single :: proc(
 	gen: u64,
 ) -> bool {
 	seconds: [32]u8
-	time_text := fmt.bprintf(seconds[:], "%.6f", max(f64(frame) / fps - 0.5 / fps, 0))
+	rate := scrub_rate(fps)
+	time_text := fmt.bprintf(seconds[:], "%.6f", max(f64(frame) / rate - 0.5 / rate, 0))
 	scale_filter := fmt.aprintf("scale=%d:-2", SCRUB_FRAME_WIDTH)
 	args := []string{
 		recorder.ffmpeg_path(),
@@ -275,7 +280,7 @@ decode_run_single :: proc(
 	decode_cache_add(source, frame, ib, service.requests)
 	if entry := decode_cache_find(source, frame); entry != nil {
 		service.ready_ib = entry
-		service.ready_time = f64(frame) / fps
+		service.ready_time = f64(frame) / rate
 		service.ready_source = source
 		service.ready_gen = gen
 		service.ready = true
