@@ -49,14 +49,18 @@ the active video clock back to output time and advances at clip boundaries.
 `BKVideo` is a Media Foundation source reader. A seek repositions to a keyframe
 and decodes forward synchronously on the UI thread; the displayed frame is
 accurate, but a 60 Hz drag cannot use it directly. The editor therefore keeps a
-JPEG filmstrip at 1–4 thumbs/second and, during a drag:
+JPEG filmstrip at 1–4 thumbs/second and a worker-owned exact-frame decoder.
+During a drag the editor:
 
 1. pauses playback and remembers whether it was playing;
 2. hides the video node and shows an image node fitted to the preview;
 3. sets the nearest thumbnail as the image source (BUI decodes and caches it on
    worker threads);
-4. updates the playhead/labels immediately;
-5. on release, performs one exact `BKVideo` seek, shows the video again and
+4. asks the decoder for the exact source frame; the newest request wins and a
+   bounded disk cache makes nearby revisits immediate;
+5. swaps in the exact frame when it lands;
+6. updates the playhead/labels immediately;
+7. on release, performs one exact `BKVideo` seek, shows the video again and
    resumes if it was playing.
 
 If thumbnails are not ready, the fallback is a throttled `BKVideo` seek every
@@ -77,10 +81,10 @@ drag did not change anything.
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic | miniaudio | system audio, device picker, streaming writer |
-| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip | worker decoder with frame cache |
-| Timeline | source-range clips, trims, split, delete, undo, zoom, multi-clip | speed UI, snapping, transitions |
+| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | preview audio, frame cache warmup |
+| Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open | Cap `project-config.json` import |
-| Export | FFmpeg `trim`/`concat` graph, worker thread, hardware H.264 | shared compositor path |
+| Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |
 | Camera | none | Media Foundation source reader (phase 3) |
 
 ## Phases
@@ -92,9 +96,9 @@ drag did not change anything.
 3. **Camera** — Media Foundation source reader; composite the camera bubble.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through
    a worker decoder, open/save local projects. Done: multi-clip source-range
-   model, output↔source mapping, trim/split/delete, undo/redo, project JSON,
-   cross-clip playback and thumbnail scrub. Next: speed UI, snapping, Cap
-   project import.
+   model, output↔source mapping, trim/split/delete, undo/redo, speed presets,
+   project JSON, cross-clip playback, exact-frame scrub decode and filmstrip
+   fallback. Next: snapping, Cap project import.
 5. **Export and shell polish** — offline renderer, presets, settings,
    permissions, tray, hotkeys. First export slice done: FFmpeg trim/concat with
    hardware H.264 and optional AAC. Next: a renderer that shares the preview's
@@ -116,12 +120,14 @@ transition.
 - The recorder already avoids the two biggest avoidable costs: full-frame
   readback for small areas (crop) and software encoding (hardware H.264).
 - Scrubbing deliberately does not call `BKVideo_seek` at pointer rate. The
-  filmstrip hides keyframe decode latency; exact seeks are committed once.
+  filmstrip hides keyframe decode latency, the exact-frame worker replaces it as
+  soon as a decoded frame is available, and one exact seek is committed on
+  release.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
-- The next large step is a worker-owned decoder service with a frame cache and
-  latest-wins requests, instead of the BUI source reader plus filmstrip. This
-  also unlocks audio preview and frame-accurate dragging.
+- The worker keeps one decode at a time, drops stale results and caches up to 192
+  exact frames per session. Preview audio still needs a separate output path
+  because BUI's video is muted.
 
 ## Risks
 
