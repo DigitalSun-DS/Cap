@@ -100,13 +100,15 @@ drag did not change anything.
 1. **Shell (done)** — BUI window, theme switch, headless smoke and screenshot.
 2. **Capture (done)** — display, window and area sources; WGC window capture;
    area overlay; cursor compositing; hardware H.264 selection; quality cap;
-   mic; AAC mux. Quality uses a maximum height and FFmpeg scaling.
+   mic; AAC mux; resize scaling. Quality uses a maximum height and FFmpeg
+   scaling.
 3. **Camera** — Media Foundation source reader; composite the camera bubble.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through
    a worker decoder, open/save local projects. Done: multi-clip source-range
    model, output↔source mapping, trim/split/delete, undo/redo, speed presets,
-   project JSON, cross-clip playback, exact-frame scrub decode and filmstrip
-   fallback. Next: snapping, Cap project import.
+   project JSON, cross-clip playback, exact-frame scrub decode, filmstrip
+   fallback, preview audio, read-only Cap project import. Next: snapping and
+   Cap project writing.
 5. **Export and shell polish** — offline renderer, presets, settings,
    permissions, tray, hotkeys. First export slice done: FFmpeg trim/concat with
    hardware H.264 and optional AAC. Next: a renderer that shares the preview's
@@ -118,10 +120,9 @@ The Odin app writes a versioned `.capodin.json` containing sources and
 source-range clips. Paths are absolute, a relative path is resolved against the
 project file, and saves are atomic. It deliberately copies the Rust clip
 semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
-offsets) but is not yet a Cap `project-config.json` + `recording-meta.json`
-directory. Cap project import/export is the next persistence slice; reusing the
-existing directory format keeps old Studio recordings openable during the
-transition.
+offsets). Cap project directories can be opened read-only through
+`cap_project.odin`; the existing directory format keeps old Studio recordings
+openable during the transition, and a Cap writer is the next persistence step.
 
 ## Performance notes
 
