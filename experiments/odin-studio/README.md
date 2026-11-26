@@ -21,28 +21,34 @@ change the Rust desktop app; it adds a parallel implementation under
     cap, one-second GOPs, CFR pacing, microphone + AAC mux.
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
   delete, undo/redo, speed presets, a JPEG filmstrip plus worker-decoded exact
-  scrub frames, zoom/Fit, Play/Pause, and project save/open (`.capodin.json`). A
-  finished recording loads automatically.
+  scrub frames, preview audio for embedded tracks, zoom/Fit, Play/Pause, project
+  save/open (`.capodin.json`), and read-only opening of Rust Cap project
+  directories (`recording-meta.json` plus an optional `project-config.json`). A
+  finished recording loads automatically. A Cap project opens without being
+  written back; Save prompts for a new `.capodin.json`.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC when the sources have audio.
 - **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
-  `--project-test`, `--export-test`, `--decode-test`, `--scale-test`, `--encode-test`,
-  `--mic-test`, `--mux-test`.
+  `--project-test`, `--cap-project-test`, `--export-test`, `--decode-test`,
+  `--audio-test`, `--scale-test`, `--encode-test`, `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
 
-Known limits: project files use an Odin-only schema and cannot yet open a Rust
-Cap project; preview is silent (BUI's video has no audio); export falls back to
-video-only when any source lacks audio; transitions, overlays and camera are not
-implemented; window resizes do not rescale the output yet; WGC window capture needs Windows 10 1903+; the
-microphone buffer is capped at 10 minutes. Window capture errors instead of
-silently falling back when WGC is unavailable; turn **Follow window** off to use
-the screen region. Capture is blocked by the OS (`E_ACCESSDENIED`) while the
-desktop shows protected/DRM content, and the recorder wakes the display and
-holds off idle sleep while recording.
+Known limits: Odin projects save as `.capodin.json`; Rust Cap project
+directories open read-only, but transitions, camera, cursor, separate mic/system
+audio and the other Cap tracks are ignored, and Save writes a new
+`.capodin.json` instead of the Cap files. Preview audio is best-effort and only
+plays audio embedded in the source MP4; separate Cap microphone/system tracks are
+silent. Export falls back to video-only when any source lacks audio; transitions,
+overlays and camera are not implemented; WGC window capture needs Windows 10
+1903+; the microphone buffer is capped at 10 minutes. Window capture errors
+instead of silently falling back when WGC is unavailable; turn **Follow window**
+off to use the screen region. Capture is blocked by the OS (`E_ACCESSDENIED`)
+while the desktop shows protected/DRM content, and the recorder wakes the display
+and holds off idle sleep while recording.
 
 ## Build
 
@@ -80,8 +86,12 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
+.\.build\cap-studio.exe --open-project "C:\path\to\cap-project"
 .\.build\cap-studio.exe --encode-test
 .\.build\cap-studio.exe --mic-test
 .\.build\cap-studio.exe --mux-test
@@ -98,10 +108,12 @@ build.ps1              CMake + odin driver
 src/main.odin          app shell, source picker, recording actions
 src/timeline.odin      source-range clips, mapping, edits, project JSON
 src/editor.odin        preview, timeline, playback, scrub coordination
+src/cap_project.odin   read-only Cap recording-meta/project-config import
 src/export/            FFmpeg timeline renderer (separate package)
 src/export_job.odin    background export worker and UI polling
 src/thumbs.odin        background JPEG filmstrip for scrubbing
 src/decode.odin        worker-owned exact frame decode and scrub cache
+src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, session
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)

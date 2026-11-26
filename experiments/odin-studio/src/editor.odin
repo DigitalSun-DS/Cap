@@ -86,6 +86,7 @@ Editor :: struct {
 	scrub_exact_source: int,
 	last_label:     time.Time,
 	last_seek:      time.Time,
+	last_audio_check: time.Time,
 	last_thumb:     int,
 	undo:           [dynamic]Editor_Snapshot,
 	redo:           [dynamic]Editor_Snapshot,
@@ -617,6 +618,7 @@ editor_begin_scrub :: proc(x: f32) {
 	if editor.playing {
 		editor_sync_playhead()
 		editor.playing = false
+		preview_audio_stop()
 		if editor.video != nil {
 			bui.BK_video_pause(editor.video)
 		}
@@ -640,13 +642,39 @@ editor_end_scrub :: proc() {
 	editor_show_video()
 	editor_show_time(editor.playhead, true)
 	if editor.drag_was_playing {
-		editor_play_from(editor.playhead)
+		editor_play_from(editor.playhead, true)
 	}
 	editor.drag_was_playing = false
 	editor_update_play_button()
 }
 
-editor_play_from :: proc(output: f64) {
+editor_preview_audio :: proc(output: f64, wait: bool) {
+	clip_index, source_time := timeline_at(&editor.timeline, output)
+	if clip_index < 0 {
+		preview_audio_stop()
+		return
+	}
+	clip := editor.timeline.clips[clip_index]
+	if clip.source < 0 || clip.source >= len(editor.timeline.sources) {
+		preview_audio_stop()
+		return
+	}
+	source := editor.timeline.sources[clip.source]
+	if !source.has_audio {
+		preview_audio_stop()
+		return
+	}
+	_ = preview_audio_play(
+		source.path,
+		source_time,
+		clip.source_out,
+		clip_speed(clip),
+		output,
+		wait,
+	)
+}
+
+editor_play_from :: proc(output: f64, wait_audio := false) {
 	duration := editor_duration()
 	if duration <= 0 || len(editor.timeline.clips) == 0 {
 		return
@@ -668,6 +696,8 @@ editor_play_from :: proc(output: f64) {
 	editor.active_clip = clip_index
 	editor.playhead = clamp(start, 0, duration)
 	editor.playing = true
+	editor.last_audio_check = {}
+	editor_preview_audio(editor.playhead, wait_audio)
 	bui.BK_video_pause(editor.video)
 	bui.BK_video_seek(editor.video, source_time)
 	bui.BK_video_set_rate(editor.video, clip_speed(clip))
@@ -678,6 +708,7 @@ editor_play_from :: proc(output: f64) {
 }
 
 editor_pause :: proc() {
+	preview_audio_stop()
 	if !editor.playing {
 		return
 	}
@@ -702,7 +733,7 @@ editor_toggle_play :: proc() {
 	if editor.playing {
 		editor_pause()
 	} else {
-		editor_play_from(editor.playhead)
+		editor_play_from(editor.playhead, true)
 	}
 }
 
@@ -806,6 +837,7 @@ editor_commit_edit :: proc() {
 		editor.active_clip = -1
 		editor.playhead = 0
 		editor.playing = false
+		preview_audio_stop()
 		if editor.video != nil {
 			bui.BK_video_pause(editor.video)
 		}
@@ -1288,6 +1320,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 				editor_play_from(timeline_clip_start(&editor.timeline, next))
 			} else {
 				editor.playing = false
+				preview_audio_stop()
 				if editor.video != nil {
 					bui.BK_video_pause(editor.video)
 				}
@@ -1306,6 +1339,15 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		}
 
 		if editor.playing {
+			if preview_audio_active() &&
+			   preview_audio_buffered_seconds() > 0.05 &&
+			   time.since(editor.last_audio_check) > 500 * time.Millisecond {
+				editor.last_audio_check = time.now()
+				position := preview_audio_position()
+				if position > 0 && abs(position - editor.playhead) > 0.35 {
+					editor_preview_audio(editor.playhead, false)
+				}
+			}
 			bui.BK_custom_request_frame(node, 16)
 			if time.since(editor.last_label) > 100 * time.Millisecond {
 				editor_update_labels()
@@ -1402,7 +1444,38 @@ editor_load :: proc(path: string) {
 	editor_load_recording(path)
 }
 
-editor_open_project :: proc(path: string) {
+editor_open_cap_project :: proc(path: string) {
+	timeline, name, ok, err := cap_project_load(path)
+	if !ok {
+		set_status("Open Cap project failed: %s", err)
+		return
+	}
+
+	editor_unload()
+	editor.timeline = timeline
+	editor.project_name = name
+	editor.project_path = ""
+	editor.dirty = false
+	editor.selected = 0
+	editor.active_clip = 0
+	editor.active_source = editor.timeline.clips[0].source
+	editor.playhead = 0
+	editor.preview_media = -1
+	editor.did_fit = true
+	editor.waiting_duration = editor.timeline.sources[editor.active_source].duration <= 0
+
+	editor_media_load(editor.active_source)
+	editor_set_active_source(editor.active_source)
+	editor_fit()
+	editor_show_time(0, true)
+	editor_start_thumbs(editor.active_source)
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+	set_status("Opened Cap project %s (Save will create a .capodin.json)", editor.project_name)
+}
+
+editor_open_capodin_project :: proc(path: string) {
 	timeline, name, ok, err := project_load(path)
 	if !ok {
 		set_status("Open project failed: %s", err)
@@ -1451,6 +1524,14 @@ editor_open_project :: proc(path: string) {
 	editor_update_labels()
 	editor_invalidate_timeline()
 	set_status("Opened project %s", editor.project_name)
+}
+
+editor_open_project :: proc(path: string) {
+	if cap_project_detect(path) {
+		editor_open_cap_project(path)
+	} else {
+		editor_open_capodin_project(path)
+	}
 }
 
 editor_save_project :: proc(path: string) -> bool {
@@ -1523,6 +1604,7 @@ editor_unload :: proc() {
 	editor.active_clip = -1
 	editor.selected = -1
 	editor.playing = false
+	preview_audio_stop()
 	editor.scrubbing = false
 	editor.drag_mode = .None
 	editor.drag_clip = -1

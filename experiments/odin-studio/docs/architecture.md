@@ -64,8 +64,14 @@ During a drag the editor:
    resumes if it was playing.
 
 If thumbnails are not ready, the fallback is a throttled `BKVideo` seek every
-150 ms. A one-second GOP keeps the final exact seek short. Preview audio remains
-muted because BUI's video has no audio path.
+150 ms. A one-second GOP keeps the final exact seek short.
+
+Video playback is still muted by BUI. Preview audio is a separate path:
+`preview_audio.odin` keeps a miniaudio playback device and streams FFmpeg
+`s16le` PCM for the active clip into a small ring buffer. It starts at the
+mapped source time, applies the clip speed with an `atempo` chain, stops on
+pause and restarts at clip boundaries. The audio clock is not yet the master
+clock; A/V resync and prebuffering are follow-up work.
 
 Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
@@ -82,7 +88,8 @@ drag did not change anything.
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic | miniaudio | system audio, device picker, streaming writer |
-| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | preview audio, frame cache warmup |
+| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | frame cache warmup |
+| Preview audio | miniaudio playback device fed by an FFmpeg PCM ring buffer, per clip | prebuffer/resync polish |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open | Cap `project-config.json` import |
 | Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |
@@ -126,9 +133,10 @@ transition.
   release.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
-- The worker keeps one decode at a time, drops stale results and caches up to 192
-  exact frames per session. Preview audio still needs a separate output path
-  because BUI's video is muted.
+- The worker keeps one decode at a time, drops stale results and caches up to 48
+  exact frames per session. Preview audio uses a separate miniaudio device and
+  an FFmpeg PCM stream; the two clocks are reconciled every 500 ms rather than
+  sample-locked.
 
 ## Risks
 
@@ -138,7 +146,7 @@ transition.
 - The static kit links Blender-derived C++ objects. The build uses the MSVC
   static CRT (`/MT`) and Odin adds `libcpmt.lib`; keep those in sync.
 - WGC and Media Foundation are hand-written bindings. WGC is verified for
-  window capture; window resizing and multi-monitor edge cases still need work.
-- BUI's video has no audio path. Preview audio needs a custom player/decoder
-  service, not a wiring change.
+  window capture and resize scaling; multi-monitor edge cases still need work.
+- BUI's video has no audio path. Preview audio uses a separate miniaudio device
+  and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - GPL/AGPL applies to the whole linked app.

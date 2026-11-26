@@ -62,8 +62,8 @@ implemented, so output offsets are a plain running sum.
 - **Speed**: the timeline controls set the selected clip's `speed` preset
   (0.25×, 0.5×, 1×, 1.5×, 2×, 4×, 8×). The source range is unchanged, so the
   clip's output duration becomes `(source_out - source_in) / speed`; preview
-  applies it with `BK_video_set_rate` and export uses the same timescale. Audio is
-  muted in preview regardless.
+  applies it with `BK_video_set_rate`, preview audio applies the same factor
+  with `atempo`, and export uses the same timescale.
 
 ## Preview and playback
 
@@ -79,8 +79,8 @@ Playback is driven by the clip mapping, not by the raw video clock:
 3. when the video reaches `source_out`, advance to the next clip and seek/play;
 4. at the last clip, pause at the timeline duration.
 
-`BKVideo` has no audio path, so preview is silent. Scrubbing combines the
-`thumbs.odin` JPEG filmstrip with a worker-owned exact-frame decoder:
+`BKVideo` is muted, so video playback itself has no audio. Scrubbing combines
+`thumbs.odin`'s JPEG filmstrip with a worker-owned exact-frame decoder:
 
 1. the filmstrip is generated per source in the background and gives immediate
    feedback on a native image node;
@@ -88,13 +88,25 @@ Playback is driven by the clip mapping, not by the raw video clock:
    with `BK_imbuf_decode` **on the worker**, and the UI borrows the result with
    `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no blank
    frame between thumbnails);
-3. requests are latest-wins, stale decodes are freed, and up to 24 exact frames
-   stay cached by source and frame number;
+3. requests are latest-wins and stale decodes are freed; a miss decodes a
+   short window of 24 frames in one FFmpeg process and keeps up to 48 decoded
+   frames cached by source and frame number;
 4. on release the video is shown again and one exact `BKVideo` seek runs.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws
 nothing until the decode lands. Borrowed imbufs avoid that path entirely.
+
+Preview audio is separate from `BKVideo`, which is muted. `preview_audio.odin`
+opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and starts an
+FFmpeg process per clip that decodes the mapped source range to raw PCM. A
+worker copies PCM into a two-second ring buffer and the device callback consumes
+it. The clip speed is applied with an `atempo` chain, playback waits briefly for
+a prebuffer on a user-initiated Play, and pausing or changing clips stops the
+worker and the device. The video clock is still the master; a 500 ms check
+restarts the audio stream if it drifts more than 350 ms. Audio needs an embedded
+audio stream in the source MP4; a Cap project that keeps its microphone in a
+separate track is silent today.
 
 ## Project files
 
@@ -126,11 +138,64 @@ Paths are absolute. Relative source paths are resolved against the project file
 when loading. Saving writes a `.tmp` file and atomically renames it over the
 destination. Loading fails rather than silently dropping missing media.
 
-This is an Odin-only schema for now. It is shaped like the Rust timeline
-(`recordingSegment`, `timescale`, `start`, `end`, derived output) but it is not
-a Cap `project-config.json` and does not include `recording-meta.json`, camera,
-cursor, transitions or overlay tracks. Importing an existing Cap project is a
-separate slice.
+This is an Odin-only schema. It is shaped like the Rust timeline
+(`recordingSegment`, `timescale`, `start`, `end`, derived output) but is not a
+Cap `project-config.json`.
+
+### Cap projects (read-only)
+
+**Open project** also accepts a Rust Cap project directory:
+
+```text
+<project>/recording-meta.json
+<project>/project-config.json        (optional)
+<project>/content/segments/segment-0/display.mp4
+```
+
+The loader accepts the directory, its `recording-meta.json`, or its
+`project-config.json`; the file dialog selects one of the two JSON files.
+`cap_project_detect` only accepts a directory that actually contains
+`recording-meta.json`.
+
+`recording-meta.json` supplies the project name (`pretty_name`) and recording
+segments. The current multi-segment form reads each segment's `display` path and
+`fps`; the legacy `SingleSegment` form reads the top-level `display` as one
+segment. Instant recordings (top-level `fps`/`sample_rate` and no segments) are
+rejected.
+
+`project-config.json` supplies `timeline.segments`. Each entry maps
+positionally to `recording-meta.json` segments through `recordingSegment`, and
+its output duration is `(end - start) / timescale`. A missing, null, or invalid
+`timescale` reads as 1. Transitions are ignored, so clips load at their full
+ranges and play without transition shortening. If the config file, its
+`timeline`, or its `segments` list is missing or empty, one clip per recording
+segment is synthesized from 0 to the probed display duration at timescale 1.
+A segment whose duration cannot be probed is skipped; if no clips remain, the
+open fails.
+
+Media paths are project-relative with either slash style. An absolute path is
+used as-is when it exists; otherwise, if it contains `content/` or `content\`,
+the suffix from `content/` is re-rooted at the selected project. A missing
+display file fails the open with its resolved path. Each used display file is
+probed with FFmpeg for duration, size, fps and embedded audio. The metadata fps
+takes precedence when it is greater than zero, otherwise the probed fps is used.
+Display `start_time` is not applied; sources are read from 0. Identical display
+paths share one timeline source.
+
+Opening a Cap project is read-only. The timeline is replaced in memory and
+`project_path` stays empty, so **Save** prompts for a new `.capodin.json`
+instead of writing `recording-meta.json` or `project-config.json`. Transitions,
+camera, cursor, separate microphone/system audio, keyboard, zoom, text,
+fullscreen holds and the remaining Cap tracks are deliberately ignored. Export
+therefore uses display video only and is video-only when the display files have
+no embedded audio.
+
+```powershell
+.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
+```
+
+`--cap-project-test` loads the project and prints its name, source count, clip
+count and duration.
 
 ## Export
 

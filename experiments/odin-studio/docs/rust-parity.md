@@ -21,9 +21,10 @@ The Odin app mirrors the important capture shape of the Rust app:
 
 The editor now has the Rust timeline's core shape: sources and source-range
 clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
-project save/open and an FFmpeg export. The remaining gaps are transitions,
-multiple tracks, preview audio, a worker decoder/frame cache, Cap project
-compatibility and a compositor-based export.
+project save/open and an FFmpeg export. It also has a worker-owned exact-frame
+decoder and preview audio for embedded tracks. The remaining gaps are
+transitions, multiple tracks, writing Cap project directories, a
+compositor-based export and system audio.
 
 ## Capture
 
@@ -53,12 +54,12 @@ compatibility and a compositor-based export.
 
 | Concern | Rust | Odin today | Status / decision |
 |---|---|---|---|
-| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed | Core clip model matches; no transitions/holds/tracks or Cap file compatibility |
+| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; read-only Cap project import | Core clip model matches; Cap projects open read-only, ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json` |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame | Works, no audio |
-| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | BUI video is muted; no audio preview | Gap |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus worker FFmpeg decode into a borrowed `BKImBuf`, latest-wins, 24-frame cache | Exact frames replace the filmstrip as they land; not yet 60 Hz on fast drags |
+| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio playback device fed by an FFmpeg PCM ring buffer per clip; 500 ms drift check | Works for embedded audio; no separate mic/system tracks or 40 ms resync |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker that batch-decodes 24 exact frames into borrowed `BKImBuf`s, latest-wins, 48-frame cache | Exact frames replace the filmstrip as they land; not yet 60 Hz on fast drags |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; applied to preview and export | UI works; no per-clip audio mode |
@@ -81,10 +82,11 @@ The Odin editor therefore:
    while the playhead is dragged, switching its source to the nearest
    thumbnail;
 3. asks `decode.odin` for the exact frame at the scrub position. One worker
-   process per request writes JPEG to stdout, the worker decodes it with
-   `BK_imbuf_decode`, and the UI borrows the result with `BK_node_set_imbuf`.
-   Requests are latest-wins, stale decodes are dropped, and up to 24 frames are
-   cached by source and frame number;
+   process decodes a short window around the position, writes JPEGs with global
+   frame numbers, the worker loads them with `BK_imbuf_load`, and the UI borrows
+   the requested result with `BK_node_set_imbuf`. Requests are latest-wins,
+   stale decodes are dropped, and up to 48 frames are cached by source and frame
+   number;
 4. replaces the filmstrip with the exact frame as soon as it lands, then commits
    one exact `BKVideo` seek on release;
 5. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not ready
@@ -112,7 +114,9 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
   per-clip audio modes.
 - No Cap `project-config.json`/`recording-meta.json` import/export; the Odin
   project file is a simpler source + clip schema.
-- No system audio, microphone device picker, audio preview or A/V master clock.
+- No system audio or microphone device picker. Preview audio exists for embedded
+  tracks but is best-effort: no sample-level A/V master clock and no separate
+  microphone/system-track mixing.
 - No camera capture; the camera toggle was removed rather than left fake.
 - No window/display thumbnails, source cards, permissions onboarding, crash
   recovery, tray/hotkeys or library.
@@ -123,11 +127,11 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
 
 ## Suggested next slices
 
-1. **Preview audio**: BUI video is muted, so a small Windows audio output path
-   (WASAPI or winmm) is still needed to complete the preview service.
-2. **Project compatibility**: read and write Cap project directories
-   (`project-config.json` + `recording-meta.json`), including transitions and
-   per-track data where supported.
+1. **Preview audio polish**: tighter master-clock resync and prebuffering across
+   clip cuts; system-audio capture is still missing.
+2. **Project compatibility**: write Cap project directories
+   (`project-config.json` + `recording-meta.json`), including media placement,
+   transitions and per-track data where supported.
 3. **Export parity**: move to a per-frame output→source render loop and add
    overlays/audio mixing.
 4. **Capture polish**: a bounded frame queue, system audio, device pickers and

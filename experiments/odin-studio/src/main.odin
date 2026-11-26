@@ -583,7 +583,7 @@ open_recording :: proc() {
 }
 
 open_project :: proc() {
-	filters := [2]cstring{"Cap Odin project\t*.capodin.json", "All files\t*"}
+	filters := [3]cstring{"Cap project\tproject-config.json;recording-meta.json", "Odin project\t*.capodin.json", "All files\t*"}
 	paths: [^]cstring
 	count := bui.BK_file_dialog(
 		"Open project",
@@ -1213,8 +1213,10 @@ main :: proc() {
 	thumbs_test := false
 	timeline_test_flag := false
 	project_test := false
+	cap_project_test_flag := false
 	export_test := false
 	decode_test_flag := false
+	audio_test := false
 	scale_test_flag := false
 	keep_project := false
 	list_sources_flag := false
@@ -1246,11 +1248,17 @@ main :: proc() {
 		if arg == "--project-test" {
 			project_test = true
 		}
+		if arg == "--cap-project-test" {
+			cap_project_test_flag = true
+		}
 		if arg == "--export-test" {
 			export_test = true
 		}
 		if arg == "--decode-test" {
 			decode_test_flag = true
+		}
+		if arg == "--audio-test" {
+			audio_test = true
 		}
 		if arg == "--scale-test" {
 			scale_test_flag = true
@@ -1342,6 +1350,11 @@ main :: proc() {
 		return
 	}
 
+	if cap_project_test_flag {
+		cap_project_test(open_path)
+		return
+	}
+
 	if export_test {
 		run_export_test(open_path)
 		return
@@ -1349,6 +1362,11 @@ main :: proc() {
 
 	if decode_test_flag {
 		decode_test(open_path)
+		return
+	}
+
+	if audio_test {
+		preview_audio_test(open_path)
 		return
 	}
 
@@ -1424,6 +1442,7 @@ main :: proc() {
 		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
 		export_job_shutdown()
 		editor_unload()
+		preview_audio_shutdown()
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
 		return
@@ -1448,6 +1467,7 @@ main :: proc() {
 		fmt.println("smoke ok: native window created and rendered")
 		export_job_shutdown()
 		editor_unload()
+		preview_audio_shutdown()
 		bui.BK_window_free(app.win)
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
@@ -1468,6 +1488,7 @@ main :: proc() {
 
 	export_job_shutdown()
 	editor_unload()
+	preview_audio_shutdown()
 	bui.BK_window_free(app.win)
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)
