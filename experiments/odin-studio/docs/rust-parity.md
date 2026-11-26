@@ -24,13 +24,13 @@ clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
 project save/open, a display-only Cap project writer and an FFmpeg export. It
 also has a worker-owned exact-frame decoder and preview audio for embedded
 tracks. The remaining gaps are transitions, multiple tracks, Cap transitions and
-per-track data, a compositor-based export and system audio.
+per-track data, a compositor-based export and camera.
 
 ## Capture
 
 | Concern | Rust | Odin today | Status / decision |
 |---|---|---|---|
-| Targets | `ScreenCaptureTarget::{Display, Window, Area, CameraOnly, AudioOnly}` | Display, Window, Area | Display/window/area done; camera/system-audio targets absent |
+| Targets | `ScreenCaptureTarget::{Display, Window, Area, CameraOnly, AudioOnly}` | Display, Window, Area plus a System audio toggle | Display/window/area targets done; system audio is an independent toggle, camera absent |
 | Window semantics | `WindowCaptureStyle::{ScreenRegion, FocusedWindow}` | `Source.follow_window`; UI toggle **Follow window** | Same two semantics |
 | Display capture | WGC display item via `scap-direct3d` | DXGI Desktop Duplication | Intentional: no capture border, proven path |
 | Window capture | WGC `CreateForWindow` (follow) or display crop (region) | WGC `CreateForWindow` (follow) or DXGI crop (region) | Matches |
@@ -46,7 +46,7 @@ per-track data, a compositor-based export and system audio.
 | Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Synchronous FFmpeg stdin; duplicate catch-up on short stalls | Gap: sustained backpressure can drop time |
 | Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → `libx264` | Comparable hardware path; no zero-copy texture upload |
 | Keyframes | Fragmented 2 s segments / encoder GOP | `-g fps` (1 s) | Better for editor seeks |
-| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic only, WAV buffer, AAC mux on stop; 10 min cap; no system audio | Gap |
+| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, stereo AAC; 10 min buffers; default output only | Core capture done; no per-app capture, device picker, timestamp offsets or streaming writer |
 | Capture loss | Health events, restart policy, keep media | Window close/minimize sets a note, keeps recorded media | Basic behavior |
 | Permissions | macOS TCC + Windows privacy settings messaging | WGC/desktop errors surfaced as text | Gap |
 
@@ -117,9 +117,9 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
   keyboard and the other tracks, and points a muxed segment's `mic` at the same
   `display.mp4` as an off-spec shortcut. The Odin project file remains a simpler
   source + clip schema.
-- No system audio or microphone device picker. Preview audio exists for embedded
-  tracks but is best-effort: no sample-level A/V master clock and no separate
-  microphone/system-track mixing.
+- No microphone or system-audio device picker. System audio captures the default
+  output only. Preview audio exists for embedded tracks but is best-effort: no
+  sample-level A/V master clock and no separate microphone/system-track mixing.
 - No camera capture; the camera toggle was removed rather than left fake.
 - No window/display thumbnails, source cards, permissions onboarding, crash
   recovery, tray/hotkeys or library.
@@ -138,8 +138,8 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
    microphone/system files.
 3. **Export parity**: move to a per-frame output→source render loop and add
    overlays/audio mixing.
-4. **Capture polish**: a bounded frame queue, system audio, device pickers and
-   multi-monitor area selection.
+4. **Capture polish**: a bounded frame queue, device pickers and multi-monitor
+   area selection.
 5. **Camera** when it becomes a priority.
 
 ## References

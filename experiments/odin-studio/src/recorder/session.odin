@@ -11,11 +11,12 @@ import "core:time"
 import "base:runtime"
 
 Start_Options :: struct {
-	fps:        int,
-	source:     Source,
-	mic:        bool,
-	max_height: int,
-	encoder:    Encoder_Kind,
+	fps:          int,
+	source:       Source,
+	mic:          bool,
+	system_audio: bool,
+	max_height:   int,
+	encoder:      Encoder_Kind,
 }
 
 Session :: struct {
@@ -23,6 +24,7 @@ Session :: struct {
 	options:       Start_Options,
 	enc:           Encoder,
 	mic:           Mic,
+	system_audio:  System_Audio,
 	capture:       Capture,
 	worker:        ^thread.Thread,
 	stop:          b32,
@@ -242,6 +244,11 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 			session.note = mic_err
 		}
 	}
+	if opts.system_audio {
+		if system_err := system_audio_start(&session.system_audio, &session.mic); system_err != "" {
+			session.note = system_err
+		}
+	}
 
 	session.enc = enc
 	session.encoder_name = encoder_kind_name(enc.kind)
@@ -263,18 +270,21 @@ session_stop :: proc() -> (path: string, err: string) {
 	}
 
 	stop_worker()
+	system_audio_stop(&session.system_audio)
 	mic_stop(&session.mic)
 
 	enc_frames := session.frames
 	encoded, enc_err := encoder_finish(&session.enc)
 	if !encoded {
 		mic_free(&session.mic)
+		system_audio_free(&session.system_audio)
 		_ = os.remove(session.video_path)
 		session.active = false
 		return "", enc_err
 	}
 	if enc_frames == 0 {
 		mic_free(&session.mic)
+		system_audio_free(&session.system_audio)
 		_ = os.remove(session.video_path)
 		session.active = false
 		return "", "no frames were captured"
@@ -287,18 +297,39 @@ session_stop :: proc() -> (path: string, err: string) {
 		}
 	}
 
-	samples := mic_samples(&session.mic)
+	mic_data := mic_samples(&session.mic)
+	system_data := system_audio_samples(&session.system_audio)
+	samples := mic_data
+	channels: u16 = AUDIO_CHANNELS
+	mixed: []i16
+	if len(system_data) > 1 {
+		mixed = mix_mic_system(mic_data, system_data)
+		output_frames := u64(session.frames) * AUDIO_SAMPLE_RATE / u64(max(session.options.fps, 1))
+		max_samples := int(output_frames) * SYSTEM_AUDIO_CHANNELS
+		if max_samples > 0 && len(mixed) > max_samples {
+			mixed = mixed[:max_samples]
+		}
+		samples = mixed
+		channels = SYSTEM_AUDIO_CHANNELS
+	}
 	has_audio := len(samples) > 1
-	if len(samples) >= AUDIO_MAX_SAMPLES {
+	if len(mic_data) >= AUDIO_MAX_SAMPLES {
 		session.note = "microphone stopped at the 10-minute buffer limit"
 	}
+	if len(system_data) >= SYSTEM_AUDIO_MAX_SAMPLES {
+		session.note = "system audio stopped at the 10-minute buffer limit"
+	}
 	if has_audio {
-		if wav_err := write_wav(session.audio_path, samples); wav_err != nil {
+		if wav_err := write_wav(session.audio_path, samples, channels); wav_err != nil {
 			session.note = fmt.tprintf("audio: %v", wav_err)
 			has_audio = false
 		}
 	}
+	if mixed != nil {
+		delete(mixed)
+	}
 	mic_free(&session.mic)
+	system_audio_free(&session.system_audio)
 
 	final := session.final_path
 	if has_audio {

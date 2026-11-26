@@ -20,7 +20,8 @@ The short version:
 - **Cursor** is part of WGC window capture; for DXGI it is composited with GDI.
 - **Encoder** is FFmpeg over a raw BGRA pipe, preferring hardware H.264
   (NVENC, QSV, AMF, MF) with x264 fallback. Keyframes are every second.
-- **Audio** is microphone-only today: miniaudio → WAV → AAC mux.
+- **Audio** is microphone plus optional system audio: miniaudio capture → WAV →
+  AAC mux. System audio uses WASAPI loopback with a silent playback keepalive.
 - **Pacing** is CFR; the loop repeats the last frame and catches up short
   stalls with duplicates.
 
@@ -87,7 +88,7 @@ drag did not change anything.
 | Window resize | CPU bilinear fit to the initial output, centred letterbox | GPU video processor |
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
-| Mic | miniaudio | system audio, device picker, streaming writer |
+| Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; mixed at stop | device pickers, streaming writer |
 | Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | frame cache warmup |
 | Preview audio | miniaudio playback device fed by an FFmpeg PCM ring buffer, per clip | prebuffer/resync polish |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
@@ -99,9 +100,9 @@ drag did not change anything.
 
 1. **Shell (done)** — BUI window, theme switch, headless smoke and screenshot.
 2. **Capture (done)** — display, window and area sources; WGC window capture;
-   area overlay; cursor compositing; hardware H.264 selection; quality cap;
-   mic; AAC mux; resize scaling. Quality uses a maximum height and FFmpeg
-   scaling.
+   area overlay; cursor compositing; hardware H.264 selection; quality cap; mic
+   and WASAPI loopback system audio; AAC mux; resize scaling. Quality uses a
+   maximum height and FFmpeg scaling.
 3. **Camera** — Media Foundation source reader; composite the camera bubble.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through
    a worker decoder, open/save local projects. Done: multi-clip source-range

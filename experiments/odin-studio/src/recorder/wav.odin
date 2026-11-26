@@ -20,7 +20,12 @@ put_u32 :: proc(buf: []u8, offset: int, value: u32) {
 	buf[offset + 3] = u8((value >> 24) & 0xff)
 }
 
-write_wav :: proc(path: string, samples: []i16) -> os.Error {
+write_wav :: proc(
+	path: string,
+	samples: []i16,
+	channels: u16 = AUDIO_CHANNELS,
+	sample_rate: u32 = AUDIO_SAMPLE_RATE,
+) -> os.Error {
 	data_size := len(samples) * 2
 	buf := make([]u8, 44 + data_size)
 	defer delete(buf)
@@ -31,10 +36,10 @@ write_wav :: proc(path: string, samples: []i16) -> os.Error {
 	put_tag(buf, 12, "fmt ")
 	put_u32(buf, 16, 16)
 	put_u16(buf, 20, 1)
-	put_u16(buf, 22, AUDIO_CHANNELS)
-	put_u32(buf, 24, AUDIO_SAMPLE_RATE)
-	put_u32(buf, 28, AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * 2)
-	put_u16(buf, 32, AUDIO_CHANNELS * 2)
+	put_u16(buf, 22, channels)
+	put_u32(buf, 24, sample_rate)
+	put_u32(buf, 28, sample_rate * u32(channels) * 2)
+	put_u16(buf, 32, channels * 2)
 	put_u16(buf, 34, 16)
 	put_tag(buf, 36, "data")
 	put_u32(buf, 40, u32(data_size))

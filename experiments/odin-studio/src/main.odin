@@ -31,6 +31,7 @@ App :: struct {
 	window_toggle:  ^bui.BKNode,
 	area_toggle:    ^bui.BKNode,
 	mic_toggle:     ^bui.BKNode,
+	system_audio_toggle: ^bui.BKNode,
 	follow_toggle:  ^bui.BKNode,
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
@@ -184,8 +185,10 @@ build_capture :: proc() -> ^bui.BKNode {
 	devices := bui.node("row")
 	bui.set_num(devices, "spacing", 6)
 	app.mic_toggle = toggle("Microphone", true)
+	app.system_audio_toggle = toggle("System audio", false)
 	app.follow_toggle = toggle("Follow window", true)
 	bui.add(devices, app.mic_toggle)
+	bui.add(devices, app.system_audio_toggle)
 	bui.add(devices, app.follow_toggle)
 	bui.add(body, devices)
 
@@ -711,14 +714,16 @@ toggle_recording :: proc() {
 			}
 		}
 		mic := app.mic_toggle == nil || bui.get_num(app.mic_toggle, "value") != 0
+		system_audio := app.system_audio_toggle != nil && bui.get_num(app.system_audio_toggle, "value") != 0
 		title := recorder.source_title(source)
 		defer delete(title)
 
 		options := recorder.Start_Options {
-			fps        = fps,
-			source     = source,
-			mic        = mic,
-			max_height = max_height,
+			fps          = fps,
+			source       = source,
+			mic          = mic,
+			system_audio = system_audio,
+			max_height   = max_height,
 		}
 		path, err := recorder.session_start(options)
 		if err != "" {
@@ -805,6 +810,8 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		set_status("Frame rate set to %s", string(fps_name(int(value))))
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
+	} else if node == app.system_audio_toggle {
+		set_status("System audio %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.follow_toggle {
 		set_status("Window capture %s", value != 0 ? "follows the window" : "uses the screen region")
 	} else if node == app.display_toggle || node == app.window_toggle || node == app.area_toggle {
@@ -1246,6 +1253,7 @@ main :: proc() {
 	export_test := false
 	decode_test_flag := false
 	audio_test := false
+	system_audio_test_flag := false
 	scale_test_flag := false
 	keep_project := false
 	list_sources_flag := false
@@ -1292,6 +1300,9 @@ main :: proc() {
 		if arg == "--audio-test" {
 			audio_test = true
 		}
+		if arg == "--system-audio-test" {
+			system_audio_test_flag = true
+		}
 		if arg == "--scale-test" {
 			scale_test_flag = true
 		}
@@ -1318,6 +1329,7 @@ main :: proc() {
 	record_seconds := 1
 	record_fps := 30
 	record_mic := true
+	record_system_audio := false
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--open" && i + 1 < len(os.args) {
 			open_path = os.args[i + 1]
@@ -1330,6 +1342,8 @@ main :: proc() {
 			i += 1
 		} else if os.args[i] == "--no-mic" {
 			record_mic = false
+		} else if os.args[i] == "--system-audio" {
+			record_system_audio = true
 		} else if os.args[i] == "--record-fps" && i + 1 < len(os.args) {
 			record_fps = clamp(arg_int(os.args[i + 1], 30), 1, 120)
 			i += 1
@@ -1407,6 +1421,11 @@ main :: proc() {
 		return
 	}
 
+	if system_audio_test_flag {
+		recorder.system_audio_test()
+		return
+	}
+
 	if scale_test_flag {
 		recorder.scale_test()
 		return
@@ -1418,7 +1437,10 @@ main :: proc() {
 	}
 
 	if record_test {
-		run_record_test({fps = record_fps, source = record_source, mic = record_mic}, record_seconds)
+		run_record_test(
+			{fps = record_fps, source = record_source, mic = record_mic, system_audio = record_system_audio},
+			record_seconds,
+		)
 		return
 	}
 

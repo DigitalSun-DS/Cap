@@ -91,9 +91,14 @@ long stall still drops frames. A bounded producer/consumer queue is the next
 step if sustained encoder backpressure appears.
 
 Audio is captured with miniaudio, written as a WAV next to the recording and
-muxed into AAC on stop. `-shortest` is deliberately not used, so a microphone
-that reaches its buffer limit does not truncate the video. Microphone audio is
-currently capped at ten minutes in memory.
+muxed into AAC on stop. The microphone is 48 kHz mono; optional **System audio**
+records the default output endpoint through WASAPI loopback at 48 kHz stereo and
+runs a silent playback keepalive so packets flow during silence. Both devices
+start before the first video frame. At stop the buffers are averaged into stereo
+(matching Cap's `amix` normalization), trimmed to the video frame count, and
+muxed as stereo AAC. `-shortest` is deliberately not used, so an audio buffer
+that reaches its limit does not truncate the video. Each buffer is currently
+capped at ten minutes in memory, and loopback uses the default output only.
 
 ## Headless checks
 
@@ -104,6 +109,8 @@ currently capped at ten minutes in memory.
 .\.build\cap-studio.exe --record-test --record-window-region "Notepad" --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-area 100 100 800 600 --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-fps 120 --no-mic --record-seconds 2
+.\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
+.\.build\cap-studio.exe --system-audio-test
 .\.build\cap-studio.exe --area-test
 ```
 
@@ -120,4 +127,5 @@ used to verify the two Win32 pieces before they were integrated.
   DXGI cursors composited before the scale.
 - Cursor capture in window mode is WGC's; display/area use the GDI composite.
   Cursor effects and click metadata are not recorded.
-- System audio and camera are not implemented.
+- System audio records the default output endpoint only; there is no per-app or
+  device picker, no timestamp-based A/V offset, and camera capture is absent.

@@ -1,0 +1,203 @@
+package recorder
+
+import "core:fmt"
+import "core:sync"
+import "core:time"
+
+import ma "vendor:miniaudio"
+
+SYSTEM_AUDIO_CHANNELS :: 2
+SYSTEM_AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * SYSTEM_AUDIO_CHANNELS * AUDIO_MAX_SECONDS
+
+System_Audio :: struct {
+	device:             ma.device,
+	keepalive:          ma.device,
+	buffer:             []i16,
+	captured:           u64,
+	started:            bool,
+	keepalive_started:  bool,
+}
+
+system_audio_callback :: proc "c" (device: ^ma.device, _, input: rawptr, frame_count: u32) {
+	sa := cast(^System_Audio)device.pUserData
+	if sa == nil || input == nil || frame_count == 0 || sa.buffer == nil {
+		return
+	}
+	written := sync.atomic_load(&sa.captured)
+	capacity := u64(len(sa.buffer))
+	if written >= capacity {
+		return
+	}
+	requested := u64(frame_count) * SYSTEM_AUDIO_CHANNELS
+	n := min(requested, capacity - written)
+	src := cast([^]i16)input
+	copy(sa.buffer[int(written):int(written + n)], src[:int(n)])
+	sync.atomic_store(&sa.captured, written + n)
+}
+
+silence_callback :: proc "c" (_: ^ma.device, output, _: rawptr, frame_count: u32) {
+	if output == nil || frame_count == 0 {
+		return
+	}
+	dst := cast([^]i16)output
+	count := int(frame_count) * SYSTEM_AUDIO_CHANNELS
+	for index in 0 ..< count {
+		dst[index] = 0
+	}
+}
+
+system_audio_start :: proc(sa: ^System_Audio, mic: ^Mic) -> string {
+	sa.buffer = make([]i16, SYSTEM_AUDIO_MAX_SAMPLES)
+	sa.captured = 0
+
+	context_ptr: ^ma.context_type
+	if mic != nil && mic.started {
+		context_ptr = ma.device_get_context(&mic.device)
+	}
+
+	config := ma.device_config_init(ma.device_type.loopback)
+	config.sampleRate = AUDIO_SAMPLE_RATE
+	config.capture.format = .s16
+	config.capture.channels = SYSTEM_AUDIO_CHANNELS
+	config.capture.pDeviceID = nil
+	config.capture.shareMode = .shared
+	config.wasapi.noAutoConvertSRC = false
+	config.wasapi.noDefaultQualitySRC = false
+	config.wasapi.noAutoStreamRouting = false
+	config.dataCallback = system_audio_callback
+	config.pUserData = rawptr(sa)
+
+	result := ma.device_init(context_ptr, &config, &sa.device)
+	if result != .SUCCESS {
+		delete(sa.buffer)
+		sa.buffer = nil
+		return fmt.tprintf("system audio: %v", result)
+	}
+	if sa.device.sampleRate != AUDIO_SAMPLE_RATE ||
+	   sa.device.capture.channels != SYSTEM_AUDIO_CHANNELS ||
+	   sa.device.capture.capture_format != .s16 {
+		ma.device_uninit(&sa.device)
+		delete(sa.buffer)
+		sa.buffer = nil
+		return "system audio: the default output is not 48 kHz stereo s16"
+	}
+
+	keepalive := ma.device_config_init(ma.device_type.playback)
+	keepalive.sampleRate = AUDIO_SAMPLE_RATE
+	keepalive.playback.format = .s16
+	keepalive.playback.channels = SYSTEM_AUDIO_CHANNELS
+	keepalive.dataCallback = silence_callback
+	keepalive.pUserData = rawptr(sa)
+	keepalive_context := context_ptr
+	if keepalive_context == nil {
+		keepalive_context = ma.device_get_context(&sa.device)
+	}
+	if ka_result := ma.device_init(keepalive_context, &keepalive, &sa.keepalive); ka_result == .SUCCESS {
+		if ma.device_start(&sa.keepalive) == .SUCCESS {
+			sa.keepalive_started = true
+		} else {
+			ma.device_uninit(&sa.keepalive)
+		}
+	}
+
+	if start_result := ma.device_start(&sa.device); start_result != .SUCCESS {
+		if sa.keepalive_started {
+			ma.device_stop(&sa.keepalive)
+			ma.device_uninit(&sa.keepalive)
+			sa.keepalive_started = false
+		}
+		ma.device_uninit(&sa.device)
+		delete(sa.buffer)
+		sa.buffer = nil
+		return fmt.tprintf("system audio start: %v", start_result)
+	}
+	sa.started = true
+	return ""
+}
+
+system_audio_samples :: proc(sa: ^System_Audio) -> []i16 {
+	if sa.buffer == nil {
+		return nil
+	}
+	written := int(sync.atomic_load(&sa.captured))
+	return sa.buffer[:written]
+}
+
+system_audio_stop :: proc(sa: ^System_Audio) {
+	if sa.keepalive_started {
+		_ = ma.device_stop(&sa.keepalive)
+		ma.device_uninit(&sa.keepalive)
+		sa.keepalive_started = false
+	}
+	if sa.started {
+		_ = ma.device_stop(&sa.device)
+		ma.device_uninit(&sa.device)
+		sa.started = false
+	}
+}
+
+system_audio_free :: proc(sa: ^System_Audio) {
+	system_audio_stop(sa)
+	if sa.buffer != nil {
+		delete(sa.buffer)
+		sa.buffer = nil
+	}
+}
+
+mix_mic_system :: proc(mic: []i16, system_audio: []i16) -> []i16 {
+	mic_frames := len(mic)
+	system_frames := len(system_audio) / SYSTEM_AUDIO_CHANNELS
+	frames := max(mic_frames, system_frames)
+	if frames == 0 {
+		return nil
+	}
+	mixed := make([]i16, frames * SYSTEM_AUDIO_CHANNELS)
+	for frame in 0 ..< frames {
+		mic_sample := i32(0)
+		if frame < mic_frames {
+			mic_sample = i32(mic[frame])
+		}
+		left := i32(0)
+		right := i32(0)
+		if frame < system_frames {
+			left = i32(system_audio[frame * SYSTEM_AUDIO_CHANNELS + 0])
+			right = i32(system_audio[frame * SYSTEM_AUDIO_CHANNELS + 1])
+		}
+		if frame < mic_frames && frame < system_frames {
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16((mic_sample + left) / 2)
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16((mic_sample + right) / 2)
+		} else if frame < mic_frames {
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16(mic_sample)
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16(mic_sample)
+		} else {
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16(left)
+			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16(right)
+		}
+	}
+	return mixed
+}
+
+system_audio_test :: proc() {
+	sa: System_Audio
+	if err := system_audio_start(&sa, nil); err != "" {
+		fmt.eprintln("system-audio-test:", err)
+		return
+	}
+	defer system_audio_free(&sa)
+	time.sleep(1200 * time.Millisecond)
+	samples := system_audio_samples(&sa)
+	nonzero := 0
+	for sample in samples {
+		if sample != 0 {
+			nonzero += 1
+		}
+	}
+	fmt.println(
+		"system-audio-test ok samples",
+		len(samples),
+		"nonzero",
+		nonzero,
+		"keepalive",
+		sa.keepalive_started,
+	)
+}
