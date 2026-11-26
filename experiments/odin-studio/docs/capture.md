@@ -53,9 +53,9 @@ capture worker. It does not need a DispatcherQueue or an event handler.
 - A closed or minimized window ends the capture with a note; the video already
   recorded is kept.
 - The output size is fixed at the initial item size. If the window is resized,
-  the new content is copied top-left into that size and the rest is black
-  until the next recording. Follow mode tracks moves automatically; region
-  mode tracks the rectangle.
+  WGC content and DXGI crops are scaled to fit that size with centred black bars,
+  so the recording keeps its dimensions. Follow mode tracks moves automatically;
+  region mode tracks the rectangle.
 
 If WGC is unavailable, follow mode reports an error rather than silently
 recording something else. Turning **Follow window** off uses the DXGI region
@@ -116,8 +116,8 @@ used to verify the two Win32 pieces before they were integrated.
   with the largest overlap.
 - WGC window capture needs Windows 10 1903 or newer and an allowed screen
   capture policy.
-- Window resizes do not rescale the output yet; the video stays at the initial
-  size.
+- Window resizes are scaled to the initial output size as part of capture, with
+  DXGI cursors composited before the scale.
 - Cursor capture in window mode is WGC's; display/area use the GDI composite.
   Cursor effects and click metadata are not recorded.
 - System audio and camera are not implemented.

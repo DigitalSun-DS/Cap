@@ -449,8 +449,8 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	}
 	defer w.ctx->Unmap(cast(^d3d11.IResource)w.staging, 0)
 
-	copy_w := min(content_w, int(desc.Width), c.width)
-	copy_h := min(content_h, int(desc.Height), c.height)
+	copy_w := min(content_w, int(desc.Width))
+	copy_h := min(content_h, int(desc.Height))
 	if copy_w <= 0 || copy_h <= 0 {
 		return false
 	}
@@ -459,13 +459,19 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 		return false
 	}
 
-	if copy_w != c.width || copy_h != c.height {
-		mem.set(raw_data(c.buffer), 0, len(c.buffer))
+	scaled := copy_w != c.width || copy_h != c.height
+	frame_data := c.buffer
+	if scaled {
+		frame_data = capture_content(c, copy_w, copy_h)
+		mem.set(raw_data(frame_data), 0, len(frame_data))
 	}
 	for y in 0 ..< copy_h {
-		dst := rawptr(uintptr(raw_data(c.buffer)) + uintptr(y * c.width * 4))
+		dst := rawptr(uintptr(raw_data(frame_data)) + uintptr(y * copy_w * 4))
 		src := rawptr(uintptr(mapped.pData) + uintptr(y * pitch))
 		mem.copy(dst, src, copy_w * 4)
+	}
+	if scaled {
+		scale_rgba_fit(frame_data, copy_w, copy_h, c.buffer, c.width, c.height)
 	}
 	c.has_frame = true
 	return true

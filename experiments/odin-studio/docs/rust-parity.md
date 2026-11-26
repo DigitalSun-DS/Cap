@@ -39,7 +39,7 @@ compatibility and a compositor-based export.
 | Display list | Cards with live thumbnails | Dropdown from DXGI outputs | No thumbnails yet |
 | Bounds | `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`, clamps to display | Same DWM bounds, clamps to display | Matches |
 | DPI | Per-monitor v2; physical pixels for Windows capture | Per-monitor v2; physical pixels | Matches |
-| Window resize | Recreate pool + scale to initial output size | Fixed initial output; later content copied top-left, black remainder | Gap: resize scaling |
+| Window resize | Recreate pool + scale to initial output size | Bilinear CPU fit to the initial output, centred bars | Matches user-visible result |
 | Cursor | Separate cursor timeline/metadata for Studio; optional burned cursor | WGC cursor for window; GDI-composited cursor for display/area | Usable burned cursor; no cursor metadata/effects |
 | Frame delivery | On-change + frame pacer repeats last frame | CFR loop repeats last frame | Same user-visible result |
 | Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Synchronous FFmpeg stdin; duplicate catch-up on short stalls | Gap: sustained backpressure can drop time |
@@ -55,10 +55,10 @@ compatibility and a compositor-based export.
 |---|---|---|---|
 | Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed | Core clip model matches; no transitions/holds/tracks or Cap file compatibility |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
-| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12), one per source | Works for multi-clip too; seeks still synchronous |
+| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame | Works, no audio |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | BUI video is muted; no audio preview | Gap |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG thumbnail filmstrip per source; exact `BKVideo` seek on release; 150 ms fallback | Good perceived responsiveness; not frame-accurate during drag |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus worker FFmpeg decode into a borrowed `BKImBuf`, latest-wins, 24-frame cache | Exact frames replace the filmstrip as they land; not yet 60 Hz on fast drags |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; applied to preview and export | UI works; no per-clip audio mode |
@@ -80,14 +80,19 @@ The Odin editor therefore:
 2. hides the video node and shows a native BUI `image` node with `fit=contain`
    while the playhead is dragged, switching its source to the nearest
    thumbnail;
-3. coalesces seeks and commits one exact seek on release;
-4. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not
-   ready or failed.
+3. asks `decode.odin` for the exact frame at the scrub position. One worker
+   process per request writes JPEG to stdout, the worker decodes it with
+   `BK_imbuf_decode`, and the UI borrows the result with `BK_node_set_imbuf`.
+   Requests are latest-wins, stale decodes are dropped, and up to 24 frames are
+   cached by source and frame number;
+4. replaces the filmstrip with the exact frame as soon as it lands, then commits
+   one exact `BKVideo` seek on release;
+5. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not ready
+   or failed.
 
-This is a smaller version of the Rust design (latest-wins requests, a
-presentation gate, and a cache that hides decoder latency) without building a
-custom decoder service yet. Recordings use a one-second GOP so the final exact
-seek is also bounded.
+This still lacks Rust's decode-ahead pool and 60 Hz presentation gate, but it is
+a worker-owned cache with latest-wins requests rather than a UI-thread seek per
+drag event. Recordings use a one-second GOP so the final exact seek is bounded.
 
 ## Performance decisions already applied
 
@@ -118,16 +123,15 @@ seek is also bounded.
 
 ## Suggested next slices
 
-1. **Decoder/preview service**: a worker-owned FFmpeg or Media Foundation reader
-   with a frame cache and latest-wins requests, replacing the filmstrip for
-   frame-accurate drag, and a preview audio path.
+1. **Preview audio**: BUI video is muted, so a small Windows audio output path
+   (WASAPI or winmm) is still needed to complete the preview service.
 2. **Project compatibility**: read and write Cap project directories
    (`project-config.json` + `recording-meta.json`), including transitions and
    per-track data where supported.
 3. **Export parity**: move to a per-frame output→source render loop and add
    overlays/audio mixing.
-4. **Capture polish**: window-resize scaling, a bounded frame queue, system
-   audio, device pickers, multi-monitor area selection.
+4. **Capture polish**: a bounded frame queue, system audio, device pickers and
+   multi-monitor area selection.
 5. **Camera** when it becomes a priority.
 
 ## References

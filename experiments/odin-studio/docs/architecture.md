@@ -77,7 +77,8 @@ drag did not change anything.
 |---|---|---|
 | UI | BUI C kit, hand-bound | grow the binding only as widgets are needed |
 | Display capture | DXGI Desktop Duplication, crop, cursor | multi-display selection is done; GPU crop is future |
-| Window capture | Windows Graphics Capture (free-threaded pool, polling) | resize scaling |
+| Window capture | Windows Graphics Capture (free-threaded pool, polling) | bounded frame queue |
+| Window resize | CPU bilinear fit to the initial output, centred letterbox | GPU video processor |
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic | miniaudio | system audio, device picker, streaming writer |

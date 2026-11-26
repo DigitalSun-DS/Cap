@@ -28,8 +28,8 @@ change the Rust desktop app; it adds a parallel implementation under
 - **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
-  `--project-test`, `--export-test`, `--decode-test`, `--encode-test`, `--mic-test`,
-  `--mux-test`.
+  `--project-test`, `--export-test`, `--decode-test`, `--scale-test`, `--encode-test`,
+  `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.

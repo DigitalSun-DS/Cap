@@ -1,6 +1,7 @@
 package recorder
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:time"
 
@@ -65,6 +66,9 @@ Capture :: struct {
 	height:        int,
 	frame_bytes:   int,
 	buffer:        []u8,
+	content:       []u8,
+	content_w:     int,
+	content_h:     int,
 	timeouts:      int,
 	has_frame:     bool,
 	lost:          bool,
@@ -104,6 +108,101 @@ capture_error :: proc(c: ^Capture) -> string {
 		return ""
 	}
 	return string(cstring(&c.error[0]))
+}
+
+capture_content :: proc(c: ^Capture, width, height: int) -> []u8 {
+	bytes := width * height * 4
+	if len(c.content) < bytes {
+		if c.content != nil {
+			delete(c.content)
+		}
+		c.content = make([]u8, bytes)
+	}
+	c.content_w = width
+	c.content_h = height
+	return c.content[:bytes]
+}
+
+scale_rgba_fit :: proc(src: []u8, src_w, src_h: int, dst: []u8, dst_w, dst_h: int) {
+	if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
+		return
+	}
+	if len(src) < src_w * src_h * 4 || len(dst) < dst_w * dst_h * 4 {
+		return
+	}
+	mem.set(raw_data(dst), 0, dst_w * dst_h * 4)
+	scale := min(f32(dst_w) / f32(src_w), f32(dst_h) / f32(src_h))
+	out_w := clamp(int(f32(src_w) * scale + 0.5), 1, dst_w)
+	out_h := clamp(int(f32(src_h) * scale + 0.5), 1, dst_h)
+	offset_x := (dst_w - out_w) / 2
+	offset_y := (dst_h - out_h) / 2
+	ratio_x := f32(src_w) / f32(out_w)
+	ratio_y := f32(src_h) / f32(out_h)
+
+	for y in 0 ..< out_h {
+		sample_y := (f32(y) + 0.5) * ratio_y - 0.5
+		y0_raw := int(math.floor(sample_y))
+		fy := sample_y - f32(y0_raw)
+		if y0_raw < 0 {
+			fy = 0
+		}
+		if y0_raw >= src_h - 1 {
+			fy = 0
+		}
+		y0 := clamp(y0_raw, 0, src_h - 1)
+		y1 := clamp(y0_raw + 1, 0, src_h - 1)
+		for x in 0 ..< out_w {
+			sample_x := (f32(x) + 0.5) * ratio_x - 0.5
+			x0_raw := int(math.floor(sample_x))
+			fx := sample_x - f32(x0_raw)
+			if x0_raw < 0 {
+				fx = 0
+			}
+			if x0_raw >= src_w - 1 {
+				fx = 0
+			}
+			x0 := clamp(x0_raw, 0, src_w - 1)
+			x1 := clamp(x0_raw + 1, 0, src_w - 1)
+
+			index_00 := (y0 * src_w + x0) * 4
+			index_01 := (y0 * src_w + x1) * 4
+			index_10 := (y1 * src_w + x0) * 4
+			index_11 := (y1 * src_w + x1) * 4
+			out := ((offset_y + y) * dst_w + offset_x + x) * 4
+			one_minus_x := 1 - fx
+			one_minus_y := 1 - fy
+			for channel in 0 ..< 4 {
+				top := f32(src[index_00 + channel]) * one_minus_x + f32(src[index_01 + channel]) * fx
+				bottom := f32(src[index_10 + channel]) * one_minus_x + f32(src[index_11 + channel]) * fx
+				value := top * one_minus_y + bottom * fy
+				dst[out + channel] = u8(clamp(value, 0, 255))
+			}
+		}
+	}
+}
+
+scale_test :: proc() {
+	src := []u8{
+		255, 0, 0, 255,
+		0, 255, 0, 255,
+		0, 0, 255, 255,
+		255, 255, 255, 255,
+	}
+	defer delete(src)
+	dst := make([]u8, 4 * 8 * 4)
+	defer delete(dst)
+	scale_rgba_fit(src, 2, 2, dst, 4, 8)
+	assert(dst[3] == 0)
+	assert(dst[(7 * 4 + 3) * 4 + 3] == 0)
+	assert(dst[(4 * 4 + 2) * 4 + 3] > 0)
+
+	wide := make([]u8, 8 * 4 * 4)
+	defer delete(wide)
+	scale_rgba_fit(src, 2, 2, wide, 8, 4)
+	assert(wide[(1 * 8 + 0) * 4 + 3] == 0)
+	assert(wide[(1 * 8 + 7) * 4 + 3] == 0)
+	assert(wide[(1 * 8 + 2) * 4 + 3] > 0)
+	fmt.println("scale-test ok")
 }
 
 capture_lost :: proc(c: ^Capture) -> bool {
@@ -530,8 +629,8 @@ capture_poll_dxgi :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	tex_h := int(tex_desc.Height)
 	pitch := int(mapped.RowPitch)
 
-	copy_w := min(c.crop.w, c.width, tex_w - c.crop.x)
-	copy_h := min(c.crop.h, c.height, tex_h - c.crop.y)
+	copy_w := min(c.crop.w, tex_w - c.crop.x)
+	copy_h := min(c.crop.h, tex_h - c.crop.y)
 	if copy_w <= 0 || copy_h <= 0 {
 		capture_set_error(c, "the capture region is outside the captured frame")
 		return false
@@ -541,12 +640,17 @@ capture_poll_dxgi :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 		return false
 	}
 
-	if copy_w != c.width || copy_h != c.height {
-		mem.set(raw_data(c.buffer), 0, len(c.buffer))
+	scaled := c.crop.w != c.width || c.crop.h != c.height
+	frame_w := c.crop.w
+	frame_h := c.crop.h
+	frame := c.buffer
+	if scaled {
+		frame = capture_content(c, c.crop.w, c.crop.h)
+		mem.set(raw_data(frame), 0, len(frame))
 	}
 
 	for y in 0 ..< copy_h {
-		dst := rawptr(uintptr(raw_data(c.buffer)) + uintptr(y * c.width * 4))
+		dst := rawptr(uintptr(raw_data(frame)) + uintptr(y * frame_w * 4))
 		src := rawptr(
 			uintptr(mapped.pData) +
 			uintptr((c.crop.y + y) * pitch) +
@@ -557,14 +661,17 @@ capture_poll_dxgi :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 
 	cursor_draw(
 		&c.cursor,
-		c.buffer,
-		c.width,
-		c.height,
+		frame,
+		frame_w,
+		frame_h,
 		c.crop.w,
 		c.crop.h,
 		c.output_origin[0] + c.crop.x,
 		c.output_origin[1] + c.crop.y,
 	)
+	if scaled {
+		scale_rgba_fit(frame, c.crop.w, c.crop.h, c.buffer, c.width, c.height)
+	}
 	c.has_frame = true
 	return true
 }
@@ -618,5 +725,9 @@ capture_close :: proc(c: ^Capture) {
 	if c.buffer != nil {
 		delete(c.buffer)
 		c.buffer = nil
+	}
+	if c.content != nil {
+		delete(c.content)
+		c.content = nil
 	}
 }

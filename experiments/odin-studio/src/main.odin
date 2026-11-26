@@ -1215,6 +1215,7 @@ main :: proc() {
 	project_test := false
 	export_test := false
 	decode_test_flag := false
+	scale_test_flag := false
 	keep_project := false
 	list_sources_flag := false
 	for arg in os.args {
@@ -1250,6 +1251,9 @@ main :: proc() {
 		}
 		if arg == "--decode-test" {
 			decode_test_flag = true
+		}
+		if arg == "--scale-test" {
+			scale_test_flag = true
 		}
 		if arg == "--keep-project" {
 			keep_project = true
@@ -1345,6 +1349,11 @@ main :: proc() {
 
 	if decode_test_flag {
 		decode_test(open_path)
+		return
+	}
+
+	if scale_test_flag {
+		recorder.scale_test()
 		return
 	}
 
