@@ -49,9 +49,10 @@ same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is best-effort and only
 plays audio embedded in the source MP4; separate Cap microphone/system tracks are
-silent. Exact-frame scrub cache hits are immediate, but a cold 1080p60 batch
-still costs roughly 230–310 ms. Export falls back to video-only when any source
-lacks audio; transitions,
+silent. Exact-frame scrubbing streams JPEGs from one FFmpeg session per source,
+so forward drags stay inside a frame interval; a jump outside its 24-frame
+catch-up restarts FFmpeg and costs roughly 110–170 ms on 1080p60. Export falls
+back to video-only when any source lacks audio; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
 1903+; audio buffers are capped at 10 minutes; system audio records the default
 output only. Window capture errors

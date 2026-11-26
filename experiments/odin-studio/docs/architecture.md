@@ -57,8 +57,9 @@ During a drag the editor:
 2. hides the video node and shows an image node fitted to the preview;
 3. sets the nearest thumbnail as the image source (BUI decodes and caches it on
    worker threads);
-4. asks the decoder for the exact source frame; the newest request wins and a
-   bounded disk cache makes nearby revisits immediate;
+4. asks the decoder for the exact source frame; the newest request wins, a
+   persistent FFmpeg `image2pipe` session decodes forward from the requested
+   frame, and a bounded cache makes nearby revisits immediate;
 5. swaps in the exact frame when it lands;
 6. updates the playhead/labels immediately;
 7. on release, performs one exact `BKVideo` seek, shows the video again and
@@ -135,13 +136,15 @@ openable during the transition, and a Cap writer is the next persistence step.
   release.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
-- The worker keeps one decode at a time, drops stale results and caches up to 48
-  exact frames per session. A request and a ready condition variable wake the
+- The worker keeps one FFmpeg MJPEG stream per source, seeks with `-ss` at the
+  requested frame and reads concatenated JPEGs from stdout. It decodes them at
+  640 pixels wide with `BK_imbuf_decode`, prefetches eight frames, and caches up
+  to 48 by source and frame. Forward requests within 24 frames reuse the
+  stream; a backward or far jump restarts it. On the 1080p60 fixture, a
+  four-frame forward step takes about 10 ms and a restart 110–170 ms
+  (see `performance.md`). A request and a ready condition variable wake the
   worker and waiter directly, so a cached frame is ready in well under a
-  millisecond; a cold 24-frame batch takes roughly 230–310 ms on a 1080p60
-  source. Batch files are removed with `os.remove` per file rather than
-  `os2.remove_all`, whose Windows shell path stalled the worker for hundreds of
-  milliseconds. Preview audio uses a separate miniaudio device and an FFmpeg PCM
+  millisecond. Preview audio uses a separate miniaudio device and an FFmpeg PCM
   stream; the two clocks are reconciled every 500 ms rather than sample-locked.
 
 ## Risks
