@@ -495,5 +495,11 @@ timeline_test :: proc() {
 	assert(len(loaded.clips) == 1)
 	assert(abs(timeline_duration(&loaded) - 1.5) < 1e-9)
 
+	loaded.clips[0].speed = 2
+	assert(abs(timeline_duration(&loaded) - 0.75) < 1e-9)
+	index, source_time = timeline_at(&loaded, 0.375)
+	assert(index == 0 && abs(source_time - 3.25) < 1e-9)
+	loaded.clips[0].speed = 1
+
 	fmt.println("timeline-test ok", name, timeline_duration(&loaded))
 }

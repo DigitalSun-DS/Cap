@@ -33,10 +33,9 @@ change the Rust desktop app; it adds a parallel implementation under
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
 
 Known limits: project files use an Odin-only schema and cannot yet open a Rust
-Cap project; preview is silent (BUI's video has no audio); speed is modelled but
-has no UI control; export falls back to video-only when any source lacks audio;
-transitions, overlays and camera are not implemented; window resizes do not
-rescale the output yet; WGC window capture needs Windows 10 1903+; the
+Cap project; preview is silent (BUI's video has no audio); export falls back to
+video-only when any source lacks audio; transitions, overlays and camera are not
+implemented; window resizes do not rescale the output yet; WGC window capture needs Windows 10 1903+; the
 microphone buffer is capped at 10 minutes. Window capture errors instead of
 silently falling back when WGC is unavailable; turn **Follow window** off to use
 the screen region. Capture is blocked by the OS (`E_ACCESSDENIED`) while the

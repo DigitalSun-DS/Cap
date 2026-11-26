@@ -60,6 +60,7 @@ Editor :: struct {
 	fit_button:     ^bui.BKNode,
 	zoom_in:        ^bui.BKNode,
 	zoom_out:       ^bui.BKNode,
+	speed_dropdown: ^bui.BKNode,
 	split_button:   ^bui.BKNode,
 	delete_button:  ^bui.BKNode,
 	undo_button:    ^bui.BKNode,
@@ -181,6 +182,59 @@ timeline_x_at :: proc(seconds: f64, width: f32) -> f32 {
 
 editor_duration :: proc() -> f64 {
 	return timeline_duration(&editor.timeline)
+}
+
+SPEED_PRESETS := [7]f64{0.25, 0.5, 1, 1.5, 2, 4, 8}
+SPEED_LABELS := [7]cstring{"0.25×", "0.5×", "1×", "1.5×", "2×", "4×", "8×"}
+
+speed_preset_index :: proc(speed: f64) -> int {
+	best := 2
+	best_delta := math.INF_F64
+	for preset, i in SPEED_PRESETS {
+		delta := abs(preset - speed)
+		if delta < best_delta {
+			best = i
+			best_delta = delta
+		}
+	}
+	return best
+}
+
+editor_refresh_speed :: proc() {
+	if editor.speed_dropdown == nil {
+		return
+	}
+	index := 2
+	if editor.selected >= 0 && editor.selected < len(editor.timeline.clips) {
+		index = speed_preset_index(clip_speed(editor.timeline.clips[editor.selected]))
+	}
+	if int(bui.get_num(editor.speed_dropdown, "value")) != index {
+		bui.set_num(editor.speed_dropdown, "value", f64(index))
+	}
+}
+
+editor_set_speed :: proc(preset: int) {
+	index := clamp(preset, 0, len(SPEED_PRESETS) - 1)
+	if editor.selected < 0 || editor.selected >= len(editor.timeline.clips) {
+		editor_refresh_speed()
+		set_status("Select a clip to change its speed")
+		return
+	}
+	clip := &editor.timeline.clips[editor.selected]
+	speed := SPEED_PRESETS[index]
+	if abs(clip_speed(clip^) - speed) < 0.0001 {
+		return
+	}
+	if editor.playing {
+		editor_pause()
+	}
+	editor_push_undo()
+	clip.speed = speed
+	editor_commit_edit()
+	editor_show_time(editor.playhead, true)
+	editor_refresh_speed()
+	editor_update_labels()
+	set_status("Clip speed set to %s", SPEED_LABELS[index])
 }
 
 editor_display_time :: proc() -> f64 {
@@ -386,6 +440,7 @@ editor_update_labels :: proc() {
 		bui.set_str(editor.length_label, "text", cstring(&length_buf[0]))
 	}
 	editor.last_label = time.now()
+	editor_refresh_speed()
 }
 
 editor_update_play_button :: proc() {
@@ -1120,6 +1175,7 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 			}
 		case "Escape":
 			editor.selected = -1
+			editor_refresh_speed()
 			editor_invalidate_timeline()
 			return 1
 		case "Home":

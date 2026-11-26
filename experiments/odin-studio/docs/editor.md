@@ -59,8 +59,11 @@ implemented, so output offsets are a plain running sum.
   `Ctrl+O` opens a recording. The same actions are on the buttons. BUI's global
   bindings only fire when no widget has focus, so the timeline also handles the
   shortcuts itself.
-- **Speed** is in the model and preview (`BK_video_set_rate`) but there is no
-  speed control in the UI yet. Audio is muted in preview regardless.
+- **Speed**: the timeline controls set the selected clip's `speed` preset
+  (0.25×, 0.5×, 1×, 1.5×, 2×, 4×, 8×). The source range is unchanged, so the
+  clip's output duration becomes `(source_out - source_in) / speed`; preview
+  applies it with `BK_video_set_rate` and export uses the same timescale. Audio is
+  muted in preview regardless.
 
 ## Preview and playback
 

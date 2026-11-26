@@ -61,7 +61,7 @@ compatibility and a compositor-based export.
 | Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG thumbnail filmstrip per source; exact `BKVideo` seek on release; 150 ms fallback | Good perceived responsiveness; not frame-accurate during drag |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
-| Speed | Per-clip timescale 0.25–8 with audio modes | Modelled and applied to preview/export; no UI control | Gap |
+| Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; applied to preview and export | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
 | Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + optional AAC | Works for cuts; not a compositor; mixed-audio sources fall back to video-only |
 | Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open; explicit Save | No autosave/debounce or migrations |

@@ -286,6 +286,13 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.zoom_in, "weight", 0)
 	bui.add(controls, editor.zoom_in)
 
+	editor.speed_dropdown = bui.node("dropdown")
+	bui.set_str(editor.speed_dropdown, "label", "Speed")
+	bui.set_items(editor.speed_dropdown, SPEED_LABELS[:])
+	bui.set_num(editor.speed_dropdown, "value", 2)
+	bui.set_num(editor.speed_dropdown, "weight", 0)
+	bui.add(controls, editor.speed_dropdown)
+
 	editor.split_button = button("Split")
 	bui.set_num(editor.split_button, "weight", 0)
 	bui.add(controls, editor.split_button)
@@ -793,6 +800,8 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 			}
 		case .Area:
 		}
+	} else if node == editor.speed_dropdown {
+		editor_set_speed(int(value))
 	}
 }
 
