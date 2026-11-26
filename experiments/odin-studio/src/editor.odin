@@ -388,6 +388,7 @@ editor_show_video :: proc() {
 	editor.scrub_shown = false
 	editor.scrub_exact = false
 	if editor.scrub_image != nil {
+		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 	}
 	if editor.preview != nil {
@@ -1318,14 +1319,13 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		clip_index, source_time := timeline_at(&editor.timeline, editor.scrub_time)
 		if clip_index >= 0 && !editor_scrub_exact_current(source_time) {
 			editor.scrub_exact = false
-			frame_buf: [1024]u8
-			frame_path, frame_source, frame_at, frame_ok := decode_take(frame_buf[:])
+			frame_ib, frame_source, frame_at, frame_ok := decode_take()
 			if frame_ok && frame_source == editor.active_source &&
 			   frame_source >= 0 && frame_source < len(editor.timeline.sources) {
 				source := &editor.timeline.sources[frame_source]
 				if scrub_frame_index(frame_at, f64(source.fps)) ==
 				   scrub_frame_index(source_time, f64(source.fps)) {
-					bui.BK_node_set_image_source(editor.scrub_image, frame_path, bui.BK_FIT_CONTAIN)
+					bui.BK_node_set_imbuf(editor.scrub_image, frame_ib)
 					editor.scrub_exact = true
 					editor.scrub_exact_source = frame_source
 					editor.scrub_exact_time = frame_at
@@ -1535,6 +1535,9 @@ editor_unload :: proc() {
 	editor.did_fit = false
 	editor.last_thumb = -1
 	editor.scrub_exact = false
+	if editor.scrub_image != nil {
+		bui.BK_node_set_imbuf(editor.scrub_image, nil)
+	}
 	decode_invalidate(-1)
 	editor_show_video()
 	editor_update_play_button()

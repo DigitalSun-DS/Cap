@@ -11,6 +11,7 @@ BKContext :: struct {}
 BKWindow :: struct {}
 BuiRaster :: struct {}
 BKVideo :: struct {}
+BKImBuf :: struct {}
 
 BK_FIT_FILL :: 0
 BK_FIT_CONTAIN :: 1
@@ -165,6 +166,11 @@ foreign bui_kit {
 	BK_custom_request_frame :: proc "c" (node: ^BKNode, ms: c.int) ---
 	BK_custom_set_cursor :: proc "c" (node: ^BKNode, cursor: c.int) ---
 	BK_node_set_image_source :: proc "c" (node: ^BKNode, src: cstring, fit: c.int) ---
+	BK_node_set_imbuf :: proc "c" (node: ^BKNode, ib: ^BKImBuf) ---
+	BK_imbuf_decode :: proc "c" (data: rawptr, len: c.size_t, max_w, max_h: c.int) -> ^BKImBuf ---
+	BK_imbuf_load :: proc "c" (path: cstring, max_w, max_h: c.int) -> ^BKImBuf ---
+	BK_imbuf_free :: proc "c" (ib: ^BKImBuf) ---
+	BK_imbuf_size :: proc "c" (ib: ^BKImBuf, w, h: ^c.int) -> c.int ---
 	BK_file_dialog :: proc "c" (
 		title: cstring,
 		mode: c.int,

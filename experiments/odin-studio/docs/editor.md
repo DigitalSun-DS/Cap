@@ -79,9 +79,22 @@ Playback is driven by the clip mapping, not by the raw video clock:
 3. when the video reaches `source_out`, advance to the next clip and seek/play;
 4. at the last clip, pause at the timeline duration.
 
-`BKVideo` has no audio path, so preview is silent. Scrubbing still uses
-`thumbs.odin`: a JPEG filmstrip is generated per source in the background and
-shown on a native image node while dragging. Exact seeks happen on release.
+`BKVideo` has no audio path, so preview is silent. Scrubbing combines the
+`thumbs.odin` JPEG filmstrip with a worker-owned exact-frame decoder:
+
+1. the filmstrip is generated per source in the background and gives immediate
+   feedback on a native image node;
+2. `decode.odin` asks FFmpeg for the exact frame as a JPEG on stdout, decodes it
+   with `BK_imbuf_decode` **on the worker**, and the UI borrows the result with
+   `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no blank
+   frame between thumbnails);
+3. requests are latest-wins, stale decodes are freed, and up to 24 exact frames
+   stay cached by source and frame number;
+4. on release the video is shown again and one exact `BKVideo` seek runs.
+
+`BK_node_set_image_source` is intentionally not used for exact frames: each new
+path is a new BUI image-cache entry with an asynchronous fill, so the node draws
+nothing until the decode lands. Borrowed imbufs avoid that path entirely.
 
 ## Project files
 
