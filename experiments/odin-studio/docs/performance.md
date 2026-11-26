@@ -71,28 +71,47 @@ decoder pool; the drag path itself no longer waits on that.
 ## Export
 
 Both exports used the same 32.433 s, 1920x1080, 60 fps video-only fixture and
-produced 1946 frames. The Rust benchmark uses the full editor compositor and
-`ExportCompression::Maximum`; Odin uses an FFmpeg trim/concat graph and hardware
-NVENC by default. The outputs are not quality-matched, so compare wall time and
-file size together, not wall time alone.
+produced 1946 frames. To compare at similar quality, each Rust preset was paired
+with the Odin bitrate that produced a matching file size: Rust `social`
+(0.15 bpp target) against Odin at `CAP_EXPORT_BPP=0.12`, and Rust `web` (0.08
+bpp target) against Odin at `0.07`. Odin's NVENC VBR undershoots the nominal
+target on this simple screen content, so its bpp is lower to reach the same
+achieved bitrate. Odin's encoder arguments mirror Rust's NVENC export options
+(preset p4, `tune hq`, spatial/temporal AQ, VBR target and maxrate).
 
-| Pipeline | Wall | Output rate | Size | Settings |
-|---|---:|---:|---:|---|
-| Odin NVENC | 8.30–8.62 s (median 8.34) | 233 fps | 23.5 MB | `h264_nvenc`, p5, CQ 20 |
-| Odin x264 | 14.10–14.25 s (median 14.15) | 138 fps | 14.3 MB | `libx264`, medium, CRF 18 |
-| Rust Maximum | 75.2–87.9 s (median 76.4) | 25.5 fps | 46.6 MB | editor compositor, Maximum |
+| Pipeline | Wall | CPU | Peak RSS | Size | Bitrate |
+|---|---:|---:|---:|---:|---:|
+| Rust Social | 113.2 s | 121.0 s | 756 MB | 34.9 MB | 8.60 Mbps |
+| Odin NVENC, bpp 0.12 | 6.76 s | 23.6 s | 738 MB | 33.8 MB | 8.34 Mbps |
+| Rust Web | 99.5 s | 107.3 s | 727 MB | 29.4 MB | 7.24 Mbps |
+| Odin NVENC, bpp 0.07 | 7.29 s | 26.0 s | 735 MB | 29.4 MB | 7.25 Mbps |
 
-Rust spent about 80 CPU-seconds per export. Odin's exports are currently 5–9x
-faster wall-clock on this simple cut, at roughly one-third to one-half the file
-size. That reflects the difference between a simple FFmpeg filter graph with
-hardware H.264 and a compositor-based renderer with a high-quality preset; it
-is not evidence about the languages themselves.
+Odin is 14–17x faster wall-clock and uses 4–5x less CPU at
+essentially the same output size. The peak RSS values are close, but Odin's is
+the sum of the separate `cap-studio` and `ffmpeg` peaks, while Rust's is one
+process. These are pipeline differences: Odin runs a trim/concat filter graph
+and hardware H.264, while Rust runs its full GPU compositor through a separate
+export pipeline and pays for rendering, readback and muxing. They are not a
+language comparison.
+
+Quality was checked against the raw `display.mp4`: Odin measured SSIM 0.99976
+and PSNR 60.9 dB (Social pair), Rust 0.99707 and 47.6 dB; the Web pair was
+0.99969/58.9 dB and 0.99696/47.4 dB. That does **not** mean Odin's encoder is
+better: Rust's compositor output already differs from the raw source (Rust vs
+Odin SSIM 0.99699), likely through GPU RGB-to-NV12 conversion or resampling.
+Sampled frames from both are visually indistinguishable. The SSIM numbers only
+show that the Odin path preserves the source pixels more exactly.
+
+The earlier Maximum comparison (Rust 76.4 s/46.6 MB, Odin CQ20 8.34 s/23.5 MB)
+was not quality-matched and is superseded by these pairs. It remains useful
+only as the default-settings result.
 
 Caveats: Rust's muxer logged an AAC track even though the fixture had no
 microphone (likely silent), while Odin reported `audio false`; Rust also logged
 Media Foundation read errors after the last frame, though every output was
-valid. The quality presets are not matched, so compare file size and CPU along
-with wall time.
+valid. CPU and RSS were sampled externally at 100 ms, so the short Odin runs
+are approximate; Rust's longer runs are more stable. The export table is one
+fresh-process run per pipeline, unlike the three-run scrub medians above.
 
 ## Reproduce
 
@@ -100,16 +119,23 @@ with wall time.
 # Odin scrub and export
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
-$env:CAP_ENCODER="x264"
+$env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
+$env:CAP_ENCODER="nvenc"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
 
 # Rust scrub and export (from apps/desktop-gpui)
 cargo build --release --example scrub-benchmark --example export-benchmark
 $env:PATH="C:\development\projects\cap\target\ffmpeg\bin;$env:PATH"
 .\target\release\examples\scrub-benchmark.exe "C:\path\to\bench.cap" 30 4
-.\target\release\examples\export-benchmark.exe "C:\path\to\bench.cap" 1920 1080 60 3
+
+# Rust matched-quality export (CLI)
+$cap = "C:\path\to\cap.exe"
+& $cap export "C:\path\to\bench.cap" -o "rust-social.mp4" --fps 60 --resolution 1920x1080 --quality social
+& $cap export "C:\path\to\bench.cap" -o "rust-web.mp4" --fps 60 --resolution 1920x1080 --quality web
 ```
 
 The Rust project is a Cap directory with `recording-meta.json` and
 `project-config.json`; the Odin benchmark opens the same segment's
-`display.mp4`.
+`display.mp4`. CPU and peak RSS were sampled with PowerShell
+`TotalProcessorTime`/`PeakWorkingSet64` every 100 ms rather than reported by
+either app.

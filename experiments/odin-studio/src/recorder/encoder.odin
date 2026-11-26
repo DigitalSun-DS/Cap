@@ -129,6 +129,76 @@ encoder_export_args :: proc(kind: Encoder_Kind) -> []string {
 	return encoder_export_x264
 }
 
+Encoder_Export_Args :: struct {
+	values: [dynamic]string,
+	owned:  [dynamic]string,
+}
+
+encoder_export_args_destroy :: proc(args: ^Encoder_Export_Args) {
+	delete(args.values)
+	for text in args.owned {
+		delete(text)
+	}
+	delete(args.owned)
+}
+
+encoder_export_bitrate_args :: proc(kind: Encoder_Kind, bitrate: int) -> (out: Encoder_Export_Args) {
+	target := max(bitrate, 100_000)
+	max_rate := target * 3 / 2
+	buffer := target * 2
+	target_text := fmt.aprintf("%d", target)
+	max_text := fmt.aprintf("%d", max_rate)
+	buffer_text := fmt.aprintf("%d", buffer)
+	append(&out.owned, target_text, max_text, buffer_text)
+	switch kind {
+	case .NVENC:
+		append(
+			&out.values,
+			"-c:v", "h264_nvenc",
+			"-preset", "p4",
+			"-tune", "hq",
+			"-rc", "vbr",
+			"-spatial-aq", "1",
+			"-temporal-aq", "1",
+			"-b_ref_mode", "middle",
+			"-b:v", target_text,
+			"-maxrate", max_text,
+			"-bufsize", buffer_text,
+		)
+	case .QSV:
+		append(
+			&out.values,
+			"-c:v", "h264_qsv",
+			"-preset", "medium",
+			"-b:v", target_text,
+			"-maxrate", max_text,
+			"-bufsize", buffer_text,
+		)
+	case .AMF:
+		append(
+			&out.values,
+			"-c:v", "h264_amf",
+			"-quality", "quality",
+			"-rc", "vbr_peak",
+			"-b:v", target_text,
+			"-maxrate", max_text,
+			"-bufsize", buffer_text,
+		)
+	case .MF:
+		append(&out.values, "-c:v", "h264_mf", "-rate_control", "quality", "-quality", "80")
+	case .X264, .Auto:
+		append(
+			&out.values,
+			"-c:v", "libx264",
+			"-preset", "medium",
+			"-b:v", target_text,
+			"-maxrate", max_text,
+			"-bufsize", buffer_text,
+		)
+	}
+	return
+}
+
 encoder_codec_name :: proc(kind: Encoder_Kind) -> string {
 	switch kind {
 	case .NVENC:

@@ -29,7 +29,9 @@ change the Rust desktop app; it adds a parallel implementation under
   recording loads automatically. A Cap project opens without being written
   back; Save still prompts for a new `.capodin.json`.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
-  selection and AAC when the sources have audio.
+  selection and AAC when the sources have audio. `CAP_ENCODER` forces an
+  encoder; `CAP_EXPORT_BPP` (for example `0.12`) targets a bits-per-pixel
+  bitrate like Rust's quality presets instead of the CQ/CRF default.
 - **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
@@ -37,7 +39,7 @@ change the Rust desktop app; it adds a parallel implementation under
   `--decode-test`, `--audio-test`, `--system-audio-test`, `--scale-test`,
   `--rate-test`, `--scrub-benchmark`, `--encode-test`, `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
-  [`docs/performance.md`](docs/performance.md) for the first relative probes,
+  [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
 

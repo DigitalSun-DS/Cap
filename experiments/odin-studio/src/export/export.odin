@@ -233,7 +233,24 @@ render_controlled :: proc(
 	} else {
 		append(&args, "-map", "[vout]")
 	}
-	append(&args, ..recorder.encoder_export_args(recorder.encoder_pick()))
+	kind := recorder.encoder_pick()
+	bitrate_args: recorder.Encoder_Export_Args
+	defer recorder.encoder_export_args_destroy(&bitrate_args)
+	if bpp_text := os.get_env("CAP_EXPORT_BPP"); bpp_text != "" {
+		defer delete(bpp_text)
+		bpp, parsed := strconv.parse_f64(bpp_text)
+		if parsed && bpp > 0 && first.fps > 0 {
+			bitrate := int(f64(out_width * out_height * first.fps) * bpp)
+			if bitrate > 0 {
+				bitrate_args = recorder.encoder_export_bitrate_args(kind, bitrate)
+			}
+		}
+	}
+	if len(bitrate_args.values) > 0 {
+		append(&args, ..bitrate_args.values[:])
+	} else {
+		append(&args, ..recorder.encoder_export_args(kind))
+	}
 	if with_audio {
 		append(&args, "-c:a", "aac", "-b:a", "192k")
 	}
