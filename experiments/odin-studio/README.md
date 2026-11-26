@@ -20,14 +20,16 @@ change the Rust desktop app; it adds a parallel implementation under
   - FFmpeg hardware H.264 selection (NVENC/QSV/AMF/MF, x264 fallback), quality
     cap, one-second GOPs, CFR pacing, microphone + AAC mux.
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
-  delete, undo/redo, a JPEG scrub filmstrip, zoom/Fit, Play/Pause, and project
-  save/open (`.capodin.json`). A finished recording loads automatically.
+  delete, undo/redo, speed presets, a JPEG filmstrip plus worker-decoded exact
+  scrub frames, zoom/Fit, Play/Pause, and project save/open (`.capodin.json`). A
+  finished recording loads automatically.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC when the sources have audio.
 - **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
-  `--project-test`, `--export-test`, `--encode-test`, `--mic-test`, `--mux-test`.
+  `--project-test`, `--export-test`, `--decode-test`, `--encode-test`, `--mic-test`,
+  `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
@@ -99,6 +101,7 @@ src/editor.odin        preview, timeline, playback, scrub coordination
 src/export/            FFmpeg timeline renderer (separate package)
 src/export_job.odin    background export worker and UI polling
 src/thumbs.odin        background JPEG filmstrip for scrubbing
+src/decode.odin        worker-owned exact frame decode and scrub cache
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, session
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)

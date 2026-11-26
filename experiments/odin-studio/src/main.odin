@@ -1214,6 +1214,7 @@ main :: proc() {
 	timeline_test_flag := false
 	project_test := false
 	export_test := false
+	decode_test_flag := false
 	keep_project := false
 	list_sources_flag := false
 	for arg in os.args {
@@ -1246,6 +1247,9 @@ main :: proc() {
 		}
 		if arg == "--export-test" {
 			export_test = true
+		}
+		if arg == "--decode-test" {
+			decode_test_flag = true
 		}
 		if arg == "--keep-project" {
 			keep_project = true
@@ -1336,6 +1340,11 @@ main :: proc() {
 
 	if export_test {
 		run_export_test(open_path)
+		return
+	}
+
+	if decode_test_flag {
+		decode_test(open_path)
 		return
 	}
 

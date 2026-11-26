@@ -81,6 +81,9 @@ Editor :: struct {
 	scrubbing:      bool,
 	scrub_shown:    bool,
 	scrub_time:     f64,
+	scrub_exact:    bool,
+	scrub_exact_time: f64,
+	scrub_exact_source: int,
 	last_label:     time.Time,
 	last_seek:      time.Time,
 	last_thumb:     int,
@@ -383,6 +386,7 @@ editor_active_thumbs :: proc() -> ^Thumb_Set {
 
 editor_show_video :: proc() {
 	editor.scrub_shown = false
+	editor.scrub_exact = false
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 	}
@@ -409,9 +413,23 @@ editor_show_scrub :: proc() {
 	}
 }
 
+editor_scrub_exact_current :: proc(at: f64) -> bool {
+	if !editor.scrub_exact || editor.active_source < 0 || editor.active_source >= len(editor.timeline.sources) {
+		return false
+	}
+	if editor.scrub_exact_source != editor.active_source {
+		return false
+	}
+	fps := f64(editor.timeline.sources[editor.active_source].fps)
+	return scrub_frame_index(at, fps) == scrub_frame_index(editor.scrub_exact_time, fps)
+}
+
 editor_refresh_thumb :: proc(at: f64) {
 	set := editor_active_thumbs()
 	if set == nil || !thumbs_ready(set) || editor.scrub_image == nil {
+		return
+	}
+	if editor_scrub_exact_current(at) {
 		return
 	}
 	buf: [512]u8
@@ -421,6 +439,19 @@ editor_refresh_thumb :: proc(at: f64) {
 	}
 	editor.last_thumb = index
 	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
+}
+
+editor_request_scrub_frame :: proc() {
+	clip_index, source_time := timeline_at(&editor.timeline, editor.scrub_time)
+	if clip_index < 0 {
+		return
+	}
+	source_index := editor.timeline.clips[clip_index].source
+	if source_index < 0 || source_index >= len(editor.timeline.sources) {
+		return
+	}
+	source := &editor.timeline.sources[source_index]
+	decode_request(source_index, source.path, source_time, f64(source.fps))
 }
 
 editor_update_labels :: proc() {
@@ -485,6 +516,7 @@ editor_set_active_source :: proc(index: int) {
 	if editor.active_source != index {
 		editor.last_thumb = -1
 		editor.last_seek = {}
+		editor.scrub_exact = false
 	}
 	editor.active_source = index
 	editor_media_attach(index)
@@ -547,6 +579,10 @@ editor_scrub_to :: proc(x: f32) {
 	editor.active_clip = clip_index
 	editor.playhead = t
 	editor.scrub_time = t
+	editor_request_scrub_frame()
+	if !editor_scrub_exact_current(source_time) {
+		editor.scrub_exact = false
+	}
 
 	set := editor_active_thumbs()
 	if set != nil && thumbs_ready(set) {
@@ -576,6 +612,7 @@ editor_begin_scrub :: proc(x: f32) {
 	}
 	editor.scrubbing = true
 	editor.drag_was_playing = editor.playing
+	editor.scrub_exact = false
 	if editor.playing {
 		editor_sync_playhead()
 		editor.playing = false
@@ -1278,8 +1315,26 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 
 	if editor.scrubbing {
 		set := editor_active_thumbs()
-		if set != nil && thumbs_ready(set) && editor.last_thumb < 0 {
-			editor_refresh_thumb(editor.scrub_time)
+		clip_index, source_time := timeline_at(&editor.timeline, editor.scrub_time)
+		if clip_index >= 0 && !editor_scrub_exact_current(source_time) {
+			editor.scrub_exact = false
+			frame_buf: [1024]u8
+			frame_path, frame_source, frame_at, frame_ok := decode_take(frame_buf[:])
+			if frame_ok && frame_source == editor.active_source &&
+			   frame_source >= 0 && frame_source < len(editor.timeline.sources) {
+				source := &editor.timeline.sources[frame_source]
+				if scrub_frame_index(frame_at, f64(source.fps)) ==
+				   scrub_frame_index(source_time, f64(source.fps)) {
+					bui.BK_node_set_image_source(editor.scrub_image, frame_path, bui.BK_FIT_CONTAIN)
+					editor.scrub_exact = true
+					editor.scrub_exact_source = frame_source
+					editor.scrub_exact_time = frame_at
+					editor.last_thumb = -1
+				}
+			}
+		}
+		if set != nil && thumbs_ready(set) && editor.last_thumb < 0 && !editor.scrub_exact {
+			editor_refresh_thumb(source_time)
 		}
 		bui.BK_custom_request_frame(node, 16)
 	}
@@ -1479,6 +1534,8 @@ editor_unload :: proc() {
 	editor.waiting_duration = false
 	editor.did_fit = false
 	editor.last_thumb = -1
+	editor.scrub_exact = false
+	decode_invalidate(-1)
 	editor_show_video()
 	editor_update_play_button()
 	editor_update_labels()
