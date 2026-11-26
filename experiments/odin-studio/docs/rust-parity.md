@@ -1,0 +1,135 @@
+# Rust Studio vs Odin Studio — parity notes
+
+This compares the current Odin spike (`explore/odin-bui`) with the Rust
+desktop Studio on `origin/main` at the time of writing. It is a working map of
+what is deliberately the same, what is still missing, and which differences are
+acceptable for a local-only spike.
+
+## Short version
+
+The Odin app already mirrors the important capture shape of the Rust app:
+
+- display, window and area targets;
+- two window semantics: follow the window (WGC item) or record its screen
+  region (DXGI crop);
+- a full-screen area-selection overlay;
+- Windows Graphics Capture for window capture, including cursor and no border;
+- hardware H.264 (NVENC/QSV/AMF/MF) with an x264 fallback;
+- a one-second keyframe interval and constant-rate output;
+- a thumbnail-backed scrub preview that keeps the UI responsive while
+  `BKVideo` decodes a keyframe seek.
+
+The big gaps are on the editor side: the Rust app has a full project/timeline
+model, per-track decoder service, playback with audio, trimming, transitions,
+multi-track timeline, export and crash recovery. The Odin app is still a
+single-clip viewer with a recorder.
+
+## Capture
+
+| Concern | Rust | Odin today | Status / decision |
+|---|---|---|---|
+| Targets | `ScreenCaptureTarget::{Display, Window, Area, CameraOnly, AudioOnly}` | Display, Window, Area | Display/window/area done; camera/system-audio targets absent |
+| Window semantics | `WindowCaptureStyle::{ScreenRegion, FocusedWindow}` | `Source.follow_window`; UI toggle **Follow window** | Same two semantics |
+| Display capture | WGC display item via `scap-direct3d` | DXGI Desktop Duplication | Intentional: no capture border, proven path |
+| Window capture | WGC `CreateForWindow` (follow) or display crop (region) | WGC `CreateForWindow` (follow) or DXGI crop (region) | Matches |
+| Area capture | Display item + GPU `D3D11_BOX` crop | DXGI crop on the CPU readback path | Same pixels; GPU crop is future work |
+| Area selection | Per-display transparent overlays, ratios, snapping, per-display controls | One virtual-screen layered overlay, dim outside, border, handles, size label | Usable replacement; presets/snap/multi-display are missing |
+| Window list | Filtered windows with thumbnails and app icons | Filtered `EnumWindows` list in a dropdown, Refresh button | No thumbnails yet |
+| Display list | Cards with live thumbnails | Dropdown from DXGI outputs | No thumbnails yet |
+| Bounds | `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`, clamps to display | Same DWM bounds, clamps to display | Matches |
+| DPI | Per-monitor v2; physical pixels for Windows capture | Per-monitor v2; physical pixels | Matches |
+| Window resize | Recreate pool + scale to initial output size | Fixed initial output; later content copied top-left, black remainder | Gap: resize scaling |
+| Cursor | Separate cursor timeline/metadata for Studio; optional burned cursor | WGC cursor for window; GDI-composited cursor for display/area | Usable burned cursor; no cursor metadata/effects |
+| Frame delivery | On-change + frame pacer repeats last frame | CFR loop repeats last frame | Same user-visible result |
+| Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Synchronous FFmpeg stdin; duplicate catch-up on short stalls | Gap: sustained backpressure can drop time |
+| Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → `libx264` | Comparable hardware path; no zero-copy texture upload |
+| Keyframes | Fragmented 2 s segments / encoder GOP | `-g fps` (1 s) | Better for editor seeks |
+| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic only, WAV buffer, AAC mux on stop; 10 min cap; no system audio | Gap |
+| Capture loss | Health events, restart policy, keep media | Window close/minimize sets a note, keeps recorded media | Basic behavior |
+| Permissions | macOS TCC + Windows privacy settings messaging | WGC/desktop errors surfaced as text | Gap |
+
+## Editor and timeline
+
+| Concern | Rust | Odin today | Status / decision |
+|---|---|---|---|
+| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | None; one loaded MP4 | Gap |
+| Time model | Output time ↔ source time via `TimelineFrameMapping` | One source clip, view window in seconds | Gap |
+| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) | Works for one clip |
+| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause, timeline requests 16 ms frames | Works, no audio |
+| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | BUI video is muted; no audio preview | Gap |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG thumbnail filmstrip while dragging; exact `BKVideo` seek on release; 150 ms seek fallback | Good perceived responsiveness; not frame-accurate during drag |
+| Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bar, playhead, drag, zoom | Minimal but responsive |
+| Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | None | Gap |
+| Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
+| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | None | Gap |
+| Persistence | Atomic project save, migrations, debounced writes | None | Gap |
+| Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
+
+## Scrub architecture in Odin
+
+`BKVideo` uses `IMFSourceReader::SetCurrentPosition` and decodes forward from a
+keyframe. Seeks are frame-accurate but synchronous on the UI thread and share a
+worker pool with image decoding; a drag must not depend on them.
+
+The Odin editor therefore:
+
+1. extracts a low-resolution JPEG filmstrip once per clip in a background
+   FFmpeg process (`thumbs.odin`; 1–4 thumbs/s, capped at 600 frames);
+2. hides the video node and shows a native BUI `image` node with `fit=contain`
+   while the playhead is dragged, switching its source to the nearest
+   thumbnail;
+3. coalesces seeks and commits one exact seek on release;
+4. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not
+   ready or failed.
+
+This is a smaller version of the Rust design (latest-wins requests, a
+presentation gate, and a cache that hides decoder latency) without building a
+custom decoder service yet. Recordings use a one-second GOP so the final exact
+seek is also bounded.
+
+## Performance decisions already applied
+
+- WGC for window capture so occluded windows record correctly; DXGI for
+  display/area to avoid WGC's capture border.
+- DXGI crop for area/window-region so only the needed pixels are read back.
+- Hardware H.264 auto-selection, reported in the UI.
+- One-second keyframe interval.
+- Even output dimensions and a fixed output size.
+- GDI cursor compositing with a small cached DIB.
+- Thumbnail scrub preview plus exact seek on release.
+- CFR duplicate catch-up to keep wall-clock duration on short encoder stalls.
+
+## Deliberate non-parity for now
+
+- No project JSON, multi-clip timeline, trims, transitions, undo, export.
+- No system audio, microphone device picker, audio preview or A/V master clock.
+- No camera capture; the camera toggle was removed rather than left fake.
+- No window/display thumbnails, source cards, permissions onboarding, crash
+  recovery, tray/hotkeys or library.
+- No GPU crop/compositing; capture is CPU readback into FFmpeg.
+
+## Suggested next slices
+
+1. **Timeline model**: source-range clips, an `outputTime -> sourceTime` map,
+   one or more clips, trim handles, split/delete, undo, project JSON.
+2. **Decoder/preview service**: a worker-owned FFmpeg or Media Foundation
+   reader with a frame cache and latest-wins requests, replacing the filmstrip
+   for frame-accurate drag and playback audio.
+3. **Export**: reuse the timeline map and preview render path; add an offline
+   frame loop and AAC.
+4. **Capture polish**: window-resize scaling, a bounded frame queue, system
+   audio, device pickers, multi-monitor area selection.
+5. **Camera** when it becomes a priority.
+
+## References
+
+Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
+`crates/scap-direct3d/src/lib.rs`, `crates/recording/src/capture_pipeline.rs`,
+`crates/editor/src/editor_instance.rs`, `crates/editor/src/playback.rs`,
+`crates/rendering/src/decoder/`, `apps/desktop-gpui/src/editor_timeline.rs`,
+`apps/desktop-gpui/src/target_overlay.rs`.
+
+Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
+`src/recorder/source.odin`, `src/recorder/session.odin`,
+`src/recorder/encoder.odin`, `src/area_select.odin`, `src/editor.odin`,
+`src/thumbs.odin`.

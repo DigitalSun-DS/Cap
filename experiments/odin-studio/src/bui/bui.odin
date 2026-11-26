@@ -111,8 +111,8 @@ BKCustomEvent :: struct {
 	type:    c.int,
 	x, y:    f32,
 	button:  c.int,
-	clicks:  c.int,
 	mods:    c.int,
+	clicks:  c.int,
 	wheel_x: f32,
 	wheel_y: f32,
 	text:    cstring,
@@ -164,6 +164,18 @@ foreign bui_kit {
 	BK_custom_set :: proc "c" (node: ^BKNode, cls: ^BKCustomClass, data: rawptr) -> c.int ---
 	BK_custom_request_frame :: proc "c" (node: ^BKNode, ms: c.int) ---
 	BK_custom_set_cursor :: proc "c" (node: ^BKNode, cursor: c.int) ---
+	BK_node_set_image_source :: proc "c" (node: ^BKNode, src: cstring, fit: c.int) ---
+	BK_file_dialog :: proc "c" (
+		title: cstring,
+		mode: c.int,
+		dir: cstring,
+		file: cstring,
+		filters: [^]cstring,
+		nfilters: c.int,
+		multiple: c.int,
+		r_paths: ^[^]cstring,
+	) -> c.int ---
+	BK_file_dialog_free :: proc "c" (paths: [^]cstring) ---
 	BK_set_num :: proc "c" (node: ^BKNode, key: cstring, value: f64) -> c.int ---
 	BK_set_str :: proc "c" (node: ^BKNode, key, value: cstring) -> c.int ---
 	BK_set_strs :: proc "c" (node: ^BKNode, key: cstring, values: ^cstring, n: c.int) -> c.int ---
@@ -174,12 +186,14 @@ foreign bui_kit {
 	BK_context_set_host :: proc "c" (ctx: ^BKContext, host: ^BKHost) ---
 	BK_window_supported :: proc "c" () -> c.int ---
 	BK_window_new :: proc "c" (ctx: ^BKContext, title: cstring, width, height: c.int) -> ^BKWindow ---
+	BK_window_close :: proc "c" (win: ^BKWindow) ---
 	BK_window_free :: proc "c" (win: ^BKWindow) ---
 	BK_window_set_callbacks :: proc "c" (win: ^BKWindow, callbacks: ^BKWindowCallbacks) ---
 	BK_window_show :: proc "c" (win: ^BKWindow) ---
 	BK_window_set_title :: proc "c" (win: ^BKWindow, title: cstring) ---
 	BK_window_set_gpu :: proc "c" (win: ^BKWindow, on: c.int) ---
 	BK_window_get_size :: proc "c" (win: ^BKWindow, width, height: ^c.int) ---
+	BK_window_handle :: proc "c" (win: ^BKWindow) -> rawptr ---
 	BK_window_timer :: proc "c" (win: ^BKWindow, ms: c.int) -> c.int ---
 	BK_window_cancel_timer :: proc "c" (win: ^BKWindow, id: c.int) ---
 	BK_window_request_frame :: proc "c" (win: ^BKWindow, vsync: c.int) ---

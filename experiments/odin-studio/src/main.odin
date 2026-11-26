@@ -4,8 +4,12 @@ import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
 import "core:time"
 import "base:runtime"
+
+import win32 "core:sys/windows"
 
 import stbi "vendor:stb/image"
 
@@ -21,17 +25,25 @@ App :: struct {
 	timer_label:    ^bui.BKNode,
 	record_button:  ^bui.BKNode,
 	theme_button:   ^bui.BKNode,
+	open_button:    ^bui.BKNode,
 	display_toggle: ^bui.BKNode,
 	window_toggle:  ^bui.BKNode,
 	area_toggle:    ^bui.BKNode,
-	camera_toggle:  ^bui.BKNode,
 	mic_toggle:     ^bui.BKNode,
+	follow_toggle:  ^bui.BKNode,
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
-	preview_slider: ^bui.BKNode,
-	bitrate:        ^bui.BKNode,
-	hardware:       ^bui.BKNode,
-	project_name:   ^bui.BKNode,
+	source_dropdown: ^bui.BKNode,
+	source_refresh: ^bui.BKNode,
+	area_button:    ^bui.BKNode,
+	area_label:     ^bui.BKNode,
+	source_mode:    recorder.Source_Kind,
+	displays:       []recorder.Display_Info,
+	windows:        []recorder.Window_Info,
+	display_choice: int,
+	window_choice:  int,
+	area:           recorder.Rect,
+	area_valid:     bool,
 	dark:           bool,
 }
 
@@ -110,10 +122,16 @@ update_clock :: proc() {
 	if app.timer_label == nil {
 		return
 	}
-	seconds := recorder.session_seconds()
-	s := fmt.bprintf(scratch[:len(scratch) - 1], "Recording %02d:%02d", seconds / 60, seconds % 60)
-	scratch[len(s)] = 0
-	bui.set_str(app.timer_label, "text", cstring(&scratch[0]))
+	text: string
+	buf: [64]u8
+	if recorder.session_active() {
+		seconds := recorder.session_seconds()
+		text = fmt.bprintf(buf[:len(buf) - 1], "Recording %02d:%02d", seconds / 60, seconds % 60)
+	} else {
+		text = "Idle"
+	}
+	buf[len(text)] = 0
+	bui.set_str(app.timer_label, "text", cstring(&buf[0]))
 }
 
 build_capture :: proc() -> ^bui.BKNode {
@@ -136,23 +154,40 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(targets, app.area_toggle)
 	bui.add(body, targets)
 
-	sep := bui.node("separator")
-	bui.add(body, sep)
+	source_row := bui.node("row")
+	bui.set_num(source_row, "spacing", 6)
+	app.source_dropdown = dropdown("Source", []cstring{"—"}, 0)
+	bui.set_num(app.source_dropdown, "weight", 1)
+	bui.add(source_row, app.source_dropdown)
+	app.source_refresh = button("Refresh")
+	bui.set_num(app.source_refresh, "weight", 0)
+	bui.add(source_row, app.source_refresh)
+	bui.add(body, source_row)
+
+	area_row := bui.node("row")
+	bui.set_num(area_row, "spacing", 6)
+	app.area_button = button("Select area")
+	bui.set_num(app.area_button, "weight", 0)
+	bui.add(area_row, app.area_button)
+	app.area_label = label("Area: none")
+	bui.set_num(app.area_label, "weight", 1)
+	bui.add(area_row, app.area_label)
+	bui.add(body, area_row)
 
 	devices := bui.node("row")
 	bui.set_num(devices, "spacing", 6)
-	app.camera_toggle = toggle("Camera", true)
 	app.mic_toggle = toggle("Microphone", true)
-	bui.add(devices, app.camera_toggle)
+	app.follow_toggle = toggle("Follow window", true)
 	bui.add(devices, app.mic_toggle)
+	bui.add(devices, app.follow_toggle)
 	bui.add(body, devices)
 
 	bui.add(body, bui.node("separator"))
 
-	app.quality = dropdown("Quality", quality_items[:], 0)
-	bui.add(body, app.quality)
 	app.fps = dropdown("Frame rate", fps_items[:], 1)
 	bui.add(body, app.fps)
+	app.quality = dropdown("Quality", quality_items[:], 0)
+	bui.add(body, app.quality)
 
 	bui.add(body, bui.node("separator"))
 
@@ -160,7 +195,7 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.set_num(app.record_button, "emboss", 1)
 	bui.add(body, app.record_button)
 
-	app.timer_label = label("Recording 00:00")
+	app.timer_label = label("Idle")
 	bui.add(body, app.timer_label)
 
 	return left
@@ -171,6 +206,11 @@ build_preview :: proc() -> ^bui.BKNode {
 	if body != nil {
 		frame := bui.node("frame")
 		bui.set_num(frame, "padding", 0)
+		bui.BK_geom_set_manager(frame, bui.BK_GEOM_PACK)
+		bui.BK_geom_set(frame, "reqwidth", 720)
+		bui.BK_geom_set(frame, "reqheight", 240)
+		bui.BK_geom_set(frame, "fill", 1)
+		bui.BK_geom_set(frame, "expand", 1)
 
 		preview := bui.node("video")
 		bui.add(frame, preview)
@@ -180,6 +220,14 @@ build_preview :: proc() -> ^bui.BKNode {
 		bui.BK_geom_set(preview, "fill", 1)
 		bui.BK_geom_set(preview, "expand", 1)
 		editor.preview = preview
+
+		overlay := bui.node("image")
+		bui.add(frame, overlay)
+		bui.BK_geom_set_manager(overlay, bui.BK_GEOM_PLACE)
+		bui.BK_geom_set(overlay, "relwidth", 1)
+		bui.BK_geom_set(overlay, "relheight", 1)
+		editor.scrub_image = overlay
+		editor.preview_frame = frame
 
 		bui.add(body, frame)
 
@@ -201,6 +249,10 @@ build_preview :: proc() -> ^bui.BKNode {
 		spacer := label("")
 		bui.set_num(spacer, "weight", 1)
 		bui.add(transport, spacer)
+
+		app.open_button = button("Open…")
+		bui.set_num(app.open_button, "weight", 0)
+		bui.add(transport, app.open_button)
 
 		editor.fit_button = button("Fit")
 		bui.set_num(editor.fit_button, "weight", 0)
@@ -241,26 +293,6 @@ build_editor :: proc() -> ^bui.BKNode {
 	return p
 }
 
-build_settings :: proc() -> ^bui.BKNode {
-	p, body := panel("Settings (demo)")
-	if body == nil {
-		return p
-	}
-	bui.set_num(p, "collapsed", 1)
-	app.preview_slider = slider("Preview scale", 0, 2, 1)
-	bui.add(body, app.preview_slider)
-	app.bitrate = number("Bitrate (Mbps)", 4, 100, 12)
-	bui.add(body, app.bitrate)
-	app.hardware = toggle("Hardware encoder", true)
-	bui.add(body, app.hardware)
-	name := bui.node("text")
-	bui.set_str(name, "label", "Project name")
-	bui.set_str(name, "value", "Untitled")
-	app.project_name = name
-	bui.add(body, name)
-	return p
-}
-
 build_ui :: proc() -> ^bui.BKNode {
 	root := bui.node("column")
 	bui.set_num(root, "padding", 10)
@@ -289,7 +321,6 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.set_num(right, "weight", 66)
 	bui.add(right, build_preview())
 	bui.add(right, build_editor())
-	bui.add(right, build_settings())
 	bui.add(body, right)
 	bui.add(root, body)
 
@@ -306,6 +337,201 @@ build_ui :: proc() -> ^bui.BKNode {
 	return root
 }
 
+set_dropdown_items :: proc(node: ^bui.BKNode, labels: []string) {
+	if node == nil {
+		return
+	}
+	if len(labels) == 0 {
+		bui.set_items(node, nil)
+		bui.set_num(node, "value", 0)
+		return
+	}
+	bufs := make([][]u8, len(labels))
+	cstrs := make([]cstring, len(labels))
+	for text, i in labels {
+		buf := make([]u8, len(text) + 1)
+		copy(buf, text)
+		buf[len(text)] = 0
+		bufs[i] = buf
+		cstrs[i] = cstring(raw_data(buf))
+	}
+	bui.set_items(node, cstrs)
+	for buf in bufs {
+		delete(buf)
+	}
+	delete(bufs)
+	delete(cstrs)
+}
+
+focus_main_window :: proc() {
+	if app.win == nil {
+		return
+	}
+	handle := bui.BK_window_handle(app.win)
+	if handle != nil {
+		_ = win32.SetForegroundWindow(win32.HWND(handle))
+	}
+}
+
+update_area_label :: proc() {
+	if app.area_label == nil {
+		return
+	}
+	buf: [128]u8
+	text := "Area: none"
+	if app.area_valid {
+		text = fmt.bprintf(buf[:len(buf) - 1], "Area: %dx%d at %d,%d", app.area.w, app.area.h, app.area.x, app.area.y)
+		buf[len(text)] = 0
+	}
+	bui.set_str(app.area_label, "text", cstring(raw_data(text)))
+}
+
+update_source_items :: proc() {
+	if app.source_dropdown == nil {
+		return
+	}
+
+	labels: [dynamic]string
+	switch app.source_mode {
+	case .Display:
+		for display in app.displays {
+			append(&labels, fmt.aprintf("%s", display.name))
+		}
+		if len(labels) == 0 {
+			append(&labels, fmt.aprintf("No displays found"))
+		}
+		app.display_choice = clamp(app.display_choice, 0, max(len(labels) - 1, 0))
+	case .Window:
+		for window in app.windows {
+			append(&labels, fmt.aprintf("%s  (%dx%d)", window.title, window.rect.w, window.rect.h))
+		}
+		if len(labels) == 0 {
+			append(&labels, fmt.aprintf("No windows found"))
+		}
+		app.window_choice = clamp(app.window_choice, 0, max(len(labels) - 1, 0))
+	case .Area:
+		append(&labels, fmt.aprintf("Use Select area"))
+	}
+
+	set_dropdown_items(app.source_dropdown, labels[:])
+	for label in labels {
+		delete(label)
+	}
+	delete(labels)
+
+	choice := app.display_choice
+	if app.source_mode == .Window {
+		choice = app.window_choice
+	} else if app.source_mode == .Area {
+		choice = 0
+	}
+	bui.set_num(app.source_dropdown, "value", f64(choice))
+	update_area_label()
+}
+
+refresh_sources :: proc() {
+	previous_display := -1
+	if len(app.displays) > 0 {
+		previous_display = app.displays[clamp(app.display_choice, 0, len(app.displays) - 1)].index
+	}
+	previous_window: win32.HWND
+	if len(app.windows) > 0 {
+		previous_window = app.windows[clamp(app.window_choice, 0, len(app.windows) - 1)].hwnd
+	}
+
+	if app.displays != nil {
+		recorder.free_displays(app.displays)
+		app.displays = nil
+	}
+	if app.windows != nil {
+		recorder.free_windows(app.windows)
+		app.windows = nil
+	}
+
+	app.displays = recorder.list_displays()
+	app.windows = recorder.list_windows()
+	app.display_choice = 0
+	app.window_choice = 0
+	for display, i in app.displays {
+		if display.index == previous_display {
+			app.display_choice = i
+			break
+		}
+	}
+	for window, i in app.windows {
+		if window.hwnd == previous_window {
+			app.window_choice = i
+			break
+		}
+	}
+	update_source_items()
+	set_status("Found %d display(s), %d window(s)", len(app.displays), len(app.windows))
+}
+
+selected_source :: proc() -> (source: recorder.Source, ok: bool) {
+	switch app.source_mode {
+	case .Display:
+		if len(app.displays) == 0 {
+			return {}, false
+		}
+		index := clamp(app.display_choice, 0, len(app.displays) - 1)
+		return {kind = .Display, display_index = app.displays[index].index}, true
+	case .Window:
+		if len(app.windows) == 0 {
+			return {}, false
+		}
+		index := clamp(app.window_choice, 0, len(app.windows) - 1)
+		follow := app.follow_toggle != nil && bui.get_num(app.follow_toggle, "value") != 0
+		return recorder.source_from_window(app.windows[index].hwnd, follow), true
+	case .Area:
+		if !app.area_valid {
+			return {}, false
+		}
+		return recorder.source_from_area(app.area), true
+	}
+	return {}, false
+}
+
+choose_area :: proc() {
+	rect, ok := select_area()
+	if ok {
+		app.area = rect
+		app.area_valid = true
+		if app.source_mode != .Area {
+			select_target(app.area_toggle)
+		}
+		set_status("Area selected: %dx%d at %d,%d", rect.w, rect.h, rect.x, rect.y)
+		update_source_items()
+	} else {
+		set_status("Area selection cancelled")
+	}
+	focus_main_window()
+}
+
+open_recording :: proc() {
+	filters := [2]cstring{"Video\t*.mp4 *.mov", "All files\t*"}
+	paths: [^]cstring
+	count := bui.BK_file_dialog(
+		"Open recording",
+		0,
+		nil,
+		nil,
+		cast([^]cstring)&filters[0],
+		len(filters),
+		0,
+		&paths,
+	)
+	if count > 0 && paths != nil && paths[0] != nil {
+		path := string(paths[0])
+		editor_load(path)
+		set_status("Opened %s", string(filepath.base(path)))
+	}
+	if paths != nil {
+		bui.BK_file_dialog_free(paths)
+	}
+	focus_main_window()
+}
+
 toggle_recording :: proc() {
 	if recorder.session_active() {
 		path, err := recorder.session_stop()
@@ -313,10 +539,27 @@ toggle_recording :: proc() {
 		if err != "" {
 			set_status("Recording failed: %s", err)
 		} else {
+			note := recorder.session_note()
 			editor_load(path)
-			set_status("Saved %s", string(filepath.base(path)))
+			if note != "" {
+				set_status("Saved %s — %s", string(filepath.base(path)), note)
+			} else {
+				set_status("Saved %s", string(filepath.base(path)))
+			}
 		}
 	} else {
+		source, source_ok := selected_source()
+		if !source_ok {
+			if app.source_mode == .Area {
+				set_status("Select an area first")
+			} else if app.source_mode == .Window {
+				set_status("Select a window first")
+			} else {
+				set_status("No display available")
+			}
+			return
+		}
+
 		fps := 30
 		if app.fps != nil {
 			switch int(bui.get_num(app.fps, "value")) {
@@ -326,14 +569,40 @@ toggle_recording :: proc() {
 				fps = 120
 			}
 		}
-		path, err := recorder.session_start(fps)
+		max_height := 1080
+		if app.quality != nil {
+			switch int(bui.get_num(app.quality, "value")) {
+			case 1:
+				max_height = 1440
+			case 2:
+				max_height = 2160
+			}
+		}
+		mic := app.mic_toggle == nil || bui.get_num(app.mic_toggle, "value") != 0
+		title := recorder.source_title(source)
+		defer delete(title)
+
+		options := recorder.Start_Options {
+			fps        = fps,
+			source     = source,
+			mic        = mic,
+			max_height = max_height,
+		}
+		path, err := recorder.session_start(options)
 		if err != "" {
 			set_status("Record failed: %s", err)
 			update_clock()
 			return
 		}
 		bui.set_str(app.record_button, "text", "Stop")
-		set_status("Recording to %s", string(filepath.base(path)))
+		width, height := recorder.session_size()
+		set_status(
+			"Recording %s — %s %dx%d",
+			title,
+			recorder.session_encoder_name(),
+			width,
+			height,
+		)
 	}
 	update_clock()
 }
@@ -364,10 +633,37 @@ fps_name :: proc(index: int) -> cstring {
 }
 
 select_target :: proc(selected: ^bui.BKNode) {
+	if selected == app.display_toggle {
+		app.source_mode = .Display
+	} else if selected == app.window_toggle {
+		app.source_mode = .Window
+	} else if selected == app.area_toggle {
+		app.source_mode = .Area
+	}
 	bui.set_num(app.display_toggle, "value", selected == app.display_toggle ? f64(1) : f64(0))
 	bui.set_num(app.window_toggle, "value", selected == app.window_toggle ? f64(1) : f64(0))
 	bui.set_num(app.area_toggle, "value", selected == app.area_toggle ? f64(1) : f64(0))
-	set_status("Capture target set to %s", string(bui.get_str(selected, "label")))
+	update_source_items()
+	switch app.source_mode {
+	case .Display:
+		if len(app.displays) > 0 {
+			index := clamp(app.display_choice, 0, len(app.displays) - 1)
+			set_status("Capture source: %s", app.displays[index].name)
+		}
+	case .Window:
+		if len(app.windows) > 0 {
+			index := clamp(app.window_choice, 0, len(app.windows) - 1)
+			set_status("Capture source: %s", app.windows[index].title)
+		} else {
+			set_status("No windows found — use Refresh")
+		}
+	case .Area:
+		if app.area_valid {
+			set_status("Capture source: area %dx%d at %d,%d", app.area.w, app.area.h, app.area.x, app.area.y)
+		} else {
+			set_status("Use Select area to choose a region")
+		}
+	}
 }
 
 on_change :: proc(node: ^bui.BKNode, value: f64) {
@@ -375,18 +671,28 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		set_status("Quality set to %s", string(quality_name(int(value))))
 	} else if node == app.fps {
 		set_status("Frame rate set to %s", string(fps_name(int(value))))
-	} else if node == app.camera_toggle {
-		set_status("Camera %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
+	} else if node == app.follow_toggle {
+		set_status("Window capture %s", value != 0 ? "follows the window" : "uses the screen region")
 	} else if node == app.display_toggle || node == app.window_toggle || node == app.area_toggle {
 		select_target(node)
-	} else if node == app.hardware {
-		set_status("Hardware encoder %s", value != 0 ? "on" : "off")
-	} else if node == app.preview_slider {
-		set_status("Preview scale %.2f", value)
-	} else if node == app.bitrate {
-		set_status("Bitrate %d Mbps", int(value))
+	} else if node == app.source_dropdown {
+		switch app.source_mode {
+		case .Display:
+			app.display_choice = clamp(int(value), 0, max(len(app.displays) - 1, 0))
+			if len(app.displays) > 0 {
+				index := clamp(app.display_choice, 0, len(app.displays) - 1)
+				set_status("Capture source: %s", app.displays[index].name)
+			}
+		case .Window:
+			app.window_choice = clamp(int(value), 0, max(len(app.windows) - 1, 0))
+			if len(app.windows) > 0 {
+				index := clamp(app.window_choice, 0, len(app.windows) - 1)
+				set_status("Capture source: %s", app.windows[index].title)
+			}
+		case .Area:
+		}
 	}
 }
 
@@ -395,6 +701,12 @@ on_click :: proc(node: ^bui.BKNode) {
 		toggle_recording()
 	} else if node == app.theme_button {
 		toggle_theme()
+	} else if node == app.source_refresh {
+		refresh_sources()
+	} else if node == app.area_button {
+		choose_area()
+	} else if node == app.open_button {
+		open_recording()
 	} else if node == editor.play_button {
 		editor_toggle_play()
 	} else if node == editor.fit_button {
@@ -403,8 +715,6 @@ on_click :: proc(node: ^bui.BKNode) {
 		editor_zoom_center(1.0 / 1.5)
 	} else if node == editor.zoom_out {
 		editor_zoom_center(1.5)
-	} else if node != nil {
-		set_status("TODO: %s", string(bui.get_str(node, "text")))
 	}
 }
 
@@ -427,6 +737,14 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if win != nil {
 		bui.BK_window_timer(win, 1000)
 	}
+}
+
+work_dir :: proc() -> string {
+	dir := filepath.dir(os.args[0])
+	if dir == "" {
+		return "."
+	}
+	return dir
 }
 
 render_shot :: proc(width, height: c.int, path: cstring) {
@@ -470,9 +788,9 @@ render_shot :: proc(width, height: c.int, path: cstring) {
 }
 
 run_encode_test :: proc() {
-	path := ".build/encode-test.mp4"
+	path := filepath.join([]string{work_dir(), "encode-test.mp4"}) or_else ".build/encode-test.mp4"
 	width, height, fps := 640, 360, 30
-	enc, err := recorder.encoder_start(path, width, height, fps)
+	enc, err := recorder.encoder_start(path, width, height, width, height, fps)
 	if err != "" {
 		fmt.eprintln(err)
 		return
@@ -514,30 +832,96 @@ run_mic_test :: proc() {
 	time.sleep(3 * time.Second)
 	recorder.mic_stop(&m)
 	samples := recorder.mic_samples(&m)
-	werr := recorder.write_wav(".build/mic-test.wav", samples)
+	wav_path := filepath.join([]string{work_dir(), "mic-test.wav"}) or_else ".build/mic-test.wav"
+	werr := recorder.write_wav(wav_path, samples)
 	fmt.printf("mic-test: %d samples, wav=%v\n", len(samples), werr)
 	recorder.mic_free(&m)
 }
 
 run_mux_test :: proc() {
-	ok, err := recorder.mux_audio(".build/encode-test.mp4", ".build/mic-test.wav", ".build/mux-test.mp4")
+	video := filepath.join([]string{work_dir(), "encode-test.mp4"}) or_else ".build/encode-test.mp4"
+	audio := filepath.join([]string{work_dir(), "mic-test.wav"}) or_else ".build/mic-test.wav"
+	output := filepath.join([]string{work_dir(), "mux-test.mp4"}) or_else ".build/mux-test.mp4"
+	ok, err := recorder.mux_audio(video, audio, output)
 	fmt.println("mux-test", ok, err)
 }
 
-run_record_test :: proc() {
-	started_path, err := recorder.session_start(30)
+run_thumbs_test :: proc(path: string) {
+	set: Thumb_Set
+	thumbs_start(&set, path, 2.0)
+	time.sleep(2 * time.Second)
+	fmt.println("thumbs ready", thumbs_ready(&set), "count", set.count, "failed", set.failed, "fps", set.fps)
+	buf: [512]u8
+	thumb, index := thumbs_path_at(&set, 0.5, buf[:])
+	fmt.println("thumb", string(thumb), "index", index)
+	thumbs_stop(&set)
+}
+
+run_record_test :: proc(options: recorder.Start_Options, seconds: int) {
+	started_path, err := recorder.session_start(options)
 	if err != "" {
 		fmt.eprintln("record-test:", err)
 		return
 	}
-	time.sleep(1 * time.Second)
+	time.sleep(time.Duration(seconds) * time.Second)
 	path, stop_err := recorder.session_stop()
 	fmt.println("record-test started:", started_path)
+	fmt.println("record-test encoder:", recorder.session_encoder_name())
+	w, h := recorder.session_size()
+	fmt.println("record-test size:", w, h)
+	note := recorder.session_note()
+	if note != "" {
+		fmt.println("record-test note:", note)
+	}
 	if stop_err != "" {
 		fmt.eprintln("record-test stop:", stop_err)
 		return
 	}
 	fmt.println("record-test output:", path)
+}
+
+list_sources :: proc() {
+	displays := recorder.list_displays()
+	defer recorder.free_displays(displays)
+	fmt.println("displays:")
+	for display in displays {
+		fmt.println(" ", display.index, display.name)
+	}
+
+	windows := recorder.list_windows()
+	defer recorder.free_windows(windows)
+	fmt.println("windows:")
+	for window in windows {
+		fmt.println(
+			" ",
+			rawptr(window.hwnd),
+			window.rect.w,
+			"x",
+			window.rect.h,
+			window.title,
+		)
+	}
+}
+
+arg_int :: proc(value: string, fallback := 0) -> int {
+	parsed, ok := strconv.parse_int(value)
+	if !ok {
+		return fallback
+	}
+	return parsed
+}
+
+find_window :: proc(title: string) -> win32.HWND {
+	windows := recorder.list_windows()
+	defer recorder.free_windows(windows)
+	needle := strings.to_lower(title)
+	for window in windows {
+		haystack := strings.to_lower(window.title)
+		if strings.contains(haystack, needle) {
+			return window.hwnd
+		}
+	}
+	return nil
 }
 
 main :: proc() {
@@ -547,6 +931,8 @@ main :: proc() {
 	mic_test := false
 	mux_test := false
 	record_test := false
+	thumbs_test := false
+	list_sources_flag := false
 	for arg in os.args {
 		if arg == "--smoke" {
 			smoke = true
@@ -566,17 +952,86 @@ main :: proc() {
 		if arg == "--record-test" {
 			record_test = true
 		}
-	}
-
-	open_path := ""
-	for i := 1; i < len(os.args); i += 1 {
-		if os.args[i] == "--open" && i + 1 < len(os.args) {
-			open_path = os.args[i + 1]
+		if arg == "--thumbs-test" {
+			thumbs_test = true
+		}
+		if arg == "--list-sources" {
+			list_sources_flag = true
+		}
+		if arg == "--area-test" {
+			rect, ok := select_area()
+			if ok {
+				fmt.println("AREA", rect.x, rect.y, rect.w, rect.h)
+			} else {
+				fmt.println("CANCELLED")
+			}
+			return
 		}
 	}
 
+	open_path := ""
+	record_source := recorder.Source {kind = .Display, display_index = 0}
+	record_seconds := 1
+	record_fps := 30
+	record_mic := true
+	for i := 1; i < len(os.args); i += 1 {
+		if os.args[i] == "--open" && i + 1 < len(os.args) {
+			open_path = os.args[i + 1]
+			i += 1
+		} else if os.args[i] == "--record-seconds" && i + 1 < len(os.args) {
+			record_seconds = max(arg_int(os.args[i + 1], 1), 1)
+			i += 1
+		} else if os.args[i] == "--no-mic" {
+			record_mic = false
+		} else if os.args[i] == "--record-fps" && i + 1 < len(os.args) {
+			record_fps = clamp(arg_int(os.args[i + 1], 30), 1, 120)
+			i += 1
+		} else if os.args[i] == "--record-display" && i + 1 < len(os.args) {
+			record_source = {
+				kind          = .Display,
+				display_index = max(arg_int(os.args[i + 1], 0), 0),
+			}
+			i += 1
+		} else if os.args[i] == "--record-window" && i + 1 < len(os.args) {
+			hwnd := find_window(os.args[i + 1])
+			if hwnd == nil {
+				fmt.eprintln("no window matched:", os.args[i + 1])
+				return
+			}
+			record_source = recorder.source_from_window(hwnd, true)
+			i += 1
+		} else if os.args[i] == "--record-window-region" && i + 1 < len(os.args) {
+			hwnd := find_window(os.args[i + 1])
+			if hwnd == nil {
+				fmt.eprintln("no window matched:", os.args[i + 1])
+				return
+			}
+			record_source = recorder.source_from_window(hwnd, false)
+			i += 1
+		} else if os.args[i] == "--record-area" && i + 4 < len(os.args) {
+			rect := recorder.Rect {
+				x = arg_int(os.args[i + 1]),
+				y = arg_int(os.args[i + 2]),
+				w = arg_int(os.args[i + 3]),
+				h = arg_int(os.args[i + 4]),
+			}
+			record_source = recorder.source_from_area(rect)
+			i += 4
+		}
+	}
+
+	if thumbs_test {
+		run_thumbs_test(open_path)
+		return
+	}
+
+	if list_sources_flag {
+		list_sources()
+		return
+	}
+
 	if record_test {
-		run_record_test()
+		run_record_test({fps = record_fps, source = record_source, mic = record_mic}, record_seconds)
 		return
 	}
 
@@ -598,7 +1053,18 @@ main :: proc() {
 	app.dark = true
 	bui.BK_set_theme("dark")
 	app.root = build_ui()
+	refresh_sources()
 	editor_init()
+	defer {
+		if app.displays != nil {
+			recorder.free_displays(app.displays)
+			app.displays = nil
+		}
+		if app.windows != nil {
+			recorder.free_windows(app.windows)
+			app.windows = nil
+		}
+	}
 	if open_path != "" {
 		editor_load(open_path)
 	}
@@ -617,7 +1083,8 @@ main :: proc() {
 		if open_path != "" {
 			time.sleep(600 * time.Millisecond)
 		}
-		render_shot(1180, 760, ".build/shot.png")
+		shot_path := filepath.join([]string{work_dir(), "shot.png"}) or_else "shot.png"
+		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
 		editor_unload()
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
