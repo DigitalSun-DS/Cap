@@ -1,0 +1,3 @@
+[submodule "experiments/odin-studio/vendor/bui"]
+	path = experiments/odin-studio/vendor/bui
+	url = https://github.com/ppmpreetham/BUI.git

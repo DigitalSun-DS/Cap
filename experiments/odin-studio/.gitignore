@@ -1,0 +1,5 @@
+.build/
+src/lib/
+*.exe
+*.pdb
+*.ilk
