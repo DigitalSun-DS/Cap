@@ -341,6 +341,7 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 .\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
+.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
 ```
 
@@ -354,4 +355,8 @@ the JSON, name, source count, clip count, duration and source-range survival, an
 removes the fixture. `--export-test` runs the worker and probes the produced MP4.
 `--rate-test` opens the window, plays the clip at `--rate-speed` (default 2×)
 and logs the source time and playhead every 500 ms; the source time should advance
-at the requested multiple of wall time until the clip ends.
+at the requested multiple of wall time until the clip ends. `--scrub-benchmark`
+drives the exact-frame worker through five regions, waits for each requested
+frame, and prints seek, median and p95 latencies; it measures decode-ready frames,
+not UI composition. See [`performance.md`](performance.md) for the first Rust
+comparison.

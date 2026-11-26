@@ -35,8 +35,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
   `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
   `--decode-test`, `--audio-test`, `--system-audio-test`, `--scale-test`,
-  `--rate-test`, `--encode-test`, `--mic-test`, `--mux-test`.
+  `--rate-test`, `--scrub-benchmark`, `--encode-test`, `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
+  [`docs/performance.md`](docs/performance.md) for the first relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
 
@@ -48,7 +49,9 @@ same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is best-effort and only
 plays audio embedded in the source MP4; separate Cap microphone/system tracks are
-silent. Export falls back to video-only when any source lacks audio; transitions,
+silent. Exact-frame scrub cache hits are immediate, but a cold 1080p60 batch
+still costs roughly 230–310 ms. Export falls back to video-only when any source
+lacks audio; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
 1903+; audio buffers are capped at 10 minutes; system audio records the default
 output only. Window capture errors
@@ -99,6 +102,7 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
+.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
 .\.build\cap-studio.exe --system-audio-test
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"

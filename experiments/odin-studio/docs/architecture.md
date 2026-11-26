@@ -136,9 +136,13 @@ openable during the transition, and a Cap writer is the next persistence step.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
 - The worker keeps one decode at a time, drops stale results and caches up to 48
-  exact frames per session. Preview audio uses a separate miniaudio device and
-  an FFmpeg PCM stream; the two clocks are reconciled every 500 ms rather than
-  sample-locked.
+  exact frames per session. A request and a ready condition variable wake the
+  worker and waiter directly, so a cached frame is ready in well under a
+  millisecond; a cold 24-frame batch takes roughly 230–310 ms on a 1080p60
+  source. Batch files are removed with `os.remove` per file rather than
+  `os2.remove_all`, whose Windows shell path stalled the worker for hundreds of
+  milliseconds. Preview audio uses a separate miniaudio device and an FFmpeg PCM
+  stream; the two clocks are reconciled every 500 ms rather than sample-locked.
 
 ## Risks
 

@@ -59,7 +59,7 @@ per-track data, a compositor-based export and camera.
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame; anchored rate clock drops frames or seeks | Works, no audio |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio playback device fed by an FFmpeg PCM ring buffer per clip; 500 ms drift check | Works for embedded audio; no separate mic/system tracks or 40 ms resync |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker that batch-decodes 24 exact frames into borrowed `BKImBuf`s, latest-wins, 48-frame cache | Exact frames replace the filmstrip as they land; not yet 60 Hz on fast drags |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker that batch-decodes 24 exact frames into borrowed `BKImBuf`s, latest-wins, 48-frame cache; condition-variable wakeups | Cache hits are immediate; cold batch misses cost 230–310 ms on 1080p60, so fast cold drags are not 60 Hz (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
@@ -94,7 +94,9 @@ The Odin editor therefore:
 
 This still lacks Rust's decode-ahead pool and 60 Hz presentation gate, but it is
 a worker-owned cache with latest-wins requests rather than a UI-thread seek per
-drag event. Recordings use a one-second GOP so the final exact seek is bounded.
+drag event. Cache hits are immediate; a cold 24-frame batch still costs roughly
+230–310 ms because it spawns FFmpeg and stages JPEGs on disk. Recordings use a
+one-second GOP so the final exact seek is bounded.
 
 ## Performance decisions already applied
 
@@ -106,6 +108,8 @@ drag event. Recordings use a one-second GOP so the final exact seek is bounded.
 - Even output dimensions and a fixed output size.
 - GDI cursor compositing with a small cached DIB.
 - Thumbnail scrub preview plus exact seek on release.
+- Condition-variable request/ready wakeups for the exact-frame worker, and
+  per-file batch cleanup that avoids the Windows shell delete stall.
 - CFR duplicate catch-up to keep wall-clock duration on short encoder stalls.
 
 ## Deliberate non-parity for now

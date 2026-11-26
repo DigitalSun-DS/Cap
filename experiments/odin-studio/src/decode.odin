@@ -33,13 +33,14 @@ Decoded_Frame :: struct {
 
 Decode_Service :: struct {
 	mutex:          sync.Mutex,
+	ready_cond:     sync.Cond,
+	request_cond:   sync.Cond,
 	thread:         ^thread.Thread,
 	running:        b32,
 	stop:           b32,
 	requests:       int,
 	batches:        int,
 	cache:          [dynamic]Decode_Cache_Entry,
-	batch_dirs:     [dynamic]string,
 	dir:            string,
 	request_path:   string,
 	request_time:   f64,
@@ -117,6 +118,15 @@ decode_cache_add :: proc(source: int, frame: int, ib: ^bui.BKImBuf, used: int) {
 	}
 }
 
+decode_mark_ready :: proc(service: ^Decode_Service, source: int, at: f64, gen: u64, ib: ^bui.BKImBuf) {
+	service.ready_ib = ib
+	service.ready_time = at
+	service.ready_source = source
+	service.ready_gen = gen
+	service.ready = true
+	sync.cond_signal(&service.ready_cond)
+}
+
 decode_run_batch :: proc(
 	service: ^Decode_Service,
 	source: int,
@@ -134,13 +144,6 @@ decode_run_batch :: proc(
 	service.batches += 1
 	batch_dir := fmt.aprintf("%s\\batch-%06d", service.dir, service.batches)
 	defer delete(batch_dir)
-	if len(service.batch_dirs) >= 4 {
-		oldest := service.batch_dirs[0]
-		_ = os2.remove_all(oldest)
-		delete(oldest)
-		ordered_remove(&service.batch_dirs, 0)
-	}
-	append(&service.batch_dirs, fmt.aprintf("%s", batch_dir))
 	if err := os.make_directory(batch_dir); err != nil {
 		service.batches -= 1
 		return false
@@ -209,6 +212,12 @@ decode_run_batch :: proc(
 		}
 		append(&decoded, Decoded_Frame{frame = number, ib = ib})
 	}
+	for file in files {
+		if file.type == .Regular {
+			_ = os.remove(file.fullpath)
+		}
+	}
+	_ = os.remove(batch_dir)
 	if len(decoded) == 0 {
 		return false
 	}
@@ -223,11 +232,7 @@ decode_run_batch :: proc(
 		item.ib = nil
 	}
 	if ib := decode_cache_find(source, frame); ib != nil {
-		service.ready_ib = ib
-		service.ready_time = f64(frame) / rate
-		service.ready_source = source
-		service.ready_gen = gen
-		service.ready = true
+		decode_mark_ready(service, source, f64(frame) / rate, gen, ib)
 		return true
 	}
 	return false
@@ -279,11 +284,7 @@ decode_run_single :: proc(
 	}
 	decode_cache_add(source, frame, ib, service.requests)
 	if entry := decode_cache_find(source, frame); entry != nil {
-		service.ready_ib = entry
-		service.ready_time = f64(frame) / rate
-		service.ready_source = source
-		service.ready_gen = gen
-		service.ready = true
+		decode_mark_ready(service, source, f64(frame) / rate, gen, entry)
 		return true
 	}
 	return false
@@ -306,6 +307,13 @@ decode_worker :: proc(t: ^thread.Thread) {
 		has := false
 
 		sync.lock(&service.mutex)
+		for !service.has_request && !bool(sync.atomic_load(&service.stop)) {
+			sync.cond_wait(&service.request_cond, &service.mutex)
+		}
+		if bool(sync.atomic_load(&service.stop)) {
+			sync.unlock(&service.mutex)
+			break
+		}
 		if service.has_request {
 			path = service.request_path
 			service.request_path = ""
@@ -321,18 +329,13 @@ decode_worker :: proc(t: ^thread.Thread) {
 		sync.unlock(&service.mutex)
 
 		if !has {
-			time.sleep(2 * time.Millisecond)
 			continue
 		}
 
 		cached := false
 		sync.lock(&service.mutex)
 		if ib := decode_cache_find(source, frame); ib != nil {
-			service.ready_ib = ib
-			service.ready_time = at
-			service.ready_source = source
-			service.ready_gen = gen
-			service.ready = true
+			decode_mark_ready(service, source, at, gen, ib)
 			cached = true
 		}
 		sync.unlock(&service.mutex)
@@ -382,6 +385,9 @@ decode_stop :: proc() {
 		return
 	}
 	sync.atomic_store(&decode.stop, true)
+	sync.lock(&decode.mutex)
+	sync.cond_broadcast(&decode.request_cond)
+	sync.unlock(&decode.mutex)
 	if decode.thread != nil {
 		thread.join(decode.thread)
 		thread.destroy(decode.thread)
@@ -397,11 +403,6 @@ decode_stop :: proc() {
 		decode.last_key = ""
 	}
 	decode_clear_cache()
-	for dir in decode.batch_dirs {
-		delete(dir)
-	}
-	delete(decode.batch_dirs)
-	decode.batch_dirs = nil
 	decode.ready_ib = nil
 	decode.front = nil
 	decode.has_request = false
@@ -456,6 +457,7 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64) {
 	decode.request_gen += 1
 	decode.request_gen = max(decode.request_gen, 1)
 	decode.has_request = true
+	sync.cond_signal(&decode.request_cond)
 	sync.unlock(&decode.mutex)
 	if previous != "" {
 		delete(previous)
@@ -474,6 +476,26 @@ decode_take :: proc() -> (ib: ^bui.BKImBuf, source: int, at: f64, ok: bool) {
 	decode.ready = false
 	decode.front = decode.ready_ib
 	return decode.ready_ib, decode.ready_source, decode.ready_time, true
+}
+
+decode_wait :: proc(timeout: time.Duration) -> bool {
+	if !bool(sync.atomic_load(&decode.running)) {
+		return false
+	}
+	sync.lock(&decode.mutex)
+	defer sync.unlock(&decode.mutex)
+	if bool(decode.ready) {
+		return true
+	}
+	deadline := time.now()
+	for !bool(decode.ready) {
+		remaining := timeout - time.since(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		_ = sync.cond_wait_with_timeout(&decode.ready_cond, &decode.mutex, remaining)
+	}
+	return true
 }
 
 decode_invalidate :: proc(source: int) {
@@ -523,6 +545,9 @@ decode_test :: proc(path: string) {
 		deadline := time.now()
 		found := false
 		for time.since(deadline) < 8 * time.Second {
+			if !decode_wait(8 * time.Second) {
+				break
+			}
 			ib, _, frame_at, ok := decode_take()
 			if ok {
 				width, height: c.int
@@ -532,7 +557,6 @@ decode_test :: proc(path: string) {
 				found = width > 0 && height > 0
 				break
 			}
-			time.sleep(5 * time.Millisecond)
 		}
 		if !found {
 			fmt.eprintln("decode-test: timed out")
@@ -544,13 +568,15 @@ decode_test :: proc(path: string) {
 	decode_request(0, path, 0.25, 30)
 	deadline := time.now()
 	for time.since(deadline) < 2 * time.Second {
+		if !decode_wait(2 * time.Second) {
+			break
+		}
 		if _, _, _, ok := decode_take(); ok {
 			elapsed := time.duration_milliseconds(time.since(started))
 			fmt.println("decode-test cache ms", elapsed)
 			fmt.println("decode-test ok")
 			return
 		}
-		time.sleep(5 * time.Millisecond)
 	}
 	fmt.eprintln("decode-test: cache miss")
 }

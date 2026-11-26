@@ -1315,6 +1315,9 @@ main :: proc() {
 	cap_write_test_flag := false
 	export_test := false
 	decode_test_flag := false
+	scrub_benchmark := false
+	scrub_benchmark_steps := 30
+	scrub_benchmark_step_frames := 4
 	audio_test := false
 	system_audio_test_flag := false
 	scale_test_flag := false
@@ -1360,6 +1363,9 @@ main :: proc() {
 		}
 		if arg == "--decode-test" {
 			decode_test_flag = true
+		}
+		if arg == "--scrub-benchmark" {
+			scrub_benchmark = true
 		}
 		if arg == "--audio-test" {
 			audio_test = true
@@ -1416,6 +1422,12 @@ main :: proc() {
 			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed > 0 {
 				rate_test_speed = parsed
 			}
+			i += 1
+		} else if os.args[i] == "--bench-steps" && i + 1 < len(os.args) {
+			scrub_benchmark_steps = max(arg_int(os.args[i + 1], 30), 1)
+			i += 1
+		} else if os.args[i] == "--bench-step-frames" && i + 1 < len(os.args) {
+			scrub_benchmark_step_frames = max(arg_int(os.args[i + 1], 4), 1)
 			i += 1
 		} else if os.args[i] == "--record-fps" && i + 1 < len(os.args) {
 			record_fps = clamp(arg_int(os.args[i + 1], 30), 1, 120)
@@ -1486,6 +1498,11 @@ main :: proc() {
 
 	if decode_test_flag {
 		decode_test(open_path)
+		return
+	}
+
+	if scrub_benchmark {
+		run_scrub_benchmark(open_path, scrub_benchmark_steps, scrub_benchmark_step_frames)
 		return
 	}
 
