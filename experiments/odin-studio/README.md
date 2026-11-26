@@ -16,16 +16,21 @@ change the Rust desktop app; it adds a parallel implementation under
   `libx264` over stdin, microphone captured with miniaudio, AAC mux on stop,
   CFR pacing at the selected frame rate. Files land in
   `%USERPROFILE%\Videos\Cap Odin`.
+- **Phase 4 (first slice)** — editor preview and timeline: a BUI video node
+  plays the recorded MP4, and a custom-drawn timeline shows the ruler, clip and
+  playhead. Drag to seek, wheel or +/− to zoom, Play/Pause and Fit. The clip
+  loads automatically after a recording, or via `--open <path>`.
 - Headless verification: `--smoke` creates and renders a native window;
   `--shot` renders the same tree to `.build/shot.png`; `--record-test` records
   the desktop for 1 s; `--encode-test`, `--mic-test` and `--mux-test` exercise
   the pipeline pieces.
 
 Known limits: the quality selector still records at the native desktop
-resolution, and capture is blocked by the OS (`E_ACCESSDENIED`) while the
-desktop shows protected/DRM content. The recorder wakes the display and holds
-off idle sleep while recording. The microphone buffer is capped at 10 minutes;
-video length is unbounded.
+resolution; the editor handles one clip with no trimming, effects or export
+yet, and the preview area is a fixed 720×240. Capture is blocked by the OS
+(`E_ACCESSDENIED`) while the desktop shows protected/DRM content. The recorder
+wakes the display and holds off idle sleep while recording. The microphone
+buffer is capped at 10 minutes; video length is unbounded.
 
 ## Build
 

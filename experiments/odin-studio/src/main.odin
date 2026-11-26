@@ -40,7 +40,6 @@ scratch: [512]u8
 
 quality_items := [3]cstring{"1080p", "1440p", "4K"}
 fps_items := [3]cstring{"30 fps", "60 fps", "120 fps"}
-editor_buttons := [6]cstring{"Split", "Zoom", "3D", "Undo", "Redo", "Export"}
 
 label :: proc(text: cstring) -> ^bui.BKNode {
 	n := bui.node("label")
@@ -170,18 +169,43 @@ build_capture :: proc() -> ^bui.BKNode {
 build_preview :: proc() -> ^bui.BKNode {
 	p, body := panel("Preview")
 	if body != nil {
-		box := bui.node("box")
-		bui.set_num(box, "height", 14)
-		hint := label("Preview placeholder")
-		bui.set_num(hint, "align", 1)
-		bui.add(box, hint)
-		bui.add(box, label("Capture and compositing arrive with the Odin pipeline."))
-		bui.add(body, box)
+		frame := bui.node("frame")
+		bui.set_num(frame, "padding", 0)
 
-		bar := bui.node("progress")
-		bui.set_num(bar, "factor", 0)
-		bui.set_str(bar, "text", "00:00 / 00:00")
-		bui.add(body, bar)
+		preview := bui.node("video")
+		bui.add(frame, preview)
+		bui.BK_geom_set_manager(preview, bui.BK_GEOM_PACK)
+		bui.BK_geom_set(preview, "reqwidth", 720)
+		bui.BK_geom_set(preview, "reqheight", 240)
+		bui.BK_geom_set(preview, "fill", 1)
+		bui.BK_geom_set(preview, "expand", 1)
+		editor.preview = preview
+
+		bui.add(body, frame)
+
+		transport := bui.node("row")
+		bui.set_num(transport, "spacing", 8)
+
+		editor.play_button = button("Play")
+		bui.set_num(editor.play_button, "weight", 0)
+		bui.add(transport, editor.play_button)
+
+		editor.time_label = label("00:00")
+		bui.set_num(editor.time_label, "weight", 0)
+		bui.add(transport, editor.time_label)
+
+		editor.length_label = label("/ 00:00")
+		bui.set_num(editor.length_label, "weight", 0)
+		bui.add(transport, editor.length_label)
+
+		spacer := label("")
+		bui.set_num(spacer, "weight", 1)
+		bui.add(transport, spacer)
+
+		editor.fit_button = button("Fit")
+		bui.set_num(editor.fit_button, "weight", 0)
+		bui.add(transport, editor.fit_button)
+		bui.add(body, transport)
 	}
 	return p
 }
@@ -191,15 +215,29 @@ build_editor :: proc() -> ^bui.BKNode {
 	if body == nil {
 		return p
 	}
+
 	controls := bui.node("row")
 	bui.set_num(controls, "spacing", 6)
-	for text in editor_buttons {
-		b := button(text)
-		bui.set_num(b, "weight", 0)
-		bui.add(controls, b)
-	}
+
+	editor.zoom_out = button("-")
+	bui.set_num(editor.zoom_out, "weight", 0)
+	bui.add(controls, editor.zoom_out)
+
+	editor.zoom_in = button("+")
+	bui.set_num(editor.zoom_in, "weight", 0)
+	bui.add(controls, editor.zoom_in)
+
+	spacer := label("")
+	bui.set_num(spacer, "weight", 1)
+	bui.add(controls, spacer)
 	bui.add(body, controls)
-	bui.add(body, label("Timeline placeholder: tracks, windows, zoom and 3D lanes land in phase 4."))
+
+	timeline := bui.node("custom")
+	bui.set_num(timeline, "height", 5)
+	bui.add(body, timeline)
+	editor.timeline = timeline
+
+	bui.add(body, label("Drag to seek · wheel to zoom"))
 	return p
 }
 
@@ -208,6 +246,7 @@ build_settings :: proc() -> ^bui.BKNode {
 	if body == nil {
 		return p
 	}
+	bui.set_num(p, "collapsed", 1)
 	app.preview_slider = slider("Preview scale", 0, 2, 1)
 	bui.add(body, app.preview_slider)
 	app.bitrate = number("Bitrate (Mbps)", 4, 100, 12)
@@ -274,6 +313,7 @@ toggle_recording :: proc() {
 		if err != "" {
 			set_status("Recording failed: %s", err)
 		} else {
+			editor_load(path)
 			set_status("Saved %s", string(filepath.base(path)))
 		}
 	} else {
@@ -355,6 +395,14 @@ on_click :: proc(node: ^bui.BKNode) {
 		toggle_recording()
 	} else if node == app.theme_button {
 		toggle_theme()
+	} else if node == editor.play_button {
+		editor_toggle_play()
+	} else if node == editor.fit_button {
+		editor_fit()
+	} else if node == editor.zoom_in {
+		editor_zoom_center(1.0 / 1.5)
+	} else if node == editor.zoom_out {
+		editor_zoom_center(1.5)
 	} else if node != nil {
 		set_status("TODO: %s", string(bui.get_str(node, "text")))
 	}
@@ -520,6 +568,13 @@ main :: proc() {
 		}
 	}
 
+	open_path := ""
+	for i := 1; i < len(os.args); i += 1 {
+		if os.args[i] == "--open" && i + 1 < len(os.args) {
+			open_path = os.args[i + 1]
+		}
+	}
+
 	if record_test {
 		run_record_test()
 		return
@@ -543,6 +598,10 @@ main :: proc() {
 	app.dark = true
 	bui.BK_set_theme("dark")
 	app.root = build_ui()
+	editor_init()
+	if open_path != "" {
+		editor_load(open_path)
+	}
 
 	app.ctx = bui.BK_context_new(app.root)
 	host := bui.BKHost {
@@ -555,7 +614,11 @@ main :: proc() {
 	bui.BK_set_theme("dark")
 
 	if shot {
+		if open_path != "" {
+			time.sleep(600 * time.Millisecond)
+		}
 		render_shot(1180, 760, ".build/shot.png")
+		editor_unload()
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
 		return
@@ -578,6 +641,7 @@ main :: proc() {
 	if smoke {
 		bui.BK_window_render_now(app.win)
 		fmt.println("smoke ok: native window created and rendered")
+		editor_unload()
 		bui.BK_window_free(app.win)
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
@@ -590,6 +654,7 @@ main :: proc() {
 	fmt.println("BUI", string(bui.BK_version_string()))
 	bui.BK_window_run()
 
+	editor_unload()
 	bui.BK_window_free(app.win)
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)

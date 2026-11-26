@@ -10,6 +10,34 @@ BKNode :: struct {}
 BKContext :: struct {}
 BKWindow :: struct {}
 BuiRaster :: struct {}
+BKVideo :: struct {}
+
+BK_FIT_FILL :: 0
+BK_FIT_CONTAIN :: 1
+BK_FIT_COVER :: 2
+BK_FIT_NONE :: 3
+BK_FIT_SCALE_DOWN :: 4
+
+BK_GEOM_NONE :: 0
+BK_GEOM_PACK :: 1
+BK_GEOM_GRID :: 2
+BK_GEOM_PLACE :: 3
+
+BK_VIDEO_LOADING :: 0
+BK_VIDEO_PLAYING :: 1
+BK_VIDEO_PAUSED :: 2
+BK_VIDEO_ENDED :: 3
+BK_VIDEO_ERROR :: 4
+
+BK_CUSTOM_PRESS :: 1
+BK_CUSTOM_RELEASE :: 2
+BK_CUSTOM_MOTION :: 3
+BK_CUSTOM_LEAVE :: 4
+BK_CUSTOM_WHEEL :: 5
+BK_CUSTOM_KEY :: 6
+BK_CUSTOM_KEYUP :: 7
+BK_CUSTOM_FOCUS :: 8
+BK_CUSTOM_BLUR :: 9
 
 BK_SHIFT :: 1
 BK_CTRL :: 2
@@ -79,6 +107,27 @@ BKWindowCallbacks :: struct {
 	on_focus: proc "c" (data: rawptr, win: ^BKWindow, active: c.int),
 }
 
+BKCustomEvent :: struct {
+	type:    c.int,
+	x, y:    f32,
+	button:  c.int,
+	clicks:  c.int,
+	mods:    c.int,
+	wheel_x: f32,
+	wheel_y: f32,
+	text:    cstring,
+	keysym:  cstring,
+}
+
+BKCustomClass :: struct {
+	event:     proc "c" (data: rawptr, node: ^BKNode, e: ^BKCustomEvent) -> c.int,
+	frame:     proc "c" (data: rawptr, node: ^BKNode),
+	draw:      proc "c" (data: rawptr, node: ^BKNode, r: ^BuiRaster, rect: [^]c.int),
+	on_free:   proc "c" (data: rawptr, node: ^BKNode),
+	natural_w: c.int,
+	natural_h: c.int,
+}
+
 foreign bui_kit {
 	BK_version :: proc "c" () -> c.int ---
 	BK_version_string :: proc "c" () -> cstring ---
@@ -93,6 +142,28 @@ foreign bui_kit {
 	BK_node_add :: proc "c" (parent, child: ^BKNode, index: c.int) -> c.int ---
 	BK_node_child :: proc "c" (node: ^BKNode, i: c.int) -> ^BKNode ---
 	BK_node_type :: proc "c" (node: ^BKNode) -> cstring ---
+	BK_node_invalidate :: proc "c" (node: ^BKNode) ---
+	BK_node_relayout :: proc "c" (node: ^BKNode) ---
+	BK_node_rect :: proc "c" (node: ^BKNode, rect: ^c.int) ---
+	BK_geom_set_manager :: proc "c" (node: ^BKNode, manager: c.int) ---
+	BK_geom_set :: proc "c" (node: ^BKNode, key: cstring, value: f64) -> c.int ---
+	BK_unit :: proc "c" () -> c.int ---
+	BK_node_set_video :: proc "c" (node: ^BKNode, video: ^BKVideo, fit: c.int) ---
+	BK_video_new :: proc "c" (src: cstring) -> ^BKVideo ---
+	BK_video_free :: proc "c" (video: ^BKVideo) ---
+	BK_video_play :: proc "c" (video: ^BKVideo) ---
+	BK_video_pause :: proc "c" (video: ^BKVideo) ---
+	BK_video_seek :: proc "c" (video: ^BKVideo, seconds: f64) ---
+	BK_video_set_rate :: proc "c" (video: ^BKVideo, rate: f64) ---
+	BK_video_set_loop :: proc "c" (video: ^BKVideo, loop: c.int) ---
+	BK_video_set_controls :: proc "c" (video: ^BKVideo, on: c.int) ---
+	BK_video_state :: proc "c" (video: ^BKVideo) -> c.int ---
+	BK_video_time :: proc "c" (video: ^BKVideo) -> f64 ---
+	BK_video_duration :: proc "c" (video: ^BKVideo) -> f64 ---
+	BK_video_size :: proc "c" (video: ^BKVideo, w, h: ^c.int) -> c.int ---
+	BK_custom_set :: proc "c" (node: ^BKNode, cls: ^BKCustomClass, data: rawptr) -> c.int ---
+	BK_custom_request_frame :: proc "c" (node: ^BKNode, ms: c.int) ---
+	BK_custom_set_cursor :: proc "c" (node: ^BKNode, cursor: c.int) ---
 	BK_set_num :: proc "c" (node: ^BKNode, key: cstring, value: f64) -> c.int ---
 	BK_set_str :: proc "c" (node: ^BKNode, key, value: cstring) -> c.int ---
 	BK_set_strs :: proc "c" (node: ^BKNode, key: cstring, values: ^cstring, n: c.int) -> c.int ---
@@ -129,6 +200,11 @@ foreign bui_gpu {
 	BUI_raster_width :: proc "c" (r: ^BuiRaster) -> c.int ---
 	BUI_raster_height :: proc "c" (r: ^BuiRaster) -> c.int ---
 	BUI_raster_pixels :: proc "c" (r: ^BuiRaster) -> [^]u32 ---
+	BUI_raster_fill_rect :: proc "c" (r: ^BuiRaster, x, y, w, h: f32, rgba: [^]f32) ---
+	BUI_raster_round_rect :: proc "c" (r: ^BuiRaster, x, y, w, h, radius: f32, rgba: [^]f32) ---
+	BUI_raster_line :: proc "c" (r: ^BuiRaster, x1, y1, x2, y2, width: f32, rgba: [^]f32) ---
+	BUI_raster_text :: proc "c" (r: ^BuiRaster, x, y: f32, utf8: cstring, len: c.int, size: f32, rgba: [^]f32) -> c.int ---
+	BUI_raster_set_clip :: proc "c" (r: ^BuiRaster, x, y, w, h: c.int) ---
 }
 
 is_version_at_least :: proc(major, minor, patch: c.int) -> bool {

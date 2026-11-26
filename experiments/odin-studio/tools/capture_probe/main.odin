@@ -33,6 +33,11 @@ wake_display :: proc() {
 	_ = win32.SendMessageW(win32.HWND(uintptr(0xFFFF)), 0x0112, win32.WPARAM(0xF170), win32.LPARAM(-1))
 }
 
+// Probe-only harness: the laptop panel on this machine powers down while the
+// desktop keeps composing, which makes DuplicateOutput return black frames or
+// fail with E_ACCESSDENIED. Driving a visible window and re-asserting display
+// power keeps the capture path alive for the probe; the app should rely on real
+// desktop activity and treat E_ACCESSDENIED as "display off / secure desktop".
 STIMULATE :: true
 stimulus_hwnd: win32.HWND
 
@@ -330,7 +335,9 @@ session_init :: proc(s: ^Session, verbose := true) -> bool {
 		}
 	}
 
-	fmt.printfln("enumerated %d adapter(s), %d output(s)", adapter_count, output_count)
+	if verbose {
+		fmt.printfln("enumerated %d adapter(s), %d output(s)", adapter_count, output_count)
+	}
 
 	if !chosen {
 		fmt.eprintfln("no duplicatable desktop output found")
@@ -468,19 +475,6 @@ capture_frame :: proc(s: ^Session, resource: ^dxgi.IResource, cap: ^Capture) -> 
 	}
 
 	base := cap.count * cap.frame_bytes
-	src_bytes := cast([^]u8)mapped.pData
-	if cap.count == 0 {
-		fmt.printfln(
-			"diag: mapped row pitch=%d bytes@%d,%d = %02x %02x %02x %02x",
-			mapped.RowPitch,
-			width - 1,
-			height - 1,
-			src_bytes[(height - 1) * int(mapped.RowPitch) + (width - 1) * 4 + 0],
-			src_bytes[(height - 1) * int(mapped.RowPitch) + (width - 1) * 4 + 1],
-			src_bytes[(height - 1) * int(mapped.RowPitch) + (width - 1) * 4 + 2],
-			src_bytes[(height - 1) * int(mapped.RowPitch) + (width - 1) * 4 + 3],
-		)
-	}
 	for y in 0 ..< height {
 		dst := rawptr(uintptr(raw_data(cap.buffer)) + uintptr(base + y * row_bytes))
 		src := rawptr(uintptr(mapped.pData) + uintptr(y * int(mapped.RowPitch)))
@@ -663,7 +657,19 @@ main :: proc() {
 
 	bgra_bytes := cap.count * cap.frame_bytes
 	bmp_bytes := 0
+	first_frame_all_black := false
 	if cap.count > 0 {
+		first_frame_all_black = true
+		for b in cap.buffer[:cap.frame_bytes] {
+			if b != 0 {
+				first_frame_all_black = false
+				break
+			}
+		}
+		if first_frame_all_black {
+			fmt.println("warning: first frame is entirely black; the display may be off")
+		}
+
 		bmp_bytes = 54 + cap.frame_bytes
 		if !write_bmp(BMP_PATH, cap.buffer[:cap.frame_bytes], cap.width, cap.height) {
 			fmt.eprintfln("failed to write", BMP_PATH)
@@ -690,6 +696,7 @@ main :: proc() {
 		"elapsed_ms=%.3f\n" +
 		"avg_fps=%.3f\n" +
 		"timeouts=%d\n" +
+		"first_frame_all_black=%v\n" +
 		"bgra_bytes=%d\n" +
 		"bmp_bytes=%d\n" +
 		"bytes_written=%d\n",
@@ -703,6 +710,7 @@ main :: proc() {
 		elapsed_ms,
 		avg_fps,
 		cap.timeouts,
+		first_frame_all_black,
 		bgra_bytes,
 		bmp_bytes,
 		bgra_bytes + bmp_bytes,

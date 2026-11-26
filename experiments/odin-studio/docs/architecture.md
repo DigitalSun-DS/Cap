@@ -27,7 +27,9 @@ editing and local export. No server, account or cloud path exists in this app.
 3. **Camera** — Media Foundation source reader; composite the camera bubble in
    D3D11.
 4. **Projects and editor** — timeline model, BUI custom canvas, preview through a
-   D3D11 compositor; open/save local projects.
+   D3D11 compositor; open/save local projects. First slice done: one-clip
+   timeline with preview, CFR seek/zoom and playback. Trimming, multi-clip
+   projects and save/open are next.
 5. **Export and shell polish** — offline renderer, export presets, settings,
    permissions, tray, hotkeys.
 
