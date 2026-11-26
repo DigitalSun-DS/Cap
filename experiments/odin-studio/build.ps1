@@ -30,7 +30,22 @@ $vsPath = & $vswhere -latest -products * -property installationPath
 $vcvars = Join-Path $vsPath "VC/Auxiliary/Build/vcvars64.bat"
 if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found under $vsPath." }
 
-$needBuild = $Rebuild -or -not (Test-Path (Join-Path $libDir "bui_kit.lib"))
+$patch = Join-Path $studio "patches/bui-video-rate.patch"
+$patchApplied = $false
+if (Test-Path $patch) {
+    & cmd.exe /d /c "git -C `"$bui`" apply --check `"$patch`" >nul 2>nul"
+    if ($LASTEXITCODE -eq 0) {
+        & cmd.exe /d /c "git -C `"$bui`" apply `"$patch`" >nul 2>nul"
+        if ($LASTEXITCODE -ne 0) { throw "Applying $patch failed with exit code $LASTEXITCODE" }
+        $patchApplied = $true
+    }
+    else {
+        & cmd.exe /d /c "git -C `"$bui`" apply --reverse --check `"$patch`" >nul 2>nul"
+        if ($LASTEXITCODE -ne 0) { throw "BUI at $bui has neither the base nor the patched video-rate sources." }
+    }
+}
+
+$needBuild = $Rebuild -or $patchApplied -or -not (Test-Path (Join-Path $libDir "bui_kit.lib"))
 if ($needBuild) {
     New-Item -ItemType Directory -Force $build | Out-Null
     $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$bui`" -B `"$build`" -G `"NMake Makefiles`" " +

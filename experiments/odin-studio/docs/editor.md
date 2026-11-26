@@ -63,7 +63,8 @@ implemented, so output offsets are a plain running sum.
   (0.25×, 0.5×, 1×, 1.5×, 2×, 4×, 8×). The source range is unchanged, so the
   clip's output duration becomes `(source_out - source_in) / speed`; preview
   applies it with `BK_video_set_rate`, preview audio applies the same factor
-  with `atempo`, and export uses the same timescale.
+  with `atempo`, and export uses the same timescale. The BUI player drops source
+  frames when the requested rate needs more frames than the display can show.
 
 ## Preview and playback
 
@@ -78,6 +79,13 @@ Playback is driven by the clip mapping, not by the raw video clock:
 2. each custom-node frame maps `BK_video_time` back to output time;
 3. when the video reaches `source_out`, advance to the next clip and seek/play;
 4. at the last clip, pause at the timeline duration.
+
+When `BK_video_set_rate` asks for a rate above 1×, the requested source rate can
+exceed both the display refresh and the decoder's frame cadence. The vendored
+BUI player keeps an anchored source clock and, when the next decoded frame is
+more than half a frame behind that clock, decodes through and drops frames until
+it catches up; a gap over 0.5 s becomes a seek. Preview playback therefore
+tracks the clip speed instead of being capped at the source's native rate.
 
 `BKVideo` is muted, so video playback itself has no audio. Scrubbing combines
 `thumbs.odin`'s JPEG filmstrip with a worker-owned exact-frame decoder:
@@ -332,6 +340,7 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
 .\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
 ```
 
@@ -343,3 +352,6 @@ writes and inspects a temporary Cap project,
 reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
 the JSON, name, source count, clip count, duration and source-range survival, and
 removes the fixture. `--export-test` runs the worker and probes the produced MP4.
+`--rate-test` opens the window, plays the clip at `--rate-speed` (default 2×)
+and logs the source time and playhead every 500 ms; the source time should advance
+at the requested multiple of wall time until the clip ends.

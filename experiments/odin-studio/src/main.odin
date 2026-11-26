@@ -51,6 +51,11 @@ App :: struct {
 
 app: App
 scratch: [512]u8
+rate_test_active: bool
+rate_test_started: bool
+rate_test_video: ^bui.BKVideo
+rate_test_start: time.Time
+rate_test_samples: int
 
 quality_items := [3]cstring{"1080p", "1440p", "4K"}
 fps_items := [3]cstring{"30 fps", "60 fps", "120 fps"}
@@ -901,6 +906,37 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64
 
 on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	context = runtime.default_context()
+	if rate_test_active {
+		elapsed := time.since(rate_test_start)
+		video_time := bui.BK_video_time(rate_test_video)
+		if video_time > 0 {
+			rate_test_started = true
+		}
+		if elapsed >= time.Duration(rate_test_samples + 1) * 500 * time.Millisecond {
+			rate_test_samples += 1
+			fmt.println(
+				"rate-test t",
+				f64(elapsed) / f64(time.Second),
+				"video",
+				video_time,
+				"playhead",
+				editor.playhead,
+				"state",
+				bui.BK_video_state(rate_test_video),
+			)
+		}
+		if (rate_test_started && !editor.playing) || elapsed >= 5 * time.Second {
+			rate_test_active = false
+			editor_pause()
+			fmt.println("rate-test done")
+			bui.BK_window_quit()
+			return
+		}
+		if win != nil {
+			bui.BK_window_timer(win, 100)
+		}
+		return
+	}
 	if recorder.session_active() {
 		update_clock()
 	}
@@ -1238,6 +1274,33 @@ find_window :: proc(title: string) -> win32.HWND {
 	return nil
 }
 
+run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
+	if path == "" {
+		fmt.println("rate-test needs --open <video>")
+		return
+	}
+	editor_load(path)
+	time.sleep(500 * time.Millisecond)
+	if len(editor.timeline.clips) == 0 || editor.video == nil {
+		fmt.println("rate-test could not load the video")
+		return
+	}
+	editor.selected = 0
+	editor_set_speed(speed_preset_index(speed))
+	clip := editor.timeline.clips[0]
+	fmt.println("rate-test speed", clip_speed(clip), "duration", editor_duration())
+	editor_play_from(0)
+	fmt.println("rate-test start video", bui.BK_video_time(editor.video), "playhead", editor.playhead)
+
+	rate_test_active = true
+	rate_test_started = false
+	rate_test_video = editor.video
+	rate_test_start = time.now()
+	rate_test_samples = 0
+	bui.BK_window_timer(win, 100)
+	bui.BK_window_run()
+}
+
 main :: proc() {
 	smoke := false
 	shot := false
@@ -1255,6 +1318,7 @@ main :: proc() {
 	audio_test := false
 	system_audio_test_flag := false
 	scale_test_flag := false
+	rate_test := false
 	keep_project := false
 	list_sources_flag := false
 	for arg in os.args {
@@ -1306,6 +1370,9 @@ main :: proc() {
 		if arg == "--scale-test" {
 			scale_test_flag = true
 		}
+		if arg == "--rate-test" {
+			rate_test = true
+		}
 		if arg == "--keep-project" {
 			keep_project = true
 		}
@@ -1330,6 +1397,7 @@ main :: proc() {
 	record_fps := 30
 	record_mic := true
 	record_system_audio := false
+	rate_test_speed := 2.0
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--open" && i + 1 < len(os.args) {
 			open_path = os.args[i + 1]
@@ -1344,6 +1412,11 @@ main :: proc() {
 			record_mic = false
 		} else if os.args[i] == "--system-audio" {
 			record_system_audio = true
+		} else if os.args[i] == "--rate-speed" && i + 1 < len(os.args) {
+			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed > 0 {
+				rate_test_speed = parsed
+			}
+			i += 1
 		} else if os.args[i] == "--record-fps" && i + 1 < len(os.args) {
 			record_fps = clamp(arg_int(os.args[i + 1], 30), 1, 120)
 			i += 1
@@ -1524,6 +1597,17 @@ main :: proc() {
 	if smoke {
 		bui.BK_window_render_now(app.win)
 		fmt.println("smoke ok: native window created and rendered")
+		export_job_shutdown()
+		editor_unload()
+		preview_audio_shutdown()
+		bui.BK_window_free(app.win)
+		bui.BK_context_free(app.ctx)
+		bui.BK_node_free(app.root)
+		return
+	}
+
+	if rate_test {
+		run_video_rate_test(app.win, open_path, rate_test_speed)
 		export_job_shutdown()
 		editor_unload()
 		preview_audio_shutdown()

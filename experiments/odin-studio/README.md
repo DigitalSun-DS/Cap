@@ -35,7 +35,7 @@ change the Rust desktop app; it adds a parallel implementation under
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
   `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
   `--decode-test`, `--audio-test`, `--system-audio-test`, `--scale-test`,
-  `--encode-test`, `--mic-test`, `--mux-test`.
+  `--rate-test`, `--encode-test`, `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
@@ -98,6 +98,7 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
 .\.build\cap-studio.exe --system-audio-test
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
@@ -107,9 +108,13 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --mux-test
 ```
 
-BUI is a submodule pinned to tag `v0.5.1`. The build copies
-`bui_kit.lib` / `bui_gpu.lib` / `bui_core.lib` into `src/lib/` (gitignored) from
-`.build/bui/`.
+BUI is a submodule pinned to tag `v0.5.1`. The vendored copy carries a playback
+patch: `BK_video_set_rate` drops source frames when the frame rate asked for is
+higher than the display can show, so clip speeds above 1× apply to the preview.
+`build.ps1` applies `patches/bui-video-rate.patch` to the submodule (leaving it
+modified in `git status`) and forces a BUI rebuild the first time. The build
+copies `bui_kit.lib` / `bui_gpu.lib` / `bui_core.lib` into `src/lib/` (gitignored)
+from `.build/bui/`.
 
 ## Layout
 
