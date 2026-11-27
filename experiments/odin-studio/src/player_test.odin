@@ -1,0 +1,209 @@
+package main
+
+import "core:fmt"
+import "core:time"
+
+import "bui"
+
+player_test_active: bool
+player_test_measuring: bool
+player_test_started: time.Time
+player_test_measure_start: time.Time
+player_test_last_report: time.Time
+player_test_seconds: f64
+player_test_audio_start: f64
+player_test_audio_started: time.Time
+
+run_player_seek_test :: proc(
+	win: ^bui.BKWindow,
+	path, project_path: string,
+	seconds: f64,
+) {
+	if path == "" && project_path == "" {
+		fmt.println("player-seek-test needs --open <video> or --open-project <project>")
+		bui.BK_window_quit()
+		return
+	}
+	if !player_wait_gpu(win, 5000) {
+		fmt.println("player-seek-test: GPU renderer did not become ready")
+		bui.BK_window_quit()
+		return
+	}
+	if project_path != "" {
+		editor_open_project(project_path)
+	} else {
+		editor_load(path)
+	}
+	time.sleep(500 * time.Millisecond)
+	if len(editor.timeline.clips) == 0 {
+		fmt.println("player-seek-test could not load the media")
+		bui.BK_window_quit()
+		return
+	}
+	target := clamp(seconds, 0, max(editor_duration() - 0.1, 0))
+	editor_show_time(target, true)
+	_, expected := timeline_at(&editor.timeline, target)
+	start := time.now()
+	for time.duration_seconds(time.since(start)) < 2 {
+		player_update()
+		if player_has_frame() && abs(player_presented_time() - expected) < 0.1 {
+			break
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	presented := player_presented_time()
+	ok := player_has_frame() && abs(presented - expected) < 0.1 && !player_error()
+	fmt.printf(
+		"player-seek-test target=%.3f expected=%.3f presented=%.3f frame=%v error=%v\n",
+		target,
+		expected,
+		presented,
+		player_has_frame(),
+		player_error(),
+	)
+	if ok {
+		fmt.println("player-seek-test ok")
+	} else {
+		fmt.eprintln("player-seek-test: did not settle on the requested frame")
+	}
+	bui.BK_window_quit()
+}
+
+player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
+	start := time.now()
+	for time.duration_milliseconds(time.since(start)) < f64(timeout_ms) {
+		if bui.BK_window_gpu(win) != 0 {
+			return true
+		}
+		_ = bui.BK_window_pump()
+		bui.BK_window_render_now(win)
+		time.sleep(10 * time.Millisecond)
+	}
+	return bui.BK_window_gpu(win) != 0
+}
+
+run_player_test :: proc(
+	win: ^bui.BKWindow,
+	path, project_path: string,
+	seconds: f64,
+) {
+	if path == "" && project_path == "" {
+		fmt.println("player-test needs --open <video> or --open-project <project>")
+		bui.BK_window_quit()
+		return
+	}
+	if !player_wait_gpu(win, 5000) {
+		fmt.println("player-test: GPU renderer did not become ready")
+		bui.BK_window_quit()
+		return
+	}
+	if project_path != "" {
+		editor_open_project(project_path)
+	} else {
+		editor_load(path)
+	}
+	time.sleep(500 * time.Millisecond)
+	if len(editor.timeline.clips) == 0 || editor.video == nil {
+		fmt.println("player-test could not load the media")
+		bui.BK_window_quit()
+		return
+	}
+	decode_start()
+	editor_play_from(0, true)
+	player_test_active = true
+	player_test_measuring = false
+	player_test_started = time.now()
+	player_test_last_report = {}
+	player_test_seconds = max(seconds, 1)
+	bui.BK_window_timer(win, 100)
+	bui.BK_window_run()
+}
+
+player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
+	if !player_test_active {
+		return false
+	}
+	now := time.now()
+	elapsed := time.duration_seconds(time.since(player_test_started))
+	if !player_test_measuring && elapsed >= 0.6 {
+		player_test_measuring = true
+		player_test_measure_start = now
+		player_test_last_report = now
+		player_stats_reset()
+		if preview_audio_active() {
+			player_test_audio_start = preview_audio_position()
+			player_test_audio_started = now
+		}
+	}
+	if elapsed >= player_test_seconds || !editor.playing {
+		player_test_active = false
+		editor_pause()
+		measured := max(time.duration_seconds(time.since(player_test_measure_start)), 0.001)
+		stats := player_stats()
+		fps := f64(stats.frames) / measured
+		audio_ms := 0.0
+		if preview_audio_active() && player_test_audio_started != (time.Time{}) {
+			audio_elapsed := time.duration_seconds(time.since(player_test_audio_started))
+			audio_position := preview_audio_position() - player_test_audio_start
+			audio_ms = abs(audio_position - audio_elapsed) * 1000
+		}
+		fmt.printf(
+			"player-test frames=%d fps=%.1f calls=%d draws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f\n",
+			stats.frames,
+			fps,
+			player.frame_calls,
+			player.draw_calls,
+			stats.interval[0],
+			stats.interval[1],
+			stats.interval[2],
+			stats.interval[3],
+			player_percentile(player.stat_interval[:], 0.10),
+			player_percentile(player.stat_interval[:], 0.25),
+			player_percentile(player.stat_interval[:], 0.75),
+			player_percentile(player.stat_interval[:], 0.90),
+			stats.decode[0],
+			stats.decode[1],
+			stats.decode[2],
+			stats.decode[3],
+			stats.lag[0],
+			stats.lag[1],
+			stats.lag[2],
+			stats.lag[3],
+			stats.drops,
+			stats.seeks,
+			stats.late,
+			audio_ms,
+			player_error(),
+			player.fps,
+			player.frame_duration * 1000,
+			player.render_period * 1000,
+		)
+		expected_fps := 60.0
+		if editor.active_clip >= 0 && editor.active_clip < len(editor.timeline.clips) {
+			clip := editor.timeline.clips[editor.active_clip]
+			if clip.source >= 0 && clip.source < len(editor.timeline.sources) {
+				source_fps := editor.timeline.sources[clip.source].fps
+				if source_fps > 0 {
+					expected_fps = f64(source_fps)
+				}
+			}
+		}
+		interval_limit := 1500.0 / expected_fps
+		fmt.printf("player-test expectedFps=%.1f\n", expected_fps)
+		if fps >= expected_fps * 0.98 &&
+		   stats.interval[2] <= interval_limit &&
+		   stats.lag[1] <= 33 &&
+		   stats.drops == 0 &&
+		   !player_error() {
+			fmt.println("player-test ok")
+		} else {
+			fmt.eprintln("player-test: below the preview acceptance bar")
+		}
+		bui.BK_window_quit()
+		return true
+	}
+	if win != nil {
+		bui.BK_window_timer(win, 100)
+	}
+	return true
+}

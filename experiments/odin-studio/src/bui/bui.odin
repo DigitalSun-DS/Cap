@@ -89,6 +89,10 @@ BK_EV_A11Y_TREE :: 24
 BK_EV_A11Y_ACTION :: 25
 BK_EV_GESTURE :: 26
 
+BUI_PIXMAP_ARGB :: 0
+BUI_PIXMAP_NV12_BT601 :: 1
+BUI_PIXMAP_NV12_BT709 :: 2
+
 BKHost :: struct {
 	data:          rawptr,
 	request:       proc "c" (data: rawptr),
@@ -129,6 +133,14 @@ BKCustomClass :: struct {
 	natural_h: c.int,
 }
 
+BuiPixmap :: struct {
+	px:     [^]u32,
+	w, h:   c.int,
+	key:    u64,
+	format: c.int,
+	stream: u64,
+}
+
 foreign bui_kit {
 	BK_version :: proc "c" () -> c.int ---
 	BK_version_string :: proc "c" () -> cstring ---
@@ -163,6 +175,7 @@ foreign bui_kit {
 	BK_video_duration :: proc "c" (video: ^BKVideo) -> f64 ---
 	BK_video_size :: proc "c" (video: ^BKVideo, w, h: ^c.int) -> c.int ---
 	BK_custom_set :: proc "c" (node: ^BKNode, cls: ^BKCustomClass, data: rawptr) -> c.int ---
+	BK_custom_data :: proc "c" (node: ^BKNode) -> rawptr ---
 	BK_custom_request_frame :: proc "c" (node: ^BKNode, ms: c.int) ---
 	BK_custom_set_cursor :: proc "c" (node: ^BKNode, cursor: c.int) ---
 	BK_node_set_image_source :: proc "c" (node: ^BKNode, src: cstring, fit: c.int) ---
@@ -199,6 +212,7 @@ foreign bui_kit {
 	BK_window_show :: proc "c" (win: ^BKWindow) ---
 	BK_window_set_title :: proc "c" (win: ^BKWindow, title: cstring) ---
 	BK_window_set_gpu :: proc "c" (win: ^BKWindow, on: c.int) ---
+	BK_window_gpu :: proc "c" (win: ^BKWindow) -> c.int ---
 	BK_window_get_size :: proc "c" (win: ^BKWindow, width, height: ^c.int) ---
 	BK_window_handle :: proc "c" (win: ^BKWindow) -> rawptr ---
 	BK_window_timer :: proc "c" (win: ^BKWindow, ms: c.int) -> c.int ---
@@ -225,7 +239,11 @@ foreign bui_gpu {
 	BUI_raster_round_rect :: proc "c" (r: ^BuiRaster, x, y, w, h, radius: f32, rgba: [^]f32) ---
 	BUI_raster_line :: proc "c" (r: ^BuiRaster, x1, y1, x2, y2, width: f32, rgba: [^]f32) ---
 	BUI_raster_text :: proc "c" (r: ^BuiRaster, x, y: f32, utf8: cstring, len: c.int, size: f32, rgba: [^]f32) -> c.int ---
+	BUI_raster_image :: proc "c" (r: ^BuiRaster, x, y, w, h: f32, img: ^BuiPixmap, src: [^]f32, alpha: f32, flags: c.int) ---
 	BUI_raster_set_clip :: proc "c" (r: ^BuiRaster, x, y, w, h: c.int) ---
+	BUI_raster_is_gpu :: proc "c" (r: ^BuiRaster) -> c.int ---
+	BUI_gpu_set_default :: proc "c" (on: c.int) ---
+	BUI_gpu_default :: proc "c" () -> c.int ---
 }
 
 is_version_at_least :: proc(major, minor, patch: c.int) -> bool {

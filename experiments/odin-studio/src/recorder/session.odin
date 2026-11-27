@@ -11,12 +11,14 @@ import "core:time"
 import "base:runtime"
 
 Start_Options :: struct {
-	fps:          int,
-	source:       Source,
-	mic:          bool,
-	system_audio: bool,
-	max_height:   int,
-	encoder:      Encoder_Kind,
+	fps:           int,
+	source:        Source,
+	mic:           bool,
+	system_audio:  bool,
+	max_height:    int,
+	encoder:       Encoder_Kind,
+	mic_device:    string,
+	system_device: string,
 }
 
 Session :: struct {
@@ -240,12 +242,12 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	}
 
 	if opts.mic {
-		if mic_err := mic_start(&session.mic); mic_err != "" {
+		if mic_err := mic_start(&session.mic, opts.mic_device); mic_err != "" {
 			session.note = mic_err
 		}
 	}
 	if opts.system_audio {
-		if system_err := system_audio_start(&session.system_audio, &session.mic); system_err != "" {
+		if system_err := system_audio_start(&session.system_audio, opts.system_device); system_err != "" {
 			session.note = system_err
 		}
 	}

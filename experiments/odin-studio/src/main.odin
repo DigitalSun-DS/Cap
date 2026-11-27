@@ -33,6 +33,9 @@ App :: struct {
 	mic_toggle:     ^bui.BKNode,
 	system_audio_toggle: ^bui.BKNode,
 	follow_toggle:  ^bui.BKNode,
+	mic_dropdown:   ^bui.BKNode,
+	system_dropdown: ^bui.BKNode,
+	output_dropdown: ^bui.BKNode,
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
 	source_dropdown: ^bui.BKNode,
@@ -197,6 +200,16 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(devices, app.follow_toggle)
 	bui.add(body, devices)
 
+	audio_row := bui.node("row")
+	bui.set_num(audio_row, "spacing", 6)
+	app.mic_dropdown = audio_dropdown("Mic", .Capture, app_settings.mic_device)
+	bui.set_num(app.mic_dropdown, "weight", 1)
+	bui.add(audio_row, app.mic_dropdown)
+	app.system_dropdown = audio_dropdown("System", .Playback, app_settings.system_device)
+	bui.set_num(app.system_dropdown, "weight", 1)
+	bui.add(audio_row, app.system_dropdown)
+	bui.add(body, audio_row)
+
 	bui.add(body, bui.node("separator"))
 
 	app.fps = dropdown("Frame rate", fps_items[:], 1)
@@ -235,6 +248,13 @@ build_preview :: proc() -> ^bui.BKNode {
 		bui.BK_geom_set(preview, "fill", 1)
 		bui.BK_geom_set(preview, "expand", 1)
 		editor.preview = preview
+
+		player_node := bui.node("custom")
+		bui.add(frame, player_node)
+		bui.BK_geom_set_manager(player_node, bui.BK_GEOM_PLACE)
+		bui.BK_geom_set(player_node, "relwidth", 1)
+		bui.BK_geom_set(player_node, "relheight", 1)
+		player_attach(player_node)
 
 		overlay := bui.node("image")
 		bui.add(frame, overlay)
@@ -365,6 +385,9 @@ build_ui :: proc() -> ^bui.BKNode {
 	title := label("Cap Studio — Odin spike")
 	bui.set_num(title, "weight", 1)
 	bui.add(header, title)
+	app.output_dropdown = audio_dropdown("Output", .Playback, app_settings.output_device)
+	bui.set_num(app.output_dropdown, "weight", 0)
+	bui.add(header, app.output_dropdown)
 	app.theme_button = button("Light theme")
 	bui.set_num(app.theme_button, "weight", 0)
 	bui.add(header, app.theme_button)
@@ -423,6 +446,48 @@ set_dropdown_items :: proc(node: ^bui.BKNode, labels: []string) {
 	}
 	delete(bufs)
 	delete(cstrs)
+}
+
+populate_audio_dropdown :: proc(node: ^bui.BKNode, kind: Audio_Device_Kind, selected: string) -> int {
+	if node == nil {
+		return 0
+	}
+
+	devices := audio_devices_list(kind)
+	defer audio_devices_free(devices)
+
+	labels := make([]string, len(devices) + 1, context.temp_allocator)
+	labels[0] = "System default"
+	selected_index := 0
+	for device, index in devices {
+		labels[index + 1] = device.name
+		if selected != "" && strings.equal_fold(device.name, selected) {
+			selected_index = index + 1
+		}
+	}
+	set_dropdown_items(node, labels)
+	return selected_index
+}
+
+audio_dropdown :: proc(text: cstring, kind: Audio_Device_Kind, selected: string) -> ^bui.BKNode {
+	node := dropdown(text, nil, 0)
+	bui.set_num(node, "value", f64(populate_audio_dropdown(node, kind, selected)))
+	return node
+}
+
+audio_choice_name :: proc(kind: Audio_Device_Kind, index: int) -> string {
+	if index <= 0 {
+		return ""
+	}
+
+	devices := audio_devices_list(kind)
+	defer audio_devices_free(devices)
+
+	device_index := index - 1
+	if device_index >= len(devices) {
+		return ""
+	}
+	return strings.clone(devices[device_index].name)
 }
 
 focus_main_window :: proc() {
@@ -724,11 +789,13 @@ toggle_recording :: proc() {
 		defer delete(title)
 
 		options := recorder.Start_Options {
-			fps          = fps,
-			source       = source,
-			mic          = mic,
-			system_audio = system_audio,
-			max_height   = max_height,
+			fps           = fps,
+			source        = source,
+			mic           = mic,
+			system_audio  = system_audio,
+			max_height    = max_height,
+			mic_device    = app_settings.mic_device,
+			system_device = app_settings.system_device,
 		}
 		path, err := recorder.session_start(options)
 		if err != "" {
@@ -819,6 +886,33 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		set_status("System audio %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.follow_toggle {
 		set_status("Window capture %s", value != 0 ? "follows the window" : "uses the screen region")
+	} else if node == app.output_dropdown {
+		name := audio_choice_name(.Playback, int(value))
+		defer {
+			if name != "" {
+				delete(name)
+			}
+		}
+		_ = settings_set_output(name)
+		set_status("Output device: %s", name == "" ? "system default" : name)
+	} else if node == app.mic_dropdown {
+		name := audio_choice_name(.Capture, int(value))
+		defer {
+			if name != "" {
+				delete(name)
+			}
+		}
+		_ = settings_set_mic(name)
+		set_status("Microphone: %s", name == "" ? "system default" : name)
+	} else if node == app.system_dropdown {
+		name := audio_choice_name(.Playback, int(value))
+		defer {
+			if name != "" {
+				delete(name)
+			}
+		}
+		_ = settings_set_system(name)
+		set_status("System audio: %s", name == "" ? "system default" : name)
 	} else if node == app.display_toggle || node == app.window_toggle || node == app.area_toggle {
 		select_target(node)
 	} else if node == app.source_dropdown {
@@ -906,35 +1000,21 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64
 
 on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	context = runtime.default_context()
-	if rate_test_active {
-		elapsed := time.since(rate_test_start)
-		video_time := bui.BK_video_time(rate_test_video)
-		if video_time > 0 {
-			rate_test_started = true
+	if player_test_tick(win) {
+		return
+	}
+	if av_sync_tick(win) {
+		return
+	}
+	if player.seek_pending && !player.playing && win != nil {
+		player_update()
+		bui.BK_window_render_now(win)
+		if player.seek_pending {
+			bui.BK_window_timer(win, 16)
 		}
-		if elapsed >= time.Duration(rate_test_samples + 1) * 500 * time.Millisecond {
-			rate_test_samples += 1
-			fmt.println(
-				"rate-test t",
-				f64(elapsed) / f64(time.Second),
-				"video",
-				video_time,
-				"playhead",
-				editor.playhead,
-				"state",
-				bui.BK_video_state(rate_test_video),
-			)
-		}
-		if (rate_test_started && !editor.playing) || elapsed >= 5 * time.Second {
-			rate_test_active = false
-			editor_pause()
-			fmt.println("rate-test done")
-			bui.BK_window_quit()
-			return
-		}
-		if win != nil {
-			bui.BK_window_timer(win, 100)
-		}
+		return
+	}
+	if rate_test_tick(win) {
 		return
 	}
 	if recorder.session_active() {
@@ -945,6 +1025,57 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if win != nil {
 		bui.BK_window_timer(win, export_job_active() ? 250 : 1000)
 	}
+}
+
+on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
+	context = runtime.default_context()
+	if player_test_active {
+		_ = player_test_tick(nil)
+	}
+	if av_sync_active {
+		_ = av_sync_tick(win)
+	}
+	if rate_test_active {
+		_ = rate_test_tick(nil)
+	}
+	if editor.playing {
+		bui.BK_window_request_frame(win, 1)
+	}
+}
+
+rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
+	if !rate_test_active {
+		return false
+	}
+	elapsed := time.since(rate_test_start)
+	video_time := player_presented_time()
+	if player_has_frame() {
+		rate_test_started = true
+	}
+	if elapsed >= time.Duration(rate_test_samples + 1) * 500 * time.Millisecond {
+		rate_test_samples += 1
+		fmt.println(
+			"rate-test t",
+			f64(elapsed) / f64(time.Second),
+			"video",
+			video_time,
+			"playhead",
+			editor.playhead,
+			"frame",
+			player_has_frame(),
+		)
+	}
+	if (rate_test_started && !editor.playing) || elapsed >= 5 * time.Second {
+		rate_test_active = false
+		editor_pause()
+		fmt.println("rate-test done")
+		bui.BK_window_quit()
+		return true
+	}
+	if win != nil {
+		bui.BK_window_timer(win, 100)
+	}
+	return true
 }
 
 work_dir :: proc() -> string {
@@ -1033,7 +1164,7 @@ run_encode_test :: proc() {
 
 run_mic_test :: proc() {
 	m: recorder.Mic
-	if err := recorder.mic_start(&m); err != "" {
+	if err := recorder.mic_start(&m, app_settings.mic_device); err != "" {
 		fmt.eprintln("mic-test:", err)
 		return
 	}
@@ -1247,6 +1378,22 @@ run_record_test :: proc(options: recorder.Start_Options, seconds: int) {
 	fmt.println("record-test output:", path)
 }
 
+list_audio_devices :: proc() {
+	playback := audio_devices_list(.Playback)
+	defer audio_devices_free(playback)
+	fmt.println("playback:")
+	for device in playback {
+		fmt.println(device.is_default ? " *" : "  ", device.name)
+	}
+
+	capture := audio_devices_list(.Capture)
+	defer audio_devices_free(capture)
+	fmt.println("capture:")
+	for device in capture {
+		fmt.println(device.is_default ? " *" : "  ", device.name)
+	}
+}
+
 list_sources :: proc() {
 	displays := recorder.list_displays()
 	defer recorder.free_displays(displays)
@@ -1296,6 +1443,10 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 		fmt.println("rate-test needs --open <video>")
 		return
 	}
+	if !player_wait_gpu(win, 5000) {
+		fmt.println("rate-test: GPU renderer did not become ready")
+		return
+	}
 	editor_load(path)
 	time.sleep(500 * time.Millisecond)
 	if len(editor.timeline.clips) == 0 || editor.video == nil {
@@ -1307,7 +1458,7 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 	clip := editor.timeline.clips[0]
 	fmt.println("rate-test speed", clip_speed(clip), "duration", editor_duration())
 	editor_play_from(0)
-	fmt.println("rate-test start video", bui.BK_video_time(editor.video), "playhead", editor.playhead)
+	fmt.println("rate-test start video", player_presented_time(), "playhead", editor.playhead)
 
 	rate_test_active = true
 	rate_test_started = false
@@ -1319,6 +1470,10 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 }
 
 main :: proc() {
+	settings_load()
+	audio_devices_install()
+	defer audio_shutdown()
+
 	smoke := false
 	shot := false
 	encode_test := false
@@ -1332,6 +1487,7 @@ main :: proc() {
 	cap_write_test_flag := false
 	export_test := false
 	decode_test_flag := false
+	decode_compare_flag := false
 	scrub_benchmark := false
 	scrub_benchmark_steps := 30
 	scrub_benchmark_step_frames := 4
@@ -1339,8 +1495,15 @@ main :: proc() {
 	system_audio_test_flag := false
 	scale_test_flag := false
 	rate_test := false
+	av_sync_test := false
+	av_sync_seconds := 6.0
+	player_test := false
+	player_seconds := 10.0
+	player_seek_test := false
+	player_seek_seconds := 5.0
 	keep_project := false
 	list_sources_flag := false
+	list_audio_devices_flag := false
 	for arg in os.args {
 		if arg == "--smoke" {
 			smoke = true
@@ -1381,6 +1544,9 @@ main :: proc() {
 		if arg == "--decode-test" {
 			decode_test_flag = true
 		}
+		if arg == "--decode-compare" {
+			decode_compare_flag = true
+		}
 		if arg == "--scrub-benchmark" {
 			scrub_benchmark = true
 		}
@@ -1396,11 +1562,23 @@ main :: proc() {
 		if arg == "--rate-test" {
 			rate_test = true
 		}
+		if arg == "--av-sync-test" {
+			av_sync_test = true
+		}
+		if arg == "--player-test" {
+			player_test = true
+		}
+		if arg == "--player-seek-test" {
+			player_seek_test = true
+		}
 		if arg == "--keep-project" {
 			keep_project = true
 		}
 		if arg == "--list-sources" {
 			list_sources_flag = true
+		}
+		if arg == "--list-audio-devices" {
+			list_audio_devices_flag = true
 		}
 		if arg == "--area-test" {
 			rect, ok := select_area()
@@ -1435,9 +1613,45 @@ main :: proc() {
 			record_mic = false
 		} else if os.args[i] == "--system-audio" {
 			record_system_audio = true
+		} else if os.args[i] == "--audio-output" && i + 1 < len(os.args) {
+			if !settings_set_output(os.args[i + 1]) {
+				fmt.eprintln("could not save the output device setting")
+			} else {
+				fmt.println("output device:", os.args[i + 1])
+			}
+			return
+		} else if os.args[i] == "--mic-device" && i + 1 < len(os.args) {
+			if !settings_set_mic(os.args[i + 1]) {
+				fmt.eprintln("could not save the microphone device setting")
+			} else {
+				fmt.println("microphone device:", os.args[i + 1])
+			}
+			return
+		} else if os.args[i] == "--system-device" && i + 1 < len(os.args) {
+			if !settings_set_system(os.args[i + 1]) {
+				fmt.eprintln("could not save the system audio device setting")
+			} else {
+				fmt.println("system audio device:", os.args[i + 1])
+			}
+			return
 		} else if os.args[i] == "--rate-speed" && i + 1 < len(os.args) {
 			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed > 0 {
 				rate_test_speed = parsed
+			}
+			i += 1
+		} else if os.args[i] == "--av-sync-seconds" && i + 1 < len(os.args) {
+			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed > 0 {
+				av_sync_seconds = parsed
+			}
+			i += 1
+		} else if os.args[i] == "--player-seconds" && i + 1 < len(os.args) {
+			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed > 0 {
+				player_seconds = parsed
+			}
+			i += 1
+		} else if os.args[i] == "--player-seek" && i + 1 < len(os.args) {
+			if parsed, ok := strconv.parse_f64(os.args[i + 1]); ok && parsed >= 0 {
+				player_seek_seconds = parsed
 			}
 			i += 1
 		} else if os.args[i] == "--bench-steps" && i + 1 < len(os.args) {
@@ -1483,6 +1697,11 @@ main :: proc() {
 		}
 	}
 
+	if list_audio_devices_flag {
+		list_audio_devices()
+		return
+	}
+
 	if thumbs_test {
 		run_thumbs_test(open_path)
 		return
@@ -1522,6 +1741,11 @@ main :: proc() {
 		return
 	}
 
+	if decode_compare_flag {
+		decode_compare_test(open_path)
+		return
+	}
+
 	if scrub_benchmark {
 		run_scrub_benchmark(open_path, scrub_benchmark_steps, scrub_benchmark_step_frames)
 		return
@@ -1529,11 +1753,12 @@ main :: proc() {
 
 	if audio_test {
 		preview_audio_test(open_path)
+		preview_audio_shutdown()
 		return
 	}
 
 	if system_audio_test_flag {
-		recorder.system_audio_test()
+		recorder.system_audio_test(app_settings.system_device)
 		return
 	}
 
@@ -1549,7 +1774,14 @@ main :: proc() {
 
 	if record_test {
 		run_record_test(
-			{fps = record_fps, source = record_source, mic = record_mic, system_audio = record_system_audio},
+			{
+				fps = record_fps,
+				source = record_source,
+				mic = record_mic,
+				system_audio = record_system_audio,
+				mic_device = app_settings.mic_device,
+				system_device = app_settings.system_device,
+			},
 			record_seconds,
 		)
 		return
@@ -1572,10 +1804,14 @@ main :: proc() {
 
 	app.dark = true
 	bui.BK_set_theme("dark")
+	player_init(nil)
 	app.root = build_ui()
 	refresh_sources()
 	editor_init()
 	defer {
+		if recorder.session_active() {
+			_, _ = recorder.session_stop()
+		}
 		if app.displays != nil {
 			recorder.free_displays(app.displays)
 			app.displays = nil
@@ -1584,6 +1820,7 @@ main :: proc() {
 			recorder.free_windows(app.windows)
 			app.windows = nil
 		}
+		audio_shutdown()
 	}
 	app.ctx = bui.BK_context_new(app.root)
 	host := bui.BKHost {
@@ -1609,11 +1846,17 @@ main :: proc() {
 			time.sleep(600 * time.Millisecond)
 		}
 		shot_path := filepath.join([]string{work_dir(), "shot.png"}) or_else "shot.png"
+		deadline := time.now()
+		for !player_has_frame() && time.duration_seconds(time.since(deadline)) < 2 {
+			player_update()
+			time.sleep(10 * time.Millisecond)
+		}
 		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
 		export_job_shutdown()
 		editor_unload()
 		decode_stop()
 		preview_audio_shutdown()
+		player_shutdown()
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
 		return
@@ -1626,12 +1869,16 @@ main :: proc() {
 		return
 	}
 
+	bui.BUI_gpu_set_default(1)
 	app.win = bui.BK_window_new(app.ctx, "Cap Studio — Odin spike", 1180, 760)
+	player.win = app.win
 	callbacks := bui.BKWindowCallbacks {
 		on_timer = on_timer,
+		on_frame = on_frame,
 	}
 	bui.BK_window_set_callbacks(app.win, &callbacks)
 	bui.BK_window_show(app.win)
+	bui.BK_window_set_gpu(app.win, 1)
 
 	if smoke {
 		bui.BK_window_render_now(app.win)
@@ -1640,6 +1887,7 @@ main :: proc() {
 		editor_unload()
 		decode_stop()
 		preview_audio_shutdown()
+		player_shutdown()
 		bui.BK_window_free(app.win)
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
@@ -1652,13 +1900,52 @@ main :: proc() {
 		editor_unload()
 		decode_stop()
 		preview_audio_shutdown()
+		player_shutdown()
 		bui.BK_window_free(app.win)
 		bui.BK_context_free(app.ctx)
 		bui.BK_node_free(app.root)
 		return
 	}
 
-	bui.BK_window_set_gpu(app.win, 1)
+	if av_sync_test {
+		run_video_sync_test(app.win, open_path, open_project_path, av_sync_seconds)
+		export_job_shutdown()
+		editor_unload()
+		decode_stop()
+		preview_audio_shutdown()
+		player_shutdown()
+		bui.BK_window_free(app.win)
+		bui.BK_context_free(app.ctx)
+		bui.BK_node_free(app.root)
+		return
+	}
+
+	if player_test {
+		run_player_test(app.win, open_path, open_project_path, player_seconds)
+		export_job_shutdown()
+		editor_unload()
+		decode_stop()
+		preview_audio_shutdown()
+		player_shutdown()
+		bui.BK_window_free(app.win)
+		bui.BK_context_free(app.ctx)
+		bui.BK_node_free(app.root)
+		return
+	}
+
+	if player_seek_test {
+		run_player_seek_test(app.win, open_path, open_project_path, player_seek_seconds)
+		export_job_shutdown()
+		editor_unload()
+		decode_stop()
+		preview_audio_shutdown()
+		player_shutdown()
+		bui.BK_window_free(app.win)
+		bui.BK_context_free(app.ctx)
+		bui.BK_node_free(app.root)
+		return
+	}
+
 	bui.BK_window_timer(app.win, 1000)
 
 	if open_project_path != "" {
@@ -1674,6 +1961,7 @@ main :: proc() {
 	editor_unload()
 	decode_stop()
 	preview_audio_shutdown()
+	player_shutdown()
 	bui.BK_window_free(app.win)
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)

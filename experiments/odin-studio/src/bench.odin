@@ -17,10 +17,16 @@ bench_percentile :: proc(values: []f64, fraction: f64) -> f64 {
 	return values[clamp(index, 0, len(values) - 1)]
 }
 
-bench_wait_frame :: proc(path: string, frame: int, fps: f64) -> (milliseconds: f64, ok: bool) {
+bench_wait_frame :: proc(
+	path: string,
+	frame: int,
+	fps: f64,
+	last_frame: int,
+) -> (milliseconds: f64, ok: bool) {
 	started := time.now()
 	expected := f64(frame) / fps
-	decode_request(0, path, expected + 0.5 / fps, fps)
+	request_at := min(expected + 0.5 / fps, f64(last_frame) / fps)
+	decode_request(0, path, request_at, fps)
 	deadline := time.now()
 	for time.since(deadline) < 20 * time.Second {
 		if !decode_wait(20 * time.Second) {
@@ -64,7 +70,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 
 	decode_start()
 	defer decode_stop()
-	if _, warm := bench_wait_frame(path, 0, fps_f); !warm {
+	if _, warm := bench_wait_frame(path, 0, fps_f, last_frame); !warm {
 		fmt.eprintln("scrub-benchmark: the first frame did not decode")
 		return
 	}
@@ -83,7 +89,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 	defer delete(drag)
 	for fraction in BENCH_REGION_FRACTIONS {
 		start := min(int(f64(last_frame) * fraction), last_frame - drag_frames)
-		seek_ms, seek_ok := bench_wait_frame(path, start, fps_f)
+		seek_ms, seek_ok := bench_wait_frame(path, start, fps_f, last_frame)
 		if !seek_ok {
 			fmt.eprintln("scrub-benchmark: a region seek did not decode")
 			return
@@ -92,7 +98,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 		defer delete(region)
 		for step in 1 ..= steps {
 			frame := start + step * step_frames
-			ms, ok := bench_wait_frame(path, frame, fps_f)
+			ms, ok := bench_wait_frame(path, frame, fps_f, last_frame)
 			if !ok {
 				fmt.eprintln("scrub-benchmark: drag frame did not decode", "frame", frame, "step", step)
 				return

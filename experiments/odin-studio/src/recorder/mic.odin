@@ -10,6 +10,32 @@ AUDIO_CHANNELS :: 1
 AUDIO_MAX_SECONDS :: 10 * 60
 AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * AUDIO_MAX_SECONDS
 
+Audio_Context_Provider :: proc() -> ^ma.context_type
+Device_Lookup :: proc(playback: bool, name: string) -> (id: ma.device_id, found: bool)
+
+// Installed by the main package so recorder shares one miniaudio context without an import cycle.
+audio_context_provider: Audio_Context_Provider
+device_lookup:          Device_Lookup
+
+set_audio_hooks :: proc(provider: Audio_Context_Provider, lookup: Device_Lookup) {
+	audio_context_provider = provider
+	device_lookup = lookup
+}
+
+shared_audio_context :: proc() -> ^ma.context_type {
+	if audio_context_provider == nil {
+		return nil
+	}
+	return audio_context_provider()
+}
+
+resolve_device :: proc(name: string, playback: bool) -> (id: ma.device_id, found: bool) {
+	if name == "" || device_lookup == nil {
+		return {}, false
+	}
+	return device_lookup(playback, name)
+}
+
 Mic :: struct {
 	device:   ma.device,
 	buffer:   []i16,
@@ -36,19 +62,24 @@ mic_callback :: proc "c" (device: ^ma.device, _output, input: rawptr, frame_coun
 	sync.atomic_store(&m.captured, written + n)
 }
 
-mic_start :: proc(m: ^Mic) -> string {
+mic_start :: proc(m: ^Mic, device_name: string = "") -> string {
 	m.buffer = make([]i16, AUDIO_MAX_SAMPLES)
 	m.captured = 0
 
+	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.capture)
 	config.sampleRate = AUDIO_SAMPLE_RATE
 	config.capture.format = .s16
 	config.capture.channels = AUDIO_CHANNELS
 	config.capture.pDeviceID = nil
+	if id, found := resolve_device(device_name, false); found {
+		device_id = id
+		config.capture.pDeviceID = &device_id
+	}
 	config.dataCallback = mic_callback
 	config.pUserData = rawptr(m)
 
-	result := ma.device_init(nil, &config, &m.device)
+	result := ma.device_init(shared_audio_context(), &config, &m.device)
 	if result != .SUCCESS {
 		delete(m.buffer)
 		m.buffer = nil

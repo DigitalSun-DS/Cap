@@ -11,6 +11,13 @@ import "core:strings"
 MIN_CLIP_SECONDS :: 0.1
 PROJECT_VERSION :: 1
 
+Timeline_Audio_Track :: struct {
+	path:     string,
+	duration: f64,
+	start:    f64,
+	gain:     f32,
+}
+
 Timeline_Source :: struct {
 	path:      string,
 	name:      string,
@@ -19,6 +26,8 @@ Timeline_Source :: struct {
 	height:    int,
 	fps:       int,
 	has_audio: bool,
+	mic:       Timeline_Audio_Track,
+	system:    Timeline_Audio_Track,
 }
 
 Timeline_Clip :: struct {
@@ -238,6 +247,8 @@ timeline_clear :: proc(timeline: ^Timeline) {
 	for source in timeline.sources {
 		delete(source.path)
 		delete(source.name)
+		delete(source.mic.path)
+		delete(source.system.path)
 	}
 	for clip in timeline.clips {
 		delete(clip.name)
@@ -260,6 +271,18 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 				height = item.height,
 				fps = item.fps,
 				has_audio = item.has_audio,
+				mic = {
+					path = strings.clone(item.mic.path),
+					duration = item.mic.duration,
+					start = item.mic.start,
+					gain = item.mic.gain,
+				},
+				system = {
+					path = strings.clone(item.system.path),
+					duration = item.system.duration,
+					start = item.system.start,
+					gain = item.system.gain,
+				},
 			},
 		)
 	}
@@ -278,12 +301,20 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 }
 
 Project_Source :: struct {
-	path:     string  `json:"path"`,
-	duration: f64     `json:"duration"`,
-	width:    int     `json:"width"`,
-	height:   int     `json:"height"`,
-	fps:      int     `json:"fps,omitempty"`,
-	hasAudio: bool    `json:"hasAudio"`,
+	path:           string `json:"path"`,
+	duration:       f64    `json:"duration"`,
+	width:          int    `json:"width"`,
+	height:         int    `json:"height"`,
+	fps:            int    `json:"fps,omitempty"`,
+	hasAudio:       bool   `json:"hasAudio"`,
+	micPath:        string `json:"micPath,omitempty"`,
+	micStart:       f64    `json:"micStart,omitempty"`,
+	micDuration:    f64    `json:"micDuration,omitempty"`,
+	micGain:        f32    `json:"micGain,omitempty"`,
+	systemPath:     string `json:"systemPath,omitempty"`,
+	systemStart:    f64    `json:"systemStart,omitempty"`,
+	systemDuration: f64    `json:"systemDuration,omitempty"`,
+	systemGain:     f32    `json:"systemGain,omitempty"`,
 }
 
 Project_Clip :: struct {
@@ -313,6 +344,22 @@ project_resolve_source :: proc(project_path, source_path: string) -> string {
 	return strings.clone(joined)
 }
 
+project_load_audio :: proc(
+	project_path, audio_path: string,
+	start, duration: f64,
+	gain: f32,
+) -> Timeline_Audio_Track {
+	if audio_path == "" {
+		return {}
+	}
+	return {
+		path = project_resolve_source(project_path, audio_path),
+		duration = duration,
+		start = start,
+		gain = gain,
+	}
+}
+
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
 	file := Project_File {
 		version = PROJECT_VERSION,
@@ -327,12 +374,20 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 
 	for source, i in timeline.sources {
 		file.sources[i] = Project_Source {
-			path     = source.path,
-			duration = source.duration,
-			width    = source.width,
-			height   = source.height,
-			fps      = source.fps,
-			hasAudio = source.has_audio,
+			path           = source.path,
+			duration       = source.duration,
+			width          = source.width,
+			height         = source.height,
+			fps            = source.fps,
+			hasAudio       = source.has_audio,
+			micPath        = source.mic.path,
+			micStart       = source.mic.start,
+			micDuration    = source.mic.duration,
+			micGain        = source.mic.gain,
+			systemPath     = source.system.path,
+			systemStart    = source.system.start,
+			systemDuration = source.system.duration,
+			systemGain     = source.system.gain,
 		}
 	}
 	for clip, i in timeline.clips {
@@ -393,7 +448,7 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			delete(resolved)
 			return {}, "", false, fmt.tprintf("missing media: %s", source.path)
 		}
-		_ = timeline_add_source(
+		source_index := timeline_add_source(
 			&timeline,
 			resolved,
 			source.duration,
@@ -401,6 +456,20 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			f64(source.height),
 			source.fps,
 			source.hasAudio,
+		)
+		timeline.sources[source_index].mic = project_load_audio(
+			path,
+			source.micPath,
+			source.micStart,
+			source.micDuration,
+			source.micGain,
+		)
+		timeline.sources[source_index].system = project_load_audio(
+			path,
+			source.systemPath,
+			source.systemStart,
+			source.systemDuration,
+			source.systemGain,
 		)
 		delete(resolved)
 	}
@@ -473,6 +542,19 @@ timeline_test :: proc() {
 	assert(len(timeline.clips) == 1)
 	assert(abs(timeline.clips[0].source_in - 2.5) < 1e-9)
 
+	timeline.sources[0].mic = {
+		path     = strings.clone(fake_path),
+		duration = 2.5,
+		start    = -0.25,
+		gain     = 0.5,
+	}
+	timeline.sources[0].system = {
+		path     = strings.clone(fake_path),
+		duration = 1.5,
+		start    = 0.125,
+		gain     = 0,
+	}
+
 	project_file := filepath.join([]string{work_dir(), "timeline-test.capodin.json"}) or_else "timeline-test.capodin.json"
 	defer delete(project_file)
 	ok, err := project_save(project_file, &timeline, "timeline-test")
@@ -494,6 +576,14 @@ timeline_test :: proc() {
 	assert(len(loaded.sources) == 1)
 	assert(len(loaded.clips) == 1)
 	assert(abs(timeline_duration(&loaded) - 1.5) < 1e-9)
+	assert(filepath.base(loaded.sources[0].mic.path) == "timeline-test-media.mp4")
+	assert(abs(loaded.sources[0].mic.duration - 2.5) < 1e-9)
+	assert(abs(loaded.sources[0].mic.start + 0.25) < 1e-9)
+	assert(abs(loaded.sources[0].mic.gain - 0.5) < 1e-9)
+	assert(filepath.base(loaded.sources[0].system.path) == "timeline-test-media.mp4")
+	assert(abs(loaded.sources[0].system.duration - 1.5) < 1e-9)
+	assert(abs(loaded.sources[0].system.start - 0.125) < 1e-9)
+	assert(abs(loaded.sources[0].system.gain) < 1e-9)
 
 	loaded.clips[0].speed = 2
 	assert(abs(timeline_duration(&loaded) - 0.75) < 1e-9)

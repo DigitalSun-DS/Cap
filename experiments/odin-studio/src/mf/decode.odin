@@ -2,6 +2,7 @@ package mf
 
 import "core:fmt"
 import "core:math"
+import "core:sync"
 
 import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
@@ -26,6 +27,7 @@ MF_SOURCE_READER_MEDIASOURCE :: u32(0xFFFF_FFFF)
 MF_SOURCE_READERF_ERROR :: u32(0x0000_0001)
 MF_SOURCE_READERF_ENDOFSTREAM :: u32(0x0000_0002)
 MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED :: u32(0x0000_0020)
+MF_SOURCE_READERF_STREAMTICK :: u32(0x0000_0100)
 
 FRAME_SEEK_THRESHOLD :: i64(20)
 MF_E_INVALID_POSITION :: u32(0xC00D36E5)
@@ -108,22 +110,6 @@ IMFMediaBuffer_VTable :: struct {
 	GetCurrentLength: proc "system" (this: ^IMFMediaBuffer, current_length: ^u32) -> HRESULT,
 	SetCurrentLength: proc "system" (this: ^IMFMediaBuffer, current_length: u32) -> HRESULT,
 	GetMaxLength:     proc "system" (this: ^IMFMediaBuffer, max_length: ^u32) -> HRESULT,
-}
-
-IMF2DBuffer :: struct #raw_union {
-	#subtype IUnknown: win32.IUnknown,
-	using vtbl: ^IMF2DBuffer_VTable,
-}
-IMF2DBuffer_VTable :: struct {
-	using IUnknown_VTable: win32.IUnknown_VTable,
-
-	Lock2D:               proc "system" (this: ^IMF2DBuffer, scanline0: ^[^]u8, pitch: ^i32) -> HRESULT,
-	Unlock2D:             proc "system" (this: ^IMF2DBuffer) -> HRESULT,
-	GetScanline0AndPitch: proc "system" (this: ^IMF2DBuffer, scanline0: ^[^]u8, pitch: ^i32) -> HRESULT,
-	IsContiguousFormat:   proc "system" (this: ^IMF2DBuffer, contiguous: ^win32.BOOL) -> HRESULT,
-	GetContiguousLength:  proc "system" (this: ^IMF2DBuffer, length: ^u32) -> HRESULT,
-	ContiguousCopyTo:     proc "system" (this: ^IMF2DBuffer, dest: [^]u8, dest_size: u32) -> HRESULT,
-	ContiguousCopyFrom:   proc "system" (this: ^IMF2DBuffer, src: [^]u8, src_size: u32) -> HRESULT,
 }
 
 IMFDXGIDeviceManager :: struct #raw_union {
@@ -239,7 +225,6 @@ MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING := GUID{0x0F81DA2C, 0xB537, 0x
 MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS := GUID{0xA634A91C, 0x822B, 0x41B9, {0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0}}
 MF_PD_DURATION := GUID{0x6C990D33, 0xBB8E, 0x477A, {0x85, 0x98, 0x0D, 0x5D, 0x96, 0xFC, 0xD8, 0x8A}}
 
-IID_IMF2DBuffer := GUID{0x7DC9D5F9, 0x9ED9, 0x44EC, {0x9B, 0xBF, 0x06, 0x00, 0xBB, 0x58, 0x9F, 0xBB}}
 IID_IMFDXGIBuffer := GUID{0xE7174CFA, 0x1C9E, 0x48B1, {0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58}}
 IID_ID3D10Multithread := GUID{0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}}
 IID_ID3D11Texture2D := GUID{0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}}
@@ -251,6 +236,17 @@ Staging :: struct {
 	width:  u32,
 	height: u32,
 	format: dxgi.FORMAT,
+}
+
+Readback_Result :: enum {
+	Ok,
+	Not_Hardware,
+	Failed,
+}
+
+Readback_Mode :: enum {
+	RGB24,
+	ARGB,
 }
 
 Reader :: struct {
@@ -266,6 +262,7 @@ Reader :: struct {
 	position:       i64,
 	eos:            bool,
 	seeks:          int,
+	unsupported:    bool,
 	rgb:            [dynamic]u8,
 	staging:        Staging,
 }
@@ -276,7 +273,6 @@ Info :: struct {
 	Fps_N, Fps_D: u32,
 	Duration:     f64,
 	Seeks:        int,
-	Hardware:     bool,
 }
 
 info :: proc(r: ^Reader) -> Info {
@@ -289,7 +285,6 @@ info :: proc(r: ^Reader) -> Info {
 		Fps_D = r.fps_d,
 		Duration = f64(r.duration_100ns) / 1e7,
 		Seeks = r.seeks,
-		Hardware = d3d_manager != nil,
 	}
 }
 
@@ -298,8 +293,9 @@ d3d_context: ^d3d11.IDeviceContext
 d3d_manager: ^IMFDXGIDeviceManager
 d3d_attempted: bool
 
-started: bool
-com_owned: bool
+mf_mutex: sync.Mutex
+mf_users: int
+@(thread_local) com_owned: bool
 
 succeeded :: #force_inline proc(hr: HRESULT) -> bool {
 	return i32(hr) >= 0
@@ -380,25 +376,43 @@ thread_init :: proc() -> (ok: bool, err: string) {
 		return false, fmt.aprintf("CoInitializeEx: 0x%x", u32(hr))
 	}
 	com_owned = i32(hr) >= 0
-	start_hr := MFStartup(MF_VERSION, MFSTARTUP_LITE)
-	if !succeeded(start_hr) {
-		if com_owned {
-			win32.CoUninitialize()
-			com_owned = false
+
+	sync.lock(&mf_mutex)
+	if mf_users == 0 {
+		start_hr := MFStartup(MF_VERSION, MFSTARTUP_LITE)
+		if !succeeded(start_hr) {
+			sync.unlock(&mf_mutex)
+			if com_owned {
+				win32.CoUninitialize()
+				com_owned = false
+			}
+			return false, fmt.aprintf("MFStartup: 0x%x", u32(start_hr))
 		}
-		return false, fmt.aprintf("MFStartup: 0x%x", u32(start_hr))
+		if !init_d3d() {
+			_ = MFShutdown()
+			sync.unlock(&mf_mutex)
+			if com_owned {
+				win32.CoUninitialize()
+				com_owned = false
+			}
+			return false, "DXVA is unavailable"
+		}
 	}
-	started = true
-	_ = init_d3d()
+	mf_users += 1
+	sync.unlock(&mf_mutex)
 	return true, ""
 }
 
 thread_shutdown :: proc() {
-	shutdown_d3d()
-	if started {
-		_ = MFShutdown()
-		started = false
+	sync.lock(&mf_mutex)
+	if mf_users > 0 {
+		mf_users -= 1
 	}
+	if mf_users == 0 {
+		shutdown_d3d()
+		_ = MFShutdown()
+	}
+	sync.unlock(&mf_mutex)
 	if com_owned {
 		win32.CoUninitialize()
 		com_owned = false
@@ -429,6 +443,9 @@ close :: proc(r: ^Reader) {
 
 open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	r^ = {}
+	if d3d_manager == nil {
+		return false, "DXVA is unavailable"
+	}
 	r.seeks = 0
 	r.position = -1
 	r.held_ts = -1
@@ -443,8 +460,10 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	}
 	attrs->SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
 	attrs->SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
-	if d3d_manager != nil {
-		attrs->SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, cast(^win32.IUnknown)d3d_manager)
+	hr = attrs->SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, cast(^win32.IUnknown)d3d_manager)
+	if !succeeded(hr) {
+		attrs->Release()
+		return false, fmt.aprintf("SetUnknown(D3D manager): 0x%x", u32(hr))
 	}
 
 	path_w := win32.utf8_to_utf16_alloc(path, context.allocator)
@@ -595,26 +614,48 @@ pack_row :: proc(dst: []u8, src: [^]u8, width: int) {
 	}
 }
 
-readback_dxgi :: proc(r: ^Reader, sample: ^IMFSample, out: []u8, width, height: int) -> bool {
+pack_row_argb :: proc(dst: []u32, src: [^]u8, width: int) {
+	for x in 0 ..< width {
+		s := x * 4
+		dst[x] = 0xFF00_0000 |
+			(u32(src[s + 2]) << 16) |
+			(u32(src[s + 1]) << 8) |
+			u32(src[s])
+	}
+}
+
+mapped_row :: #force_inline proc(mapped: ^d3d11.MAPPED_SUBRESOURCE, row: int) -> [^]u8 {
+	return cast([^]u8)(rawptr(
+		uintptr(mapped.pData) + uintptr(mapped.RowPitch) * uintptr(row),
+	))
+}
+
+readback_dxgi :: proc(
+	r: ^Reader,
+	sample: ^IMFSample,
+	dst: rawptr,
+	width, height: int,
+	mode: Readback_Mode,
+) -> Readback_Result {
 	if d3d_device == nil || d3d_context == nil {
-		return false
+		return .Failed
 	}
 	buffer: ^IMFMediaBuffer
 	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
-		return false
+		return .Failed
 	}
 	defer buffer->Release()
 
 	raw_dxgi: rawptr
 	if !succeeded(buffer->QueryInterface(&IID_IMFDXGIBuffer, &raw_dxgi)) {
-		return false
+		return .Not_Hardware
 	}
 	dxgi_buffer := cast(^IMFDXGIBuffer)raw_dxgi
 	defer dxgi_buffer->Release()
 
 	raw_tex: rawptr
 	if !succeeded(dxgi_buffer->GetResource(&IID_ID3D11Texture2D, &raw_tex)) {
-		return false
+		return .Failed
 	}
 	tex := cast(^d3d11.ITexture2D)raw_tex
 	defer tex->Release()
@@ -639,7 +680,7 @@ readback_dxgi :: proc(r: ^Reader, sample: ^IMFSample, out: []u8, width, height: 
 			CPUAccessFlags = {.READ},
 		}
 		if !succeeded(d3d_device->CreateTexture2D(&staging_desc, nil, &r.staging.tex)) {
-			return false
+			return .Failed
 		}
 		r.staging.width = desc.Width
 		r.staging.height = desc.Height
@@ -648,81 +689,48 @@ readback_dxgi :: proc(r: ^Reader, sample: ^IMFSample, out: []u8, width, height: 
 
 	sub: u32
 	if !succeeded(dxgi_buffer->GetSubresourceIndex(&sub)) {
-		return false
+		return .Failed
 	}
 	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
 
 	mapped: d3d11.MAPPED_SUBRESOURCE
 	if !succeeded(d3d_context->Map(r.staging.tex, 0, .READ, {}, &mapped)) {
-		return false
+		return .Failed
 	}
 	defer d3d_context->Unmap(r.staging.tex, 0)
 
 	if mapped.RowPitch < u32(width * 4) {
-		return false
+		return .Failed
 	}
-	for row in 0 ..< height {
-		src := cast([^]u8)(rawptr(
-			uintptr(mapped.pData) + uintptr(mapped.RowPitch) * uintptr(row),
-		))
-		pack_row(out[row * width * 3:], src, width)
+	switch mode {
+	case .RGB24:
+		raw_out := cast([^]u8)dst
+		out := raw_out[:width * height * 3]
+		for row in 0 ..< height {
+			pack_row(out[row * width * 3:], mapped_row(&mapped, row), width)
+		}
+	case .ARGB:
+		raw_out := cast([^]u32)dst
+		out := raw_out[:width * height]
+		for row in 0 ..< height {
+			pack_row_argb(out[row * width:], mapped_row(&mapped, row), width)
+		}
 	}
-	return true
+	return .Ok
 }
 
 copy_rgb24 :: proc(r: ^Reader, sample: ^IMFSample) -> bool {
-	out := r.rgb[:]
-	width := int(r.out_w)
-	height := int(r.out_h)
-	if d3d_manager != nil && readback_dxgi(r, sample, out, width, height) {
+	switch readback_dxgi(r, sample, cast(rawptr)raw_data(r.rgb), int(r.out_w), int(r.out_h), .RGB24) {
+	case .Ok:
 		return true
-	}
-
-	buffer: ^IMFMediaBuffer
-	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
-		return false
-	}
-	defer buffer->Release()
-
-	row_bytes := width * 4
-
-	raw2d: rawptr
-	if succeeded(buffer->QueryInterface(&IID_IMF2DBuffer, &raw2d)) {
-		buffer2d := cast(^IMF2DBuffer)raw2d
-		defer buffer2d->Release()
-		scan0: [^]u8
-		pitch: i32
-		if succeeded(buffer2d->Lock2D(&scan0, &pitch)) {
-			defer buffer2d->Unlock2D()
-			return copy_rows(out, scan0, pitch, width, height, row_bytes)
+	case .Not_Hardware:
+		if !r.unsupported {
+			r.unsupported = true
+			fmt.eprintln("scrub decoder: Media Foundation decoder is not DXGI hardware, using FFmpeg")
 		}
+	case .Failed:
 	}
-
-	scan0: [^]u8
-	current: u32
-	if !succeeded(buffer->Lock(&scan0, nil, &current)) {
-		return false
-	}
-	defer buffer->Unlock()
-	return copy_rows(out, scan0, i32(row_bytes), width, height, row_bytes)
-}
-
-copy_rows :: proc(
-	out: []u8,
-	scan0: [^]u8,
-	pitch: i32,
-	width, height, row_bytes: int,
-) -> bool {
-	if abs(int(pitch)) < row_bytes {
-		return false
-	}
-	base := i64(uintptr(scan0))
-	for row in 0 ..< height {
-		row_address := base + i64(pitch) * i64(row)
-		src := cast([^]u8)(rawptr(uintptr(row_address)))
-		pack_row(out[row * width * 3:], src, width)
-	}
-	return true
+	return false
 }
 
 read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: bool) {
@@ -823,4 +831,72 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 		return nil, 0, false
 	}
 	return r.rgb[:], r.held_ts, true
+}
+
+read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool) {
+	if r.reader == nil || len(dst) < int(r.out_w) * int(r.out_h) {
+		return 0, 0, false
+	}
+	for _ in 0 ..< 10_000 {
+		stream, flags: u32
+		sample_ts: i64
+		sample: ^IMFSample
+		hr := r.reader->ReadSample(
+			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+			0,
+			&stream,
+			&flags,
+			&sample_ts,
+			&sample,
+		)
+		if !succeeded(hr) {
+			r.eos = true
+			return 0, 0, false
+		}
+		if flags & MF_SOURCE_READERF_ERROR != 0 {
+			release_sample(&sample)
+			r.eos = true
+			return 0, 0, false
+		}
+		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
+			release_sample(&sample)
+			r.eos = true
+			return 0, 0, false
+		}
+		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
+			if !check_output_size(r) {
+				release_sample(&sample)
+				return 0, 0, false
+			}
+		}
+		if flags & MF_SOURCE_READERF_STREAMTICK != 0 || sample == nil {
+			release_sample(&sample)
+			continue
+		}
+		actual: i64
+		if !succeeded(sample->GetSampleTime(&actual)) {
+			sample->Release()
+			return 0, 0, false
+		}
+		r.position = actual
+		readback := readback_dxgi(
+			r,
+			sample,
+			cast(rawptr)raw_data(dst),
+			int(r.out_w),
+			int(r.out_h),
+			.ARGB,
+		)
+		if readback != .Ok {
+			sample->Release()
+			return 0, 0, false
+		}
+		sample_duration: i64
+		if succeeded(sample->GetSampleDuration(&sample_duration)) {
+			dur = sample_duration
+		}
+		sample->Release()
+		return actual, dur, true
+	}
+	return 0, 0, false
 }

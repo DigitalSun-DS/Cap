@@ -1,0 +1,104 @@
+package main
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:os/os2"
+import "core:path/filepath"
+import "core:strings"
+
+App_Settings :: struct {
+	output_device: string `json:"outputDevice"`,
+	mic_device:    string `json:"micDevice"`,
+	system_device: string `json:"systemDevice"`,
+}
+
+app_settings: App_Settings
+
+settings_path :: proc() -> string {
+	appdata := os.get_env("APPDATA")
+	if appdata != "" {
+		defer delete(appdata)
+		if path := filepath.join([]string{appdata, "CapOdin", "settings.json"}) or_else ""; path != "" {
+			return path
+		}
+	}
+	if path := filepath.join([]string{work_dir(), "cap-studio-settings.json"}) or_else ""; path != "" {
+		return path
+	}
+	return strings.clone("cap-studio-settings.json")
+}
+
+settings_replace :: proc(target: ^string, value: string) {
+	cloned := strings.clone(value)
+	if target^ != "" {
+		delete(target^)
+	}
+	target^ = cloned
+}
+
+settings_load :: proc() {
+	path := settings_path()
+	defer delete(path)
+
+	data, read_ok := os.read_entire_file(path, context.allocator)
+	defer delete(data)
+	if !read_ok {
+		return
+	}
+
+	loaded: App_Settings
+	if unmarshal_err := json.unmarshal(data, &loaded, json.DEFAULT_SPECIFICATION, context.temp_allocator); unmarshal_err != nil {
+		return
+	}
+	settings_replace(&app_settings.output_device, loaded.output_device)
+	settings_replace(&app_settings.mic_device, loaded.mic_device)
+	settings_replace(&app_settings.system_device, loaded.system_device)
+}
+
+settings_save :: proc() -> bool {
+	path := settings_path()
+	defer delete(path)
+
+	dir := filepath.dir(path)
+	defer delete(dir)
+	if dir != "" {
+		if mkdir_err := os2.make_directory_all(dir); mkdir_err != nil {
+			fmt.eprintln("settings: could not create", dir, mkdir_err)
+			return false
+		}
+	}
+
+	data, marshal_err := json.marshal(app_settings, {pretty = true, use_spaces = true, spaces = 2})
+	if marshal_err != nil {
+		fmt.eprintln("settings: could not encode", marshal_err)
+		return false
+	}
+	defer delete(data)
+
+	temporary := fmt.aprintf("%s.tmp", path)
+	defer delete(temporary)
+	if !os.write_entire_file(temporary, data) {
+		return false
+	}
+	if rename_err := os2.rename(temporary, path); rename_err != nil {
+		_ = os2.remove(temporary)
+		return false
+	}
+	return true
+}
+
+settings_set_output :: proc(name: string) -> bool {
+	settings_replace(&app_settings.output_device, name)
+	return settings_save()
+}
+
+settings_set_mic :: proc(name: string) -> bool {
+	settings_replace(&app_settings.mic_device, name)
+	return settings_save()
+}
+
+settings_set_system :: proc(name: string) -> bool {
+	settings_replace(&app_settings.system_device, name)
+	return settings_save()
+}

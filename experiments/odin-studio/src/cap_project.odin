@@ -2,14 +2,17 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 
 import "export"
+import "recorder"
 
 CAP_META_FILE :: "recording-meta.json"
 CAP_CONFIG_FILE :: "project-config.json"
@@ -24,16 +27,30 @@ Cap_Video_Meta :: struct {
 	start_time: f64    `json:"start_time"`,
 }
 
+Cap_Audio_Meta :: struct {
+	path:       string `json:"path"`,
+	start_time: f64    `json:"start_time"`,
+}
+
+Cap_Audio_Config :: struct {
+	mute:           bool `json:"mute"`,
+	micVolumeDb:    f32  `json:"micVolumeDb"`,
+	systemVolumeDb: f32  `json:"systemVolumeDb"`,
+}
+
 Cap_Segment :: struct {
-	display: Cap_Video_Meta `json:"display"`,
+	display:      Cap_Video_Meta        `json:"display"`,
+	mic:          Maybe(Cap_Audio_Meta) `json:"mic,omitempty"`,
+	system_audio: Maybe(Cap_Audio_Meta) `json:"system_audio,omitempty"`,
 }
 
 Cap_Recording_Meta :: struct {
-	pretty_name: string         `json:"pretty_name"`,
-	segments:    []Cap_Segment  `json:"segments"`,
-	fps:         f64            `json:"fps"`,
-	sample_rate: f64            `json:"sample_rate"`,
-	display:     Cap_Video_Meta `json:"display"`,
+	pretty_name: string                `json:"pretty_name"`,
+	segments:    []Cap_Segment         `json:"segments"`,
+	fps:         f64                   `json:"fps"`,
+	sample_rate: f64                   `json:"sample_rate"`,
+	display:     Cap_Video_Meta        `json:"display"`,
+	audio:       Maybe(Cap_Audio_Meta) `json:"audio,omitempty"`,
 }
 
 Cap_Timeline_Segment :: struct {
@@ -50,22 +67,20 @@ Cap_Timeline_Config :: struct {
 
 Cap_Project_Config :: struct {
 	timeline: Cap_Timeline_Config `json:"timeline"`,
+	audio:    Cap_Audio_Config    `json:"audio"`,
 }
 
 Cap_Importer :: struct {
-	timeline:  Timeline,
-	root:      string,
-	segments:  []Cap_Segment,
-	source_of: []int,
+	timeline:     Timeline,
+	root:         string,
+	segments:     []Cap_Segment,
+	source_of:    []int,
+	audio:        Cap_Audio_Config,
+	legacy_audio: Maybe(Cap_Audio_Meta),
 }
 
 Cap_Status :: struct {
 	status: string `json:"status"`,
-}
-
-Cap_Audio_Meta :: struct {
-	path:       string `json:"path"`,
-	start_time: f64    `json:"start_time"`,
 }
 
 Cap_Writer_Segment :: struct {
@@ -171,6 +186,81 @@ cap_resolve_media :: proc(root, media_path: string) -> (path: string, ok: bool) 
 	return joined, joined != "" && os.is_file(joined)
 }
 
+cap_audio_gain :: proc(muted: bool, volume_db: f32) -> f32 {
+	if muted {
+		return 0
+	}
+	return f32(math.pow(10.0, f64(volume_db) / 20.0))
+}
+
+cap_probe_audio_duration :: proc(path: string) -> (duration: f64, ok: bool) {
+	args := []string{
+		recorder.ffprobe_path(),
+		"-hide_banner",
+		"-loglevel", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	}
+	state, stdout, _, run_err := os2.process_exec({command = args}, context.temp_allocator)
+	if run_err != nil {
+		return 0, false
+	}
+	if !state.exited || state.exit_code != 0 {
+		return 0, false
+	}
+	value, parsed := strconv.parse_f64(strings.trim_space(string(stdout)))
+	if !parsed || value <= 0 || math.is_nan(value) || math.is_inf(value) {
+		return 0, false
+	}
+	return value, true
+}
+
+cap_probe_audio :: proc(path: string) -> (duration: f64, ok: bool) {
+	probed, _, _, _, has_audio, probe_err := export.probe_media(path)
+	if probe_err == "" {
+		return probed, has_audio && probed > 0
+	}
+	// export.probe_media requires a video stream first, so audio-only Cap tracks
+	// fall back to a duration probe that ffprobe can answer from the container.
+	return cap_probe_audio_duration(path)
+}
+
+cap_import_audio :: proc(
+	root: string,
+	meta: Maybe(Cap_Audio_Meta),
+	display_start: f64,
+	volume_db: f32,
+	muted: bool,
+) -> Timeline_Audio_Track {
+	audio, has_audio := meta.?
+	if !has_audio || audio.path == "" {
+		return {}
+	}
+	resolved, found := cap_resolve_media(root, audio.path)
+	if !found {
+		return {}
+	}
+	duration, readable := cap_probe_audio(resolved)
+	if !readable {
+		return {}
+	}
+	return {
+		path = strings.clone(resolved),
+		duration = duration,
+		start = display_start - audio.start_time,
+		gain = cap_audio_gain(muted, volume_db),
+	}
+}
+
+cap_audio_replace :: proc(target: ^Timeline_Audio_Track, track: Timeline_Audio_Track) {
+	if target.path != "" {
+		delete(target.path)
+	}
+	target^ = track
+}
+
 cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: int, err: string) {
 	if segment < 0 || segment >= len(importer.segments) {
 		return -1, fmt.tprintf("recording segment %d does not exist", segment)
@@ -204,6 +294,31 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 		f64(height),
 		fps,
 		has_audio,
+	)
+	mic_meta := importer.segments[segment].mic
+	if _, has_mic := mic_meta.?; !has_mic {
+		mic_meta = importer.legacy_audio
+	}
+	entry := &importer.timeline.sources[source]
+	cap_audio_replace(
+		&entry.mic,
+		cap_import_audio(
+			importer.root,
+			mic_meta,
+			display.start_time,
+			importer.audio.micVolumeDb,
+			importer.audio.mute,
+		),
+	)
+	cap_audio_replace(
+		&entry.system,
+		cap_import_audio(
+			importer.root,
+			importer.segments[segment].system_audio,
+			display.start_time,
+			importer.audio.systemVolumeDb,
+			importer.audio.mute,
+		),
 	)
 	importer.source_of[segment] = source
 	return source, ""
@@ -257,9 +372,11 @@ cap_project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok:
 	}
 
 	importer := Cap_Importer {
-		root      = root,
-		segments  = segments,
-		source_of = make([]int, len(segments), context.temp_allocator),
+		root         = root,
+		segments     = segments,
+		source_of    = make([]int, len(segments), context.temp_allocator),
+		audio        = config.audio,
+		legacy_audio = meta.audio,
 	}
 	for &source in importer.source_of {
 		source = -1
@@ -599,6 +716,28 @@ cap_project_test :: proc(path: string) {
 		"duration",
 		timeline_duration(&timeline),
 	)
+	for source in timeline.sources {
+		fmt.println(
+			"cap-project-test source",
+			source.path,
+			"mic-path",
+			source.mic.path,
+			"mic-start",
+			source.mic.start,
+			"mic-duration",
+			source.mic.duration,
+			"mic-gain",
+			source.mic.gain,
+			"system-path",
+			source.system.path,
+			"system-start",
+			source.system.start,
+			"system-duration",
+			source.system.duration,
+			"system-gain",
+			source.system.gain,
+		)
+	}
 }
 
 cap_project_write_test :: proc(source_path: string) {

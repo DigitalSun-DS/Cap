@@ -77,10 +77,28 @@ Decode_Service :: struct {
 	ready_gen:      u64,
 	ready:          b32,
 	front:          ^bui.BKImBuf,
-	mf_disabled:    b32,
+	mf_unavailable:        b32,
+	mf_disabled_path_hash: u64,
 }
 
 decode: Decode_Service
+
+decode_path_hash :: proc(path: string) -> u64 {
+	hash := u64(0xcbf29ce484222325)
+	for byte in path {
+		hash = (hash ~ u64(byte)) * 0x100000001b3
+	}
+	return hash
+}
+
+decode_mf_disabled_for :: proc(path: string) -> bool {
+	return bool(sync.atomic_load(&decode.mf_unavailable)) ||
+		sync.atomic_load(&decode.mf_disabled_path_hash) == decode_path_hash(path)
+}
+
+decode_disable_mf :: proc(path: string) {
+	sync.atomic_store(&decode.mf_disabled_path_hash, decode_path_hash(path))
+}
 
 scrub_rate :: proc(fps: f64) -> f64 {
 	if math.is_nan(fps) || math.is_inf(fps) || fps < 1 || fps > 240 {
@@ -224,7 +242,9 @@ decode_session_start_ffmpeg :: proc(
 	frame: int,
 ) -> bool {
 	start_seconds: [32]u8
-	start_text := fmt.bprintf(start_seconds[:], "%.6f", max(f64(frame) / rate, 0))
+	// Accurate seek can round a start exactly on the last frame PTS past it.
+	start_time := max(f64(frame) / rate - 0.001, 0)
+	start_text := fmt.bprintf(start_seconds[:], "%.6f", start_time)
 	rate_seconds: [32]u8
 	rate_text := fmt.bprintf(rate_seconds[:], "%.6f", rate)
 	filter := fmt.aprintf("fps=%s,scale=%d:-2", rate_text, SCRUB_FRAME_WIDTH)
@@ -311,7 +331,7 @@ decode_session_start_mf :: proc(
 			fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", open_err)
 			delete(open_err)
 		}
-		sync.atomic_store(&service.mf_disabled, true)
+		decode_disable_mf(path)
 		delete(session.path)
 		return false
 	}
@@ -320,14 +340,10 @@ decode_session_start_mf :: proc(
 	session.mf_out_w = info.Out_W
 	session.mf_out_h = info.Out_H
 	if session.mf_out_w == 0 || session.mf_out_h == 0 {
+		fmt.eprintln("scrub decoder: Media Foundation returned no output size, using FFmpeg")
 		mf.close(&session.mf)
+		decode_disable_mf(path)
 		delete(session.path)
-		return false
-	}
-	if !info.Hardware {
-		mf.close(&session.mf)
-		delete(session.path)
-		sync.atomic_store(&service.mf_disabled, true)
 		return false
 	}
 
@@ -363,7 +379,7 @@ decode_session_start :: proc(
 	rate: f64,
 	frame: int,
 ) -> bool {
-	if decode_want_mf() && !bool(sync.atomic_load(&decode.mf_disabled)) {
+	if decode_want_mf() && !decode_mf_disabled_for(path) {
 		if decode_session_start_mf(service, path, source, rate, frame) {
 			return true
 		}
@@ -525,13 +541,13 @@ decode_worker :: proc(t: ^thread.Thread) {
 	}
 
 	mf_thread := false
-	if decode_want_mf() && !bool(sync.atomic_load(&service.mf_disabled)) {
+	if decode_want_mf() && !bool(sync.atomic_load(&service.mf_unavailable)) {
 		if ok, err := mf.thread_init(); ok {
 			mf_thread = true
 		} else {
 			fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", err)
 			delete(err)
-			sync.atomic_store(&service.mf_disabled, true)
+			sync.atomic_store(&service.mf_unavailable, true)
 		}
 	}
 	defer if mf_thread {
@@ -598,8 +614,10 @@ decode_worker :: proc(t: ^thread.Thread) {
 				delete(path)
 				continue
 			}
-			fmt.eprintln("scrub decoder: Media Foundation read failed, using FFmpeg")
-			sync.atomic_store(&service.mf_disabled, true)
+			if !service.session.mf.unsupported {
+				fmt.eprintln("scrub decoder: Media Foundation read failed, using FFmpeg")
+			}
+			decode_disable_mf(path)
 			decode_session_close(service)
 			if !decode_session_start_ffmpeg(service, path, source, rate, frame) {
 				delete(path)
@@ -691,11 +709,12 @@ decode_stats :: proc() -> Decode_Stats {
 		if decode.session.backend == .MF {
 			mf_info := mf.info(&decode.session.mf)
 			stats.seeks = mf_info.Seeks
-			stats.backend = mf_info.Hardware ? "mf" : "mf-cpu"
+			stats.backend = "mf"
 		} else {
 			stats.backend = "ffmpeg"
 		}
-	} else if bool(sync.atomic_load(&decode.mf_disabled)) {
+	} else if bool(sync.atomic_load(&decode.mf_unavailable)) ||
+	   sync.atomic_load(&decode.mf_disabled_path_hash) != 0 {
 		stats.backend = "ffmpeg"
 	} else {
 		stats.backend = "none"

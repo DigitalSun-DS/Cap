@@ -18,27 +18,39 @@ import "recorder"
 PREVIEW_AUDIO_RATE :: 48000
 PREVIEW_AUDIO_CHANNELS :: 2
 PREVIEW_AUDIO_RING_FRAMES :: 96000
+PREVIEW_AUDIO_PREBUFFER :: 0.25
+
+Preview_Audio_Track :: struct {
+	path:  string,
+	start: f64,
+	span:  f64,
+	delay: f64,
+	gain:  f32,
+}
 
 Preview_Audio :: struct {
-	device:        ma.device,
-	device_ready:  bool,
-	device_failed: bool,
-	ring:          []i16,
-	read_frame:    u64,
-	write_frame:   u64,
-	active:        b32,
-	stop:          b32,
-	failed:        b32,
-	eof:           b32,
-	worker:        ^thread.Thread,
-	mutex:         sync.Mutex,
-	process:       os2.Process,
-	has_process:   bool,
-	path:          string,
-	start:         f64,
-	span:          f64,
-	speed:         f64,
-	base_output:   f64,
+	device:         ma.device,
+	device_ready:   bool,
+	device_running: bool,
+	device_failed:  bool,
+	device_name:    string,
+	ring:           []i16,
+	read_frame:     u64,
+	write_frame:    u64,
+	starved_frames: u64,
+	latency_frames: u64,
+	active:         b32,
+	stop:           b32,
+	failed:         b32,
+	eof:            b32,
+	worker:         ^thread.Thread,
+	mutex:          sync.Mutex,
+	process:        os2.Process,
+	has_process:    bool,
+	tracks:         [dynamic]Preview_Audio_Track,
+	speed:          f64,
+	output_span:    f64,
+	base_output:    f64,
 }
 
 preview_audio: Preview_Audio
@@ -65,9 +77,11 @@ preview_audio_callback :: proc "c" (device: ^ma.device, output, _: rawptr, frame
 		out[target + 0] = audio.ring[source + 0]
 		out[target + 1] = audio.ring[source + 1]
 	}
-	if take < u64(frame_count) {
-		rest := int(u64(frame_count) - take)
+	missing := u64(frame_count) - take
+	if missing > 0 {
+		rest := int(missing)
 		mem.set(rawptr(&out[int(take) * PREVIEW_AUDIO_CHANNELS]), 0, rest * PREVIEW_AUDIO_CHANNELS * 2)
+		_ = sync.atomic_add(&audio.starved_frames, missing)
 	}
 	if take > 0 {
 		sync.atomic_store(&audio.read_frame, read + take)
@@ -87,13 +101,51 @@ preview_audio_device :: proc() -> bool {
 	config.sampleRate = PREVIEW_AUDIO_RATE
 	config.dataCallback = preview_audio_callback
 	config.pUserData = rawptr(&preview_audio)
-	result := ma.device_init(nil, &config, &preview_audio.device)
+	device_id: ma.device_id
+	if id, found := audio_device_id(.Playback, app_settings.output_device); found {
+		device_id = id
+		config.playback.pDeviceID = &device_id
+	} else if app_settings.output_device != "" {
+		fmt.eprintln("preview audio: output device not found, using default:", app_settings.output_device)
+	}
+	result := ma.device_init(audio_context(), &config, &preview_audio.device)
 	if result != .SUCCESS {
+		fmt.eprintln("preview audio: device init failed:", result)
 		preview_audio.device_failed = true
+		preview_audio.device_name = strings.clone(app_settings.output_device)
 		return false
 	}
 	preview_audio.device_ready = true
+	preview_audio.device_name = strings.clone(app_settings.output_device)
+	latency := u64(preview_audio.device.playback.internalPeriodSizeInFrames) *
+		u64(max(preview_audio.device.playback.internalPeriods, 1))
+	if latency == 0 {
+		latency = PREVIEW_AUDIO_RATE / 100
+	}
+	preview_audio.latency_frames = min(latency, PREVIEW_AUDIO_RATE / 10)
 	return true
+}
+
+preview_audio_refresh_device :: proc() {
+	if preview_audio.device_failed {
+		if preview_audio.device_name != app_settings.output_device {
+			preview_audio.device_failed = false
+			delete(preview_audio.device_name)
+			preview_audio.device_name = ""
+		}
+		return
+	}
+	if preview_audio.device_ready && preview_audio.device_name != app_settings.output_device {
+		if preview_audio.device_running {
+			_ = ma.device_stop(&preview_audio.device)
+			preview_audio.device_running = false
+		}
+		ma.device_uninit(&preview_audio.device)
+		preview_audio.device_ready = false
+		preview_audio.device_failed = false
+		delete(preview_audio.device_name)
+		preview_audio.device_name = ""
+	}
 }
 
 preview_audio_filter :: proc(speed: f64) -> string {
@@ -127,6 +179,48 @@ preview_audio_filter :: proc(speed: f64) -> string {
 	return strings.to_string(builder)
 }
 
+preview_audio_graph :: proc(
+	tracks: []Preview_Audio_Track,
+	indices: []int,
+	tempo: string,
+	output_span: f64,
+) -> string {
+	builder := strings.builder_make()
+	for input_index, track_index in indices {
+		track := tracks[track_index]
+		fmt.sbprintf(
+			&builder,
+			"[%d:a]aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo",
+			input_index,
+			PREVIEW_AUDIO_RATE,
+		)
+		if tempo != "" {
+			strings.write_byte(&builder, ',')
+			strings.write_string(&builder, tempo)
+		}
+		if track.gain > 0 && abs(f64(track.gain) - 1) > 0.0001 {
+			fmt.sbprintf(&builder, ",volume=%.6f", track.gain)
+		}
+		if track.delay > 0.0005 {
+			delay_ms := max(int(math.round(track.delay * 1000)), 1)
+			fmt.sbprintf(&builder, ",adelay=%d|%d", delay_ms, delay_ms)
+		}
+		if len(indices) > 1 {
+			fmt.sbprintf(&builder, "[a%d];", input_index)
+		}
+	}
+	if len(indices) > 1 {
+		for input_index in 0 ..< len(indices) {
+			fmt.sbprintf(&builder, "[a%d]", input_index)
+		}
+		fmt.sbprintf(&builder, "amix=inputs=%d:duration=longest:dropout_transition=0:normalize=0,", len(indices))
+		fmt.sbprintf(&builder, "apad=whole_dur=%.6f,atrim=0:%.6f[mix]", output_span, output_span)
+	} else {
+		fmt.sbprintf(&builder, ",apad=whole_dur=%.6f,atrim=0:%.6f[mix]", output_span, output_span)
+	}
+	return strings.to_string(builder)
+}
+
 preview_audio_worker :: proc(t: ^thread.Thread) {
 	context = runtime.default_context()
 	audio := cast(^Preview_Audio)t.data
@@ -135,45 +229,68 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 	}
 
 	sync.lock(&audio.mutex)
-	path := audio.path
-	start := audio.start
-	span := audio.span
+	tracks := audio.tracks[:]
 	speed := audio.speed
+	output_span := audio.output_span
 	sync.unlock(&audio.mutex)
 
-	seconds: [32]u8
-	start_text := fmt.bprintf(seconds[:], "%.6f", max(start, 0))
-	length_seconds: [32]u8
-	length_text := fmt.bprintf(length_seconds[:], "%.6f", max(span, 0))
-	channels_arg := fmt.aprintf("%d", PREVIEW_AUDIO_CHANNELS)
-	rate_arg := fmt.aprintf("%d", PREVIEW_AUDIO_RATE)
-	filter := preview_audio_filter(speed)
+	valid: [3]int
+	valid_count := 0
+	for track, index in tracks {
+		if track.path != "" && track.span > 0 && track.gain > 0 {
+			valid[valid_count] = index
+			valid_count += 1
+		}
+	}
+	if valid_count == 0 {
+		sync.atomic_store(&audio.failed, true)
+		sync.atomic_store(&audio.eof, true)
+		return
+	}
+
+	owned: [dynamic]string
+	defer {
+		for text in owned {
+			delete(text)
+		}
+		delete(owned)
+	}
 	args: [dynamic]string
+	defer delete(args)
+
+	append(&args, recorder.ffmpeg_path(), "-hide_banner", "-loglevel", "error")
+	for index in valid[:valid_count] {
+		track := tracks[index]
+		start := fmt.aprintf("%.6f", max(track.start, 0))
+		span := fmt.aprintf("%.6f", track.span)
+		append(&owned, start, span)
+		append(&args, "-ss", start, "-t", span, "-i", track.path)
+	}
+
+	tempo := preview_audio_filter(speed)
+	defer if tempo != "" {
+		delete(tempo)
+	}
+	graph := preview_audio_graph(tracks, valid[:valid_count], tempo, output_span)
+	defer delete(graph)
+
+	channels := fmt.aprintf("%d", PREVIEW_AUDIO_CHANNELS)
+	rate := fmt.aprintf("%d", PREVIEW_AUDIO_RATE)
+	append(&owned, channels, rate)
 	append(
 		&args,
-		recorder.ffmpeg_path(),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-ss", start_text,
-		"-t", length_text,
-		"-i", path,
+		"-filter_complex", graph,
+		"-map", "[mix]",
 		"-vn",
-		"-ac", channels_arg,
-		"-ar", rate_arg,
+		"-ac", channels,
+		"-ar", rate,
+		"-f", "s16le",
+		"-acodec", "pcm_s16le",
+		"-",
 	)
-	if filter != "" {
-		append(&args, "-filter:a", filter)
-	}
-	append(&args, "-f", "s16le", "-acodec", "pcm_s16le", "-")
 
 	stdout_r, stdout_w, pipe_err := os2.pipe()
 	if pipe_err != nil {
-		delete(channels_arg)
-		delete(rate_arg)
-		if filter != "" {
-			delete(filter)
-		}
-		delete(args)
 		sync.atomic_store(&audio.failed, true)
 		sync.atomic_store(&audio.eof, true)
 		return
@@ -186,12 +303,6 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 		defer os2.close(stdout_w)
 		process, start_err = os2.process_start({command = args[:], stdout = stdout_w})
 	}
-	delete(channels_arg)
-	delete(rate_arg)
-	if filter != "" {
-		delete(filter)
-	}
-	delete(args)
 	if start_err != nil {
 		sync.atomic_store(&audio.failed, true)
 		sync.atomic_store(&audio.eof, true)
@@ -254,14 +365,24 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 	sync.atomic_store(&audio.eof, true)
 }
 
+preview_audio_tracks_clear :: proc() {
+	for &track in preview_audio.tracks {
+		delete(track.path)
+	}
+	delete(preview_audio.tracks)
+	preview_audio.tracks = nil
+}
+
 preview_audio_stop :: proc() {
 	audio := &preview_audio
-	if !bool(audio.active) && audio.worker == nil {
+	if !bool(audio.active) && audio.worker == nil && len(audio.tracks) == 0 &&
+	   !audio.device_running {
 		return
 	}
 	sync.atomic_store(&audio.active, false)
-	if audio.device_ready {
-		ma.device_stop(&audio.device)
+	if audio.device_running {
+		_ = ma.device_stop(&audio.device)
+		audio.device_running = false
 	}
 	sync.atomic_store(&audio.stop, true)
 	sync.lock(&audio.mutex)
@@ -276,44 +397,61 @@ preview_audio_stop :: proc() {
 	}
 	sync.atomic_store(&audio.read_frame, 0)
 	sync.atomic_store(&audio.write_frame, 0)
+	sync.atomic_store(&audio.starved_frames, 0)
 	sync.atomic_store(&audio.stop, false)
 	sync.atomic_store(&audio.failed, false)
 	sync.atomic_store(&audio.eof, false)
 	sync.lock(&audio.mutex)
-	if audio.path != "" {
-		delete(audio.path)
-		audio.path = ""
-	}
+	preview_audio_tracks_clear()
+	audio.speed = 0
+	audio.output_span = 0
+	audio.base_output = 0
 	sync.unlock(&audio.mutex)
 }
 
 preview_audio_play :: proc(
-	path: string,
-	source_start, source_end, speed, output_start: f64,
+	tracks: []Preview_Audio_Track,
+	speed, output_start, output_span: f64,
 	wait_for_buffer := false,
+	start_device := true,
 ) -> bool {
-	if path == "" || source_end <= source_start {
+	if len(tracks) == 0 || output_span <= 0 {
 		preview_audio_stop()
 		return false
 	}
+	preview_audio_stop()
+	preview_audio_refresh_device()
 	if !preview_audio_device() {
 		return false
 	}
-	preview_audio_stop()
 	if preview_audio.ring == nil {
 		preview_audio.ring = make([]i16, PREVIEW_AUDIO_RING_FRAMES * PREVIEW_AUDIO_CHANNELS)
 	}
 	sync.atomic_store(&preview_audio.read_frame, 0)
 	sync.atomic_store(&preview_audio.write_frame, 0)
+	sync.atomic_store(&preview_audio.starved_frames, 0)
 	sync.atomic_store(&preview_audio.stop, false)
 	sync.atomic_store(&preview_audio.failed, false)
 	sync.atomic_store(&preview_audio.eof, false)
 
 	sync.lock(&preview_audio.mutex)
-	preview_audio.path = fmt.aprintf("%s", path)
-	preview_audio.start = source_start
-	preview_audio.span = source_end - source_start
+	for track in tracks {
+		if track.path == "" {
+			continue
+		}
+		append(
+			&preview_audio.tracks,
+			Preview_Audio_Track {
+				path = strings.clone(track.path),
+				start = track.start,
+				span = track.span,
+				delay = track.delay,
+				gain = track.gain,
+			},
+		)
+	}
 	preview_audio.speed = max(speed, 0.01)
+	preview_audio.output_span = output_span
 	preview_audio.base_output = output_start
 	sync.unlock(&preview_audio.mutex)
 
@@ -326,8 +464,8 @@ preview_audio_play :: proc(
 	thread.start(preview_audio.worker)
 	if wait_for_buffer {
 		deadline := time.now()
-		for preview_audio_buffered_seconds() < 0.06 &&
-		    time.since(deadline) < 250 * time.Millisecond &&
+		for preview_audio_buffered_seconds() < PREVIEW_AUDIO_PREBUFFER &&
+		    time.since(deadline) < 700 * time.Millisecond &&
 		    !bool(sync.atomic_load(&preview_audio.eof)) {
 			time.sleep(3 * time.Millisecond)
 		}
@@ -336,11 +474,46 @@ preview_audio_play :: proc(
 			return false
 		}
 	}
-	sync.atomic_store(&preview_audio.active, true)
-	if ma.device_start(&preview_audio.device) != .SUCCESS {
+	if bool(sync.atomic_load(&preview_audio.failed)) {
 		preview_audio_stop()
 		return false
 	}
+	if start_device {
+		return preview_audio_start()
+	}
+	return true
+}
+
+preview_audio_start :: proc() -> bool {
+	return preview_audio_start_at(preview_audio.base_output)
+}
+
+preview_audio_start_at :: proc(output_position: f64) -> bool {
+	audio := &preview_audio
+	if audio.worker == nil || bool(sync.atomic_load(&audio.failed)) {
+		return false
+	}
+	if audio.device_running {
+		return true
+	}
+	if !bool(sync.atomic_load(&audio.active)) {
+		read := sync.atomic_load(&audio.read_frame)
+		write := sync.atomic_load(&audio.write_frame)
+		wanted := u64(max(output_position - audio.base_output, 0) * PREVIEW_AUDIO_RATE)
+		skip := min(wanted, write - min(read, write))
+		sync.atomic_store(&audio.read_frame, read + skip)
+		audio.base_output += f64(skip) / PREVIEW_AUDIO_RATE
+	}
+	if preview_audio_buffered_seconds() <= 0 && bool(sync.atomic_load(&audio.eof)) {
+		return false
+	}
+	sync.atomic_store(&audio.active, true)
+	if ma.device_start(&audio.device) != .SUCCESS {
+		fmt.eprintln("preview audio: device start failed")
+		preview_audio_stop()
+		return false
+	}
+	audio.device_running = true
 	return true
 }
 
@@ -355,7 +528,20 @@ preview_audio_buffered_seconds :: proc() -> f64 {
 
 preview_audio_position :: proc() -> f64 {
 	read := sync.atomic_load(&preview_audio.read_frame)
+	if read > preview_audio.latency_frames {
+		read -= preview_audio.latency_frames
+	} else {
+		read = 0
+	}
 	return preview_audio.base_output + f64(read) / PREVIEW_AUDIO_RATE
+}
+
+preview_audio_starved_seconds :: proc() -> f64 {
+	return f64(sync.atomic_load(&preview_audio.starved_frames)) / PREVIEW_AUDIO_RATE
+}
+
+preview_audio_eof :: proc() -> bool {
+	return bool(sync.atomic_load(&preview_audio.eof))
 }
 
 preview_audio_active :: proc() -> bool {
@@ -368,6 +554,10 @@ preview_audio_shutdown :: proc() {
 		ma.device_uninit(&preview_audio.device)
 		preview_audio.device_ready = false
 	}
+	if preview_audio.device_name != "" {
+		delete(preview_audio.device_name)
+		preview_audio.device_name = ""
+	}
 	if preview_audio.ring != nil {
 		delete(preview_audio.ring)
 		preview_audio.ring = nil
@@ -379,12 +569,17 @@ preview_audio_test :: proc(path: string) {
 		fmt.eprintln("audio-test: no input")
 		return
 	}
-	if !preview_audio_play(path, 0, 1.0, 1, 0, true) {
+	tests := [1]Preview_Audio_Track {
+		{path = path, start = 0, span = 1.0, delay = 0, gain = 1},
+	}
+	if !preview_audio_play(tests[:], 1, 0, 1.0, true) {
 		fmt.eprintln("audio-test: device or decode start failed")
 		return
 	}
 	defer preview_audio_stop()
 
+	started := time.now()
+	max_error := 0.0
 	deadline := time.now()
 	for time.since(deadline) < 4 * time.Second {
 		if bool(sync.atomic_load(&preview_audio.failed)) {
@@ -392,12 +587,17 @@ preview_audio_test :: proc(path: string) {
 			return
 		}
 		position := preview_audio_position()
-		if position > 0.1 {
+		elapsed := time.duration_seconds(time.since(started))
+		error_seconds := abs(position - elapsed)
+		max_error = max(max_error, error_seconds)
+		if position > 0.6 {
 			fmt.println(
 				"audio-test ok position",
 				position,
 				"buffered",
 				preview_audio_buffered_seconds(),
+				"maxClockErrorMs",
+				max_error * 1000,
 			)
 			return
 		}

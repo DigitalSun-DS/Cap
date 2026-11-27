@@ -46,20 +46,20 @@ silence_callback :: proc "c" (_: ^ma.device, output, _: rawptr, frame_count: u32
 	}
 }
 
-system_audio_start :: proc(sa: ^System_Audio, mic: ^Mic) -> string {
+system_audio_start :: proc(sa: ^System_Audio, device_name: string = "") -> string {
 	sa.buffer = make([]i16, SYSTEM_AUDIO_MAX_SAMPLES)
 	sa.captured = 0
 
-	context_ptr: ^ma.context_type
-	if mic != nil && mic.started {
-		context_ptr = ma.device_get_context(&mic.device)
-	}
-
+	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.loopback)
 	config.sampleRate = AUDIO_SAMPLE_RATE
 	config.capture.format = .s16
 	config.capture.channels = SYSTEM_AUDIO_CHANNELS
 	config.capture.pDeviceID = nil
+	if id, found := resolve_device(device_name, true); found {
+		device_id = id
+		config.capture.pDeviceID = &device_id
+	}
 	config.capture.shareMode = .shared
 	config.wasapi.noAutoConvertSRC = false
 	config.wasapi.noDefaultQualitySRC = false
@@ -67,7 +67,7 @@ system_audio_start :: proc(sa: ^System_Audio, mic: ^Mic) -> string {
 	config.dataCallback = system_audio_callback
 	config.pUserData = rawptr(sa)
 
-	result := ma.device_init(context_ptr, &config, &sa.device)
+	result := ma.device_init(shared_audio_context(), &config, &sa.device)
 	if result != .SUCCESS {
 		delete(sa.buffer)
 		sa.buffer = nil
@@ -88,7 +88,7 @@ system_audio_start :: proc(sa: ^System_Audio, mic: ^Mic) -> string {
 	keepalive.playback.channels = SYSTEM_AUDIO_CHANNELS
 	keepalive.dataCallback = silence_callback
 	keepalive.pUserData = rawptr(sa)
-	keepalive_context := context_ptr
+	keepalive_context := shared_audio_context()
 	if keepalive_context == nil {
 		keepalive_context = ma.device_get_context(&sa.device)
 	}
@@ -177,9 +177,9 @@ mix_mic_system :: proc(mic: []i16, system_audio: []i16) -> []i16 {
 	return mixed
 }
 
-system_audio_test :: proc() {
+system_audio_test :: proc(device_name: string = "") {
 	sa: System_Audio
-	if err := system_audio_start(&sa, nil); err != "" {
+	if err := system_audio_start(&sa, device_name); err != "" {
 		fmt.eprintln("system-audio-test:", err)
 		return
 	}
