@@ -59,6 +59,7 @@ rate_test_started: bool
 rate_test_video: ^bui.BKVideo
 rate_test_start: time.Time
 rate_test_samples: int
+headless_playback: bool
 
 quality_items := [3]cstring{"1080p", "1440p", "4K"}
 fps_items := [3]cstring{"30 fps", "60 fps", "120 fps"}
@@ -68,6 +69,7 @@ ACTION_REDO :: uintptr(2)
 ACTION_SAVE :: uintptr(3)
 ACTION_EXPORT :: uintptr(4)
 ACTION_OPEN :: uintptr(5)
+ACTION_PAUSE :: uintptr(6)
 
 label :: proc(text: cstring) -> ^bui.BKNode {
 	n := bui.node("label")
@@ -937,9 +939,16 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 }
 
 on_click :: proc(node: ^bui.BKNode) {
+	diag_mark_ui()
+	diag_mark_stage(.Click)
+	if node != nil {
+		diag_log("click %p %s", node, bui.BK_node_type(node))
+	}
 	if node == app.record_button {
+		diag_log("click record")
 		toggle_recording()
 	} else if node == app.theme_button {
+		diag_log("click theme")
 		toggle_theme()
 	} else if node == app.source_refresh {
 		refresh_sources()
@@ -993,6 +1002,9 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64
 			export_timeline()
 		case ACTION_OPEN:
 			open_recording()
+		case ACTION_PAUSE:
+			diag_log("hotkey pause")
+			editor_pause()
 		}
 	case:
 	}
@@ -1000,6 +1012,12 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64
 
 on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	context = runtime.default_context()
+	diag_mark_ui()
+	diag_subclass_window(win)
+	diag_state_counter += 1
+	if editor.playing || diag_state_counter % 5 == 0 {
+		diag_window_state(win)
+	}
 	if player_test_tick(win) {
 		return
 	}
@@ -1025,10 +1043,16 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if win != nil {
 		bui.BK_window_timer(win, export_job_active() ? 250 : 1000)
 	}
+	diag_mark_stage(.Idle)
 }
 
 on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 	context = runtime.default_context()
+	diag_mark_ui()
+	diag_subclass_window(win)
+	if editor.playing {
+		input_pump(win)
+	}
 	if player_test_active {
 		_ = player_test_tick(nil)
 	}
@@ -1040,6 +1064,16 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 	}
 	if editor.playing {
 		bui.BK_window_request_frame(win, 1)
+	}
+	diag_mark_stage(.Idle)
+}
+
+on_focus :: proc "c" (_: rawptr, win: ^bui.BKWindow, active: c.int) {
+	context = runtime.default_context()
+	diag_log("window focus active=%v playing=%v", active != 0, editor.playing)
+	if active == 0 && editor.playing && !headless_playback {
+		diag_log("window focus lost; pausing playback")
+		editor_pause()
 	}
 }
 
@@ -1710,6 +1744,8 @@ main :: proc() {
 		}
 	}
 
+	headless_playback = player_test || player_seek_test || av_sync_test || rate_test
+
 	if list_audio_devices_flag {
 		list_audio_devices()
 		return
@@ -1816,6 +1852,8 @@ main :: proc() {
 	}
 
 	app.dark = true
+	diag_init()
+	diag_mark_ui()
 	bui.BK_set_theme("dark")
 	player_init(nil)
 	app.root = build_ui()
@@ -1834,6 +1872,7 @@ main :: proc() {
 			app.windows = nil
 		}
 		audio_shutdown()
+		diag_shutdown()
 	}
 	app.ctx = bui.BK_context_new(app.root)
 	host := bui.BKHost {
@@ -1846,6 +1885,7 @@ main :: proc() {
 	bui.BK_bind(app.ctx, "ctrl+s", rawptr(ACTION_SAVE))
 	bui.BK_bind(app.ctx, "ctrl+e", rawptr(ACTION_EXPORT))
 	bui.BK_bind(app.ctx, "ctrl+o", rawptr(ACTION_OPEN))
+	bui.BK_bind(app.ctx, "F9", rawptr(ACTION_PAUSE))
 
 	// The kit applies a theme to the context it exists in; setting it before
 	// `BK_context_new` leaves the new context on the default (light) theme.
@@ -1888,10 +1928,12 @@ main :: proc() {
 	callbacks := bui.BKWindowCallbacks {
 		on_timer = on_timer,
 		on_frame = on_frame,
+		on_focus = on_focus,
 	}
 	bui.BK_window_set_callbacks(app.win, &callbacks)
 	bui.BK_window_show(app.win)
 	bui.BK_window_set_gpu(app.win, 1)
+	diag_subclass_window(app.win)
 
 	if smoke {
 		bui.BK_window_render_now(app.win)

@@ -227,6 +227,7 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 	if audio == nil {
 		return
 	}
+	diag_log("audio_worker start")
 
 	sync.lock(&audio.mutex)
 	tracks := audio.tracks[:]
@@ -243,6 +244,7 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 		}
 	}
 	if valid_count == 0 {
+		diag_log("audio_worker no valid tracks")
 		sync.atomic_store(&audio.failed, true)
 		sync.atomic_store(&audio.eof, true)
 		return
@@ -304,10 +306,12 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 		process, start_err = os2.process_start({command = args[:], stdout = stdout_w})
 	}
 	if start_err != nil {
+		diag_log("audio_worker process start failed: %v", start_err)
 		sync.atomic_store(&audio.failed, true)
 		sync.atomic_store(&audio.eof, true)
 		return
 	}
+	diag_log("audio_worker ffmpeg started pid=%d", process.pid)
 
 	sync.lock(&audio.mutex)
 	audio.process = process
@@ -320,49 +324,79 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 
 	buffer: [16384]u8
 	capacity := u64(PREVIEW_AUDIO_RING_FRAMES)
+	// Poll so stop is not held hostage by a pipe write end inherited elsewhere.
 	for !bool(sync.atomic_load(&audio.stop)) {
+		has_data, peek_err := os2.pipe_has_data(stdout_r)
+		if peek_err != nil {
+			diag_log("audio_worker pipe closed: %v", peek_err)
+			break
+		}
+		if !has_data {
+			// An inherited write end keeps PeekNamedPipe at 0 bytes after the
+			// child exits, so the exit itself has to end the read loop.
+			if state, wait_err := os2.process_wait(process, 0); wait_err == nil && state.exited {
+				diag_log("audio_worker child exited")
+				break
+			}
+			time.sleep(1 * time.Millisecond)
+			continue
+		}
 		n, read_err := os2.read(stdout_r, buffer[:])
 		if n > 0 {
 			samples := n / 2
 			frames := samples / PREVIEW_AUDIO_CHANNELS
-			if frames == 0 {
-				continue
-			}
-			source := cast([^]i16)rawptr(&buffer[0])
-			written := 0
-			for written < frames && !bool(sync.atomic_load(&audio.stop)) {
-				write := sync.atomic_load(&audio.write_frame)
-				read := sync.atomic_load(&audio.read_frame)
-				free := capacity - min(write - read, capacity)
-				if free == 0 {
-					time.sleep(2 * time.Millisecond)
-					continue
+			if frames > 0 {
+				source := cast([^]i16)rawptr(&buffer[0])
+				written := 0
+				for written < frames && !bool(sync.atomic_load(&audio.stop)) {
+					write := sync.atomic_load(&audio.write_frame)
+					read := sync.atomic_load(&audio.read_frame)
+					free := capacity - min(write - read, capacity)
+					if free == 0 {
+						time.sleep(2 * time.Millisecond)
+						continue
+					}
+					take := min(u64(frames - written), free)
+					for frame in 0 ..< take {
+						target := int((write + frame) % capacity) * PREVIEW_AUDIO_CHANNELS
+						index := (written + int(frame)) * PREVIEW_AUDIO_CHANNELS
+						audio.ring[target + 0] = source[index + 0]
+						audio.ring[target + 1] = source[index + 1]
+					}
+					sync.atomic_store(&audio.write_frame, write + take)
+					written += int(take)
 				}
-				take := min(u64(frames - written), free)
-				for frame in 0 ..< take {
-					target := int((write + frame) % capacity) * PREVIEW_AUDIO_CHANNELS
-					index := (written + int(frame)) * PREVIEW_AUDIO_CHANNELS
-					audio.ring[target + 0] = source[index + 0]
-					audio.ring[target + 1] = source[index + 1]
-				}
-				sync.atomic_store(&audio.write_frame, write + take)
-				written += int(take)
 			}
 		}
 		if read_err != nil {
+			diag_log("audio_worker read stopped: %v", read_err)
 			break
 		}
 	}
+	diag_log("audio_worker loop exit stop=%v", bool(sync.atomic_load(&audio.stop)))
 
+	state, wait_err := os2.process_wait(process, 2 * time.Second)
+	if wait_err == os2.General_Error.Timeout {
+		diag_log("audio_worker process wait timed out; killing pid=%d", process.pid)
+		_ = os2.process_kill(process)
+		state, wait_err = os2.process_wait(process)
+	}
 	sync.lock(&audio.mutex)
 	audio.has_process = false
 	sync.unlock(&audio.mutex)
-	state, _ := os2.process_wait(process)
 	_ = os2.process_close(process)
-	if !state.exited || state.exit_code != 0 {
+	diag_log(
+		"audio_worker finish exited=%v code=%d err=%v stop=%v",
+		state.exited,
+		state.exit_code,
+		wait_err,
+		bool(sync.atomic_load(&audio.stop)),
+	)
+	if wait_err != nil || !state.exited || state.exit_code != 0 {
 		sync.atomic_store(&audio.failed, true)
 	}
 	sync.atomic_store(&audio.eof, true)
+	diag_log("audio_worker exit")
 }
 
 preview_audio_tracks_clear :: proc() {
@@ -379,23 +413,41 @@ preview_audio_stop :: proc() {
 	   !audio.device_running {
 		return
 	}
+	diag_mark_stage(.Audio_Stop)
+	diag_log(
+		"audio_stop entry active=%v worker=%v deviceRunning=%v tracks=%d",
+		bool(audio.active),
+		audio.worker != nil,
+		audio.device_running,
+		len(audio.tracks),
+	)
 	stop_start := time.tick_now()
 	sync.atomic_store(&audio.active, false)
 	if audio.device_running {
+		diag_mark_stage(.Audio_Stop_Device)
+		device_start := time.tick_now()
 		_ = ma.device_stop(&audio.device)
+		diag_log(
+			"audio_stop device stopped in %.1f ms",
+			time.duration_milliseconds(time.tick_since(device_start)),
+		)
 		audio.device_running = false
 	}
 	sync.atomic_store(&audio.stop, true)
+	diag_mark_stage(.Audio_Stop_Kill)
 	sync.lock(&audio.mutex)
 	if audio.has_process {
 		_ = os2.process_kill(audio.process)
 	}
 	sync.unlock(&audio.mutex)
+	diag_mark_stage(.Audio_Stop_Join)
+	diag_log("audio_stop joining worker")
 	if audio.worker != nil {
 		thread.join(audio.worker)
 		thread.destroy(audio.worker)
 		audio.worker = nil
 	}
+	diag_log("audio_stop worker joined")
 	sync.atomic_store(&audio.read_frame, 0)
 	sync.atomic_store(&audio.write_frame, 0)
 	sync.atomic_store(&audio.starved_frames, 0)
@@ -409,6 +461,10 @@ preview_audio_stop :: proc() {
 	audio.base_output = 0
 	sync.unlock(&audio.mutex)
 	cut_timing_span("audio.stop", stop_start)
+	diag_log(
+		"audio_stop done in %.1f ms",
+		time.duration_milliseconds(time.tick_since(stop_start)),
+	)
 }
 
 preview_audio_play :: proc(
@@ -422,11 +478,26 @@ preview_audio_play :: proc(
 		return false
 	}
 	play_start := time.tick_now()
+	diag_mark_stage(.Audio_Play)
+	diag_log(
+		"audio_play tracks=%d speed=%.3f start=%.3f span=%.3f wait=%v",
+		len(tracks),
+		speed,
+		output_start,
+		output_span,
+		wait_for_buffer,
+	)
+	diag_mark_stage(.Audio_Play_Stop)
 	preview_audio_stop()
 	cut_timing_span("audio.play.stop", play_start)
+	diag_log(
+		"audio_play old session stopped in %.1f ms",
+		time.duration_milliseconds(time.tick_since(play_start)),
+	)
 	cut_timing_mark("audio.play.start tracks=%d span=%.3f wait=%v", len(tracks), output_span, wait_for_buffer)
 	preview_audio_refresh_device()
 	if !preview_audio_device() {
+		diag_log("audio_play device unavailable")
 		return false
 	}
 	if preview_audio.ring == nil {
@@ -466,9 +537,15 @@ preview_audio_play :: proc(
 		return false
 	}
 	preview_audio.worker.data = rawptr(&preview_audio)
+	diag_mark_stage(.Audio_Play_Spawn)
 	thread.start(preview_audio.worker)
 	cut_timing_span("audio.play.spawn", play_start)
+	diag_log(
+		"audio_play worker spawned in %.1f ms",
+		time.duration_milliseconds(time.tick_since(play_start)),
+	)
 	if wait_for_buffer {
+		diag_mark_stage(.Audio_Play_Wait)
 		wait_start := time.tick_now()
 		deadline := time.now()
 		for preview_audio_buffered_seconds() < PREVIEW_AUDIO_PREBUFFER &&
@@ -485,17 +562,32 @@ preview_audio_play :: proc(
 			preview_audio_stop()
 			return false
 		}
+		diag_log(
+			"audio_play prebuffered %.3f s in %.1f ms",
+			preview_audio_buffered_seconds(),
+			time.duration_milliseconds(time.tick_since(wait_start)),
+		)
 	}
 	if bool(sync.atomic_load(&preview_audio.failed)) {
 		preview_audio_stop()
 		return false
 	}
 	if start_device {
+		diag_mark_stage(.Audio_Play_Start)
 		start_ok := preview_audio_start()
 		cut_timing_span("audio.play.total", play_start)
+		diag_log(
+			"audio_play started=%v total=%.1f ms",
+			start_ok,
+			time.duration_milliseconds(time.tick_since(play_start)),
+		)
 		return start_ok
 	}
 	cut_timing_span("audio.play.total", play_start)
+	diag_log(
+		"audio_play prepared total=%.1f ms",
+		time.duration_milliseconds(time.tick_since(play_start)),
+	)
 	return true
 }
 
@@ -525,12 +617,18 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 		return false
 	}
 	sync.atomic_store(&audio.active, true)
+	device_start := time.tick_now()
 	if ma.device_start(&audio.device) != .SUCCESS {
 		fmt.eprintln("preview audio: device start failed")
+		diag_log("audio_start device_start failed")
 		preview_audio_stop()
 		return false
 	}
 	audio.device_running = true
+	diag_log(
+		"audio_start device started in %.1f ms",
+		time.duration_milliseconds(time.tick_since(device_start)),
+	)
 	cut_timing_span("audio.start_at", start_tick)
 	return true
 }

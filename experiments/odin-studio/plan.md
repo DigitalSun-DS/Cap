@@ -49,10 +49,19 @@ app and the rest of the repository are untouched.
 - Preview video: a custom BUI player node (`player.odin`) reads the active
   source through the MF/DXVA sequential reader at up to 1280x720, keeps four
   decoded frames queued, and follows the audio clock through a smooth QPC clock.
-  `--player-test` and `--player-seek-test` cover it; 60 s at 1080p60 measured
-  59.9 fps, zero dropped frames, 20.9 ms p99 frame interval and ~8 ms A/V lag.
-  A two-source cut project measured 59.5 fps, a 101 ms max interval and zero
-  drops.
+  It draws at the node origin and is hidden while the scrub overlay is visible,
+  so a frame cannot land in the raster's top-left or show twice. A seek keeps the
+  last frame on screen but marks it stale and excludes it from follow feedback;
+  replaying from an earlier position no longer livelocks in a per-frame rewind
+  seek. Playback pauses when the window loses focus, and F9 pauses while the
+  editor has focus; the frame callback also drains pending mouse, keyboard and
+  focus messages, so switching to another app cannot leave playback running in
+  the background and the render queue cannot hide clicks until playback ends.
+  `--player-test` and `--player-seek-test` cover it; 60 s at 1080p60
+  measured 59.9 fps, zero dropped frames, 20.9 ms p99 frame interval and ~8 ms
+  A/V lag. A two-source cut project measured 59.5 fps, a 101 ms max interval and
+  zero drops. `--player-seek-test` also replays from 0 after a 5 s seek and
+  requires new frames with at most five follow seeks (90 frames / 0 seeks).
 - Regression harness: `scripts/check.ps1` builds Release once and runs the
   headless suite serially with timeouts, stale-process cleanup, thresholds and
   logs under `.build/checks/<timestamp>/`.
@@ -96,8 +105,9 @@ cut: 5.8–8.8 ms audio clock, 13.3–16.7 ms video follow, 6.2–8.5 ms pause a
 6.9 ms cut audio, 152 ms cut gap; both limits 50 ms), `--player-test`
 (60 s single clip, two contiguous 4 s clips, a 30 fps source and a two-source
 cut: 59.5–60.1 fps on the 60 fps clips, 29.7–30.0 fps on the 30 fps sources,
-zero dropped frames; cut max interval 101 ms), `--player-seek-test` (10 s
-target, 10.000 s presented), `--list-audio-devices`, `--rate-test`,
+zero dropped frames; cut max interval 101 ms), `--player-seek-test` (5 s target,
+5.000 s presented; replay from 0: 90 frames / 0 follow seeks),
+`--list-audio-devices`, `--rate-test`,
 `--record-test` (10 s baseline: 300/300 frames, zero drops; 30 s with a 1 s
 induced stall: 900/900 frames, 30 drops, 30.000 s), `scripts/check.ps1` (full
 serial suite passes: MF p95 7.3 ms, FFmpeg p95 14.2 ms, player 59.8 fps/zero
@@ -200,6 +210,20 @@ Done:
   longer blocks the UI thread and no longer seeks on every frame against a
   stale presented timestamp. The first new frame lands 88–172 ms after the
   boundary; measured cut gap is 152 ms.
+- A backward start (replay after a seek or a scrub) marks the last presented
+  frame stale. It stays on screen until the new position decodes, but it is
+  excluded from follow feedback, so the player no longer requests a rewind seek
+  on every UI frame and discard each decoded result. `--player-seek-test` now
+  seeks to 5 s and replays from 0 for 1.5 s: 90 frames / 0 follow seeks.
+- The scrub overlay hides the player node, and the player draws relative to its
+  node origin, so a scrub shows one contained frame instead of a stale player
+  frame at the raster's top-left plus the overlay.
+- Preview audio stop polls the FFmpeg pipe with `PeekNamedPipe` and keeps the
+  process handle killable through `process_wait`. A pipe write end inherited by
+  another child can therefore no longer block the UI thread while pausing, and
+  the read loop still ends at EOF because it also watches for the child's exit.
+  The worker clears `has_process` before it closes the handle, so a concurrent
+  stop cannot kill a closed handle.
 - Multi-track mixer: embedded source audio, Cap microphone and Cap system
   tracks are mixed in one FFmpeg graph with `adelay`, `amix`, `apad`, `atempo`
   and per-track gain. Missing tracks are skipped; mute and

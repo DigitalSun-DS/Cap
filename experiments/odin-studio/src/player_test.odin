@@ -61,6 +61,31 @@ run_player_seek_test :: proc(
 		player_has_frame(),
 		player_error(),
 	)
+	if ok && target > 0.5 && editor_duration() >= 2 {
+		player_stats_reset()
+		editor_play_from(0, true)
+		replay_start := time.now()
+		for time.since(replay_start) < 1500 * time.Millisecond {
+			player_update()
+			time.sleep(10 * time.Millisecond)
+		}
+		stats := player_stats()
+		replay_presented := player_presented_time()
+		replay_ok := editor.playing && stats.frames > 0 && stats.seeks <= 5 &&
+			replay_presented < target - 0.5 && !player_error()
+		fmt.printf(
+			"player-seek-test replay frames=%d seeks=%d presented=%.3f playhead=%.3f\n",
+			stats.frames,
+			stats.seeks,
+			replay_presented,
+			editor.playhead,
+		)
+		editor_pause()
+		if !replay_ok {
+			fmt.eprintln("player-seek-test: replay seek storm after a backward start")
+			ok = false
+		}
+	}
 	if ok {
 		fmt.println("player-seek-test ok")
 	} else {

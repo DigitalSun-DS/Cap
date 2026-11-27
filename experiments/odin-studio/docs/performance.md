@@ -184,6 +184,17 @@ for the current reader, and cut audio prebuffers while the new MF reader opens.
 The first new frame now lands 88–172 ms after the boundary; the measured cut gap
 is 152 ms, and the remaining cost is MF open plus the first hardware read.
 
+Replay exposed the same feedback pattern without a cut. Starting from an earlier
+position left the last presented frame on screen; its timestamp was still
+compared against the new target, so every UI frame asked for a rewind seek and
+the generation check discarded each decoded frame. The seek storm kept the
+video frozen, made input lag for seconds, and only cleared when playback reached
+the old position. A seek now marks the presented frame stale and excludes it
+from follow feedback until a frame from the new position is presented. The
+regression in `--player-seek-test` seeks to 5 s, then replays from 0 for 1.5 s:
+it measured 90 frames / 0 follow seeks at 60 fps; the same run before the fix
+produced no new frames and hundreds of seeks.
+
 The Rust editor still decodes more efficiently: its 1080p reference reports a
 3.03 ms p95 at 3024x1964, while this path measures 6.9 ms p95 at 1280x720. MF
 decodes on the GPU, but the current reader copies each DXGI surface to a

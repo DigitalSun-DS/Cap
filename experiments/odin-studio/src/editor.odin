@@ -102,6 +102,7 @@ Editor :: struct {
 }
 
 editor: Editor
+editor_frame_calls: u64
 timeline_class: bui.BKCustomClass
 
 MAX_UNDO :: 64
@@ -401,6 +402,9 @@ editor_show_video :: proc() {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 	}
+	if player.node != nil {
+		bui.BK_geom_set_manager(player.node, bui.BK_GEOM_PLACE)
+	}
 	if editor.preview != nil {
 		bui.BK_geom_set_manager(editor.preview, bui.BK_GEOM_PACK)
 	}
@@ -414,6 +418,9 @@ editor_show_scrub :: proc() {
 	editor.scrub_shown = true
 	if editor.preview != nil {
 		bui.BK_geom_set_manager(editor.preview, bui.BK_GEOM_NONE)
+	}
+	if player.node != nil {
+		bui.BK_geom_set_manager(player.node, bui.BK_GEOM_NONE)
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_PLACE)
@@ -650,6 +657,7 @@ editor_begin_scrub :: proc(x: f32) {
 		editor.audio_pending_start = false
 		preview_audio_stop()
 		player_pause()
+		editor_update_play_button()
 	}
 	editor.last_seek = {}
 	editor.last_thumb = -1
@@ -792,8 +800,12 @@ editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bo
 }
 
 editor_play_from :: proc(output: f64, wait_audio := false) {
+	diag_mark_ui()
+	diag_mark_stage(.Play_From)
+	diag_log("editor_play_from output=%.3f wait=%v", output, wait_audio)
 	duration := editor_duration()
 	if duration <= 0 || len(editor.timeline.clips) == 0 {
+		diag_log("editor_play_from: empty timeline")
 		return
 	}
 	start := output
@@ -822,40 +834,71 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor.play_started = time.now()
 	editor.last_audio_restart = {}
 	audio_start := time.tick_now()
+	diag_mark_stage(.Play_From_Audio)
 	audio_ready := editor_preview_audio(editor.playhead, wait_audio, false)
 	cut_timing_span("editor.preview_audio", audio_start)
+	diag_log(
+		"editor_play_from audio ready=%v in %.1f ms",
+		audio_ready,
+		time.duration_milliseconds(time.tick_since(audio_start)),
+	)
 	source := &editor.timeline.sources[clip.source]
 	player_start := time.tick_now()
+	diag_mark_stage(.Play_From_Player)
 	player_play(source.path, source_time, clip_speed(clip), source.width, source.height)
 	cut_timing_span("editor.player_play", player_start)
+	diag_log(
+		"editor_play_from player in %.1f ms",
+		time.duration_milliseconds(time.tick_since(player_start)),
+	)
 	editor.audio_pending_start = audio_ready
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
 	cut_timing_span("editor.play_from_total", play_start)
+	diag_log(
+		"editor_play_from done total=%.1f ms",
+		time.duration_milliseconds(time.tick_since(play_start)),
+	)
 }
 
 editor_pause :: proc() {
+	diag_mark_ui()
+	diag_mark_stage(.Pause)
+	diag_log("editor_pause entry playing=%v", editor.playing)
 	editor.audio_pending_start = false
 	if !editor.playing {
 		preview_audio_stop()
+		diag_log("editor_pause done (not playing)")
 		return
 	}
+	diag_mark_stage(.Pause_Sync)
 	editor_sync_playhead()
+	diag_mark_stage(.Pause_Audio)
+	diag_log("editor_pause stopping audio at %.3f", editor.playhead)
 	preview_audio_stop()
+	diag_log("editor_pause audio stopped")
 	editor.playing = false
 	editor.audio_run_end = 0
+	diag_mark_stage(.Pause_Player)
 	player_pause()
+	diag_log("editor_pause player paused")
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
+	diag_log("editor_pause done")
 }
 
 editor_toggle_play :: proc() {
+	diag_mark_ui()
+	diag_mark_stage(.Toggle_Play)
+	diag_log("editor_toggle_play playing=%v scrubbing=%v", editor.playing, editor.scrubbing)
 	if len(editor.timeline.clips) == 0 {
+		diag_log("editor_toggle_play: empty timeline")
 		return
 	}
 	if editor.scrubbing {
+		diag_log("editor_toggle_play: ending scrub")
 		editor_end_scrub()
 		return
 	}
@@ -1403,6 +1446,7 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 }
 
 editor_advance_playing :: proc() {
+	diag_log("editor_advance_playing clip=%d", editor.active_clip)
 	cut_timing_mark("editor.advance_playing clip=%d", editor.active_clip)
 	next := editor.active_clip + 1
 	if next < len(editor.timeline.clips) {
@@ -1436,6 +1480,19 @@ editor_advance_playing :: proc() {
 
 timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	context = runtime.default_context()
+	editor_frame_calls += 1
+	if editor.playing && editor_frame_calls % 60 == 0 {
+		diag_log(
+			"timeline_frame playhead=%.3f active=%d pending=%v audioActive=%v audio=%.3f buffered=%.3f eof=%v",
+			editor.playhead,
+			editor.active_clip,
+			editor.audio_pending_start,
+			preview_audio_active(),
+			preview_audio_position(),
+			preview_audio_buffered_seconds(),
+			preview_audio_eof(),
+		)
+	}
 
 	if editor.waiting_duration && editor.active_source >= 0 && editor.active_source < len(editor.media) {
 		media := editor.media[editor.active_source]
@@ -1848,6 +1905,7 @@ editor_init :: proc() {
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
+		bui.BK_node_set_image_source(editor.scrub_image, nil, bui.BK_FIT_CONTAIN)
 	}
 	if editor.timeline_node != nil {
 		_ = bui.BK_custom_set(editor.timeline_node, &timeline_class, nil)

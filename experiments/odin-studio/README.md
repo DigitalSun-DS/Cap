@@ -154,12 +154,19 @@ Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 $env:CAP_CUT_TIMING="1"  # timestamped source-change diagnostics
 .\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
 Remove-Item Env:CAP_CUT_TIMING
+$env:CAP_DIAG="1"  # stage log, UI watchdog and hang dump under %APPDATA%\CapOdin
+.\.build\cap-studio.exe --open "C:\path\to\clip.mp4"
+Remove-Item Env:CAP_DIAG
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --open-project "C:\path\to\cap-project"
 .\.build\cap-studio.exe --encode-test
 .\.build\cap-studio.exe --mic-test
 .\.build\cap-studio.exe --mux-test
 ```
+
+`CAP_DIAG` truncates both logs on start and writes per-frame stage lines, so a
+run with it enabled measures the logging rather than playback. Use it to locate
+a hang, not to compare frame rates.
 
 ### One-command checks
 

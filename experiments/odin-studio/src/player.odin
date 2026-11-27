@@ -123,6 +123,7 @@ Player :: struct {
 
 	presented_pts:   f64,
 	presented_valid: bool,
+	presented_stale: bool,
 	present_seq:     u64,
 	last_present:    time.Tick,
 	has_present:     bool,
@@ -268,6 +269,7 @@ player_clear :: proc() {
 	player.source_eof = false
 	player.opening = false
 	player.presented_valid = false
+	player.presented_stale = true
 	player.generation += 1
 	player_release_presenting_locked()
 	player_clear_locked()
@@ -305,6 +307,7 @@ player_request_open_locked :: proc(path: string, target: f64, speed: f64) {
 	player.source_eof = false
 	player.opening = false
 	player.presented_valid = false
+	player.presented_stale = true
 	player.probe_await_present = true
 	player_release_presenting_locked()
 	player_clear_locked()
@@ -316,12 +319,16 @@ player_request_seek_locked :: proc(target: f64) {
 	player.generation += 1
 	player.seek_pending = true
 	player.source_eof = false
+	player.presented_stale = true
 	player_clear_locked()
 }
 
 player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: int) {
+	diag_mark_stage(.Player_Play)
+	diag_log("player_play path=%s target=%.3f speed=%.3f", path, source_time, speed)
 	player_start()
 	sync.lock(&player.mutex)
+	diag_log("player_play lock acquired")
 	player.playing = true
 	player.paused_target = source_time
 	player.clock = source_time
@@ -358,18 +365,23 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
 	}
+	diag_log("player_play done playing=%v", player.playing)
 }
 
 player_pause :: proc() {
+	diag_mark_stage(.Player_Pause)
+	diag_log("player_pause entry")
 	sync.lock(&player.mutex)
+	diag_log("player_pause lock acquired")
 	player.playing = false
-	player.paused_target = player.presented_pts
+	player.paused_target = player.presented_stale ? player.request_target : player.presented_pts
 	player.seek_pending = false
 	player.smooth_valid = false
 	player.generation += 1
 	player_clear_locked()
 	sync.cond_broadcast(&player.cond)
 	sync.unlock(&player.mutex)
+	diag_log("player_pause done")
 }
 
 player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
@@ -395,7 +407,8 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 			player_request_open_locked(path, source_time, 1)
 			player.out_w = player_width_for(src_w, src_h)
 		}
-	} else if abs(source_time - player.presented_pts) > max(player.frame_duration, 0.002) {
+	} else if player.presented_stale ||
+	   abs(source_time - player.presented_pts) > max(player.frame_duration, 0.002) {
 		player_request_seek_locked(source_time)
 	}
 	sync.cond_broadcast(&player.cond)
@@ -560,6 +573,7 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	slot.seq = player.present_seq
 	player.presented_pts = slot.pts
 	player.presented_valid = true
+	player.presented_stale = false
 	player.seek_pending = false
 	player.frame_duration = slot.dur > 0 ? slot.dur : 1.0 / 60.0
 	player.stat_frames += 1
@@ -604,7 +618,9 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 	}
 
 	newest := f64(-1e30)
-	if player.presented_valid {
+	// The last frame survives a seek on screen; only a frame from the current
+	// reader position may drive rewind, or the reader re-seeks every frame.
+	if player.presented_valid && !player.presented_stale {
 		newest = player.presented_pts
 	}
 	if player.q_len > 0 {
@@ -613,7 +629,8 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 	}
 	if newest > -1e29 {
 		late := target > newest + PLAYER_LATE_SECONDS
-		rewind := player.presented_valid && target < player.presented_pts - PLAYER_REWIND_SECONDS
+		rewind := player.presented_valid && !player.presented_stale &&
+			target < player.presented_pts - PLAYER_REWIND_SECONDS
 		if late || rewind {
 			player_request_seek_locked(target)
 			player.stat_seeks += 1
@@ -649,13 +666,16 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	}
 	rect: [4]c.int
 	bui.BK_node_rect(node, &rect[0])
+	if editor.scrub_shown {
+		return
+	}
 	w := f32(rect[2])
 	h := f32(rect[3])
 	if w <= 0 || h <= 0 {
 		return
 	}
 	black := [4]f32{0, 0, 0, 1}
-	bui.BUI_raster_fill_rect(r, 0, 0, w, h, &black[0])
+	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
 
 	aspect := f32(player.out_w) / f32(player.out_h)
 	draw_w := w
@@ -664,8 +684,8 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		draw_h = h
 		draw_w = h * aspect
 	}
-	x := (w - draw_w) * 0.5
-	y := (h - draw_h) * 0.5
+	x := f32(rect[0]) + (w - draw_w) * 0.5
+	y := f32(rect[1]) + (h - draw_h) * 0.5
 	pixmap := bui.BuiPixmap {
 		px = cast([^]u32)raw_data(slot.argb),
 		w = c.int(player.out_w),
@@ -678,6 +698,22 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 }
 
 player_update :: proc() {
+	if player.frame_calls % 120 == 0 {
+		diag_log(
+			"player_update playing=%v valid=%v stale=%v presented=%.3f q=%d clock=%.3f audioPending=%v audioActive=%v",
+			player.playing,
+			player.presented_valid,
+			player.presented_stale,
+			player.presented_pts,
+			player.q_len,
+			player.clock,
+			editor.audio_pending_start,
+			preview_audio_active(),
+		)
+	}
+	if player.playing && player.frame_calls % 120 == 0 {
+		diag_window_state(player.win)
+	}
 	if player_error() {
 		player.seek_pending = false
 		return
@@ -770,11 +806,13 @@ player_worker :: proc(t: ^thread.Thread) {
 	ok, err := mf.thread_init()
 	if !ok {
 		fmt.eprintln("player: Media Foundation unavailable:", err)
+		diag_log("player_worker MF unavailable: %s", err)
 		delete(err)
 		sync.atomic_store(&p.source_error, true)
 		return
 	}
 	defer mf.thread_shutdown()
+	diag_log("player_worker started")
 
 	for !bool(sync.atomic_load(&p.stop)) {
 		sync.lock(&p.mutex)
@@ -815,6 +853,7 @@ player_worker :: proc(t: ^thread.Thread) {
 		sync.unlock(&p.mutex)
 
 		if open_requested {
+			diag_log("player_worker open %s", path)
 			close_start := time.tick_now()
 			mf.close(&p.reader)
 			cut_timing_span("player.close", close_start)
@@ -824,6 +863,11 @@ player_worker :: proc(t: ^thread.Thread) {
 			open_start := time.tick_now()
 			opened, open_err := mf.open(&p.reader, path, u32(width))
 			cut_timing_span("player.open", open_start)
+			diag_log(
+				"player_worker open %v in %.1f ms",
+				opened,
+				time.duration_milliseconds(time.tick_since(open_start)),
+			)
 			if !opened {
 				if open_err != "" {
 					fmt.eprintln("player: cannot open preview source:", open_err)
@@ -870,9 +914,15 @@ player_worker :: proc(t: ^thread.Thread) {
 		}
 
 		if open_requested || seek_requested {
+			diag_log("player_worker seek %.3f", target)
 			seek_start := time.tick_now()
 			seeked := mf.seek(&p.reader, max(target - PLAYER_START_BACKOFF, 0))
 			cut_timing_span("player.seek", seek_start)
+			diag_log(
+				"player_worker seek %v in %.1f ms",
+				seeked,
+				time.duration_milliseconds(time.tick_since(seek_start)),
+			)
 			if !seeked {
 				sync.lock(&p.mutex)
 				p.skip_until = -1e30
@@ -890,6 +940,14 @@ player_worker :: proc(t: ^thread.Thread) {
 		start := time.tick_now()
 		pts, dur, read_ok := mf.read_next_argb(&p.reader, p.slots[slot_index].argb[:])
 		elapsed_ms := time.duration_milliseconds(time.tick_since(start))
+		if elapsed_ms > 60 || !read_ok {
+			diag_log(
+				"player_worker read ok=%v in %.1f ms pts=%.3f",
+				read_ok,
+				elapsed_ms,
+				f64(pts)/1e7,
+			)
+		}
 		if first_after_control {
 			if read_ok {
 				cut_timing_mark("player.first_read %.2f ms pts=%.3f", elapsed_ms, f64(pts)/1e7)

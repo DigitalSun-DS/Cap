@@ -90,9 +90,20 @@ Playback:
    the first new frame lands 88–172 ms after the boundary and the measured cut
    gap is 152 ms. The player only compares the follow target against timestamps
    valid for the current reader, so a source change cannot trigger a stale
-   rewind/seek storm.
+   rewind/seek storm. A seek keeps its last frame on screen but marks that frame
+   stale; it is excluded from the follow feedback until a frame from the new
+   position is presented. Without that mark, replaying from an earlier position
+   compared the new target against the old frame and requested a seek on every
+   UI frame, discarding each decoded result.
 5. The node draws through BUI's GPU raster and requests display-paced frames.
-   If the audio track is exhausted, the same clock drives the playhead.
+   The draw is offset by the node origin, so the frame is centered in the
+   preview instead of landing at the raster's top-left. If the audio track is
+   exhausted, the same clock drives the playhead. Playback pauses when the
+   window loses focus, so switching to another app cannot leave audio and video
+   running behind it; **F9** also pauses while the editor has focus. While the
+   player is running, the window callback drains pending mouse, keyboard and
+   focus messages so BUI's posted render frames cannot keep them queued until
+   playback ends.
 
 The preview measured 59.9 fps with zero dropped frames over 60 s on the
 1080p60 fixture (frame intervals 16.7/17.2/20.9 ms p50/p95/p99, A/V lag ~8 ms).
@@ -119,6 +130,10 @@ exact-frame decoder:
    caches the same 48, and reuses its stream within 24 frames; only a backward
    or far jump restarts it;
 4. on release the video is shown again and one exact `player_show` seek runs.
+   While the overlay is visible the player node is hidden, so a scrub cannot
+   show a small stale player frame at the top-left behind the overlay. Exact
+   frames use `BK_FIT_CONTAIN` in the preview box; previously the first exact
+   frame before the filmstrip was ready used BUI's default fill.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws
