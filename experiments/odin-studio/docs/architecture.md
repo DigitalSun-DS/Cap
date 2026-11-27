@@ -36,7 +36,8 @@ Timeline
   sources[]                 path, duration, size, fps, audio flag
   clips[]                   source, source_in, source_out, speed, name
 editor
-  BKVideo per source        attached to the preview when its clip is active
+  player                    one active source: MF/DXVA reader, 4-frame queue
+  BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
   Thumb_Set per source      background JPEG filmstrip
   undo/redo                 clip-list snapshots
@@ -44,17 +45,18 @@ editor
 
 The timeline is gapless: a clip's output start is the sum of the previous clip
 durations. A clip's duration is `(source_out - source_in) / speed`, matching the
-Rust `TimelineSegment`. Seeking maps output time to source time; playback maps
-the active video clock back to output time and advances at clip boundaries.
+Rust `TimelineSegment`. Seeking maps output time to source time; playback follows
+the audio clock and advances at clip boundaries.
 
-`BKVideo` is a Media Foundation source reader. A seek repositions to a keyframe
-and decodes forward synchronously on the UI thread; the displayed frame is
-accurate, but a 60 Hz drag cannot use it directly. The editor therefore keeps a
-JPEG filmstrip at 1–4 thumbs/second and a worker-owned exact-frame decoder.
-During a drag the editor:
+Preview video is a custom BUI node (`player.odin`) with its own MF/DXVA reader
+on a worker thread. It queues four decoded frames, advances a QPC clock at clip
+speed, and corrects that clock toward the audio device position. A seek
+repositions the reader and drains to the requested frame off the render thread.
+The editor also keeps a JPEG filmstrip at 1–4 thumbs/second and a worker-owned
+exact-frame decoder for scrubbing. During a drag the editor:
 
 1. pauses playback and remembers whether it was playing;
-2. hides the video node and shows an image node fitted to the preview;
+2. hides the player and shows an image node fitted to the preview;
 3. sets the nearest thumbnail as the image source (BUI decodes and caches it on
    worker threads);
 4. asks the decoder for the exact source frame; the newest request wins. The
@@ -64,18 +66,20 @@ During a drag the editor:
    session decodes forward instead;
 5. swaps in the exact frame when it lands;
 6. updates the playhead/labels immediately;
-7. on release, performs one exact `BKVideo` seek, shows the video again and
+7. on release, performs one exact `player_show` seek, shows the player again and
    resumes if it was playing.
 
-If thumbnails are not ready, the fallback is a throttled `BKVideo` seek every
-150 ms. A one-second GOP keeps the final exact seek short.
+If thumbnails are not ready, the fallback is a throttled `player_show` seek
+every 150 ms. A one-second GOP keeps the final exact seek short.
 
-Video playback is still muted by BUI. Preview audio is a separate path:
-`preview_audio.odin` keeps a miniaudio playback device and streams FFmpeg
-`s16le` PCM for the active clip into a small ring buffer. It starts at the
-mapped source time, applies the clip speed with an `atempo` chain, stops on
-pause and restarts at clip boundaries. The audio clock is not yet the master
-clock; A/V resync and prebuffering are follow-up work.
+Preview audio is the master clock: `preview_audio.odin` keeps a miniaudio
+playback device and streams FFmpeg `s16le` PCM for the active clip into a small
+ring buffer. It starts at the mapped source time, applies the clip speed with an
+`atempo` chain, stops on pause and restarts at clip boundaries. The player
+corrects its smooth clock toward the device position and snaps only on large
+jumps (above 150 ms; normal audio callback quantization is filtered); on
+the 1080p60 fixture a 10 s `--av-sync-test` measured 7.7 ms audio-clock error and
+16.7 ms worst video-follow error, both with a 50 ms limit.
 
 Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
@@ -92,8 +96,8 @@ drag did not change anything.
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; mixed at stop | device pickers, streaming writer |
-| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (FFmpeg fallback) | frame cache warmup |
-| Preview audio | miniaudio playback device fed by an FFmpeg PCM ring buffer, per clip | prebuffer/resync polish |
+| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (hardware-only; per-file FFmpeg fallback); audio clock is the playback master, video rate-follows | BUI preview presentation latency; frame cache warmup |
+| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices | gapless source-changing cuts |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
 | Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |
@@ -132,10 +136,13 @@ openable during the transition, and a Cap writer is the next persistence step.
 
 - The recorder already avoids the two biggest avoidable costs: full-frame
   readback for small areas (crop) and software encoding (hardware H.264).
-- Scrubbing deliberately does not call `BKVideo_seek` at pointer rate. The
+- Scrubbing deliberately does not seek the preview at pointer rate. The
   filmstrip hides keyframe decode latency, the exact-frame worker replaces it as
   soon as a decoded frame is available, and one exact seek is committed on
   release.
+- Preview playback decodes on a worker, queues four frames and presents through
+  BUI's GPU raster. A 60 s 1080p60 run measured 59.9 fps with zero dropped
+  frames and ~8 ms A/V lag; decode p95 was 6.9 ms at the 1280x720 preview size.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11

@@ -40,7 +40,7 @@ implemented, so output offsets are a plain running sum.
 ## Editing
 
 - **Seek / scrub**: click or drag inside the track. During a drag the preview
-  uses the source filmstrip; release commits one exact `BKVideo` seek.
+  uses the source filmstrip; release commits one exact `player_show` seek.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range; there is no gap and later clips move because output
   offsets are derived. The minimum source span is 0.1 s (Rust also has a
@@ -62,33 +62,40 @@ implemented, so output offsets are a plain running sum.
 - **Speed**: the timeline controls set the selected clip's `speed` preset
   (0.25×, 0.5×, 1×, 1.5×, 2×, 4×, 8×). The source range is unchanged, so the
   clip's output duration becomes `(source_out - source_in) / speed`; preview
-  applies it with `BK_video_set_rate`, preview audio applies the same factor
-  with `atempo`, and export uses the same timescale. The BUI player drops source
-  frames when the requested rate needs more frames than the display can show.
+  advances its source clock at the same factor, preview audio applies it with
+  `atempo`, and export uses the same timescale. At rates above the display
+  cadence the player selects the nearest available frame and drops the rest.
 
 ## Preview and playback
 
-Each source gets one `BKVideo` on first use. Only the active clip's video is
-attached to the preview node. The video is created from the Windows short path
-(`GetShortPathNameW`) so long paths and non-ASCII directories are less likely to
-confuse Media Foundation.
+Each source keeps a `BKVideo` handle for metadata (duration and size), but the
+preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
+widget. The node creates its own MF/DXVA reader on a worker thread when a source
+becomes active.
 
-Playback is driven by the clip mapping, not by the raw video clock:
+Playback:
 
-1. seek the active video to the mapped source time and call `play`;
-2. each custom-node frame maps `BK_video_time` back to output time;
-3. when the video reaches `source_out`, advance to the next clip and seek/play;
-4. at the last clip, pause at the timeline duration.
+1. `editor_play_from` starts the player at the mapped source time and prepares
+   the audio session.
+2. The worker decodes sequentially into five preallocated slots (one presenting,
+   four queued) at up to 1280x720.
+3. A QPC clock advances at clip speed and is corrected toward the audio device
+   position; large jumps above 150 ms snap, while normal audio callback
+   quantization is filtered. The UI selects the newest frame at
+   or before the clock plus a 12 ms lead and drops frames older than 2.5 frame
+   intervals.
+4. `editor.playhead` follows the audio position; at `source_out` the next clip
+   is selected. Contiguous same-source cuts reuse the open reader; other cuts
+   seek or reopen and briefly hold the last frame.
+5. The node draws through BUI's GPU raster and requests display-paced frames.
+   If the audio track is exhausted, the same clock drives the playhead.
 
-When `BK_video_set_rate` asks for a rate above 1×, the requested source rate can
-exceed both the display refresh and the decoder's frame cadence. The vendored
-BUI player keeps an anchored source clock and, when the next decoded frame is
-more than half a frame behind that clock, decodes through and drops frames until
-it catches up; a gap over 0.5 s becomes a seek. Preview playback therefore
-tracks the clip speed instead of being capped at the source's native rate.
+The preview measured 59.9 fps with zero dropped frames over 60 s on the
+1080p60 fixture (frame intervals 16.7/17.2/20.9 ms p50/p95/p99, A/V lag ~8 ms).
+The GPU renderer is required; BUI's CPU raster is not used for playback.
 
-`BKVideo` is muted, so video playback itself has no audio. Scrubbing combines
-`thumbs.odin`'s JPEG filmstrip with a worker-owned exact-frame decoder:
+Scrubbing combines `thumbs.odin`'s JPEG filmstrip with a worker-owned
+exact-frame decoder:
 
 1. the filmstrip is generated per source in the background and gives immediate
    feedback on a native image node;
@@ -97,31 +104,41 @@ tracks the clip speed instead of being capped at the source's native rate.
    640xH, and each DXGI surface is copied through a staging texture and decoded
    into a `BKImBuf` **on the worker**. The UI borrows the result with
    `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no blank
-   frame between thumbnails). If MF or DXVA is unavailable, or
-   `CAP_SCRUB_DECODER=ffmpeg` is set, it uses one FFmpeg `image2pipe` session per
-   source instead;
+   frame between thumbnails). If MF or DXVA is unavailable, a decoded sample is
+   not DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that source uses one
+   FFmpeg `image2pipe` session instead. The MF disable is per file, so a
+   different file retries the hardware path;
 3. requests are latest-wins and stale decodes are freed. The MF reader keeps a
    one-sample look-ahead, converts only the requested frame, caches up to 48
    frames by source and frame number, and decodes forward for requests within 20
    frames instead of seeking. The FFmpeg fallback prefetches eight frames,
    caches the same 48, and reuses its stream within 24 frames; only a backward
    or far jump restarts it;
-4. on release the video is shown again and one exact `BKVideo` seek runs.
+4. on release the video is shown again and one exact `player_show` seek runs.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws
 nothing until the decode lands. Borrowed imbufs avoid that path entirely.
 
-Preview audio is separate from `BKVideo`, which is muted. `preview_audio.odin`
-opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and starts an
-FFmpeg process per clip that decodes the mapped source range to raw PCM. A
-worker copies PCM into a two-second ring buffer and the device callback consumes
-it. The clip speed is applied with an `atempo` chain, playback waits briefly for
-a prebuffer on a user-initiated Play, and pausing or changing clips stops the
-worker and the device. The video clock is still the master; a 500 ms check
-restarts the audio stream if it drifts more than 350 ms. Audio needs an embedded
-audio stream in the source MP4; a Cap project that keeps its microphone in a
-separate track is silent today.
+Preview audio is separate from the player's video path. `preview_audio.odin`
+opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and runs one
+FFmpeg graph per playback session, mixing up to three tracks: embedded source
+audio, the Cap microphone track and the Cap system track. Each track gets
+`atempo`, `adelay`, per-track gain and silence fill; the mix is `amix` +
+`apad` + `atrim`. A worker fills a two-second ring buffer and the device
+callback consumes it. The device position (minus its period latency) is the
+playback master: the editor playhead follows it, while the player advances a
+smooth QPC clock and corrects it toward that position. Playback falls back to
+the same clock when the source has no audio. Contiguous clips from the same
+source at the same speed share one audio session, so those cuts are gapless;
+other cuts prebuffer the next graph before switching. Device choices are
+enumerated with miniaudio and persisted in `%APPDATA%\CapOdin\settings.json`.
+
+`--audio-test` measures the audio clock against wall time; `--av-sync-test`
+plays through the real editor loop and reports both audio-clock error and
+video-follow error. On this laptop the audio clock stays within ~8 ms over
+10 s, and the preview video stays within 17 ms of the expected source time;
+both test limits are 50 ms.
 
 ## Project files
 
@@ -150,8 +167,10 @@ user chooses:
 ```
 
 Paths are absolute. Relative source paths are resolved against the project file
-when loading. Saving writes a `.tmp` file and atomically renames it over the
-destination. Loading fails rather than silently dropping missing media. After an
+when loading. Sources may also carry `micPath`, `micStart`, `micDuration`,
+`micGain` and the matching `system*` fields; they are optional, so pre-audio
+projects still load. Saving writes a `.tmp` file and atomically renames it over
+the destination. Loading fails rather than silently dropping missing media. After an
 edit, a project that already has a path is autosaved in the background once it
 has been idle for two seconds; the status line stays quiet for autosaves. A Cap
 import has no `.capodin.json` path, so it never autosaves over Cap files.

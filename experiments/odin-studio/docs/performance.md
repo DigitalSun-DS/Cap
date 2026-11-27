@@ -44,6 +44,11 @@ median is about 53 ms, close to Rust's 49 ms, while the drag is about twice as
 fast as Rust's rendered-frame measurement. Treat the first cold seek separately
 from steady-state scrubbing.
 
+A later 300-step run (60 one-frame steps over five regions, 306 requests) after
+the hardware-only readback change measured 3.4 ms median and 4.8 ms p95 drag,
+with zero missed frames, one restart and six seeks. The first cold seek was
+119.5 ms; region seeks were 35–100 ms.
+
 ### Media Foundation reader
 
 The default backend is one warm `IMFSourceReader` per source:
@@ -51,8 +56,10 @@ The default backend is one warm `IMFSourceReader` per source:
 - a D3D11 device and `IMFDXGIDeviceManager` enable DXVA hardware decode;
 - output is `MFVideoFormat_RGB32` at 640xH, scaled and converted by the video
   processor;
-- each sample is a DXGI surface; readback uses a cached staging texture plus
-  `Map`, not `Lock2D` (which costs ~15 ms per fresh sample with the manager);
+- each sample must be a DXGI surface; readback uses a cached staging texture
+  plus `Map`. A non-DXGI sample is treated as unsupported: MF logs once, stays
+  disabled for that path and the source moves to the FFmpeg stream. There is no
+  `Lock2D`/`Lock` CPU copy path;
 - a one-sample look-ahead keeps the next frame decoded, so repeated and
   one-frame-forward requests do no extra read;
 - the scrub worker converts only the requested frame to PPM and `BK_imbuf`; it
@@ -64,14 +71,18 @@ The default backend is one warm `IMFSourceReader` per source:
 - 48 decoded frames are cached by source and requested frame number;
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
-If D3D11, DXVA, or the source reader is unavailable (RDP, VM, unsupported codec,
-rotated video), the worker disables MF for the session and uses the FFmpeg stream.
-`CAP_SCRUB_DECODER=ffmpeg` forces the fallback for comparison; `CAP_SCRUB_DECODER=mf`
-is the default.
+If D3D11 or DXVA is unavailable (RDP, VM, no hardware MFT), or the reader
+rejects the file (rotated video, 4:4:4, HEVC without the OS extension), MF logs
+the reason once for that path and the source uses the FFmpeg stream. The disable
+is per file, so opening a different file retries the hardware path.
+`CAP_SCRUB_DECODER=ffmpeg` forces the fallback for comparison;
+`CAP_SCRUB_DECODER=mf` is the default.
 
 The hardware video processor differs from FFmpeg's software scaler by ~3.5 %
-RMSE (PSNR ~31 dB) on this fixture, a chroma-upsampling difference. It is fine
-for scrubbing but not pixel-identical to the JPEG filmstrip.
+RMSE (PSNR ~29–31 dB) on this fixture, a chroma-upsampling difference. The new
+`--decode-compare` check reports 2.98–3.60 % RMSE over five frames and fails
+above a 6 % allowance. It is fine for scrubbing but not pixel-identical to the
+JPEG filmstrip.
 
 ### FFmpeg fallback
 
@@ -81,7 +92,8 @@ MJPEG frames to stdout. The worker prefetches eight frames and caches up to 48;
 requests within 24 frames reuse the stream, and backward or farther jumps restart
 it. The `fps` filter emits frames on its own timebase, so sequential labels equal
 frame numbers; at 60 fps the first JPEG at 16.2 s was byte-identical to the old
-disk batch's `f-972.jpg`.
+disk batch's `f-972.jpg`. Session starts seek 1 ms before the requested frame so
+a request exactly on the final frame's PTS is not rounded past it.
 
 Earlier stages remain for context:
 
@@ -107,6 +119,43 @@ A separate probe showed a persistent in-process libav* decoder can reach 36–77
 region seeks with byte-identical output (`ffmpeg-warm-baseline.md`). It was not
 adopted because MF+D3D is faster on drags, needs no extra C shim, and its ~3.5 %
 chroma difference is acceptable for scrubbing.
+
+## Preview playback
+
+The preview is a custom BUI node backed by `src/player.odin`, not `BKVideo`. A
+worker thread reads the active source sequentially through the hardware
+MF/DXVA reader (1280x720 preview cap, ARGB), keeps four decoded frames queued,
+and the UI selects the newest frame at or before the audio clock plus a 12 ms
+lead. A QPC-based clock advances at playback speed and is corrected toward the
+audio position; large jumps above 150 ms snap, while normal audio callback
+quantization is filtered. The node draws through BUI's GPU
+raster and requests display-paced frames. Playback requires the GPU renderer:
+BUI's CPU raster p50 is already over the 60 fps budget at 1080p.
+
+Results on the 1080p60 fixture (`--player-test`, Release):
+
+| Case | FPS | Frame interval p50/p95/p99 (ms) | Decode p95 (ms) | A/V lag p95 (ms) | Dropped |
+|---|---:|---:|---:|---:|---:|
+| 60 s single clip | 59.9 | 16.7 / 17.2 / 20.9 | 6.9 | -8.0 | 0 |
+| Two contiguous 4 s clips | 59.9 | 16.7 / 17.1 / 18.7 | 8.4 | -10.1 | 0 |
+| 30 fps source | 30.0 | 33.3 / 33.6 / 33.7 | 8.0 | -9.2 | 0 |
+
+Negative lag means video is presented slightly ahead of the audio clock. The
+60 s audio clock stayed within 0 ms of wall time in that run; a 10 s
+`--av-sync-test` measured 5.9–7.7 ms audio-clock error and 13.3–16.7 ms worst
+video-follow error, with both limits at 50 ms. `--player-seek-test` settles
+within one frame (10,000 ms target: 10,000 ms presented). Contiguous
+same-source cuts share the source and are gapless; source-changing cuts reopen
+or seek and briefly hold the last frame. `--audio-test` remains the isolated
+device-clock probe; its maximum error was 11.1 ms.
+
+The Rust editor still decodes more efficiently: its 1080p reference reports a
+3.03 ms p95 at 3024x1964, while this path measures 6.9 ms p95 at 1280x720. MF
+decodes on the GPU, but the current reader copies each DXGI surface to a
+staging texture and packs ARGB on the CPU. Removing that readback (NV12 texture
+import into BUI's D3D11 raster) is the next decode-side improvement. Playback
+cadence, dropped frames and A/V sync are already at Rust parity; the remaining
+gap is CPU cost per decoded frame and multi-track compositing.
 
 ## Export
 
@@ -160,10 +209,16 @@ is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 ```powershell
 # Odin, release build
 powershell -NoProfile -File .\build.ps1 -Release -NoRun
+.\.build\cap-studio.exe --decode-test --open "C:\path\to\display.mp4"
+.\.build\cap-studio.exe --decode-compare --open "C:\path\to\display.mp4"
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
 $env:CAP_SCRUB_DECODER="ffmpeg"  # force the fallback for comparison
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
 Remove-Item Env:CAP_SCRUB_DECODER
+.\.build\cap-studio.exe --audio-test --open "C:\path\to\audio-or-video.mp4"
+.\.build\cap-studio.exe --av-sync-test --open "C:\path\to\video-with-audio.mp4" --av-sync-seconds 60
+.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\project.capodin.json" --av-sync-seconds 10
+.\.build\cap-studio.exe --list-audio-devices
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
 $env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
 $env:CAP_ENCODER="nvenc"

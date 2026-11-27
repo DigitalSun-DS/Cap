@@ -365,8 +365,8 @@ near-keyframe seeks. Rust's 49 ms median is consistent with its architecture
 a GOP), which can avoid the 70 ms seek and most of the preroll. MF alone does not remove the preroll. To hit 50–80 ms
 on all five regions, pair MF with Rust's pooling/cache, or make the preroll path
 cheaper (for example, negotiate native NV12 for discarded samples and convert
-only the target). BUI's `BKVideo` decode-forward threshold (~20 frames) is the
-same idea as Rust's pooling.
+only the target). The preview player now uses sequential MF reads with a
+four-frame queue rather than `BKVideo`'s decode-forward threshold.
 
 ### 4.2 Could a warm FFmpeg process pool reach 50–80 ms?
 

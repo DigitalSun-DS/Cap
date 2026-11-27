@@ -38,8 +38,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
   `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
-  `--decode-test`, `--audio-test`, `--system-audio-test`, `--scale-test`,
-  `--rate-test`, `--scrub-benchmark`, `--encode-test`, `--mic-test`, `--mux-test`.
+  `--decode-test`, `--decode-compare`, `--audio-test`, `--av-sync-test`,
+  `--list-audio-devices`, `--system-audio-test`, `--scale-test`, `--rate-test`,
+  `--scrub-benchmark`, `--encode-test`, `--mic-test`, `--mux-test`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
@@ -52,17 +53,31 @@ display-only Cap project directory with the timeline clips, remapped recording
 segments and hardlinked or copied media. It points each segment's `mic` at the
 same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
-`.capodin.json` unless Save Cap is used. Preview audio is best-effort and only
-plays audio embedded in the source MP4; separate Cap microphone/system tracks are
-silent. Exact-frame scrubbing uses one warm Media Foundation source reader per
-source with DXVA hardware decode and a D3D11 staging readback, so release builds
-measure a 4.7 ms drag median and 26–119 ms region seeks on 1080p60. If MF or
-DXVA is unavailable it falls back to one persistent FFmpeg `image2pipe` session
-per source; `CAP_SCRUB_DECODER=ffmpeg` forces that path. Export fills
+`.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
+mixes embedded source audio with Cap microphone and system tracks; contiguous
+same-source cuts are gapless, while source-changing cuts prebuffer and leave a
+short gap. Preview video is a custom BUI node (`src/player.odin`): MF/DXVA
+sequential decode at up to 1280x720, four decode-ahead frames, and a smooth
+audio-mastered clock. On the 1080p60 fixture it holds 59.9 fps with zero
+dropped frames over 60 s; frame intervals are 16.7/17.2/20.9 ms
+p50/p95/p99 and video stays within ~10 ms of the audio clock. It requires BUI's
+GPU renderer; the CPU raster is not used for 1080p60 playback. Decode p95 is
+6.9 ms at 720p versus Rust's 3.0 ms at 1080p because the current MF path stages
+DXGI to CPU; NV12 texture import is the next step. Sources that MF rejects
+(4:4:4, rotated, or HEVC without the OS extension) have no preview player.
+Output/mic/system devices are enumerated and persisted in
+`%APPDATA%\CapOdin\settings.json`.
+Exact-frame scrubbing is hardware-only: one warm Media Foundation source
+reader per source with DXVA decode and a D3D11 staging readback, so release
+builds measure a 3.4–4.7 ms drag median and bounded 26–120 ms region seeks on
+1080p60. A non-DXGI sample or a missing DXVA device is treated as unsupported,
+logged once per file, and that source uses one persistent FFmpeg `image2pipe`
+session; a different file retries the hardware path.
+`CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Export fills
 missing source audio with silence; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
-1903+; audio buffers are capped at 10 minutes; system audio records the default
-output only. Window capture errors
+1903+; audio buffers are capped at 10 minutes; system audio records the selected
+output or the default. Window capture errors
 instead of silently falling back when WGC is unavailable; turn **Follow window**
 off to use the screen region. Capture is blocked by the OS (`E_ACCESSDENIED`)
 while the desktop shows protected/DRM content, and the recorder wakes the display
@@ -112,7 +127,12 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --decode-compare --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --av-sync-test --open "C:\path\to\clip.mp4" --av-sync-seconds 10
+.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\project.capodin.json"
+.\.build\cap-studio.exe --list-audio-devices
+.\.build\cap-studio.exe --audio-output "Speakers" --mic-device "Microphone"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
 $env:CAP_SCRUB_DECODER="ffmpeg"  # force the FFmpeg fallback for comparison

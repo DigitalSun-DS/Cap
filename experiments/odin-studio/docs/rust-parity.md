@@ -16,15 +16,17 @@ The Odin app mirrors the important capture shape of the Rust app:
 - Windows Graphics Capture for window capture, including cursor and no border;
 - hardware H.264 (NVENC/QSV/AMF/MF) with an x264 fallback;
 - a one-second keyframe interval and constant-rate output;
-- a thumbnail-backed scrub preview that keeps the UI responsive while
-  `BKVideo` decodes a keyframe seek.
+- a thumbnail-backed scrub preview that keeps the UI responsive while the
+  warm MF/FFmpeg decoder resolves a keyframe seek.
 
 The editor now has the Rust timeline's core shape: sources and source-range
 clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
 project save/open, a display-only Cap project writer and an FFmpeg export. It
-also has a worker-owned exact-frame decoder and preview audio for embedded
-tracks. The remaining gaps are transitions, multiple tracks, Cap transitions and
-per-track data, a compositor-based export and camera.
+also has a worker-owned exact-frame decoder, an audio-mastered custom preview
+player at 60 fps with zero dropped frames, and a mixer for embedded audio plus
+Cap microphone/system tracks. The remaining gaps are transitions, multiple
+tracks, Cap transitions and per-track data, a compositor-based export and
+camera.
 
 ## Capture
 
@@ -46,7 +48,7 @@ per-track data, a compositor-based export and camera.
 | Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Synchronous FFmpeg stdin; duplicate catch-up on short stalls | Gap: sustained backpressure can drop time |
 | Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → `libx264` | Comparable hardware path; no zero-copy texture upload |
 | Keyframes | Fragmented 2 s segments / encoder GOP | `-g fps` (1 s) | Better for editor seeks |
-| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, stereo AAC; 10 min buffers; default output only | Core capture done; no per-app capture, device picker, timestamp offsets or streaming writer |
+| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, stereo AAC; 10 min buffers; selectable devices | Core capture done; no per-app capture, timestamp offsets or streaming writer |
 | Capture loss | Health events, restart policy, keep media | Window close/minimize sets a note, keeps recorded media | Basic behavior |
 | Permissions | macOS TCC + Windows privacy settings messaging | WGC/desktop errors surfaced as text | Gap |
 
@@ -56,9 +58,9 @@ per-track data, a compositor-based export and camera.
 |---|---|---|---|
 | Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; Cap project import and display-only write | Core clip model matches; Cap projects open ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json`; **Save Cap…** writes a new directory with remapped segments and placed media |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
-| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
-| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame; anchored rate clock drops frames or seeks | Works, no audio |
-| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio playback device fed by an FFmpeg PCM ring buffer per clip; 500 ms drift check | Works for embedded audio; no separate mic/system tracks or 40 ms resync |
+| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock | Works for multi-clip and paused seek; no GPU texture import or multi-track compositor yet |
+| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap | 59.9 fps and zero dropped frames over 60 s; frame interval p99 20.9 ms; A/V lag ~8 ms ahead; decode p95 6.9 ms at 720p vs Rust 3.0 ms at 1080p |
+| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous cuts gapless | Separate tracks audible; source-changing cuts still prebuffer (~250 ms gap) |
 | Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a warm MF/DXVA source reader with a D3D11 staging readback, one-sample look-ahead, 48-frame cache, latest-wins; FFmpeg `image2pipe` fallback | Drag median 4.7 ms, p95 5.3–7.6 ms decode-ready on 1080p60; region seeks 26–119 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
@@ -70,9 +72,11 @@ per-track data, a compositor-based export and camera.
 
 ## Scrub architecture in Odin
 
-`BKVideo` uses `IMFSourceReader::SetCurrentPosition` and decodes forward from a
-keyframe. Seeks are frame-accurate but synchronous on the UI thread and share a
-worker pool with image decoding; a drag must not depend on them.
+`BKVideo` still supplies source metadata and duration, but preview playback is
+driven by the custom player node. The player reads the active source
+sequentially through the same MF/DXVA device, queues four frames, and selects
+against an audio-mastered QPC clock. A seek repositions the reader and drains
+to the requested frame; the UI never decodes on the render thread.
 
 The Odin editor therefore:
 
@@ -85,12 +89,13 @@ The Odin editor therefore:
    backend is one warm Media Foundation source reader per source with a D3D11
    device manager (DXVA), RGB32 output at 640xH, staged DXGI readback, a
    one-sample look-ahead and up to 48 cached frames. The UI borrows the requested
-   result with `BK_node_set_imbuf`. If MF or DXVA is unavailable, it falls back to
-   one FFmpeg `image2pipe` session per source with an eight-frame prefetch and a
-   24-frame catch-up. Requests are latest-wins and stale decodes are dropped;
+   result with `BK_node_set_imbuf`. If MF or DXVA is unavailable, a sample is not
+   DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one FFmpeg
+   `image2pipe` session with an eight-frame prefetch and a 24-frame catch-up.
+   Requests are latest-wins and stale decodes are dropped;
 4. replaces the filmstrip with the exact frame as soon as it lands, then commits
-   one exact `BKVideo` seek on release;
-5. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not ready
+   one exact `player_show` seek on release;
+5. falls back to a 150 ms throttled `player_show` if the filmstrip is not ready
    or failed.
 
 This still lacks Rust's keyframe-indexed reader pool and presentation gate, but
@@ -98,7 +103,8 @@ the warm MF reader matches Rust's seek median: requests hit the 48-frame cache,
 stay within 20 frames of the decoder for forward reads, or seek to the keyframe
 before the target. The remaining seek cost is GOP preroll plus the first DXVA
 setup after opening a file. Recordings use a one-second GOP so that preroll is
-bounded; the FFmpeg fallback is only used when MF/DXVA cannot run.
+bounded; the FFmpeg fallback is used when MF/DXVA cannot run or the file is not
+hardware-decodable, and the disable is per file.
 
 ## Performance decisions already applied
 
@@ -126,9 +132,10 @@ bounded; the FFmpeg fallback is only used when MF/DXVA cannot run.
   keyboard and the other tracks, and points a muxed segment's `mic` at the same
   `display.mp4` as an off-spec shortcut. The Odin project file remains a simpler
   source + clip schema.
-- No microphone or system-audio device picker. System audio captures the default
-  output only. Preview audio exists for embedded tracks but is best-effort: no
-  sample-level A/V master clock and no separate microphone/system-track mixing.
+- Microphone, output and system-audio devices are selectable and persisted in
+  `%APPDATA%\CapOdin\settings.json`. Preview audio mixes embedded, microphone
+  and system tracks and owns the playback clock; source-changing cuts still
+  prebuffer rather than running a true double buffer.
 - No camera capture; the camera toggle was removed rather than left fake.
 - No window/display thumbnails, source cards, permissions onboarding, crash
   recovery, tray/hotkeys or library.
@@ -137,8 +144,9 @@ bounded; the FFmpeg fallback is only used when MF/DXVA cannot run.
 
 ## Suggested next slices
 
-1. **Preview audio polish**: tighter master-clock resync and prebuffering across
-   clip cuts; system-audio capture is still missing.
+1. **Preview audio polish**: a two-session double buffer for gapless
+   source-changing cuts, and re-measure the BUI video presentation lag on
+   faster hardware. System-audio capture is still missing.
 2. **Project compatibility**: extend the new Cap project writer
    (`project-config.json` + `recording-meta.json` + media placement) with
    transitions, holds and per-track data, and split muxed audio into separate

@@ -62,6 +62,7 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
   - `packages/*` shared libs (e.g., `database`, `ui`, `utils`, `web-*`).
   - `crates/*` Rust media/recording/rendering/camera crates.
   - `scripts/*`, `infra/`, and `packages/local-docker/` for tooling and local services.
+  - `experiments/odin-studio` is a local-only Odin + BUI experiment; follow its `AGENTS.md`, `plan.md` and `docs/` for work there.
 - Marketing and lifecycle emails (copy, Loops journeys and campaigns, the email catalogue and voice guide) and their Loops tooling live in the private repo [CapSoftware/cap-marketing](https://github.com/CapSoftware/cap-marketing). View and edit them there. This repo keeps only the runtime profile sync in `packages/database/loops/` (with its tests and runners in `scripts/loops/`) and the transactional emails in `packages/database/emails/`.
 
 ## Build, Test, Develop
@@ -71,7 +72,6 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - DB: `bun run db:generate` → `bun run db:push` → `bun run db:studio`.
 - Docker: `bun run docker:up | docker:stop | docker:clean`.
 - Quality: `bun run lint`, `bun run format`, `bun run typecheck`. Rust: `cargo build -p <crate>`, `cargo test -p <crate>`.
-- Odin Studio experiment (`experiments/odin-studio`): from that directory, run `odin check src` for a fast check, then `powershell -NoProfile -File experiments/odin-studio/build.ps1 -NoRun`. Use `-Release` for performance probes. Leave the Rust app untouched.
 
 ## Coding Style & Naming
 - TypeScript / JS / JSON / CSS: **tab indent** and **double-quoted** strings, enforced by Biome (see `biome.json`). Do not configure per-file overrides.
@@ -101,10 +101,13 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 
 ## Long-Running Experiments
 
-- Split multi-milestone experiments into separate sessions by phase (capture, editor, export, performance, packaging). Hand off through a `plan.md` (for the Odin experiment, `experiments/odin-studio/plan.md`) and the docs instead of carrying an entire multi-day transcript; long roots cause repeated compaction and very large cache-read token counts.
-- Use subagents for independent research and probes. Give each a narrow deliverable, require a concise summary with key numbers and file paths, and keep raw logs, probe programs and fixtures under the ignored `.build/` directory. Commit only research that is a durable reference; do not turn a multi-thousand-line transcript into the deliverable unless it is one.
-- Measure before and after optimizing. Record the exact command, fixture, build mode, CPU/RSS and quality caveat. For Odin Studio, use a `-Release` build and the existing `--scrub-benchmark`, `--export-test` and decode tests rather than ad-hoc timing loops.
-- Batch validation: run `odin check src` for fast type checking, then one full build per change set. `build.ps1` re-applies the BUI patch and rebuilds BUI after the submodule is checked out, so defer reverting the BUI submodule until immediately before committing.
+- Split multi-milestone experiments into separate sessions by phase (capture, editor, export, performance, packaging). Hand off through the experiment's `plan.md` and docs instead of carrying an entire multi-day transcript; long roots cause repeated compaction and very large cache-read token counts. Do not roll straight from one plan item into the next in the same session: start the next phase from the updated plan and docs.
+- Batch independent tool calls in one turn: reads, greps, tests and edits on disjoint files. Every assistant turn replays the whole context, so one-tool-per-turn loops are the most expensive way to work. After an edit, read the changed range or grep for the symbol instead of re-reading the whole file.
+- Use subagents for independent research and probes. Give each a narrow deliverable, require a concise summary with key numbers and file paths, and keep raw logs, probe programs and fixtures under the experiment's ignored scratch directory. Commit only research that is a durable reference; do not turn a multi-thousand-line transcript into the deliverable unless it is one. Do not repeat a subagent's research in the root; read only the sections needed to integrate its result.
+- Measure before and after optimizing. Record the exact command, fixture, build mode, CPU/RSS and quality caveat. Use the experiment's existing benchmarks rather than ad-hoc timing loops. Use short probes (3–5 s) while tuning and run the long validation once per milestone. Make long probes print a summary or periodic samples, not one line per sample.
+- Batch validation: run the project's fast type check, then one full build per change set. Validate external command lines, filter graphs and CLI flags directly before rebuilding; a failed external command is not a compile error. Defer submodule reverts until immediately before committing.
+- Headless CLI modes must exit. A flag that prints state or saves a setting must never fall through into the UI: automation cannot dismiss a window. Run such flags with a timeout.
+- Timebox iterative tuning. When a platform limit explains the gap (driver behavior, display cadence, thermal noise), record the limit and caveat in the docs, set the test allowance, and move on instead of rebuilding for the same limit.
 - Keep tool output bounded: prefer `read`, `grep` and `glob` over PowerShell pipelines, and use `Select-Object -Last` or `rg` instead of dumping full build logs into the conversation.
 
 ## Deep Investigation Default
