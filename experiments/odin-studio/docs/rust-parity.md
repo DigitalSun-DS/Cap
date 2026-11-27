@@ -1,7 +1,7 @@
 # Rust Studio vs Odin Studio — parity notes
 
 This compares the current Odin spike (`explore/odin-bui`) with the Rust
-desktop Studio on `origin/main` at the time of writing. It is a working map of
+desktop Studio on `upstream/main` at the time of writing. It is a working map of
 what is deliberately the same, what is still missing, and which differences are
 acceptable for a local-only spike.
 
