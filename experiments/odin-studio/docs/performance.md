@@ -12,69 +12,108 @@ comparison.
 - Fixture: a 32.433 s, 1920x1080, 60 fps H.264 capture from `Videos/Cap Odin`,
   stripped to video only, placed in a one-segment Cap project. Frame count:
   1946.
-- At least three runs per case, sequentially, with no compiler or other benchmark
-  running. The scrub figure combines two three-run sessions (before and after
-  the long exports) and is reported as a range.
+- Odin performance runs use `build.ps1 -Release -NoRun` (`-o:speed`); earlier
+  probes used the default debug/minimal build. Rust examples are release builds.
+- At least two runs per case, interleaved in one session. The export table is one
+  fresh-process run per pipeline.
 
 ## Scrub / drag
 
 Rust runs `apps/desktop-gpui/examples/scrub-benchmark` at its fixed 1248x702
 preview and measures request-to-rendered-frame. Odin runs
-`--scrub-benchmark` at 640x360 JPEG and measures request-to-decoded-frame; it
-does **not** include UI composition. The comparison therefore favors Odin on
-pixel work and favors Rust on what is actually measured.
+`--scrub-benchmark` at 640x360 and measures request-to-decoded-frame; it does
+**not** include UI composition. The comparison therefore favors Odin on pixel
+work and favors Rust on what is actually measured.
 
-| Metric | Odin | Rust |
-|---|---:|---:|
-| Drag median | 10–13 ms | 11.2 ms |
-| Drag p95 | 14–25 ms | 20.9 ms |
-| Region seek | 108–166 ms | 40–88 ms (median 49 ms) |
-| Work per frame | 640x360 JPEG, no compositor | 1248x702 RGBA, editor render |
+| Path | Drag median | Drag p95 | Region seek |
+|---|---:|---:|---:|
+| Media Foundation + D3D11 (default) | 4.7–4.8 ms | 5.3–7.6 ms | 26–119 ms (median ~53) |
+| FFmpeg `image2pipe` (fallback) | 9.7–9.9 ms | 13.0–13.8 ms | 105–157 ms |
+| Rust | 11.2 ms | 20.9 ms | 40–88 ms (median 49 ms) |
+| Work per frame | 640x360 RGB32/NV12, no compositor | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
-The Odin benchmark issued 156 requests over a warmup and five regions, and
-restarted FFmpeg only six times (once per region). All 150 drag steps reused the
-live stream. Four-frame steps decode four 1080p frames at roughly 2.5–3.3 ms per
-frame, including JPEG encode, pipe read and `BK_imbuf_decode`; the median is
-inside a 60 Hz frame interval and p95 is one to one-and-a-half frames. The
-spread widened on later runs as the laptop warmed, so compare the range rather
-than a single session.
+The Odin benchmark issues 156 requests over a warmup and five regions. With
+Media Foundation it creates one reader and performs six seeks; all 150 drag
+steps reuse that reader. The FFmpeg fallback restarts its process six times, once
+per region.
 
-The path has moved in three steps:
+The MF seek range includes the first far seek after warmup at ~119 ms, where the
+DXVA decoder initializes; subsequent regions measured 26–72 ms. The five-region
+median is about 53 ms, close to Rust's 49 ms, while the drag is about twice as
+fast as Rust's rendered-frame measurement. Treat the first cold seek separately
+from steady-state scrubbing.
+
+### Media Foundation reader
+
+The default backend is one warm `IMFSourceReader` per source:
+
+- a D3D11 device and `IMFDXGIDeviceManager` enable DXVA hardware decode;
+- output is `MFVideoFormat_RGB32` at 640xH, scaled and converted by the video
+  processor;
+- each sample is a DXGI surface; readback uses a cached staging texture plus
+  `Map`, not `Lock2D` (which costs ~15 ms per fresh sample with the manager);
+- a one-sample look-ahead keeps the next frame decoded, so repeated and
+  one-frame-forward requests do no extra read;
+- the scrub worker converts only the requested frame to PPM and `BK_imbuf`; it
+  does not prefetch conversions, because a 4-frame drag would otherwise convert
+  frames the UI never asks for;
+- `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
+  the target are decoded but not copied. Requests within 20 frames of the current
+  position decode forward instead of seeking;
+- 48 decoded frames are cached by source and requested frame number;
+- timestamps are 100 ns and rounded, not truncated, before mapping to frames.
+
+If D3D11, DXVA, or the source reader is unavailable (RDP, VM, unsupported codec,
+rotated video), the worker disables MF for the session and uses the FFmpeg stream.
+`CAP_SCRUB_DECODER=ffmpeg` forces the fallback for comparison; `CAP_SCRUB_DECODER=mf`
+is the default.
+
+The hardware video processor differs from FFmpeg's software scaler by ~3.5 %
+RMSE (PSNR ~31 dB) on this fixture, a chroma-upsampling difference. It is fine
+for scrubbing but not pixel-identical to the JPEG filmstrip.
+
+### FFmpeg fallback
+
+The fallback is one persistent FFmpeg process per source. It seeks with `-ss` to
+the requested frame, applies `fps=<rate>,scale=640:-2`, and writes concatenated
+MJPEG frames to stdout. The worker prefetches eight frames and caches up to 48;
+requests within 24 frames reuse the stream, and backward or farther jumps restart
+it. The `fps` filter emits frames on its own timebase, so sequential labels equal
+frame numbers; at 60 fps the first JPEG at 16.2 s was byte-identical to the old
+disk batch's `f-972.jpg`.
+
+Earlier stages remain for context:
 
 | Stage | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
 | Batch per miss, polled | 15.6 ms | ~900 ms | ~800 ms |
 | Batch per miss, condition variables and per-file cleanup | 0.04–0.05 ms | 292–387 ms | 230–310 ms |
 | Live MJPEG stream | 10–13 ms | 14–25 ms | 108–166 ms |
+| Media Foundation + D3D11 | 4.7–4.8 ms | 5.3–7.6 ms | 26–119 ms |
 
 The 0.04 ms median in the middle row was a cache hit; cold misses dominated p95
-and were not usable at 60 Hz.
+and were not usable at 60 Hz. Requests and results wake through condition
+variables rather than Windows' 15.6 ms timer, and cached frames never touch disk.
 
-The live stream is one FFmpeg process per source. It seeks with `-ss` to the
-requested frame, applies `fps=<rate>,scale=640:-2`, and writes concatenated
-MJPEG frames to stdout. The worker reads and decodes them on the fly, prefetches
-eight frames and caches up to 48. Requests within 24 frames of the stream's next
-frame reuse it; backward or farther jumps kill and restart it. Because the `fps`
-filter emits frames on its own timebase, sequential labels equal frame numbers;
-at 60 fps the first JPEG at 16.2 s was byte-identical to the old disk batch's
-`f-972.jpg`.
+The remaining seek cost is the unavoidable GOP preroll: accurate seeking decodes
+from the keyframe before the target, and a 1 s GOP can add up to ~60 hardware
+frames (about 60 ms). The first seek after opening a file also pays DXVA decoder
+setup, and the first scrub after app startup pays ~65 ms to create the D3D11
+device and manager. Rust has the same preroll constraint; its 49 ms median comes
+from comparable preroll plus a keyframe-indexed pool.
 
-Two earlier stalls remain fixed in the current path: requests and results wake
-through condition variables instead of Windows' 15.6 ms timer, and cached frames
-are returned without touching disk.
-
-The remaining gap is the restart: process start is about 30 ms, and accurate
-input seeking decodes from the previous keyframe, so a 1 s GOP can add tens of
-milliseconds. Rust keeps a Media Foundation source reader warm and seeks it with
-`SetCurrentPosition`. FFmpeg cannot seek a running process through its pipes, so
-matching Rust's seek latency needs a Media Foundation source reader or a warm
-decoder pool; the drag path itself no longer waits on that.
+A separate probe showed a persistent in-process libav* decoder can reach 36–77 ms
+region seeks with byte-identical output (`ffmpeg-warm-baseline.md`). It was not
+adopted because MF+D3D is faster on drags, needs no extra C shim, and its ~3.5 %
+chroma difference is acceptable for scrubbing.
 
 ## Export
 
 Both exports used the same 32.433 s, 1920x1080, 60 fps video-only fixture and
-produced 1946 frames. To compare at similar quality, each Rust preset was paired
+produced 1946 frames. These export runs predate the `-Release` switch; the work
+is in the external FFmpeg process, so the Odin build mode has little effect.
+To compare at similar quality, each Rust preset was paired
 with the Odin bitrate that produced a matching file size: Rust `social`
 (0.15 bpp target) against Odin at `CAP_EXPORT_BPP=0.12`, and Rust `web` (0.08
 bpp target) against Odin at `0.07`. Odin's NVENC VBR undershoots the nominal
@@ -114,13 +153,17 @@ source audio with silence; Rust's log also showed a likely-silent AAC track.
 Rust logged Media Foundation read errors after the last frame, though every
 output was valid. CPU and RSS were sampled externally at 100 ms, so the short
 Odin runs are approximate; Rust's longer runs are more stable. The export table
-is one fresh-process run per pipeline, unlike the three-run scrub medians above.
+is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 
 ## Reproduce
 
 ```powershell
-# Odin scrub and export
+# Odin, release build
+powershell -NoProfile -File .\build.ps1 -Release -NoRun
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
+$env:CAP_SCRUB_DECODER="ffmpeg"  # force the fallback for comparison
+.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
+Remove-Item Env:CAP_SCRUB_DECODER
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
 $env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
 $env:CAP_ENCODER="nvenc"

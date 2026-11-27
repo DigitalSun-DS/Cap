@@ -3,6 +3,7 @@ package main
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:os/os2"
 import "core:sync"
 import "core:thread"
@@ -11,12 +12,19 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "mf"
 import "recorder"
 
 SCRUB_FRAME_WIDTH :: 640
 SCRUB_CACHE_LIMIT :: 48
 SCRUB_PREFETCH_FRAMES :: 8
+SCRUB_MF_PREFETCH_FRAMES :: 0
 SCRUB_CATCHUP_FRAMES :: 24
+
+Decode_Backend :: enum {
+	FFmpeg,
+	MF,
+}
 
 Decode_Cache_Entry :: struct {
 	key:  string,
@@ -25,15 +33,21 @@ Decode_Cache_Entry :: struct {
 }
 
 Decode_Session :: struct {
-	path:       string,
-	source:     int,
-	rate:       f64,
-	next_frame: int,
-	process:    os2.Process,
-	pipe:       ^os2.File,
-	buffer:     [dynamic]u8,
-	active:     bool,
-	killed:     bool,
+	backend:     Decode_Backend,
+	path:        string,
+	source:      int,
+	rate:        f64,
+	next_frame:  int,
+	process:     os2.Process,
+	pipe:        ^os2.File,
+	buffer:      [dynamic]u8,
+	mf:          mf.Reader,
+	mf_out_w:    u32,
+	mf_out_h:    u32,
+	ppm_header:  string,
+	ppm:         [dynamic]u8,
+	active:      bool,
+	killed:      bool,
 }
 
 Decode_Service :: struct {
@@ -63,6 +77,7 @@ Decode_Service :: struct {
 	ready_gen:      u64,
 	ready:          b32,
 	front:          ^bui.BKImBuf,
+	mf_disabled:    b32,
 }
 
 decode: Decode_Service
@@ -150,6 +165,9 @@ decode_session_can_serve :: proc(
 	if session.path != path || session.source != source || session.rate != rate {
 		return false
 	}
+	if session.backend == .MF {
+		return true
+	}
 	return frame >= session.next_frame && frame <= session.next_frame + SCRUB_CATCHUP_FRAMES
 }
 
@@ -158,7 +176,9 @@ decode_session_stop_locked :: proc(service: ^Decode_Service) {
 		return
 	}
 	service.session.killed = true
-	_ = os2.process_kill(service.session.process)
+	if service.session.backend == .FFmpeg {
+		_ = os2.process_kill(service.session.process)
+	}
 }
 
 decode_session_detach :: proc(service: ^Decode_Service) -> Decode_Session {
@@ -174,13 +194,21 @@ decode_session_close :: proc(service: ^Decode_Service) {
 	if session.pipe == nil && session.process.handle == 0 && session.path == "" {
 		return
 	}
-	if session.pipe != nil {
-		_ = os2.close(session.pipe)
-	}
-	if session.process.handle != 0 {
-		_ = os2.process_kill(session.process)
-		_, _ = os2.process_wait(session.process)
-		_ = os2.process_close(session.process)
+	if session.backend == .MF {
+		mf.close(&session.mf)
+		if session.ppm_header != "" {
+			delete(session.ppm_header)
+		}
+		delete(session.ppm)
+	} else {
+		if session.pipe != nil {
+			_ = os2.close(session.pipe)
+		}
+		if session.process.handle != 0 {
+			_ = os2.process_kill(session.process)
+			_, _ = os2.process_wait(session.process)
+			_ = os2.process_close(session.process)
+		}
 	}
 	if session.path != "" {
 		delete(session.path)
@@ -188,7 +216,7 @@ decode_session_close :: proc(service: ^Decode_Service) {
 	delete(session.buffer)
 }
 
-decode_session_start :: proc(
+decode_session_start_ffmpeg :: proc(
 	service: ^Decode_Service,
 	path: string,
 	source: int,
@@ -231,6 +259,7 @@ decode_session_start :: proc(
 	}
 
 	session := Decode_Session {
+		backend    = .FFmpeg,
 		path       = fmt.aprintf("%s", path),
 		source     = source,
 		rate       = rate,
@@ -253,6 +282,93 @@ decode_session_start :: proc(
 	service.restarts += 1
 	sync.unlock(&service.mutex)
 	return true
+}
+
+decode_want_mf :: proc() -> bool {
+	env := os.get_env("CAP_SCRUB_DECODER")
+	defer delete(env)
+	return env != "ffmpeg"
+}
+
+decode_session_start_mf :: proc(
+	service: ^Decode_Service,
+	path: string,
+	source: int,
+	rate: f64,
+	frame: int,
+) -> bool {
+	session := Decode_Session {
+		backend    = .MF,
+		path       = fmt.aprintf("%s", path),
+		source     = source,
+		rate       = rate,
+		next_frame = frame,
+		active     = true,
+	}
+	opened, open_err := mf.open(&session.mf, path, SCRUB_FRAME_WIDTH)
+	if !opened {
+		if open_err != "" {
+			fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", open_err)
+			delete(open_err)
+		}
+		sync.atomic_store(&service.mf_disabled, true)
+		delete(session.path)
+		return false
+	}
+
+	info := mf.info(&session.mf)
+	session.mf_out_w = info.Out_W
+	session.mf_out_h = info.Out_H
+	if session.mf_out_w == 0 || session.mf_out_h == 0 {
+		mf.close(&session.mf)
+		delete(session.path)
+		return false
+	}
+	if !info.Hardware {
+		mf.close(&session.mf)
+		delete(session.path)
+		sync.atomic_store(&service.mf_disabled, true)
+		return false
+	}
+
+	session.ppm_header = fmt.aprintf(
+		"P6\n%d %d\n255\n",
+		session.mf_out_w,
+		session.mf_out_h,
+	)
+	resize(
+		&session.ppm,
+		len(session.ppm_header) + int(session.mf_out_w) * int(session.mf_out_h) * 3,
+	)
+
+	sync.lock(&service.mutex)
+	if bool(sync.atomic_load(&service.stop)) {
+		sync.unlock(&service.mutex)
+		mf.close(&session.mf)
+		delete(session.ppm_header)
+		delete(session.ppm)
+		delete(session.path)
+		return false
+	}
+	service.session = session
+	service.restarts += 1
+	sync.unlock(&service.mutex)
+	return true
+}
+
+decode_session_start :: proc(
+	service: ^Decode_Service,
+	path: string,
+	source: int,
+	rate: f64,
+	frame: int,
+) -> bool {
+	if decode_want_mf() && !bool(sync.atomic_load(&decode.mf_disabled)) {
+		if decode_session_start_mf(service, path, source, rate, frame) {
+			return true
+		}
+	}
+	return decode_session_start_ffmpeg(service, path, source, rate, frame)
 }
 
 decode_buffer_read :: proc(session: ^Decode_Session) -> bool {
@@ -322,11 +438,104 @@ decode_next_jpeg :: proc(session: ^Decode_Session) -> ([]u8, bool) {
 	}
 }
 
+decode_mf_imbuf :: proc(session: ^Decode_Session, rgb: []u8) -> ^bui.BKImBuf {
+	total := len(session.ppm_header) + len(rgb)
+	resize(&session.ppm, total)
+	copy(session.ppm[:len(session.ppm_header)], session.ppm_header)
+	copy(session.ppm[len(session.ppm_header):], rgb)
+	return bui.BK_imbuf_decode(
+		raw_data(session.ppm),
+		c.size_t(total),
+		c.int(session.mf_out_w),
+		c.int(session.mf_out_h),
+	)
+}
+
+decode_mf_deliver :: proc(
+	service: ^Decode_Service,
+	source: int,
+	frame: int,
+	at: f64,
+	gen: u64,
+) -> bool {
+	session := &service.session
+	rate := session.rate
+	rgb, _, ok := mf.read_frame(&session.mf, f64(frame) / rate)
+	if !ok {
+		return false
+	}
+	ib := decode_mf_imbuf(session, rgb)
+	if ib == nil {
+		return false
+	}
+
+	sync.lock(&service.mutex)
+	if service.session.killed || service.request_gen != gen {
+		sync.unlock(&service.mutex)
+		bui.BK_imbuf_free(ib)
+		return true
+	}
+	decode_cache_add(source, frame, ib)
+	if entry := decode_cache_find(source, frame); entry != nil {
+		decode_mark_ready(service, source, at, gen, entry)
+	}
+	sync.unlock(&service.mutex)
+
+	last := frame
+	for prefetched := 0; prefetched < SCRUB_MF_PREFETCH_FRAMES; prefetched += 1 {
+		sync.lock(&service.mutex)
+		stop_prefetch := service.has_request || service.session.killed
+		sync.unlock(&service.mutex)
+		if stop_prefetch {
+			break
+		}
+
+		next := last + 1
+		next_rgb, next_ts, next_ok := mf.read_frame(&session.mf, f64(next) / rate)
+		if !next_ok {
+			break
+		}
+		label := int(math.round(f64(next_ts) / 1e7 * rate))
+		if label <= last {
+			break
+		}
+		next_ib := decode_mf_imbuf(session, next_rgb)
+		if next_ib == nil {
+			break
+		}
+
+		sync.lock(&service.mutex)
+		if service.session.killed || service.request_gen != gen {
+			sync.unlock(&service.mutex)
+			bui.BK_imbuf_free(next_ib)
+			break
+		}
+		decode_cache_add(source, label, next_ib)
+		sync.unlock(&service.mutex)
+		last = label
+	}
+	return true
+}
+
 decode_worker :: proc(t: ^thread.Thread) {
 	context = runtime.default_context()
 	service := cast(^Decode_Service)t.data
 	if service == nil {
 		return
+	}
+
+	mf_thread := false
+	if decode_want_mf() && !bool(sync.atomic_load(&service.mf_disabled)) {
+		if ok, err := mf.thread_init(); ok {
+			mf_thread = true
+		} else {
+			fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", err)
+			delete(err)
+			sync.atomic_store(&service.mf_disabled, true)
+		}
+	}
+	defer if mf_thread {
+		mf.thread_shutdown()
 	}
 
 	for !bool(sync.atomic_load(&service.stop)) {
@@ -379,6 +588,20 @@ decode_worker :: proc(t: ^thread.Thread) {
 		if !serve {
 			decode_session_close(service)
 			if !decode_session_start(service, path, source, rate, frame) {
+				delete(path)
+				continue
+			}
+		}
+
+		if service.session.backend == .MF {
+			if decode_mf_deliver(service, source, frame, at, gen) {
+				delete(path)
+				continue
+			}
+			fmt.eprintln("scrub decoder: Media Foundation read failed, using FFmpeg")
+			sync.atomic_store(&service.mf_disabled, true)
+			decode_session_close(service)
+			if !decode_session_start_ffmpeg(service, path, source, rate, frame) {
 				delete(path)
 				continue
 			}
@@ -450,10 +673,34 @@ decode_worker :: proc(t: ^thread.Thread) {
 	decode_session_close(service)
 }
 
-decode_stats :: proc() -> (requests: int, restarts: int) {
+Decode_Stats :: struct {
+	requests: int,
+	restarts: int,
+	seeks:    int,
+	backend:  string,
+}
+
+decode_stats :: proc() -> Decode_Stats {
 	sync.lock(&decode.mutex)
 	defer sync.unlock(&decode.mutex)
-	return decode.requests, decode.restarts
+	stats := Decode_Stats {
+		requests = decode.requests,
+		restarts = decode.restarts,
+	}
+	if decode.session.active {
+		if decode.session.backend == .MF {
+			mf_info := mf.info(&decode.session.mf)
+			stats.seeks = mf_info.Seeks
+			stats.backend = mf_info.Hardware ? "mf" : "mf-cpu"
+		} else {
+			stats.backend = "ffmpeg"
+		}
+	} else if bool(sync.atomic_load(&decode.mf_disabled)) {
+		stats.backend = "ffmpeg"
+	} else {
+		stats.backend = "none"
+	}
+	return stats
 }
 
 decode_start :: proc() {
@@ -534,7 +781,8 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64) {
 		return
 	}
 	cached := decode_cache_find(source, frame) != nil
-	if !cached && decode.session.active && !decode.session.killed {
+	if !cached && decode.session.active && !decode.session.killed &&
+	   decode.session.backend == .FFmpeg {
 		if !decode_session_can_serve(&decode.session, path, source, scrub_rate(fps), frame) {
 			decode_session_stop_locked(&decode)
 		}
@@ -675,6 +923,15 @@ decode_test :: proc(path: string) {
 		if _, _, _, ok := decode_take(); ok {
 			elapsed := time.duration_milliseconds(time.since(started))
 			fmt.println("decode-test cache ms", elapsed)
+			stats := decode_stats()
+			fmt.println(
+				"decode-test decoder",
+				stats.backend,
+				"restarts",
+				stats.restarts,
+				"seeks",
+				stats.seeks,
+			)
 			fmt.println("decode-test ok")
 			return
 		}

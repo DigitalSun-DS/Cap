@@ -57,9 +57,11 @@ During a drag the editor:
 2. hides the video node and shows an image node fitted to the preview;
 3. sets the nearest thumbnail as the image source (BUI decodes and caches it on
    worker threads);
-4. asks the decoder for the exact source frame; the newest request wins, a
-   persistent FFmpeg `image2pipe` session decodes forward from the requested
-   frame, and a bounded cache makes nearby revisits immediate;
+4. asks the decoder for the exact source frame; the newest request wins. The
+   default backend is a warm Media Foundation source reader with DXVA hardware
+   decode and a D3D11 staging readback; a bounded cache makes nearby revisits
+   immediate. If MF or DXVA is unavailable, a persistent FFmpeg `image2pipe`
+   session decodes forward instead;
 5. swaps in the exact frame when it lands;
 6. updates the playhead/labels immediately;
 7. on release, performs one exact `BKVideo` seek, shows the video again and
@@ -90,7 +92,7 @@ drag did not change anything.
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
 | Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; mixed at stop | device pickers, streaming writer |
-| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + exact-frame worker | frame cache warmup |
+| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (FFmpeg fallback) | frame cache warmup |
 | Preview audio | miniaudio playback device fed by an FFmpeg PCM ring buffer, per clip | prebuffer/resync polish |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
@@ -136,16 +138,22 @@ openable during the transition, and a Cap writer is the next persistence step.
   release.
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
-- The worker keeps one FFmpeg MJPEG stream per source, seeks with `-ss` at the
-  requested frame and reads concatenated JPEGs from stdout. It decodes them at
-  640 pixels wide with `BK_imbuf_decode`, prefetches eight frames, and caches up
-  to 48 by source and frame. Forward requests within 24 frames reuse the
-  stream; a backward or far jump restarts it. On the 1080p60 fixture, a
-  four-frame forward step takes about 10 ms and a restart 110–170 ms
-  (see `performance.md`). A request and a ready condition variable wake the
-  worker and waiter directly, so a cached frame is ready in well under a
-  millisecond. Preview audio uses a separate miniaudio device and an FFmpeg PCM
-  stream; the two clocks are reconciled every 500 ms rather than sample-locked.
+- The worker keeps one warm Media Foundation source reader per source. A D3D11
+  device plus `IMFDXGIDeviceManager` enables DXVA; the reader outputs RGB32 at
+  640xH and the worker reads each DXGI surface through a cached staging texture.
+  A one-sample look-ahead keeps the next frame decoded, and only the requested
+  frame is converted to PPM/`BKImBuf`; up to 48 frames are cached by source and
+  frame. Requests within 20 frames of the reader position decode forward,
+  otherwise `SetCurrentPosition` seeks to the keyframe before the target. On the
+  1080p60 fixture, release builds measure a 4.7 ms drag median and 5.3–7.6 ms
+  p95, with 26–119 ms region seeks (first-far-seek setup included; see
+  `performance.md`). If MF or DXVA is unavailable, the worker falls back to one
+  persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame prefetch, 24-frame
+  catch-up, 48-frame cache), which measures about 10 ms/13 ms drag and
+  105–157 ms seeks. A request and a ready condition variable wake the worker and
+  waiter directly, so a cached frame is ready in well under a millisecond.
+  Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
+  two clocks are reconciled every 500 ms rather than sample-locked.
 
 ## Risks
 

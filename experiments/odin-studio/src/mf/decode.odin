@@ -1,0 +1,826 @@
+package mf
+
+import "core:fmt"
+import "core:math"
+
+import win32 "core:sys/windows"
+import d3d11 "vendor:directx/d3d11"
+import dxgi "vendor:directx/dxgi"
+
+foreign import mfplat "system:mfplat.lib"
+foreign import mfreadwrite "system:mfreadwrite.lib"
+
+GUID :: win32.GUID
+HRESULT :: win32.HRESULT
+
+MF_VERSION :: u32(0x0002_0070)
+MFSTARTUP_LITE :: u32(0x0001)
+
+VT_I8 :: u16(20)
+VT_UI8 :: u16(21)
+
+MF_SOURCE_READER_ALL_STREAMS :: u32(0xFFFF_FFFE)
+MF_SOURCE_READER_FIRST_VIDEO_STREAM :: u32(0xFFFF_FFFC)
+MF_SOURCE_READER_MEDIASOURCE :: u32(0xFFFF_FFFF)
+
+MF_SOURCE_READERF_ERROR :: u32(0x0000_0001)
+MF_SOURCE_READERF_ENDOFSTREAM :: u32(0x0000_0002)
+MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED :: u32(0x0000_0020)
+
+FRAME_SEEK_THRESHOLD :: i64(20)
+MF_E_INVALID_POSITION :: u32(0xC00D36E5)
+RPC_E_CHANGED_MODE :: i32(-2147417850)
+
+PROPVARIANT :: struct #align(8) {
+	vt:          u16,
+	wReserved1:  u16,
+	wReserved2:  u16,
+	wReserved3:  u16,
+	value: struct #raw_union {
+		hVal:  i64,
+		uhVal: u64,
+		pad:   [2]u64,
+	},
+}
+
+IMFAttributes :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMFAttributes_VTable,
+}
+IMFAttributes_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	GetItem:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^PROPVARIANT) -> HRESULT,
+	GetItemType:        proc "system" (this: ^IMFAttributes, guid_key: ^GUID, item_type: ^u32) -> HRESULT,
+	CompareItem:        proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^PROPVARIANT, result: ^win32.BOOL) -> HRESULT,
+	Compare:            proc "system" (this: ^IMFAttributes, theirs: ^IMFAttributes, match_type: u32, result: ^win32.BOOL) -> HRESULT,
+	GetUINT32:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^u32) -> HRESULT,
+	GetUINT64:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^u64) -> HRESULT,
+	GetDouble:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^f64) -> HRESULT,
+	GetGUID:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^GUID) -> HRESULT,
+	GetStringLength:    proc "system" (this: ^IMFAttributes, guid_key: ^GUID, length: ^u32) -> HRESULT,
+	GetString:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: [^]u16, size: u32, length: ^u32) -> HRESULT,
+	GetAllocatedString: proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^[^]u16, length: ^u32) -> HRESULT,
+	GetBlobSize:        proc "system" (this: ^IMFAttributes, guid_key: ^GUID, size: ^u32) -> HRESULT,
+	GetBlob:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, buf: [^]u8, size: u32, written: ^u32) -> HRESULT,
+	GetAllocatedBlob:   proc "system" (this: ^IMFAttributes, guid_key: ^GUID, buf: ^[^]u8, size: ^u32) -> HRESULT,
+	GetUnknown:         proc "system" (this: ^IMFAttributes, guid_key: ^GUID, riid: ^GUID, out: ^rawptr) -> HRESULT,
+	SetItem:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^PROPVARIANT) -> HRESULT,
+	DeleteItem:         proc "system" (this: ^IMFAttributes, guid_key: ^GUID) -> HRESULT,
+	DeleteAllItems:     proc "system" (this: ^IMFAttributes) -> HRESULT,
+	SetUINT32:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: u32) -> HRESULT,
+	SetUINT64:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: u64) -> HRESULT,
+	SetDouble:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: f64) -> HRESULT,
+	SetGUID:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: ^GUID) -> HRESULT,
+	SetString:          proc "system" (this: ^IMFAttributes, guid_key: ^GUID, value: win32.LPCWSTR) -> HRESULT,
+	SetBlob:            proc "system" (this: ^IMFAttributes, guid_key: ^GUID, buf: [^]u8, size: u32) -> HRESULT,
+	SetUnknown:         proc "system" (this: ^IMFAttributes, guid_key: ^GUID, unknown: ^win32.IUnknown) -> HRESULT,
+	LockStore:          proc "system" (this: ^IMFAttributes) -> HRESULT,
+	UnlockStore:        proc "system" (this: ^IMFAttributes) -> HRESULT,
+	GetCount:           proc "system" (this: ^IMFAttributes, count: ^u32) -> HRESULT,
+	GetItemByIndex:     proc "system" (this: ^IMFAttributes, index: u32, guid_key: ^GUID, value: ^PROPVARIANT) -> HRESULT,
+	CopyAllItems:       proc "system" (this: ^IMFAttributes, dest: ^IMFAttributes) -> HRESULT,
+}
+
+IMFMediaType :: struct #raw_union {
+	#subtype IMFAttributes: IMFAttributes,
+	using vtbl: ^IMFMediaType_VTable,
+}
+IMFMediaType_VTable :: struct {
+	using IMFAttributes_VTable: IMFAttributes_VTable,
+
+	GetMajorType:       proc "system" (this: ^IMFMediaType, major_type: ^GUID) -> HRESULT,
+	IsCompressedFormat: proc "system" (this: ^IMFMediaType, compressed: ^win32.BOOL) -> HRESULT,
+	IsEqual:            proc "system" (this: ^IMFMediaType, other: ^IMFMediaType, flags: ^u32) -> HRESULT,
+	GetRepresentation:  proc "system" (this: ^IMFMediaType, representation: GUID, out: ^rawptr) -> HRESULT,
+	FreeRepresentation: proc "system" (this: ^IMFMediaType, representation: GUID, value: rawptr) -> HRESULT,
+}
+
+IMFMediaBuffer :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMFMediaBuffer_VTable,
+}
+IMFMediaBuffer_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	Lock:             proc "system" (this: ^IMFMediaBuffer, buffer: ^[^]u8, max_length: ^u32, current_length: ^u32) -> HRESULT,
+	Unlock:           proc "system" (this: ^IMFMediaBuffer) -> HRESULT,
+	GetCurrentLength: proc "system" (this: ^IMFMediaBuffer, current_length: ^u32) -> HRESULT,
+	SetCurrentLength: proc "system" (this: ^IMFMediaBuffer, current_length: u32) -> HRESULT,
+	GetMaxLength:     proc "system" (this: ^IMFMediaBuffer, max_length: ^u32) -> HRESULT,
+}
+
+IMF2DBuffer :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMF2DBuffer_VTable,
+}
+IMF2DBuffer_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	Lock2D:               proc "system" (this: ^IMF2DBuffer, scanline0: ^[^]u8, pitch: ^i32) -> HRESULT,
+	Unlock2D:             proc "system" (this: ^IMF2DBuffer) -> HRESULT,
+	GetScanline0AndPitch: proc "system" (this: ^IMF2DBuffer, scanline0: ^[^]u8, pitch: ^i32) -> HRESULT,
+	IsContiguousFormat:   proc "system" (this: ^IMF2DBuffer, contiguous: ^win32.BOOL) -> HRESULT,
+	GetContiguousLength:  proc "system" (this: ^IMF2DBuffer, length: ^u32) -> HRESULT,
+	ContiguousCopyTo:     proc "system" (this: ^IMF2DBuffer, dest: [^]u8, dest_size: u32) -> HRESULT,
+	ContiguousCopyFrom:   proc "system" (this: ^IMF2DBuffer, src: [^]u8, src_size: u32) -> HRESULT,
+}
+
+IMFDXGIDeviceManager :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMFDXGIDeviceManager_VTable,
+}
+IMFDXGIDeviceManager_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	CloseDeviceHandle: proc "system" (this: ^IMFDXGIDeviceManager, device: win32.HANDLE) -> HRESULT,
+	GetVideoService:   proc "system" (this: ^IMFDXGIDeviceManager, device: win32.HANDLE, riid: ^GUID, service: ^rawptr) -> HRESULT,
+	LockDevice:        proc "system" (this: ^IMFDXGIDeviceManager, device: win32.HANDLE, riid: ^GUID, out_device: ^rawptr, block: win32.BOOL) -> HRESULT,
+	OpenDeviceHandle:  proc "system" (this: ^IMFDXGIDeviceManager, device: ^win32.HANDLE) -> HRESULT,
+	ResetDevice:       proc "system" (this: ^IMFDXGIDeviceManager, unknown_device: ^win32.IUnknown, reset_token: u32) -> HRESULT,
+	TestDevice:        proc "system" (this: ^IMFDXGIDeviceManager, device: win32.HANDLE) -> HRESULT,
+	UnlockDevice:      proc "system" (this: ^IMFDXGIDeviceManager, device: win32.HANDLE, save_state: win32.BOOL) -> HRESULT,
+}
+
+ID3D10Multithread :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^ID3D10Multithread_VTable,
+}
+ID3D10Multithread_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	Enter:                   proc "system" (this: ^ID3D10Multithread),
+	Leave:                   proc "system" (this: ^ID3D10Multithread),
+	SetMultithreadProtected: proc "system" (this: ^ID3D10Multithread, protect: win32.BOOL) -> win32.BOOL,
+	GetMultithreadProtected: proc "system" (this: ^ID3D10Multithread) -> win32.BOOL,
+}
+
+IMFDXGIBuffer :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMFDXGIBuffer_VTable,
+}
+IMFDXGIBuffer_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	GetResource:         proc "system" (this: ^IMFDXGIBuffer, riid: ^GUID, out: ^rawptr) -> HRESULT,
+	GetSubresourceIndex: proc "system" (this: ^IMFDXGIBuffer, index: ^u32) -> HRESULT,
+	GetUnknown:          proc "system" (this: ^IMFDXGIBuffer, guid: ^GUID, riid: ^GUID, out: ^rawptr) -> HRESULT,
+	SetUnknown:          proc "system" (this: ^IMFDXGIBuffer, guid: ^GUID, unknown: ^win32.IUnknown) -> HRESULT,
+}
+
+IMFSample :: struct #raw_union {
+	#subtype IMFAttributes: IMFAttributes,
+	using vtbl: ^IMFSample_VTable,
+}
+IMFSample_VTable :: struct {
+	using IMFAttributes_VTable: IMFAttributes_VTable,
+
+	GetSampleFlags:            proc "system" (this: ^IMFSample, flags: ^u32) -> HRESULT,
+	SetSampleFlags:            proc "system" (this: ^IMFSample, flags: u32) -> HRESULT,
+	GetSampleTime:             proc "system" (this: ^IMFSample, sample_time: ^i64) -> HRESULT,
+	SetSampleTime:             proc "system" (this: ^IMFSample, sample_time: i64) -> HRESULT,
+	GetSampleDuration:         proc "system" (this: ^IMFSample, sample_duration: ^i64) -> HRESULT,
+	SetSampleDuration:         proc "system" (this: ^IMFSample, sample_duration: i64) -> HRESULT,
+	GetBufferCount:            proc "system" (this: ^IMFSample, count: ^u32) -> HRESULT,
+	GetBufferByIndex:          proc "system" (this: ^IMFSample, index: u32, buffer: ^^IMFMediaBuffer) -> HRESULT,
+	ConvertToContiguousBuffer: proc "system" (this: ^IMFSample, buffer: ^^IMFMediaBuffer) -> HRESULT,
+	AddBuffer:                 proc "system" (this: ^IMFSample, buffer: ^IMFMediaBuffer) -> HRESULT,
+	RemoveBufferByIndex:       proc "system" (this: ^IMFSample, index: u32) -> HRESULT,
+	RemoveAllBuffers:          proc "system" (this: ^IMFSample) -> HRESULT,
+	GetTotalLength:            proc "system" (this: ^IMFSample, length: ^u32) -> HRESULT,
+	CopyToBuffer:              proc "system" (this: ^IMFSample, buffer: ^IMFMediaBuffer) -> HRESULT,
+}
+
+IMFSourceReader :: struct #raw_union {
+	#subtype IUnknown: win32.IUnknown,
+	using vtbl: ^IMFSourceReader_VTable,
+}
+IMFSourceReader_VTable :: struct {
+	using IUnknown_VTable: win32.IUnknown_VTable,
+
+	GetStreamSelection:       proc "system" (this: ^IMFSourceReader, stream: u32, selected: ^win32.BOOL) -> HRESULT,
+	SetStreamSelection:       proc "system" (this: ^IMFSourceReader, stream: u32, selected: win32.BOOL) -> HRESULT,
+	GetNativeMediaType:       proc "system" (this: ^IMFSourceReader, stream: u32, index: u32, media_type: ^^IMFMediaType) -> HRESULT,
+	GetCurrentMediaType:      proc "system" (this: ^IMFSourceReader, stream: u32, media_type: ^^IMFMediaType) -> HRESULT,
+	SetCurrentMediaType:      proc "system" (this: ^IMFSourceReader, stream: u32, reserved: ^u32, media_type: ^IMFMediaType) -> HRESULT,
+	SetCurrentPosition:       proc "system" (this: ^IMFSourceReader, time_format: ^GUID, position: ^PROPVARIANT) -> HRESULT,
+	ReadSample:               proc "system" (this: ^IMFSourceReader, stream: u32, control_flags: u32, actual_stream: ^u32, stream_flags: ^u32, timestamp: ^i64, sample: ^^IMFSample) -> HRESULT,
+	Flush:                    proc "system" (this: ^IMFSourceReader, stream: u32) -> HRESULT,
+	GetServiceForStream:      proc "system" (this: ^IMFSourceReader, stream: u32, service: ^GUID, riid: ^GUID, out: ^rawptr) -> HRESULT,
+	GetPresentationAttribute: proc "system" (this: ^IMFSourceReader, stream: u32, attribute: ^GUID, value: ^PROPVARIANT) -> HRESULT,
+}
+
+@(default_calling_convention = "system")
+foreign mfplat {
+	MFStartup                :: proc(version: u32, flags: u32) -> HRESULT ---
+	MFShutdown               :: proc() -> HRESULT ---
+	MFCreateAttributes       :: proc(attributes: ^^IMFAttributes, initial_size: u32) -> HRESULT ---
+	MFCreateMediaType        :: proc(media_type: ^^IMFMediaType) -> HRESULT ---
+	MFCreateDXGIDeviceManager :: proc(reset_token: ^u32, manager: ^^IMFDXGIDeviceManager) -> HRESULT ---
+}
+
+@(default_calling_convention = "system")
+foreign mfreadwrite {
+	MFCreateSourceReaderFromURL :: proc(url: win32.LPCWSTR, attributes: ^IMFAttributes, reader: ^^IMFSourceReader) -> HRESULT ---
+}
+
+MFMediaType_Video := GUID{0x73646976, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+MFVideoFormat_RGB32 := GUID{0x00000016, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+
+MF_MT_MAJOR_TYPE := GUID{0x48EBA18E, 0xF8C9, 0x4687, {0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F}}
+MF_MT_SUBTYPE := GUID{0xF7E34C9A, 0x42E8, 0x4714, {0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5}}
+MF_MT_FRAME_SIZE := GUID{0x1652C33D, 0xD6B2, 0x4012, {0xB8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xA3, 0x7D}}
+MF_MT_FRAME_RATE := GUID{0xC459A2E8, 0x3D2C, 0x4E44, {0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0}}
+MF_MT_PIXEL_ASPECT_RATIO := GUID{0xC6376A1E, 0x8D0A, 0x4027, {0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6}}
+MF_MT_INTERLACE_MODE := GUID{0xE2724BB8, 0xE676, 0x4806, {0xB4, 0xB2, 0xA8, 0xD6, 0xEF, 0xB4, 0x4C, 0xCD}}
+MF_MT_VIDEO_ROTATION := GUID{0xC380465D, 0x2271, 0x428C, {0x9B, 0x83, 0xEC, 0xEA, 0x3B, 0x4A, 0x85, 0xC1}}
+
+MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING := GUID{0x0F81DA2C, 0xB537, 0x4672, {0xA8, 0xB2, 0xA6, 0x81, 0xB1, 0x73, 0x07, 0xA3}}
+MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS := GUID{0xA634A91C, 0x822B, 0x41B9, {0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0}}
+MF_PD_DURATION := GUID{0x6C990D33, 0xBB8E, 0x477A, {0x85, 0x98, 0x0D, 0x5D, 0x96, 0xFC, 0xD8, 0x8A}}
+
+IID_IMF2DBuffer := GUID{0x7DC9D5F9, 0x9ED9, 0x44EC, {0x9B, 0xBF, 0x06, 0x00, 0xBB, 0x58, 0x9F, 0xBB}}
+IID_IMFDXGIBuffer := GUID{0xE7174CFA, 0x1C9E, 0x48B1, {0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58}}
+IID_ID3D10Multithread := GUID{0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}}
+IID_ID3D11Texture2D := GUID{0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}}
+
+MF_SOURCE_READER_D3D_MANAGER := GUID{0xEC822DA2, 0xE1E9, 0x4B29, {0xA0, 0xD8, 0x56, 0x3C, 0x71, 0x9F, 0x52, 0x69}}
+
+Staging :: struct {
+	tex:    ^d3d11.ITexture2D,
+	width:  u32,
+	height: u32,
+	format: dxgi.FORMAT,
+}
+
+Reader :: struct {
+	reader:         ^IMFSourceReader,
+	duration_100ns: i64,
+	src_w, src_h:   u32,
+	fps_n, fps_d:   u32,
+	out_w, out_h:   u32,
+	held:           ^IMFSample,
+	held_ts:        i64,
+	pending:        ^IMFSample,
+	pending_ts:     i64,
+	position:       i64,
+	eos:            bool,
+	seeks:          int,
+	rgb:            [dynamic]u8,
+	staging:        Staging,
+}
+
+Info :: struct {
+	Src_W, Src_H: u32,
+	Out_W, Out_H: u32,
+	Fps_N, Fps_D: u32,
+	Duration:     f64,
+	Seeks:        int,
+	Hardware:     bool,
+}
+
+info :: proc(r: ^Reader) -> Info {
+	return {
+		Src_W = r.src_w,
+		Src_H = r.src_h,
+		Out_W = r.out_w,
+		Out_H = r.out_h,
+		Fps_N = r.fps_n,
+		Fps_D = r.fps_d,
+		Duration = f64(r.duration_100ns) / 1e7,
+		Seeks = r.seeks,
+		Hardware = d3d_manager != nil,
+	}
+}
+
+d3d_device: ^d3d11.IDevice
+d3d_context: ^d3d11.IDeviceContext
+d3d_manager: ^IMFDXGIDeviceManager
+d3d_attempted: bool
+
+started: bool
+com_owned: bool
+
+succeeded :: #force_inline proc(hr: HRESULT) -> bool {
+	return i32(hr) >= 0
+}
+
+init_d3d :: proc() -> bool {
+	if d3d_attempted {
+		return d3d_manager != nil
+	}
+	d3d_attempted = true
+
+	device: ^d3d11.IDevice
+	device_context: ^d3d11.IDeviceContext
+	hr := d3d11.CreateDevice(
+		nil,
+		.HARDWARE,
+		nil,
+		d3d11.CREATE_DEVICE_FLAGS{.VIDEO_SUPPORT, .BGRA_SUPPORT},
+		nil,
+		0,
+		d3d11.SDK_VERSION,
+		&device,
+		nil,
+		&device_context,
+	)
+	if !succeeded(hr) {
+		return false
+	}
+
+	raw_mt: rawptr
+	if succeeded(device->QueryInterface(&IID_ID3D10Multithread, &raw_mt)) {
+		mt := cast(^ID3D10Multithread)raw_mt
+		_ = mt->SetMultithreadProtected(win32.BOOL(1))
+		_ = mt->Release()
+	}
+
+	manager: ^IMFDXGIDeviceManager
+	token: u32
+	hr = MFCreateDXGIDeviceManager(&token, &manager)
+	if !succeeded(hr) {
+		_ = device_context->Release()
+		_ = device->Release()
+		return false
+	}
+	hr = manager->ResetDevice(cast(^win32.IUnknown)device, token)
+	if !succeeded(hr) {
+		_ = manager->Release()
+		_ = device_context->Release()
+		_ = device->Release()
+		return false
+	}
+
+	d3d_device = device
+	d3d_context = device_context
+	d3d_manager = manager
+	return true
+}
+
+shutdown_d3d :: proc() {
+	if d3d_manager != nil {
+		_ = d3d_manager->Release()
+		d3d_manager = nil
+	}
+	if d3d_context != nil {
+		_ = d3d_context->Release()
+		d3d_context = nil
+	}
+	if d3d_device != nil {
+		_ = d3d_device->Release()
+		d3d_device = nil
+	}
+	d3d_attempted = false
+}
+
+thread_init :: proc() -> (ok: bool, err: string) {
+	hr := win32.CoInitializeEx(nil, .MULTITHREADED)
+	if i32(hr) < 0 && i32(hr) != RPC_E_CHANGED_MODE {
+		return false, fmt.aprintf("CoInitializeEx: 0x%x", u32(hr))
+	}
+	com_owned = i32(hr) >= 0
+	start_hr := MFStartup(MF_VERSION, MFSTARTUP_LITE)
+	if !succeeded(start_hr) {
+		if com_owned {
+			win32.CoUninitialize()
+			com_owned = false
+		}
+		return false, fmt.aprintf("MFStartup: 0x%x", u32(start_hr))
+	}
+	started = true
+	_ = init_d3d()
+	return true, ""
+}
+
+thread_shutdown :: proc() {
+	shutdown_d3d()
+	if started {
+		_ = MFShutdown()
+		started = false
+	}
+	if com_owned {
+		win32.CoUninitialize()
+		com_owned = false
+	}
+}
+
+release_sample :: proc(sample: ^^IMFSample) {
+	if sample^ != nil {
+		sample^->Release()
+		sample^ = nil
+	}
+}
+
+close :: proc(r: ^Reader) {
+	release_sample(&r.held)
+	release_sample(&r.pending)
+	if r.staging.tex != nil {
+		_ = r.staging.tex->Release()
+		r.staging.tex = nil
+	}
+	if r.reader != nil {
+		r.reader->Release()
+		r.reader = nil
+	}
+	delete(r.rgb)
+	r^ = {}
+}
+
+open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
+	r^ = {}
+	r.seeks = 0
+	r.position = -1
+	r.held_ts = -1
+	r.pending_ts = -1
+	r.fps_n, r.fps_d = 30, 1
+	r.out_w = max(out_w, 2)
+
+	attrs: ^IMFAttributes
+	hr := MFCreateAttributes(&attrs, 4)
+	if !succeeded(hr) {
+		return false, fmt.aprintf("MFCreateAttributes: 0x%x", u32(hr))
+	}
+	attrs->SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+	attrs->SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+	if d3d_manager != nil {
+		attrs->SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, cast(^win32.IUnknown)d3d_manager)
+	}
+
+	path_w := win32.utf8_to_utf16_alloc(path, context.allocator)
+	defer delete(path_w)
+	if len(path_w) == 0 {
+		attrs->Release()
+		return false, "could not convert the path to UTF-16"
+	}
+	reader: ^IMFSourceReader
+	hr = MFCreateSourceReaderFromURL(win32.LPCWSTR(raw_data(path_w)), attrs, &reader)
+	attrs->Release()
+	if !succeeded(hr) {
+		return false, fmt.aprintf("MFCreateSourceReaderFromURL: 0x%x", u32(hr))
+	}
+	r.reader = reader
+
+	_ = reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, win32.BOOL(0))
+	hr = reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, win32.BOOL(1))
+	if !succeeded(hr) {
+		close(r)
+		return false, fmt.aprintf("SetStreamSelection: 0x%x", u32(hr))
+	}
+
+	native: ^IMFMediaType
+	hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native)
+	if !succeeded(hr) {
+		close(r)
+		return false, fmt.aprintf("GetNativeMediaType: 0x%x", u32(hr))
+	}
+	value: u64
+	par_n, par_d := u32(1), u32(1)
+	if succeeded(native->GetUINT64(&MF_MT_FRAME_SIZE, &value)) {
+		r.src_w = u32(value >> 32)
+		r.src_h = u32(value)
+	}
+	if succeeded(native->GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, &value)) &&
+	   u32(value) != 0 && u32(value >> 32) != 0 {
+		par_n, par_d = u32(value >> 32), u32(value)
+	}
+	if succeeded(native->GetUINT64(&MF_MT_FRAME_RATE, &value)) &&
+	   u32(value) != 0 && u32(value >> 32) != 0 {
+		r.fps_n, r.fps_d = u32(value >> 32), u32(value)
+	}
+	rotation: u32
+	if succeeded(native->GetUINT32(&MF_MT_VIDEO_ROTATION, &rotation)) && rotation != 0 {
+		native->Release()
+		close(r)
+		return false, "rotated video is left to the FFmpeg decoder"
+	}
+	native->Release()
+
+	if r.src_w == 0 || r.src_h == 0 {
+		close(r)
+		return false, "the native media type has no frame size"
+	}
+	h := int(math.round(f64(r.out_w) * f64(r.src_h) * f64(par_d) / (f64(r.src_w) * f64(par_n))))
+	h &~= 1
+	r.out_h = u32(max(h, 2))
+
+	mt: ^IMFMediaType
+	hr = MFCreateMediaType(&mt)
+	if !succeeded(hr) {
+		close(r)
+		return false, fmt.aprintf("MFCreateMediaType: 0x%x", u32(hr))
+	}
+	mt->SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+	mt->SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+	mt->SetUINT64(&MF_MT_FRAME_SIZE, (u64(r.out_w) << 32) | u64(r.out_h))
+	mt->SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (u64(1) << 32) | 1)
+	mt->SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+	hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nil, mt)
+	mt->Release()
+	if !succeeded(hr) {
+		close(r)
+		return false, fmt.aprintf("RGB32 output type rejected: 0x%x", u32(hr))
+	}
+
+	duration: PROPVARIANT
+	if succeeded(
+		reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &duration),
+	) &&
+	   duration.vt == VT_UI8 {
+		r.duration_100ns = i64(duration.value.uhVal)
+	}
+
+	frame_size := int(r.out_w) * int(r.out_h) * 3
+	resize(&r.rgb, frame_size)
+	return true, ""
+}
+
+seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
+	if r.reader == nil {
+		return false
+	}
+	position_100ns := target
+	if r.duration_100ns > 0 {
+		position_100ns = clamp(position_100ns, 0, max(r.duration_100ns - 1, 0))
+	}
+	position := PROPVARIANT{vt = VT_I8}
+	position.value.hVal = position_100ns
+	null_guid: GUID
+	if !succeeded(r.reader->SetCurrentPosition(&null_guid, &position)) {
+		return false
+	}
+	release_sample(&r.held)
+	release_sample(&r.pending)
+	r.position = -1
+	r.held_ts = -1
+	r.pending_ts = -1
+	r.eos = false
+	r.seeks += 1
+	return true
+}
+
+seek :: proc(r: ^Reader, seconds: f64) -> bool {
+	return seek_100ns(r, i64(seconds * 1e7 + 0.5))
+}
+
+frame_of :: proc(r: ^Reader, ts: i64) -> i64 {
+	n := i64(max(r.fps_n, 1))
+	d := i64(max(r.fps_d, 1))
+	return (ts * n + (d * 10_000_000) / 2) / (d * 10_000_000)
+}
+
+check_output_size :: proc(r: ^Reader) -> bool {
+	if r.reader == nil {
+		return false
+	}
+	current: ^IMFMediaType
+	if !succeeded(r.reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current)) {
+		return false
+	}
+	defer current->Release()
+	value: u64
+	if !succeeded(current->GetUINT64(&MF_MT_FRAME_SIZE, &value)) {
+		return true
+	}
+	return u32(value >> 32) == r.out_w && u32(value) == r.out_h
+}
+
+pack_row :: proc(dst: []u8, src: [^]u8, width: int) {
+	for x in 0 ..< width {
+		s := x * 4
+		d := dst[x * 3:]
+		d[0] = src[s + 2]
+		d[1] = src[s + 1]
+		d[2] = src[s]
+	}
+}
+
+readback_dxgi :: proc(r: ^Reader, sample: ^IMFSample, out: []u8, width, height: int) -> bool {
+	if d3d_device == nil || d3d_context == nil {
+		return false
+	}
+	buffer: ^IMFMediaBuffer
+	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
+		return false
+	}
+	defer buffer->Release()
+
+	raw_dxgi: rawptr
+	if !succeeded(buffer->QueryInterface(&IID_IMFDXGIBuffer, &raw_dxgi)) {
+		return false
+	}
+	dxgi_buffer := cast(^IMFDXGIBuffer)raw_dxgi
+	defer dxgi_buffer->Release()
+
+	raw_tex: rawptr
+	if !succeeded(dxgi_buffer->GetResource(&IID_ID3D11Texture2D, &raw_tex)) {
+		return false
+	}
+	tex := cast(^d3d11.ITexture2D)raw_tex
+	defer tex->Release()
+
+	desc: d3d11.TEXTURE2D_DESC
+	tex->GetDesc(&desc)
+
+	if r.staging.tex == nil || r.staging.width != desc.Width ||
+	   r.staging.height != desc.Height || r.staging.format != desc.Format {
+		if r.staging.tex != nil {
+			_ = r.staging.tex->Release()
+			r.staging.tex = nil
+		}
+		staging_desc := d3d11.TEXTURE2D_DESC {
+			Width          = desc.Width,
+			Height         = desc.Height,
+			MipLevels      = 1,
+			ArraySize      = 1,
+			Format         = desc.Format,
+			SampleDesc     = dxgi.SAMPLE_DESC{Count = 1},
+			Usage          = .STAGING,
+			CPUAccessFlags = {.READ},
+		}
+		if !succeeded(d3d_device->CreateTexture2D(&staging_desc, nil, &r.staging.tex)) {
+			return false
+		}
+		r.staging.width = desc.Width
+		r.staging.height = desc.Height
+		r.staging.format = desc.Format
+	}
+
+	sub: u32
+	if !succeeded(dxgi_buffer->GetSubresourceIndex(&sub)) {
+		return false
+	}
+	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
+
+	mapped: d3d11.MAPPED_SUBRESOURCE
+	if !succeeded(d3d_context->Map(r.staging.tex, 0, .READ, {}, &mapped)) {
+		return false
+	}
+	defer d3d_context->Unmap(r.staging.tex, 0)
+
+	if mapped.RowPitch < u32(width * 4) {
+		return false
+	}
+	for row in 0 ..< height {
+		src := cast([^]u8)(rawptr(
+			uintptr(mapped.pData) + uintptr(mapped.RowPitch) * uintptr(row),
+		))
+		pack_row(out[row * width * 3:], src, width)
+	}
+	return true
+}
+
+copy_rgb24 :: proc(r: ^Reader, sample: ^IMFSample) -> bool {
+	out := r.rgb[:]
+	width := int(r.out_w)
+	height := int(r.out_h)
+	if d3d_manager != nil && readback_dxgi(r, sample, out, width, height) {
+		return true
+	}
+
+	buffer: ^IMFMediaBuffer
+	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
+		return false
+	}
+	defer buffer->Release()
+
+	row_bytes := width * 4
+
+	raw2d: rawptr
+	if succeeded(buffer->QueryInterface(&IID_IMF2DBuffer, &raw2d)) {
+		buffer2d := cast(^IMF2DBuffer)raw2d
+		defer buffer2d->Release()
+		scan0: [^]u8
+		pitch: i32
+		if succeeded(buffer2d->Lock2D(&scan0, &pitch)) {
+			defer buffer2d->Unlock2D()
+			return copy_rows(out, scan0, pitch, width, height, row_bytes)
+		}
+	}
+
+	scan0: [^]u8
+	current: u32
+	if !succeeded(buffer->Lock(&scan0, nil, &current)) {
+		return false
+	}
+	defer buffer->Unlock()
+	return copy_rows(out, scan0, i32(row_bytes), width, height, row_bytes)
+}
+
+copy_rows :: proc(
+	out: []u8,
+	scan0: [^]u8,
+	pitch: i32,
+	width, height, row_bytes: int,
+) -> bool {
+	if abs(int(pitch)) < row_bytes {
+		return false
+	}
+	base := i64(uintptr(scan0))
+	for row in 0 ..< height {
+		row_address := base + i64(pitch) * i64(row)
+		src := cast([^]u8)(rawptr(uintptr(row_address)))
+		pack_row(out[row * width * 3:], src, width)
+	}
+	return true
+}
+
+read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: bool) {
+	if r.reader == nil {
+		return nil, 0, false
+	}
+	target := i64(target_seconds * 1e7 + 0.5)
+	if r.duration_100ns > 0 {
+		target = clamp(target, 0, r.duration_100ns)
+	}
+	target_frame := frame_of(r, target)
+
+	if r.held != nil && target >= r.held_ts &&
+	   (r.pending == nil || target < r.pending_ts) {
+		if !copy_rgb24(r, r.held) {
+			return nil, 0, false
+		}
+		return r.rgb[:], r.held_ts, true
+	}
+
+	position_frame := i64(-1)
+	if r.pending != nil {
+		position_frame = frame_of(r, r.pending_ts)
+	} else if r.held != nil {
+		position_frame = frame_of(r, r.held_ts)
+	} else if r.position >= 0 {
+		position_frame = frame_of(r, r.position)
+	}
+	if r.eos || position_frame < 0 || target_frame < position_frame ||
+	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {
+		if !seek_100ns(r, target) {
+			return nil, 0, false
+		}
+	}
+
+	if r.pending != nil && target >= r.pending_ts {
+		release_sample(&r.held)
+		r.held = r.pending
+		r.held_ts = r.pending_ts
+		r.pending = nil
+		r.pending_ts = -1
+	}
+
+	for _ in 0 ..< 10_000 {
+		stream, flags: u32
+		sample_ts: i64
+		sample: ^IMFSample
+		hr := r.reader->ReadSample(
+			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+			0,
+			&stream,
+			&flags,
+			&sample_ts,
+			&sample,
+		)
+		if !succeeded(hr) {
+			break
+		}
+		if flags & MF_SOURCE_READERF_ERROR != 0 {
+			r.eos = true
+			break
+		}
+		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
+			release_sample(&sample)
+			r.eos = true
+			break
+		}
+		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
+			if !check_output_size(r) {
+				release_sample(&sample)
+				return nil, 0, false
+			}
+		}
+		if sample == nil {
+			continue
+		}
+		actual: i64
+		if !succeeded(sample->GetSampleTime(&actual)) {
+			sample->Release()
+			break
+		}
+		r.position = actual
+		if actual > target {
+			release_sample(&r.pending)
+			r.pending = sample
+			r.pending_ts = actual
+			break
+		}
+		release_sample(&r.held)
+		r.held = sample
+		r.held_ts = actual
+	}
+
+	if r.held == nil {
+		return nil, 0, false
+	}
+	if !copy_rgb24(r, r.held) {
+		return nil, 0, false
+	}
+	return r.rgb[:], r.held_ts, true
+}

@@ -59,7 +59,7 @@ per-track data, a compositor-based export and camera.
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | BUI `BKVideo` (Media Foundation source reader, GPU NV12) plus worker-decoded exact scrub frames | Works for multi-clip too; seeks are synchronous |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache | `BKVideo` play/pause plus clip-boundary advance in the custom frame; anchored rate clock drops frames or seeks | Works, no audio |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio playback device fed by an FFmpeg PCM ring buffer per clip; 500 ms drift check | Works for embedded audio; no separate mic/system tracks or 40 ms resync |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a worker streaming exact frames from one FFmpeg `image2pipe` session, latest-wins, eight-frame prefetch, 48-frame cache, condition-variable wakeups | Drag median 10–13 ms and p95 14–25 ms decode-ready on 1080p60; backward/far jumps still pay 110–170 ms to restart FFmpeg (see `performance.md`) |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a warm MF/DXVA source reader with a D3D11 staging readback, one-sample look-ahead, 48-frame cache, latest-wins; FFmpeg `image2pipe` fallback | Drag median 4.7 ms, p95 5.3–7.6 ms decode-ready on 1080p60; region seeks 26–119 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
@@ -81,25 +81,24 @@ The Odin editor therefore:
 2. hides the video node and shows a native BUI `image` node with `fit=contain`
    while the playhead is dragged, switching its source to the nearest
    thumbnail;
-3. asks `decode.odin` for the exact frame at the scrub position. One worker
-   keeps an FFmpeg `image2pipe` session per source, seeks it to the requested
-   frame, reads concatenated JPEGs from stdout, decodes them with
-   `BK_imbuf_decode`, and the UI borrows the requested result with
-   `BK_node_set_imbuf`. Requests are latest-wins, stale decodes are dropped, up
-   to 48 frames are cached by source and frame, and the session decodes eight
-   frames ahead so an ordinary forward drag stays inside the stream;
+3. asks `decode.odin` for the exact frame at the scrub position. The default
+   backend is one warm Media Foundation source reader per source with a D3D11
+   device manager (DXVA), RGB32 output at 640xH, staged DXGI readback, a
+   one-sample look-ahead and up to 48 cached frames. The UI borrows the requested
+   result with `BK_node_set_imbuf`. If MF or DXVA is unavailable, it falls back to
+   one FFmpeg `image2pipe` session per source with an eight-frame prefetch and a
+   24-frame catch-up. Requests are latest-wins and stale decodes are dropped;
 4. replaces the filmstrip with the exact frame as soon as it lands, then commits
    one exact `BKVideo` seek on release;
 5. falls back to a 150 ms throttled `BKVideo` seek if the filmstrip is not ready
    or failed.
 
-This lacks Rust's decoder pool, keyframe index and presentation gate, but the
-persistent stream removes the per-miss process spawn from ordinary drags:
-latest-wins requests hit a 48-frame cache or advance the live stream. Only a
-backward or far jump restarts FFmpeg, which still pays process start plus
-keyframe preroll (roughly 110–170 ms on the 1080p60 fixture) against Rust's
-warm Media Foundation reader (median 49 ms). Recordings use a one-second GOP so
-that preroll is bounded.
+This still lacks Rust's keyframe-indexed reader pool and presentation gate, but
+the warm MF reader matches Rust's seek median: requests hit the 48-frame cache,
+stay within 20 frames of the decoder for forward reads, or seek to the keyframe
+before the target. The remaining seek cost is GOP preroll plus the first DXVA
+setup after opening a file. Recordings use a one-second GOP so that preroll is
+bounded; the FFmpeg fallback is only used when MF/DXVA cannot run.
 
 ## Performance decisions already applied
 
@@ -112,8 +111,10 @@ that preroll is bounded.
 - GDI cursor compositing with a small cached DIB.
 - Thumbnail scrub preview plus exact seek on release.
 - Condition-variable request/ready wakeups for the exact-frame worker.
-- A persistent FFmpeg MJPEG stream with an eight-frame prefetch and a 24-frame
-  catch-up window, so a forward drag does not spawn a process per step.
+- A warm Media Foundation/DXVA reader with a D3D11 staging readback, a
+  one-sample look-ahead and a 48-frame cache.
+- An FFmpeg `image2pipe` fallback with an eight-frame prefetch and a 24-frame
+  catch-up window when MF/DXVA is unavailable.
 - CFR duplicate catch-up to keep wall-clock duration on short encoder stalls.
 
 ## Deliberate non-parity for now

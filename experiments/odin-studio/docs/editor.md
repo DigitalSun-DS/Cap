@@ -92,15 +92,20 @@ tracks the clip speed instead of being capped at the source's native rate.
 
 1. the filmstrip is generated per source in the background and gives immediate
    feedback on a native image node;
-2. `decode.odin` keeps one FFmpeg `image2pipe` session per source. It seeks to
-   the requested frame, reads concatenated MJPEG frames from stdout, decodes
-   them with `BK_imbuf_decode` **on the worker**, and the UI borrows the result
-   with `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no
-   blank frame between thumbnails);
-3. requests are latest-wins and stale decodes are freed; the session decodes
-   eight frames ahead, keeps up to 48 decoded frames cached by source and frame
-   number, and is reused for forward jumps of up to 24 frames. Only a backward
-   or far jump restarts FFmpeg;
+2. `decode.odin` keeps one warm Media Foundation source reader per source by
+   default. A D3D11 device manager enables DXVA, the reader outputs RGB32 at
+   640xH, and each DXGI surface is copied through a staging texture and decoded
+   into a `BKImBuf` **on the worker**. The UI borrows the result with
+   `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no blank
+   frame between thumbnails). If MF or DXVA is unavailable, or
+   `CAP_SCRUB_DECODER=ffmpeg` is set, it uses one FFmpeg `image2pipe` session per
+   source instead;
+3. requests are latest-wins and stale decodes are freed. The MF reader keeps a
+   one-sample look-ahead, converts only the requested frame, caches up to 48
+   frames by source and frame number, and decodes forward for requests within 20
+   frames instead of seeking. The FFmpeg fallback prefetches eight frames,
+   caches the same 48, and reuses its stream within 24 frames; only a backward
+   or far jump restarts it;
 4. on release the video is shown again and one exact `BKVideo` seek runs.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
@@ -368,6 +373,6 @@ a video, which is also how mixed-audio silence fill is checked.
 and logs the source time and playhead every 500 ms; the source time should advance
 at the requested multiple of wall time until the clip ends. `--scrub-benchmark`
 drives the exact-frame worker through five regions, waits for each requested
-frame, and prints seek, median and p95 latencies; it measures decode-ready frames,
-not UI composition. See [`performance.md`](performance.md) for the Rust
-comparison.
+frame, and prints seek, median, p95, request/restart/seek counts and the decoder
+(`mf` or `ffmpeg`); it measures decode-ready frames, not UI composition. See
+[`performance.md`](performance.md) for the Rust comparison.

@@ -70,7 +70,11 @@ $linkFlags = "-extra-linker-flags:user32.lib gdi32.lib imm32.lib libcpmt.lib /LI
 $mode = "run"
 if ($NoRun) { $mode = "build" }
 $odinArgs = @($mode, "src", "-out:$exe", $linkFlags)
-if (-not $Release) { $odinArgs += "-debug" }
+if ($Release) {
+    $odinArgs += "-o:speed"
+} else {
+    $odinArgs += "-debug"
+}
 
 Push-Location $studio
 try {

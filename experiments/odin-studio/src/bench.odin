@@ -111,12 +111,14 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 	}
 
 	slice.sort(drag[:])
-	requests, restarts := decode_stats()
+	stats := decode_stats()
 	fmt.printf(
-		"scrub-benchmark dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d\n",
+		"scrub-benchmark dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
 		bench_percentile(drag[:], 0.5),
 		bench_percentile(drag[:], 0.95),
-		requests,
-		restarts,
+		stats.requests,
+		stats.restarts,
+		stats.seeks,
+		stats.backend,
 	)
 }
