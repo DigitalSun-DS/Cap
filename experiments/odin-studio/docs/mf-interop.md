@@ -1352,6 +1352,14 @@ reported the right duration.
     prefix (and restore `\\?\UNC\` → `\\`) as the Rust decoder does.
 19. **`MFStartup` misuse.** Calling it per frame, or from an MF work-queue thread, is
     wrong; it is refcounted and must be balanced.
+20. **Error string ownership.** Callers free MF error strings. Return allocator-owned
+    strings (`fmt.aprintf`), never string literals, or the caller's `delete` corrupts the
+    heap after a clean fallback. This bit the rotated-file path.
+21. **Adapter choice.** The app reads `CAP_MF_ADAPTER`, enumerates `IDXGIFactory1`, and
+    passes the selected `IAdapter` with `D3D_DRIVER_TYPE_UNKNOWN`; `.HARDWARE` with a
+    non-null adapter returns `E_INVALIDARG`. Log `IDXGIAdapter1::GetDesc1` once so the
+    active GPU is observable. On this laptop the primary is Intel UHD 630 and index 1 is
+    the RTX 2060.
 20. **Multiple readers, same file.** Each reader has its own decoder and surfaces; N
     readers cost N× decoder memory. Prefer one warm reader per file plus a frame cache.
 
@@ -1501,7 +1509,7 @@ import dxgi  "vendor:directx/dxgi"
 device:  ^d3d11.IDevice
 d3d_ctx: ^d3d11.IDeviceContext
 hr := d3d11.CreateDevice(
-	nil,                                     // default adapter
+	nil,                                     // default adapter; see CAP_MF_ADAPTER
 	.HARDWARE,                               // D3D_DRIVER_TYPE_HARDWARE
 	nil,
 	d3d11.CREATE_DEVICE_FLAGS{.VIDEO_SUPPORT, .BGRA_SUPPORT},

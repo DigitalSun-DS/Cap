@@ -45,10 +45,10 @@ camera.
 | Window resize | Recreate pool + scale to initial output size | Bilinear CPU fit to the initial output, centred bars | Matches user-visible result |
 | Cursor | Separate cursor timeline/metadata for Studio; optional burned cursor | WGC cursor for window; GDI-composited cursor for display/area | Usable burned cursor; no cursor metadata/effects |
 | Frame delivery | On-change + frame pacer repeats last frame | CFR loop repeats last frame | Same user-visible result |
-| Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Synchronous FFmpeg stdin; duplicate catch-up on short stalls | Gap: sustained backpressure can drop time |
+| Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Bounded 4-ready + 2-held frame queue, encoder worker, oldest-frame eviction, CFR repeats | 30 s stall test keeps 900/900 frames at 30.000 s; no capture-thread stall |
 | Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → `libx264` | Comparable hardware path; no zero-copy texture upload |
 | Keyframes | Fragmented 2 s segments / encoder GOP | `-g fps` (1 s) | Better for editor seeks |
-| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, stereo AAC; 10 min buffers; selectable devices | Core capture done; no per-app capture, timestamp offsets or streaming writer |
+| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, first-callback start alignment, stereo AAC; 10 min buffers; selectable devices | Core capture done; no per-app capture or streaming writer |
 | Capture loss | Health events, restart policy, keep media | Window close/minimize sets a note, keeps recorded media | Basic behavior |
 | Permissions | macOS TCC + Windows privacy settings messaging | WGC/desktop errors surfaced as text | Gap |
 
@@ -59,8 +59,8 @@ camera.
 | Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; Cap project import and display-only write | Core clip model matches; Cap projects open ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json`; **Save Cap…** writes a new directory with remapped segments and placed media |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock | Works for multi-clip and paused seek; no GPU texture import or multi-track compositor yet |
-| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap | 59.9 fps and zero dropped frames over 60 s; frame interval p99 20.9 ms; A/V lag ~8 ms ahead; decode p95 6.9 ms at 720p vs Rust 3.0 ms at 1080p |
-| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous cuts gapless | Separate tracks audible; source-changing cuts still prebuffer (~250 ms gap) |
+| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap | 59.9 fps and zero dropped frames over 60 s; 59.5 fps across a source-changing cut with a 101 ms max interval; p99 interval 20.9 ms; A/V lag ~8 ms ahead; decode p95 6.9 ms at 720p vs Rust 3.0 ms at 1080p |
+| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous cuts gapless | Separate tracks audible; source-changing cuts prebuffer with a measured 152 ms gap |
 | Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a warm MF/DXVA source reader with a D3D11 staging readback, one-sample look-ahead, 48-frame cache, latest-wins; FFmpeg `image2pipe` fallback | Drag median 4.7 ms, p95 5.3–7.6 ms decode-ready on 1080p60; region seeks 26–119 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
@@ -134,8 +134,9 @@ hardware-decodable, and the disable is per file.
   source + clip schema.
 - Microphone, output and system-audio devices are selectable and persisted in
   `%APPDATA%\CapOdin\settings.json`. Preview audio mixes embedded, microphone
-  and system tracks and owns the playback clock; source-changing cuts still
-  prebuffer rather than running a true double buffer.
+  and system tracks and owns the playback clock. A source-changing cut reopens
+  the player and prebuffers audio with a measured 152 ms gap rather than running
+  a true two-reader double buffer.
 - No camera capture; the camera toggle was removed rather than left fake.
 - No window/display thumbnails, source cards, permissions onboarding, crash
   recovery, tray/hotkeys or library.
@@ -144,17 +145,17 @@ hardware-decodable, and the disable is per file.
 
 ## Suggested next slices
 
-1. **Preview audio polish**: a two-session double buffer for gapless
-   source-changing cuts, and re-measure the BUI video presentation lag on
-   faster hardware. System-audio capture is still missing.
+1. **Preview decode and cuts**: import MF NV12 textures directly into BUI's
+   D3D11 raster to remove the CPU readback, and add a two-reader double buffer
+   for the remaining ~150 ms source-changing cut gap.
 2. **Project compatibility**: extend the new Cap project writer
    (`project-config.json` + `recording-meta.json` + media placement) with
    transitions, holds and per-track data, and split muxed audio into separate
    microphone/system files.
 3. **Export parity**: move to a per-frame output→source render loop and add
    overlays/audio mixing.
-4. **Capture polish**: a bounded frame queue, device pickers and multi-monitor
-   area selection.
+4. **Capture polish**: crash-safe fragmented output, a streaming audio writer,
+   per-app loopback and multi-monitor area selection.
 5. **Camera** when it becomes a priority.
 
 ## References

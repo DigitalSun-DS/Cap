@@ -10,18 +10,26 @@ SYSTEM_AUDIO_CHANNELS :: 2
 SYSTEM_AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * SYSTEM_AUDIO_CHANNELS * AUDIO_MAX_SECONDS
 
 System_Audio :: struct {
-	device:             ma.device,
-	keepalive:          ma.device,
-	buffer:             []i16,
-	captured:           u64,
-	started:            bool,
-	keepalive_started:  bool,
+	device:            ma.device,
+	keepalive:         ma.device,
+	buffer:            []i16,
+	captured:          u64,
+	first_offset_ns:   i64,
+	origin:            time.Tick,
+	started:           bool,
+	keepalive_started: bool,
 }
 
 system_audio_callback :: proc "c" (device: ^ma.device, _, input: rawptr, frame_count: u32) {
 	sa := cast(^System_Audio)device.pUserData
 	if sa == nil || input == nil || frame_count == 0 || sa.buffer == nil {
 		return
+	}
+	if sync.atomic_load(&sa.first_offset_ns) == 0 && sa.origin != (time.Tick{}) {
+		offset := time.duration_nanoseconds(time.tick_since(sa.origin))
+		if offset > 0 {
+			sync.atomic_store(&sa.first_offset_ns, offset)
+		}
 	}
 	written := sync.atomic_load(&sa.captured)
 	capacity := u64(len(sa.buffer))
@@ -46,9 +54,11 @@ silence_callback :: proc "c" (_: ^ma.device, output, _: rawptr, frame_count: u32
 	}
 }
 
-system_audio_start :: proc(sa: ^System_Audio, device_name: string = "") -> string {
+system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: time.Tick = {}) -> string {
 	sa.buffer = make([]i16, SYSTEM_AUDIO_MAX_SAMPLES)
 	sa.captured = 0
+	sa.first_offset_ns = 0
+	sa.origin = origin
 
 	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.loopback)
@@ -144,7 +154,12 @@ system_audio_free :: proc(sa: ^System_Audio) {
 	}
 }
 
-mix_mic_system :: proc(mic: []i16, system_audio: []i16) -> []i16 {
+mix_mic_system :: proc(
+	mic: []i16,
+	system_audio: []i16,
+	mic_start: int = 0,
+	system_start: int = 0,
+) -> []i16 {
 	mic_frames := len(mic)
 	system_frames := len(system_audio) / SYSTEM_AUDIO_CHANNELS
 	frames := max(mic_frames, system_frames)
@@ -153,28 +168,61 @@ mix_mic_system :: proc(mic: []i16, system_audio: []i16) -> []i16 {
 	}
 	mixed := make([]i16, frames * SYSTEM_AUDIO_CHANNELS)
 	for frame in 0 ..< frames {
+		mic_present := frame >= mic_start && frame < mic_frames
+		system_present := frame >= system_start && frame < system_frames
 		mic_sample := i32(0)
-		if frame < mic_frames {
+		if mic_present {
 			mic_sample = i32(mic[frame])
 		}
 		left := i32(0)
 		right := i32(0)
-		if frame < system_frames {
+		if system_present {
 			left = i32(system_audio[frame * SYSTEM_AUDIO_CHANNELS + 0])
 			right = i32(system_audio[frame * SYSTEM_AUDIO_CHANNELS + 1])
 		}
-		if frame < mic_frames && frame < system_frames {
+		if mic_present && system_present {
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16((mic_sample + left) / 2)
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16((mic_sample + right) / 2)
-		} else if frame < mic_frames {
+		} else if mic_present {
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16(mic_sample)
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16(mic_sample)
-		} else {
+		} else if system_present {
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 0] = i16(left)
 			mixed[frame * SYSTEM_AUDIO_CHANNELS + 1] = i16(right)
 		}
 	}
 	return mixed
+}
+
+audio_lead_frames :: proc(first_offset_ns: i64, pre_roll_ns: i64) -> int {
+	if first_offset_ns == 0 {
+		return 0
+	}
+	return int(
+		f64(first_offset_ns - pre_roll_ns) * f64(AUDIO_SAMPLE_RATE) / 1e9,
+	)
+}
+
+audio_align :: proc(samples: []i16, lead_frames: int, channels: int) -> (aligned: []i16, allocated: bool) {
+	if lead_frames > 0 {
+		lead := lead_frames * channels
+		aligned = make([]i16, lead + len(samples))
+		copy(aligned[lead:], samples)
+		return aligned, true
+	}
+	if lead_frames < 0 {
+		drop := min(-lead_frames * channels, len(samples))
+		return samples[drop:], false
+	}
+	return samples, false
+}
+
+audio_start_ms :: proc(first_offset_ns: ^i64, pre_roll: time.Duration) -> f64 {
+	offset := sync.atomic_load(first_offset_ns)
+	if offset == 0 {
+		return 0
+	}
+	return f64(offset - time.duration_nanoseconds(pre_roll)) / 1e6
 }
 
 system_audio_test :: proc(device_name: string = "") {

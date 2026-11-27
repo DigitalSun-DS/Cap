@@ -1033,7 +1033,7 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 		_ = player_test_tick(nil)
 	}
 	if av_sync_active {
-		_ = av_sync_tick(win)
+		_ = av_sync_tick(nil)
 	}
 	if rate_test_active {
 		_ = rate_test_tick(nil)
@@ -1367,6 +1367,19 @@ run_record_test :: proc(options: recorder.Start_Options, seconds: int) {
 	fmt.println("record-test encoder:", recorder.session_encoder_name())
 	w, h := recorder.session_size()
 	fmt.println("record-test size:", w, h)
+	stats := recorder.session_stats()
+	fmt.println(
+		"record-test frames captured",
+		stats.captured_frames,
+		"encoded",
+		stats.encoded_frames,
+		"drops",
+		stats.queue_drops,
+		"micStartMs",
+		stats.mic_start_ms,
+		"systemStartMs",
+		stats.system_start_ms,
+	)
 	note := recorder.session_note()
 	if note != "" {
 		fmt.println("record-test note:", note)

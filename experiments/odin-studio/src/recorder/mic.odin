@@ -2,6 +2,7 @@ package recorder
 
 import "core:fmt"
 import "core:sync"
+import "core:time"
 
 import ma "vendor:miniaudio"
 
@@ -37,17 +38,26 @@ resolve_device :: proc(name: string, playback: bool) -> (id: ma.device_id, found
 }
 
 Mic :: struct {
-	device:   ma.device,
-	buffer:   []i16,
-	captured: u64,
-	started:  bool,
-	warned:   bool,
+	device:          ma.device,
+	buffer:          []i16,
+	captured:        u64,
+	first_offset_ns: i64,
+	origin:          time.Tick,
+	started:         bool,
+	warned:          bool,
 }
 
 mic_callback :: proc "c" (device: ^ma.device, _output, input: rawptr, frame_count: u32) {
 	m := cast(^Mic)device.pUserData
 	if m == nil || input == nil || frame_count == 0 {
 		return
+	}
+
+	if sync.atomic_load(&m.first_offset_ns) == 0 && m.origin != (time.Tick{}) {
+		offset := time.duration_nanoseconds(time.tick_since(m.origin))
+		if offset > 0 {
+			sync.atomic_store(&m.first_offset_ns, offset)
+		}
 	}
 
 	written := sync.atomic_load(&m.captured)
@@ -62,9 +72,11 @@ mic_callback :: proc "c" (device: ^ma.device, _output, input: rawptr, frame_coun
 	sync.atomic_store(&m.captured, written + n)
 }
 
-mic_start :: proc(m: ^Mic, device_name: string = "") -> string {
+mic_start :: proc(m: ^Mic, device_name: string = "", origin: time.Tick = {}) -> string {
 	m.buffer = make([]i16, AUDIO_MAX_SAMPLES)
 	m.captured = 0
+	m.first_offset_ns = 0
+	m.origin = origin
 
 	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.capture)

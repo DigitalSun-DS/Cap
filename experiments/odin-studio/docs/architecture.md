@@ -22,8 +22,11 @@ The short version:
   (NVENC, QSV, AMF, MF) with x264 fallback. Keyframes are every second.
 - **Audio** is microphone plus optional system audio: miniaudio capture → WAV →
   AAC mux. System audio uses WASAPI loopback with a silent playback keepalive.
-- **Pacing** is CFR; the loop repeats the last frame and catches up short
-  stalls with duplicates.
+  Selected capture/playback devices are persisted in
+  `%APPDATA%\CapOdin\settings.json`.
+- **Pacing** is CFR. Capture copies due frames into a bounded queue; a separate
+  encoder worker repeats the newest frame for late ticks, and a full queue
+  evicts its oldest frame, so an encoder stall never stalls capture.
 
 ## Editor architecture
 
@@ -77,9 +80,13 @@ playback device and streams FFmpeg `s16le` PCM for the active clip into a small
 ring buffer. It starts at the mapped source time, applies the clip speed with an
 `atempo` chain, stops on pause and restarts at clip boundaries. The player
 corrects its smooth clock toward the device position and snaps only on large
-jumps (above 150 ms; normal audio callback quantization is filtered); on
-the 1080p60 fixture a 10 s `--av-sync-test` measured 7.7 ms audio-clock error and
-16.7 ms worst video-follow error, both with a 50 ms limit.
+jumps (above 150 ms; normal audio callback quantization is filtered). A
+source-changing cut prebuffers the next audio graph while the MF reader reopens
+instead of blocking the UI thread; the first new frame lands 88–172 ms after the
+boundary. `--av-sync-test` covers play, pause/resume and that cut: on the
+1080p60 fixture, play stayed within 8.8 ms audio clock and 16.7 ms video follow,
+pause measured 8.5/13.3 ms, the cut measured 6.9/16.7 ms with a 152 ms gap, and
+both limits are 50 ms.
 
 Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
@@ -94,10 +101,10 @@ drag did not change anything.
 | Window capture | Windows Graphics Capture (free-threaded pool, polling) | bounded frame queue |
 | Window resize | CPU bilinear fit to the initial output, centred letterbox | GPU video processor |
 | Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
-| Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux | bounded queue, crash-safe fragments |
-| Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; mixed at stop | device pickers, streaming writer |
+| Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux, bounded capture queue | crash-safe fragments |
+| Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; device pickers; first-callback offset alignment; mixed at stop | streaming writer, sample-accurate offsets |
 | Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (hardware-only; per-file FFmpeg fallback); audio clock is the playback master, video rate-follows | BUI preview presentation latency; frame cache warmup |
-| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices | gapless source-changing cuts |
+| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices | ~150 ms source-changing cut gap; two-session double buffer |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
 | Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |

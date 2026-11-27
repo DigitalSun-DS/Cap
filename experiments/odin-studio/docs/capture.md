@@ -85,20 +85,37 @@ commits decode at most one second of video. The output carries a 1:1 sample
 aspect ratio (`setsar=1`) and uses `+faststart`; Media Foundation reads these
 files without a remux step.
 
-The capture loop is constant-rate. If a write stalls, it duplicates the last
-frame up to three times to keep the video clock close to wall-clock time; a
-long stall still drops frames. A bounded producer/consumer queue is the next
-step if sustained encoder backpressure appears.
+The capture loop is constant-rate. Due frames are copied into a bounded queue
+(`src/recorder/frame_queue.odin`): four ready slots plus two buffers owned by
+the encoder worker, allocated once per session. Capture never waits on the
+encoder; when the pool is exhausted the oldest ready frame is evicted and
+counted as a drop. A separate encoder worker claims output ticks from the
+elapsed session time, writes the next queued frame, and repeats the last
+encoded frame for late ticks. An encoder stall therefore freezes the last
+presented frame and evicts queued frames, but keeps the CFR frame count and
+duration. `CAP_RECORD_ENCODER_STALL_MS` injects one stall before the first
+write for the headless record test; it is off by default. `--record-test` prints
+captured/encoded frames, queue drops and the microphone/system start offsets.
+
+Measured at 1080p, 30 fps, NVENC: a 10 s baseline captured 299 and encoded 300
+frames with zero drops; a 30 s run with one 1000 ms stall captured 889 and
+encoded 900 frames with 30 drops. Both files measured exactly 300/300 and
+900/900 frames at 10.000/30.000 s.
 
 Audio is captured with miniaudio, written as a WAV next to the recording and
 muxed into AAC on stop. The microphone is 48 kHz mono; optional **System audio**
-records the default output endpoint through WASAPI loopback at 48 kHz stereo and
-runs a silent playback keepalive so packets flow during silence. Both devices
-start before the first video frame. At stop the buffers are averaged into stereo
-(matching Cap's `amix` normalization), trimmed to the video frame count, and
-muxed as stereo AAC. `-shortest` is deliberately not used, so an audio buffer
-that reaches its limit does not truncate the video. Each buffer is currently
-capped at ten minutes in memory, and loopback uses the default output only.
+records the selected output endpoint through WASAPI loopback at 48 kHz stereo and
+runs a silent playback keepalive so packets flow during silence. Each callback
+stores the first sample's QPC offset from the session device-start tick. At stop,
+the later-starting stream gets leading silence (or the earlier one is trimmed)
+before mixing, so microphone and loopback stay aligned relative to the CFR video
+clock; callback quantization is one WASAPI period (~10 ms). Both devices start
+before the first video frame. The buffers are averaged into stereo (matching
+Cap's `amix` normalization), trimmed to the encoded video frame count, and muxed
+as stereo AAC. `-shortest` is deliberately not used, so an audio buffer that
+reaches its limit does not truncate the video. Each buffer is currently capped
+at ten minutes in memory; system audio records one selected endpoint, with no
+per-app capture.
 
 ## Headless checks
 
@@ -110,6 +127,9 @@ capped at ten minutes in memory, and loopback uses the default output only.
 .\.build\cap-studio.exe --record-test --record-area 100 100 800 600 --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-fps 120 --no-mic --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
+$env:CAP_RECORD_ENCODER_STALL_MS = "1000"   # one stall before the first encoder write
+.\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30
+Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 .\.build\cap-studio.exe --system-audio-test
 .\.build\cap-studio.exe --area-test
 ```
@@ -127,5 +147,7 @@ used to verify the two Win32 pieces before they were integrated.
   DXGI cursors composited before the scale.
 - Cursor capture in window mode is WGC's; display/area use the GDI composite.
   Cursor effects and click metadata are not recorded.
-- System audio records the default output endpoint only; there is no per-app or
-  device picker, no timestamp-based A/V offset, and camera capture is absent.
+- System audio records one selected output endpoint; there is no per-app
+  capture, and the callback-based start offset is quantized by the WASAPI
+  period. Buffers are still capped at ten minutes in memory, and camera capture
+  is absent.

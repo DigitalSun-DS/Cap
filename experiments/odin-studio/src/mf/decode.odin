@@ -2,6 +2,8 @@ package mf
 
 import "core:fmt"
 import "core:math"
+import "core:os"
+import "core:strconv"
 import "core:sync"
 
 import win32 "core:sys/windows"
@@ -307,11 +309,37 @@ init_d3d :: proc() -> bool {
 	}
 	d3d_attempted = true
 
+	adapter: ^dxgi.IAdapter
+	adapter_selected: ^dxgi.IAdapter1
+	driver := d3d11.DRIVER_TYPE.HARDWARE
+	requested_index := 0
+	if value := os.get_env("CAP_MF_ADAPTER"); value != "" {
+		defer delete(value)
+		if parsed, ok := strconv.parse_int(value); ok && parsed >= 0 {
+			requested_index = parsed
+			raw_factory: rawptr
+			if succeeded(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, &raw_factory)) {
+				factory := cast(^dxgi.IFactory1)raw_factory
+				defer _ = factory->Release()
+				if succeeded(factory->EnumAdapters1(u32(requested_index), &adapter_selected)) {
+					adapter = cast(^dxgi.IAdapter)adapter_selected
+					driver = .UNKNOWN
+				}
+			}
+			if adapter_selected == nil {
+				fmt.eprintln("mf: CAP_MF_ADAPTER", requested_index, "is unavailable; using the default adapter")
+			}
+		}
+	}
+	defer if adapter_selected != nil {
+		_ = adapter_selected->Release()
+	}
+
 	device: ^d3d11.IDevice
 	device_context: ^d3d11.IDeviceContext
 	hr := d3d11.CreateDevice(
-		nil,
-		.HARDWARE,
+		adapter,
+		driver,
 		nil,
 		d3d11.CREATE_DEVICE_FLAGS{.VIDEO_SUPPORT, .BGRA_SUPPORT},
 		nil,
@@ -323,6 +351,21 @@ init_d3d :: proc() -> bool {
 	)
 	if !succeeded(hr) {
 		return false
+	}
+
+	raw_dxgi: rawptr
+	if succeeded(device->QueryInterface(dxgi.IDevice_UUID, &raw_dxgi)) {
+		dxgi_device := cast(^dxgi.IDevice)raw_dxgi
+		actual: ^dxgi.IAdapter
+		if succeeded(dxgi_device->GetAdapter(&actual)) {
+			desc: dxgi.ADAPTER_DESC
+			if succeeded(actual->GetDesc(&desc)) {
+				name, _ := win32.utf16_to_utf8(desc.Description[:], context.temp_allocator)
+				fmt.println("mf: DXGI adapter", name)
+			}
+			_ = actual->Release()
+		}
+		_ = dxgi_device->Release()
 	}
 
 	raw_mt: rawptr
@@ -395,7 +438,7 @@ thread_init :: proc() -> (ok: bool, err: string) {
 				win32.CoUninitialize()
 				com_owned = false
 			}
-			return false, "DXVA is unavailable"
+			return false, fmt.aprintf("DXVA is unavailable")
 		}
 	}
 	mf_users += 1
@@ -444,7 +487,7 @@ close :: proc(r: ^Reader) {
 open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	r^ = {}
 	if d3d_manager == nil {
-		return false, "DXVA is unavailable"
+		return false, fmt.aprintf("DXVA is unavailable")
 	}
 	r.seeks = 0
 	r.position = -1
@@ -470,7 +513,7 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	defer delete(path_w)
 	if len(path_w) == 0 {
 		attrs->Release()
-		return false, "could not convert the path to UTF-16"
+		return false, fmt.aprintf("could not convert the path to UTF-16")
 	}
 	reader: ^IMFSourceReader
 	hr = MFCreateSourceReaderFromURL(win32.LPCWSTR(raw_data(path_w)), attrs, &reader)
@@ -511,13 +554,13 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	if succeeded(native->GetUINT32(&MF_MT_VIDEO_ROTATION, &rotation)) && rotation != 0 {
 		native->Release()
 		close(r)
-		return false, "rotated video is left to the FFmpeg decoder"
+		return false, fmt.aprintf("rotated video is left to the FFmpeg decoder")
 	}
 	native->Release()
 
 	if r.src_w == 0 || r.src_h == 0 {
 		close(r)
-		return false, "the native media type has no frame size"
+		return false, fmt.aprintf("the native media type has no frame size")
 	}
 	h := int(math.round(f64(r.out_w) * f64(r.src_h) * f64(par_d) / (f64(r.src_w) * f64(par_n))))
 	h &~= 1

@@ -379,6 +379,7 @@ preview_audio_stop :: proc() {
 	   !audio.device_running {
 		return
 	}
+	stop_start := time.tick_now()
 	sync.atomic_store(&audio.active, false)
 	if audio.device_running {
 		_ = ma.device_stop(&audio.device)
@@ -407,6 +408,7 @@ preview_audio_stop :: proc() {
 	audio.output_span = 0
 	audio.base_output = 0
 	sync.unlock(&audio.mutex)
+	cut_timing_span("audio.stop", stop_start)
 }
 
 preview_audio_play :: proc(
@@ -419,7 +421,10 @@ preview_audio_play :: proc(
 		preview_audio_stop()
 		return false
 	}
+	play_start := time.tick_now()
 	preview_audio_stop()
+	cut_timing_span("audio.play.stop", play_start)
+	cut_timing_mark("audio.play.start tracks=%d span=%.3f wait=%v", len(tracks), output_span, wait_for_buffer)
 	preview_audio_refresh_device()
 	if !preview_audio_device() {
 		return false
@@ -462,13 +467,20 @@ preview_audio_play :: proc(
 	}
 	preview_audio.worker.data = rawptr(&preview_audio)
 	thread.start(preview_audio.worker)
+	cut_timing_span("audio.play.spawn", play_start)
 	if wait_for_buffer {
+		wait_start := time.tick_now()
 		deadline := time.now()
 		for preview_audio_buffered_seconds() < PREVIEW_AUDIO_PREBUFFER &&
 		    time.since(deadline) < 700 * time.Millisecond &&
 		    !bool(sync.atomic_load(&preview_audio.eof)) {
 			time.sleep(3 * time.Millisecond)
 		}
+		cut_timing_mark(
+			"audio.play.prebuffered %.3f s waited %.1f ms",
+			preview_audio_buffered_seconds(),
+			time.duration_milliseconds(time.tick_since(wait_start)),
+		)
 		if preview_audio_buffered_seconds() <= 0 && bool(sync.atomic_load(&preview_audio.eof)) {
 			preview_audio_stop()
 			return false
@@ -479,8 +491,11 @@ preview_audio_play :: proc(
 		return false
 	}
 	if start_device {
-		return preview_audio_start()
+		start_ok := preview_audio_start()
+		cut_timing_span("audio.play.total", play_start)
+		return start_ok
 	}
+	cut_timing_span("audio.play.total", play_start)
 	return true
 }
 
@@ -490,7 +505,9 @@ preview_audio_start :: proc() -> bool {
 
 preview_audio_start_at :: proc(output_position: f64) -> bool {
 	audio := &preview_audio
+	start_tick := time.tick_now()
 	if audio.worker == nil || bool(sync.atomic_load(&audio.failed)) {
+		cut_timing_mark("audio.start_at unavailable worker=%v failed=%v", audio.worker != nil, bool(sync.atomic_load(&audio.failed)))
 		return false
 	}
 	if audio.device_running {
@@ -514,6 +531,7 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 		return false
 	}
 	audio.device_running = true
+	cut_timing_span("audio.start_at", start_tick)
 	return true
 }
 

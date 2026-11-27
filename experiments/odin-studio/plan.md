@@ -7,8 +7,7 @@ app and the rest of the repository are untouched.
 
 - Branch `explore/odin-bui` is pushed to `origin`
   (`DigitalSun-DS/Cap`); canonical `CapSoftware/Cap` is `upstream`.
-- The branch is ahead of `upstream/main` (26 experiment commits plus this
-  plan/AGENTS update).
+- The branch is ahead of `upstream/main` by the experiment commits.
 - Scratch/benchmark fixtures and build output live under the ignored `.build/`
   directory.
 
@@ -18,7 +17,10 @@ app and the rest of the repository are untouched.
   follow-window, cursor compositing, window-resize scaling.
 - Hardware H.264 recording with NVENC → QSV → AMF → MF → x264 selection,
   one-second GOPs, CFR pacing, microphone and WASAPI loopback system audio,
-  AAC mux.
+  AAC mux. Capture feeds a bounded queue (4 ready + 2 worker-held frames) to a
+  dedicated encoder worker; a full queue evicts the oldest frame, so an encoder
+  stall never stalls capture. Mic and loopback align their first callback
+  offsets when mixed.
 - Multi-clip editor: trim, split, ripple delete, last-clip guard, undo/redo,
   speed presets, zoom/Fit, play/pause, JPEG filmstrip.
 - Exact-frame scrubbing:
@@ -28,7 +30,8 @@ app and the rest of the repository are untouched.
     uses the FFmpeg stream; there is no CPU copy path;
   - fallback: persistent FFmpeg `image2pipe` stream, eight-frame prefetch,
     24-frame catch-up, 48-frame cache;
-  - `CAP_SCRUB_DECODER=ffmpeg` forces the fallback;
+  - `CAP_SCRUB_DECODER=ffmpeg` forces the fallback; `CAP_MF_ADAPTER=<index>`
+    selects a DXGI adapter and logs the actual adapter;
   - `--decode-compare` checks MF against FFmpeg frames (RMSE/PSNR) so the
     hardware path's color and scaling stay within the recorded allowance.
 - Projects: atomic `.capodin.json` save/open with 2 s debounced autosave;
@@ -40,12 +43,19 @@ app and the rest of the repository are untouched.
   fed by a multi-track FFmpeg ring buffer (embedded source audio plus Cap mic and
   system tracks), with output/mic/system device selection persisted in
   `%APPDATA%\CapOdin\settings.json`. Contiguous same-source cuts share one
-  session; other cuts prebuffer before switching.
+  session; a source-changing cut reopens the player and prebuffers audio with a
+  measured 152 ms gap (down from a 5 s stall caused by a stale seek loop and
+  UI-thread prebuffer).
 - Preview video: a custom BUI player node (`player.odin`) reads the active
   source through the MF/DXVA sequential reader at up to 1280x720, keeps four
   decoded frames queued, and follows the audio clock through a smooth QPC clock.
   `--player-test` and `--player-seek-test` cover it; 60 s at 1080p60 measured
   59.9 fps, zero dropped frames, 20.9 ms p99 frame interval and ~8 ms A/V lag.
+  A two-source cut project measured 59.5 fps, a 101 ms max interval and zero
+  drops.
+- Regression harness: `scripts/check.ps1` builds Release once and runs the
+  headless suite serially with timeouts, stale-process cleanup, thresholds and
+  logs under `.build/checks/<timestamp>/`.
 
 ### Performance (release build, 1080p60 fixture)
 
@@ -75,18 +85,25 @@ performance doc.
 
 ### Verified
 
-`--smoke`, `--timeline-test`, `--decode-test` (fixture, a real recording, a
-4:4:4 file and an HEVC file, both falling back once), `--decode-compare`
-(2.98–3.60 % RMSE), `--scrub-benchmark` (306 requests, zero misses),
-`--project-test`, `--cap-project-test`, `--cap-write-test`, `--thumbs-test`,
-`--audio-test` (max clock error 11 ms), `--av-sync-test` (10 s: 5.9–7.7 ms
-audio clock, 13.3–16.7 ms worst video follow; both limits 50 ms), `--player-test`
-(60 s single clip, two contiguous 4 s clips and a 30 fps source; 59.9–60.1 fps
-on the 60 fps clips and 30.0 fps on the 30 fps source, zero dropped frames),
-`--player-seek-test` (10 s target, 10.000 s presented),
-`--list-audio-devices`, `--rate-test`, and `--export-test` on silent,
-real-audio and mixed-audio sources. The mixed export was checked at −17.2 dB in
-the real 2× segment and −91 dB in the silent segment.
+`--smoke`, `--timeline-test`, `--decode-test` (fixture, a real recording,
+H.264 4:4:4, H.264 4:2:2, HEVC 8/10-bit `hvc1`, rotated with a display matrix,
+anamorphic, and HEVC `hev1`; unsupported files fall back once), `--decode-compare`
+(Intel 3.60 % RMSE / 28.9 dB; NVIDIA 1.25 % / 38.1 dB; allowance 6 %),
+`--scrub-benchmark` (306 requests, zero misses), `--project-test`,
+`--cap-project-test`, `--cap-write-test`, `--thumbs-test`, `--audio-test` (max
+clock error 11 ms), `--av-sync-test` (play, pause/resume and a source-changing
+cut: 5.8–8.8 ms audio clock, 13.3–16.7 ms video follow, 6.2–8.5 ms pause audio,
+6.9 ms cut audio, 152 ms cut gap; both limits 50 ms), `--player-test`
+(60 s single clip, two contiguous 4 s clips, a 30 fps source and a two-source
+cut: 59.5–60.1 fps on the 60 fps clips, 29.7–30.0 fps on the 30 fps sources,
+zero dropped frames; cut max interval 101 ms), `--player-seek-test` (10 s
+target, 10.000 s presented), `--list-audio-devices`, `--rate-test`,
+`--record-test` (10 s baseline: 300/300 frames, zero drops; 30 s with a 1 s
+induced stall: 900/900 frames, 30 drops, 30.000 s), `scripts/check.ps1` (full
+serial suite passes: MF p95 7.3 ms, FFmpeg p95 14.2 ms, player 59.8 fps/zero
+drops, export 8.7 s), and `--export-test` on silent, real-audio and mixed-audio
+sources. The mixed export was checked at −17.2 dB in the real 2× segment and
+−91 dB in the silent segment.
 
 ### Known limits
 
@@ -94,20 +111,23 @@ the real 2× segment and −91 dB in the silent segment.
   separate microphone/system tracks, or other Cap tracks. Save still writes
   `.capodin.json` unless **Save Cap…** is used.
 - Preview video is hardware-only and requires BUI's GPU renderer. It decodes
-  at up to 1280x720 and has no fallback for sources MF rejects (4:4:4, rotated,
-  or HEVC without the OS extension). Source-changing cuts reopen or seek and
-  briefly hold the last frame. The decode path still stages DXGI to CPU and
-  packs ARGB: 6.9 ms p95 at 720p versus Rust's 3.0 ms at 1080p.
+  at up to 1280x720 and has no fallback for sources MF rejects (4:4:4, 4:2:2,
+  rotated, or HEVC without the OS extension). Source-changing cuts reopen the
+  reader and hold the last frame for a measured ~150 ms; a two-reader double
+  buffer remains. The decode path still stages DXGI to CPU and packs ARGB:
+  6.9 ms p95 at 720p versus Rust's 3.0 ms at 1080p.
 - Export is a filter graph, not the preview compositor: no transitions,
   overlays, camera or cursor; quality presets are not byte-matched to Rust.
-- Capture-to-encoder is synchronous; a slow encoder stalls capture instead of
-  using a bounded queue. System audio records the default output only and uses
-  ten-minute in-memory buffers.
+- Encoder stalls are bounded by the capture queue, but output is not
+  crash-safe/fragmented. System audio records one selected endpoint and both
+  audio buffers are still capped at ten minutes in memory.
 - Camera, Instant mode, screenshots, local AI, Library and all server/account
   features are out of scope for now.
-- MF is hardware-only: missing DXVA, a non-DXGI sample, rotated video, 4:4:4 or
-  HEVC without the OS extension is unsupported for that file. MF logs once and
-  the source uses FFmpeg; a different file retries the hardware path.
+- MF is hardware-only: missing DXVA, a non-DXGI sample, rotated video, 4:4:4,
+  4:2:2 or HEVC without the OS extension is unsupported for that file. MF logs
+  once and the source uses FFmpeg; a different file retries the hardware path.
+  The default adapter is the primary display's GPU; `CAP_MF_ADAPTER` can select
+  another, but there is no automatic discrete-GPU preference.
 
 ## Next steps
 
@@ -128,24 +148,35 @@ Done:
   case: 3.60 % RMSE / 28.9 dB.
 - 300 alternating seeks over five regions of the fixture pass with zero misses;
   drag median 3.4 ms, p95 4.8 ms, first cold seek 119.5 ms.
-- H.264 4:4:4 and HEVC without the OS extension fall back with one log line
-  (4:4:4 fails at `ReadSample` with `E_FAIL`; HEVC is rejected at open with
+- H.264 4:4:4, H.264 4:2:2 and HEVC without the OS extension fall back with one
+  log line (4:4:4/4:2:2 fail at `ReadSample`; HEVC is rejected at open with
   `0xc00d5212`).
 - The FFmpeg stream also passes 306 requests on the HEVC file; the session
   start seeks 1 ms early to keep the final frame seekable.
+- Added `CAP_MF_ADAPTER=<index>` plus a one-line actual-adapter log. The
+  primary adapter here is the Intel UHD 630 (3.60 % RMSE / 28.9 dB); index 1 is
+  the NVIDIA RTX 2060 (1.25 % / 38.1 dB). Both are under the 6 % allowance.
+- Regenerated a real rotated phone fixture with a 90° display matrix. MF rejects
+  it once and FFmpeg decodes at 640x1138. The test exposed that two MF error
+  paths returned string literals while callers freed them, corrupting the heap
+  after the fallback; all MF errors are allocator-owned now. Anamorphic video
+  plays through MF at 640x320; the old rotated fixture had no rotation metadata
+  and was replaced.
+- `scripts/check.ps1` runs the MF and FFmpeg scrub checks in the serial suite.
 
 Remaining:
 
-- Run the rest of the file matrix: HEVC with the OS extension, rotated phone
-  video, RDP/VM and a second GPU adapter. Expect a single log line and FFmpeg
-  playback, or an explicit open error.
+- Exercise HEVC with the Windows HEVC Video Extension installed (absent on this
+  machine; installing it is a system change) and RDP/VM DXVA (not available
+  here). The second-adapter row is now covered by `CAP_MF_ADAPTER`.
 - Keep the no-pool decision unless the matrix shows steady-state seeks
   regressing: current seek median is ~Rust parity and the first seek is
   bounded by DXVA initialization.
 
 Done when: 300 alternating seeks across the fixture and a real recording have
 zero failures; unsupported files fall back once; first seek is bounded; no drag
-regression.
+regression. This holds for every file and adapter available on this machine;
+the HEVC-extension and RDP/VM rows remain environment-blocked.
 
 ### 2. Preview playback: audio master clock, devices and player
 
@@ -164,8 +195,11 @@ Done:
   against that position, so the initial offset stays small. Pause takes the
   audio position before stopping.
 - Contiguous clips from the same source at the same speed share one audio
-  session, so splits and trims across those cuts are gapless. Other cuts
-  prebuffer the next session (~250 ms) before switching.
+  session, so splits and trims across those cuts are gapless. A source-changing
+  cut reopens the MF reader while the next audio session prebuffers; it no
+  longer blocks the UI thread and no longer seeks on every frame against a
+  stale presented timestamp. The first new frame lands 88–172 ms after the
+  boundary; measured cut gap is 152 ms.
 - Multi-track mixer: embedded source audio, Cap microphone and Cap system
   tracks are mixed in one FFmpeg graph with `adelay`, `amix`, `apad`, `atempo`
   and per-track gain. Missing tracks are skipped; mute and
@@ -180,9 +214,11 @@ Done:
   Choices persist in `%APPDATA%\CapOdin\settings.json` and survive restart.
   System loopback resolves playback endpoints, as WASAPI requires.
 - `--audio-test` now reports maximum clock error; `--av-sync-test` plays through
-  the real editor loop and reports audio-clock and video-follow error. The
-  generated Cap mix fixture (missing display audio, 440 Hz mic + 880 Hz
-  system) plays through the mixer.
+  the real editor loop and covers play, pause/resume and a source-changing cut
+  when the timeline has one, with settle windows and a separately reported cut
+  gap. `CAP_CUT_TIMING=1` prints timestamped cut diagnostics. The generated Cap
+  mix fixture (missing display audio, 440 Hz mic + 880 Hz system) plays through
+  the mixer.
 
 Measured on the 1080p60 laptop fixture:
 
@@ -191,14 +227,18 @@ Measured on the 1080p60 laptop fixture:
   p50/p95/p99 16.7/17.2/20.9 ms; decode p95 6.9 ms; A/V lag p95 −8.0 ms
   (video slightly ahead); audio clock 0 ms drift.
 - Two contiguous 4 s clips: 59.9 fps, zero drops, p99 interval 18.7 ms.
+- Two-source cut (two 5 s clips): 59.5 fps, zero drops, max interval 101 ms,
+  decode p95 6.8 ms; no-audio 30 fps cut: 29.7 fps, zero drops, max 79.6 ms.
 - 30 fps source: 30.0 fps, zero drops, p99 interval 33.7 ms.
-- 10 s `--av-sync-test`: 5.9–7.7 ms audio-clock error, 13.3–16.7 ms worst
-  video-follow error, both limits 50 ms.
+- 10 s `--av-sync-test`: 5.8–8.8 ms audio-clock error, 13.3–16.7 ms video
+  follow; pause 6.2–8.5 ms audio / 13.3 ms video; cut 6.9 ms audio / 16.7 ms
+  video with a 152 ms gap; both limits 50 ms.
 
 Remaining:
 
-- Source-changing cuts still have a ~250 ms prebuffer gap and reopen or seek
-  the player. A two-session double buffer would make them gapless.
+- A two-session/two-reader double buffer would remove the remaining ~150 ms
+  source-changing cut gap; the current fix reopens the reader and prebuffers
+  audio without blocking the UI.
 - The decode path stages each DXGI surface to CPU and packs ARGB, so p95 is
   6.9 ms at 720p versus Rust's 3.0 ms at 1080p. Import NV12 textures directly
   into BUI's D3D11 raster to remove the readback.
@@ -206,26 +246,47 @@ Remaining:
   remain.
 - Clip offsets from `project-config.json` are still ignored; only per-segment
   start times and gains are applied.
-- The sync test covers play, a contiguous cut and 60 s playback; add explicit
-  pause and source-changing-cut cases.
 - Export does not yet mix Cap separate tracks; that belongs with items 4–5.
 
 Done when: a 60 s clip stays within ~50 ms A/V drift through play, pause, seek
 and a clip boundary; selected devices survive restart; Cap separate tracks are
-audible. (The audio clock and single-track video meet this; source-changing
-cuts and multi-track compositing remain.)
+audible. Met on the 1080p60 fixture: play 8.8 ms, pause 8.5 ms, cut 6.9 ms
+audio / 16.7 ms video after a 152 ms gap; device choices persist in
+`settings.json`; the Cap mic/system mix fixture is audible. Remaining items are
+the double buffer, NV12 import, single-track compositing, clip offsets and
+export track mixing.
 
 ### 3. Bounded capture queue and system-audio timestamps
 
 Why: recording must not drop or stretch frames when the encoder hiccups.
 
-- Add a bounded frame queue between capture and encoder with a documented
-  drop/duplicate policy that keeps CFR duration.
-- Add a timestamp offset for WASAPI loopback and a device picker.
-- Consider crash-safe fragmented output/cleanup.
+Done:
+
+- Capture now copies due frames into a bounded queue (four ready slots plus two
+  encoder-held buffers) and a dedicated encoder worker claims CFR output ticks,
+  repeats the last frame for late ticks, and evicts the oldest queued frame when
+  full. Capture never waits on the encoder.
+- `CAP_RECORD_ENCODER_STALL_MS` injects one stall before the first write for the
+  headless test. A 10 s baseline encoded 300/300 frames with zero drops; a 30 s
+  run with a 1000 ms stall captured 889 and encoded 900 frames with 30 drops,
+  producing exactly 900 frames at 30.000 s.
+- Fixed the first queue implementation, which compared a capture-order index
+  against the wall-clock output tick and dropped 896/897 baseline frames.
+- Microphone and WASAPI loopback callbacks store their first-sample QPC offset
+  from the device-start tick. At stop, the later stream is padded (or the
+  earlier one trimmed) before mixing. A 5 s mic+loopback run measured -90 ms
+  microphone pre-roll and +9 ms loopback lead; the AAC track was 5.000 s.
+- The system-audio device picker is shared with preview via
+  `%APPDATA%\CapOdin\settings.json`.
+
+Remaining:
+
+- Crash-safe fragmented output/cleanup and a streaming audio writer; the ten
+  minute in-memory buffers and one selected loopback endpoint remain.
 
 Done when: `--record-test --record-seconds 30` under an induced encoder stall
 keeps duration and frame count, with bounded memory and no capture-thread stall.
+Met: 900 frames / 30.000 s with 30 evictions and capture continuing throughout.
 
 ### 4. Export compositor parity
 
@@ -261,12 +322,39 @@ tracks, and plays the same mix.
 
 ### 7. Regression and performance automation
 
-- Turn the headless checks into one script that builds release once and runs
-  smoke, timeline, decode (MF + FFmpeg), scrub benchmark, `--player-test`,
-  `--player-seek-test` and export probe.
-- Store thresholds (drag p95, seek, export wall) and fail on clear regressions;
-  keep thermal/quality caveats in the report.
-- Add a minimal CI path for the experiment that does not build the Rust app.
+Landed:
+
+- `scripts/check.ps1` builds Release once (`-SkipBuild` reuses the binary) and
+  runs smoke, timeline, decode, decode compare, scrub MF, scrub FFmpeg
+  (`CAP_SCRUB_DECODER=ffmpeg`), `--player-test`, `--player-seek-test`,
+  `--av-sync-test` and `--export-test` strictly one at a time. Every child has
+  a timeout; stale `cap-studio.exe` is killed before each check and on failure;
+  logs and `summary.txt` land under `.build/checks/<timestamp>/`; the script
+  exits nonzero on failure.
+- `scripts/thresholds.psd1` gates MF drag p95 <= 8 ms, FFmpeg drag p95 <= 16 ms,
+  zero player drops, player fps within 1% of the source, player seek within the
+  test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms.
+  `--decode-compare` uses the app's printed 6% RMSE allowance. These are
+  ceilings for the 1080p60 fixture on the 2026-11-27 laptop baseline;
+  re-baseline per machine/GPU and keep the thermal caveat.
+- Region seek and export wall are recorded but not gated by default: the first
+  MF seek includes DXVA initialization, and `--export-test` prints no wall time.
+  `ScrubSeekGateMs` and `ExportMaxWallSeconds` opt in.
+- First end-to-end run passes all ten checks: MF p95 7.3 ms, FFmpeg p95
+  14.2 ms, player 59.8 fps with zero drops, seek 0 ms error, av-sync within
+  limits, export 8.7 s. A `-OpenProject` run on the two-source cut project also
+  passes (player 59.4 fps, av-sync cut within limits, 10 s export in 3.1 s).
+  The first run exposed a harness bug: PowerShell 5.1's `Start-Process -PassThru`
+  reported no exit code, so every check was marked failed. The runner now uses
+  `Diagnostics.Process` with asynchronous stream capture and reads `ExitCode`
+  after `WaitForExit()`.
+
+Remaining:
+
+- Add the minimal CI path for the experiment without building the Rust app.
+  CI still needs a Windows desktop session: player and scrub checks need DXVA
+  and audio output, export needs FFmpeg and an encoder, while timeline and
+  decode can run without the player path.
 
 ### 8. Packaging and docs
 
@@ -302,13 +390,26 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
 .\experiments\odin-studio\.build\cap-studio.exe --decode-compare --open "C:\path\clip.mp4"
 .\experiments\odin-studio\.build\cap-studio.exe --scrub-benchmark --open "C:\path\clip.mp4" --bench-steps 30 --bench-step-frames 4
 .\experiments\odin-studio\.build\cap-studio.exe --player-test --open "C:\path\clip.mp4" --player-seconds 60
+.\experiments\odin-studio\.build\cap-studio.exe --player-test --open-project "C:\path\two-source.capodin.json" --player-seconds 12
 .\experiments\odin-studio\.build\cap-studio.exe --player-seek-test --open "C:\path\clip.mp4" --player-seek 10
+.\experiments\odin-studio\.build\cap-studio.exe --av-sync-test --open-project "C:\path\two-source.capodin.json" --av-sync-seconds 14
 .\experiments\odin-studio\.build\cap-studio.exe --export-test --open "C:\path\clip.mp4"
 
-# force the FFmpeg fallback
+# force the FFmpeg fallback / select an adapter
 $env:CAP_SCRUB_DECODER = "ffmpeg"
 .\experiments\odin-studio\.build\cap-studio.exe --scrub-benchmark --open "C:\path\clip.mp4" --bench-steps 30 --bench-step-frames 4
 Remove-Item Env:CAP_SCRUB_DECODER
+$env:CAP_MF_ADAPTER = "1"
+.\experiments\odin-studio\.build\cap-studio.exe --decode-compare --open "C:\path\clip.mp4"
+Remove-Item Env:CAP_MF_ADAPTER
+
+# capture stall acceptance
+$env:CAP_RECORD_ENCODER_STALL_MS = "1000"
+.\experiments\odin-studio\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30 --no-mic
+Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
+
+# one-command serial suite
+powershell -NoProfile -ExecutionPolicy Bypass -File experiments/odin-studio/scripts/check.ps1 -SkipBuild
 ```
 
 ## References

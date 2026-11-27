@@ -2,6 +2,7 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -21,6 +22,49 @@ PLAYER_LATE_SECONDS :: 0.250
 PLAYER_REWIND_SECONDS :: 0.500
 PLAYER_START_BACKOFF :: 0.050
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
+
+cut_timing_known: bool
+cut_timing_enabled: bool
+cut_timing_origin: time.Tick
+cut_timing_origin_set: bool
+
+cut_timing_on :: proc() -> bool {
+	if !cut_timing_known {
+		value := os.get_env("CAP_CUT_TIMING")
+		cut_timing_enabled = value != "" && value != "0"
+		if value != "" {
+			delete(value)
+		}
+		cut_timing_known = true
+	}
+	return cut_timing_enabled
+}
+
+cut_timing_now :: proc() -> f64 {
+	now := time.tick_now()
+	if !cut_timing_origin_set {
+		cut_timing_origin = now
+		cut_timing_origin_set = true
+	}
+	return time.duration_milliseconds(time.tick_since(cut_timing_origin))
+}
+
+cut_timing_mark :: proc(format: string, args: ..any) {
+	if !cut_timing_on() {
+		return
+	}
+	fmt.eprintf("cut-timing %8.2f ms ", cut_timing_now())
+	fmt.eprintf(format, ..args)
+	fmt.eprintln()
+}
+
+cut_timing_span :: proc(label: string, start: time.Tick) {
+	if !cut_timing_on() {
+		return
+	}
+	elapsed := time.duration_milliseconds(time.tick_since(start))
+	fmt.eprintf("cut-timing %8.2f ms %s %.2f ms\n", cut_timing_now(), label, elapsed)
+}
 
 Player_Slot :: struct {
 	argb: [dynamic]u32,
@@ -82,6 +126,7 @@ Player :: struct {
 	present_seq:     u64,
 	last_present:    time.Tick,
 	has_present:     bool,
+	probe_await_present: bool,
 
 	stat_frames:    u64,
 	stat_drops:     u64,
@@ -114,6 +159,8 @@ Player_Stats :: struct {
 }
 
 player_init :: proc(win: ^bui.BKWindow) {
+	_ = cut_timing_on()
+	_ = cut_timing_now()
 	player.win = win
 	player.fps = 60
 	player.presenting = -1
@@ -258,6 +305,7 @@ player_request_open_locked :: proc(path: string, target: f64, speed: f64) {
 	player.source_eof = false
 	player.opening = false
 	player.presented_valid = false
+	player.probe_await_present = true
 	player_release_presenting_locked()
 	player_clear_locked()
 }
@@ -283,6 +331,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	sync.atomic_store(&player.source_error, false)
 	path_changed := player.target_path != path
 	if path_changed {
+		cut_timing_mark("player.request_open target=%.3f", source_time)
 		player_request_open_locked(path, source_time, speed)
 		player.out_w = player_width_for(src_w, src_h)
 	} else if !player.source_open {
@@ -292,10 +341,12 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 			player.request_seek = true
 			player.seek_pending = true
 		} else if !player.request_open {
+			cut_timing_mark("player.request_open_repeat target=%.3f", source_time)
 			player_request_open_locked(path, source_time, speed)
 			player.out_w = player_width_for(src_w, src_h)
 		}
 	} else {
+		cut_timing_mark("player.request_seek target=%.3f", source_time)
 		player_request_seek_locked(source_time)
 	}
 	sync.cond_broadcast(&player.cond)
@@ -512,6 +563,10 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	player.seek_pending = false
 	player.frame_duration = slot.dur > 0 ? slot.dur : 1.0 / 60.0
 	player.stat_frames += 1
+	if player.probe_await_present {
+		player.probe_await_present = false
+		cut_timing_mark("player.first_presented pts=%.3f clock=%.3f", slot.pts, clock)
+	}
 
 	now := time.tick_now()
 	if player.has_present && player.stats_active {
@@ -548,17 +603,22 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 		player.request_speed = speed
 	}
 
-	newest := player.presented_pts
+	newest := f64(-1e30)
+	if player.presented_valid {
+		newest = player.presented_pts
+	}
 	if player.q_len > 0 {
 		last := player.queue[(player.q_head + player.q_len - 1) % PLAYER_SLOTS]
 		newest = max(newest, player.slots[last].pts)
 	}
-	late := target > newest + PLAYER_LATE_SECONDS
-	rewind := target < player.presented_pts - PLAYER_REWIND_SECONDS
-	if late || rewind {
-		player_request_seek_locked(target)
-		player.stat_seeks += 1
-		sync.cond_broadcast(&player.cond)
+	if newest > -1e29 {
+		late := target > newest + PLAYER_LATE_SECONDS
+		rewind := player.presented_valid && target < player.presented_pts - PLAYER_REWIND_SECONDS
+		if late || rewind {
+			player_request_seek_locked(target)
+			player.stat_seeks += 1
+			sync.cond_broadcast(&player.cond)
+		}
 	}
 }
 
@@ -674,10 +734,14 @@ player_update :: proc() {
 		bui.BK_node_invalidate(player.node)
 	}
 	if player.playing {
+		if editor.audio_pending_start && preview_audio_eof() && preview_audio_buffered_seconds() <= 0 {
+			editor.audio_pending_start = false
+		}
 		if editor.audio_pending_start {
 			elapsed := time.since(editor.play_started)
 			ready := player.presented_valid &&
-				abs(player.presented_pts - player.paused_target) < 0.15
+				abs(player.presented_pts - player.paused_target) < 0.15 &&
+				(preview_audio_buffered_seconds() >= PREVIEW_AUDIO_PREBUFFER || preview_audio_eof())
 			if (ready && elapsed > 50 * time.Millisecond) ||
 			   elapsed > 500 * time.Millisecond {
 				if preview_audio_start_at(editor.playhead) || elapsed > 500 * time.Millisecond {
@@ -751,11 +815,15 @@ player_worker :: proc(t: ^thread.Thread) {
 		sync.unlock(&p.mutex)
 
 		if open_requested {
+			close_start := time.tick_now()
 			mf.close(&p.reader)
+			cut_timing_span("player.close", close_start)
 			if width <= 0 {
 				width = PLAYER_WIDTH
 			}
+			open_start := time.tick_now()
 			opened, open_err := mf.open(&p.reader, path, u32(width))
+			cut_timing_span("player.open", open_start)
 			if !opened {
 				if open_err != "" {
 					fmt.eprintln("player: cannot open preview source:", open_err)
@@ -802,7 +870,10 @@ player_worker :: proc(t: ^thread.Thread) {
 		}
 
 		if open_requested || seek_requested {
-			if !mf.seek(&p.reader, max(target - PLAYER_START_BACKOFF, 0)) {
+			seek_start := time.tick_now()
+			seeked := mf.seek(&p.reader, max(target - PLAYER_START_BACKOFF, 0))
+			cut_timing_span("player.seek", seek_start)
+			if !seeked {
 				sync.lock(&p.mutex)
 				p.skip_until = -1e30
 				p.seek_pending = false
@@ -815,9 +886,17 @@ player_worker :: proc(t: ^thread.Thread) {
 			p.skip_until = target - min(PLAYER_START_BACKOFF, half_frame)
 		}
 
+		first_after_control := open_requested || seek_requested
 		start := time.tick_now()
 		pts, dur, read_ok := mf.read_next_argb(&p.reader, p.slots[slot_index].argb[:])
 		elapsed_ms := time.duration_milliseconds(time.tick_since(start))
+		if first_after_control {
+			if read_ok {
+				cut_timing_mark("player.first_read %.2f ms pts=%.3f", elapsed_ms, f64(pts)/1e7)
+			} else {
+				cut_timing_mark("player.first_read_failed %.2f ms", elapsed_ms)
+			}
+		}
 		if !read_ok {
 			sync.lock(&p.mutex)
 			p.source_eof = true
@@ -857,6 +936,9 @@ player_worker :: proc(t: ^thread.Thread) {
 		slot.dur = dur > 0 ? f64(dur) / 1e7 : 1 / max(p.fps, f64(1))
 		p.queue[(p.q_head + p.q_len) % PLAYER_SLOTS] = slot_index
 		p.q_len += 1
+		if first_after_control {
+			cut_timing_mark("player.first_queued pts=%.3f", pts_seconds)
+		}
 		p.stat_queue_max = max(p.stat_queue_max, p.q_len)
 		sync.cond_broadcast(&p.cond)
 		sync.unlock(&p.mutex)

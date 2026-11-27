@@ -800,12 +800,16 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	if start >= duration - 0.01 {
 		start = 0
 	}
+	play_start := time.tick_now()
+	cut_timing_mark("editor.play_from output=%.3f", start)
 	clip_index, source_time := timeline_at(&editor.timeline, start)
 	if clip_index < 0 {
 		return
 	}
 	clip := editor.timeline.clips[clip_index]
+	set_source_start := time.tick_now()
 	editor_set_active_source(clip.source)
+	cut_timing_span("editor.set_active_source", set_source_start)
 	if editor.video == nil {
 		return
 	}
@@ -817,13 +821,18 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor.play_anchor_output = editor.playhead
 	editor.play_started = time.now()
 	editor.last_audio_restart = {}
+	audio_start := time.tick_now()
 	audio_ready := editor_preview_audio(editor.playhead, wait_audio, false)
+	cut_timing_span("editor.preview_audio", audio_start)
 	source := &editor.timeline.sources[clip.source]
+	player_start := time.tick_now()
 	player_play(source.path, source_time, clip_speed(clip), source.width, source.height)
+	cut_timing_span("editor.player_play", player_start)
 	editor.audio_pending_start = audio_ready
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
+	cut_timing_span("editor.play_from_total", play_start)
 }
 
 editor_pause :: proc() {
@@ -1394,6 +1403,7 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 }
 
 editor_advance_playing :: proc() {
+	cut_timing_mark("editor.advance_playing clip=%d", editor.active_clip)
 	next := editor.active_clip + 1
 	if next < len(editor.timeline.clips) {
 		next_start := timeline_clip_start(&editor.timeline, next)
@@ -1410,7 +1420,7 @@ editor_advance_playing :: proc() {
 			editor_invalidate_timeline()
 			return
 		}
-		editor_play_from(next_start, true)
+		editor_play_from(next_start, false)
 		return
 	}
 	editor.playing = false

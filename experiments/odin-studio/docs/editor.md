@@ -85,8 +85,12 @@ Playback:
    or before the clock plus a 12 ms lead and drops frames older than 2.5 frame
    intervals.
 4. `editor.playhead` follows the audio position; at `source_out` the next clip
-   is selected. Contiguous same-source cuts reuse the open reader; other cuts
-   seek or reopen and briefly hold the last frame.
+   is selected. Contiguous same-source cuts reuse the open reader. A
+   source-changing cut reopens the reader while the next audio graph prebuffers;
+   the first new frame lands 88–172 ms after the boundary and the measured cut
+   gap is 152 ms. The player only compares the follow target against timestamps
+   valid for the current reader, so a source change cannot trigger a stale
+   rewind/seek storm.
 5. The node draws through BUI's GPU raster and requests display-paced frames.
    If the audio track is exhausted, the same clock drives the playhead.
 
@@ -134,11 +138,16 @@ source at the same speed share one audio session, so those cuts are gapless;
 other cuts prebuffer the next graph before switching. Device choices are
 enumerated with miniaudio and persisted in `%APPDATA%\CapOdin\settings.json`.
 
-`--audio-test` measures the audio clock against wall time; `--av-sync-test`
-plays through the real editor loop and reports both audio-clock error and
-video-follow error. On this laptop the audio clock stays within ~8 ms over
-10 s, and the preview video stays within 17 ms of the expected source time;
-both test limits are 50 ms.
+`--audio-test` measures the audio clock against wall time. `--av-sync-test`
+plays through the real editor loop and covers play, pause/resume and, when the
+timeline contains a source-changing cut, playback across that boundary. It
+ignores documented settle windows after restart or cut, reports audio-clock and
+video-follow error per phase, and reports the cut gap separately rather than
+failing on it. On this laptop the play phase stayed within 5.8–8.8 ms audio
+clock and 13.3–16.7 ms video follow; pause measured 6.2–8.5 ms audio and
+13.3 ms video; the cut measured 6.9 ms audio and 16.7 ms video with a 152 ms
+gap. Both test limits are 50 ms. `CAP_CUT_TIMING=1` prints timestamped marks
+for the UI, audio prebuffer, reader open/seek and first presented frame.
 
 ## Project files
 
@@ -376,6 +385,10 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
+$env:CAP_CUT_TIMING="1"  # timestamped cut diagnostics
+.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
+Remove-Item Env:CAP_CUT_TIMING
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild
 ```
 
 `--timeline-test` exercises split, trim, delete, mapping and JSON round-trip on a

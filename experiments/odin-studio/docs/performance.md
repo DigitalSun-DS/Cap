@@ -72,17 +72,39 @@ The default backend is one warm `IMFSourceReader` per source:
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
 If D3D11 or DXVA is unavailable (RDP, VM, no hardware MFT), or the reader
-rejects the file (rotated video, 4:4:4, HEVC without the OS extension), MF logs
-the reason once for that path and the source uses the FFmpeg stream. The disable
-is per file, so opening a different file retries the hardware path.
+rejects the file (rotated video, 4:4:4, 4:2:2, HEVC without the OS extension),
+MF logs the reason once for that path and the source uses the FFmpeg stream. The
+disable is per file, so opening a different file retries the hardware path.
 `CAP_SCRUB_DECODER=ffmpeg` forces the fallback for comparison;
 `CAP_SCRUB_DECODER=mf` is the default.
 
-The hardware video processor differs from FFmpeg's software scaler by ~3.5 %
-RMSE (PSNR ~29–31 dB) on this fixture, a chroma-upsampling difference. The new
-`--decode-compare` check reports 2.98–3.60 % RMSE over five frames and fails
-above a 6 % allowance. It is fine for scrubbing but not pixel-identical to the
-JPEG filmstrip.
+`CAP_MF_ADAPTER=<index>` selects a DXGI adapter for the shared D3D11 device and
+logs the actual adapter name once per process. The default is the primary
+adapter. On this laptop the primary display runs on the Intel UHD 630, so that
+is the default; index 1 is the NVIDIA RTX 2060.
+
+File matrix on the `sync-fixture.mp4` control:
+
+| Case | Result |
+|---|---|
+| H.264 4:4:4 (`scrub-444`, `matrix/h264-444`) | one-line fallback at read; FFmpeg decodes |
+| H.264 4:2:2 (`matrix/h264-422`) | one-line fallback at read; FFmpeg decodes |
+| HEVC `hvc1`, 8-bit and 10-bit (`matrix/hevc8/10-hvc1`) | `RGB32 output type rejected: 0xc00d5212`; FFmpeg decodes |
+| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; FFmpeg decodes at 640x1138 |
+| Anamorphic (`matrix/anamorphic`, SAR 4:3) | MF plays at 640x320 |
+| Intel UHD 630 (`CAP_MF_ADAPTER=0`) | worst RMSE 3.60 %, PSNR 28.9 dB |
+| NVIDIA RTX 2060 (`CAP_MF_ADAPTER=1`) | worst RMSE 1.25 %, PSNR 38.1 dB |
+| Invalid adapter index | logs unavailable and falls back to the primary adapter |
+
+Both adapters stay under the 6 % allowance; the discrete GPU is closer to
+FFmpeg's software scaler. The hardware video processor's ~3.5 % RMSE on Intel is
+a chroma-upsampling difference: fine for scrubbing but not pixel-identical to
+the JPEG filmstrip. The remaining matrix gaps are HEVC with the Windows HEVC
+extension installed, RDP/VM DXVA, and a true second-output machine; the
+extension is absent on this machine and installing it is a system change. The
+rotated-file test also exposed a memory-ownership bug: two MF error paths
+returned string literals that callers freed, corrupting the heap after the
+one-line fallback. All MF error strings are allocator-owned now.
 
 ### FFmpeg fallback
 
@@ -138,16 +160,29 @@ Results on the 1080p60 fixture (`--player-test`, Release):
 |---|---:|---:|---:|---:|---:|
 | 60 s single clip | 59.9 | 16.7 / 17.2 / 20.9 | 6.9 | -8.0 | 0 |
 | Two contiguous 4 s clips | 59.9 | 16.7 / 17.1 / 18.7 | 8.4 | -10.1 | 0 |
+| Source-changing cut, two 5 s clips | 59.5 | 16.7 / 18.4 / 20.8 | 6.8 | -8.3 | 0 |
+| Source-changing cut, no audio, 30 fps | 29.7 | 33.3 / 37.3 / 37.9 | 4.7 | -7.7 | 0 |
 | 30 fps source | 30.0 | 33.3 / 33.6 / 33.7 | 8.0 | -9.2 | 0 |
 
 Negative lag means video is presented slightly ahead of the audio clock. The
-60 s audio clock stayed within 0 ms of wall time in that run; a 10 s
-`--av-sync-test` measured 5.9–7.7 ms audio-clock error and 13.3–16.7 ms worst
-video-follow error, with both limits at 50 ms. `--player-seek-test` settles
-within one frame (10,000 ms target: 10,000 ms presented). Contiguous
-same-source cuts share the source and are gapless; source-changing cuts reopen
-or seek and briefly hold the last frame. `--audio-test` remains the isolated
-device-clock probe; its maximum error was 11.1 ms.
+60 s audio clock stayed within 0 ms of wall time in that run; `--av-sync-test`
+now covers play, pause/resume and a source-changing cut. A 10 s single-source
+run measured 8.8 ms audio-clock and 16.7 ms video-follow error; the cut project
+measured 6.9 ms audio clock, 6.2 ms pause audio, 6.9 ms cut audio, 13.3–16.7 ms
+video follow, with a 152 ms cut gap reported separately. All limits are 50 ms.
+`--player-seek-test` settles within one frame (10,000 ms target: 10,000 ms
+presented). `--audio-test` remains the isolated device-clock probe; its maximum
+error was 11.1 ms.
+
+The source-changing cut row is new. Before the fix, the same 12 s project
+measured 28.9 fps with a 5.05 s maximum frame interval: after the source
+changed, `player_follow` compared the new clip's target against the previous
+clip's stale presented timestamp and requested a seek on every UI frame, which
+discarded the worker's freshly decoded frames. The cut also blocked the UI
+thread while audio prebuffered. The player now compares only against times valid
+for the current reader, and cut audio prebuffers while the new MF reader opens.
+The first new frame now lands 88–172 ms after the boundary; the measured cut gap
+is 152 ms, and the remaining cost is MF open plus the first hardware read.
 
 The Rust editor still decodes more efficiently: its 1080p reference reports a
 3.03 ms p95 at 3024x1964, while this path measures 6.9 ms p95 at 1280x720. MF
@@ -156,6 +191,33 @@ staging texture and packs ARGB on the CPU. Removing that readback (NV12 texture
 import into BUI's D3D11 raster) is the next decode-side improvement. Playback
 cadence, dropped frames and A/V sync are already at Rust parity; the remaining
 gap is CPU cost per decoded frame and multi-track compositing.
+
+## Capture queue
+
+The capture loop copies due frames into a bounded queue (four ready slots plus
+two buffers owned by the encoder worker). A separate encoder worker claims CFR
+output ticks from the session clock, writes the next queued frame, and repeats
+the last frame for late ticks. When the queue is full the oldest ready frame is
+evicted, so an encoder stall never stalls capture.
+
+Measured at 1080p, 30 fps, NVENC, no microphone:
+
+| Run | Captured | Encoded | Queue drops | File |
+|---|---:|---:|---:|---|
+| 10 s baseline | 299 | 300 | 0 | 300 frames / 10.000 s |
+| 30 s, one 1000 ms stall before the first write | 889 | 900 | 30 | 900 frames / 30.000 s |
+
+`CAP_RECORD_ENCODER_STALL_MS` injects the stall once. The stalled run evicts
+about one second of captured frames and freezes on the last encoded frame, but
+keeps the exact CFR frame count and duration. A first implementation dropped
+896/897 baseline frames because a capture-order index was compared against the
+wall-clock output tick; that check was removed, and the bounded queue alone now
+controls latency.
+
+The microphone and system-audio callbacks store their first-sample QPC offset
+from the device-start tick. On a 5 s mic+loopback run the offsets were -90 ms
+(microphone pre-roll trimmed) and +9 ms (loopback leading silence), and the muxed
+AAC track measured 5.000 s. Offsets are quantized by the WASAPI period.
 
 ## Export
 
@@ -211,6 +273,9 @@ is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 powershell -NoProfile -File .\build.ps1 -Release -NoRun
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\display.mp4"
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\display.mp4"
+$env:CAP_MF_ADAPTER="1"  # second DXGI adapter; restart for a different index
+.\.build\cap-studio.exe --decode-compare --open "C:\path\to\display.mp4"
+Remove-Item Env:CAP_MF_ADAPTER
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
 $env:CAP_SCRUB_DECODER="ffmpeg"  # force the fallback for comparison
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
@@ -219,10 +284,16 @@ Remove-Item Env:CAP_SCRUB_DECODER
 .\.build\cap-studio.exe --av-sync-test --open "C:\path\to\video-with-audio.mp4" --av-sync-seconds 60
 .\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\project.capodin.json" --av-sync-seconds 10
 .\.build\cap-studio.exe --list-audio-devices
+$env:CAP_RECORD_ENCODER_STALL_MS="1000"  # one stall before the first encoder write
+.\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30 --no-mic
+Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
 $env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
 $env:CAP_ENCODER="nvenc"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
+
+# one-command serial harness (builds once, writes .build/checks/<timestamp>/)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
 # Rust scrub and export (from apps/desktop-gpui)
 cargo build --release --example scrub-benchmark --example export-benchmark

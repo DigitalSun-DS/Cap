@@ -19,7 +19,9 @@ change the Rust desktop app; it adds a parallel implementation under
     full-screen layered area selector with a live size label.
   - FFmpeg hardware H.264 selection (NVENC/QSV/AMF/MF, x264 fallback), quality
     cap, one-second GOPs, CFR pacing, microphone and optional system audio with
-    AAC mux.
+    AAC mux. Capture feeds a bounded frame queue with a dedicated encoder
+    worker, so an encoder stall does not stall capture; mic/loopback start
+    offsets are aligned from their first callbacks.
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
   delete, undo/redo, speed presets, a JPEG filmstrip plus warm MF/DXVA
   exact-frame scrub frames (FFmpeg fallback), preview audio for embedded tracks,
@@ -28,7 +30,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
   project directory. A finished recording loads automatically. A Cap project
   opens without being written back; Save still prompts for a new
-  `.capodin.json`.
+  `.capodin.json`. Source-changing cuts reopen the player and prebuffer audio
+  with a measured ~150 ms gap; preview follows the audio clock through play,
+  pause and those cuts.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
   forces an encoder; `CAP_EXPORT_BPP` (for example `0.12`) targets a
@@ -39,8 +43,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
   `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
   `--decode-test`, `--decode-compare`, `--audio-test`, `--av-sync-test`,
-  `--list-audio-devices`, `--system-audio-test`, `--scale-test`, `--rate-test`,
-  `--scrub-benchmark`, `--encode-test`, `--mic-test`, `--mux-test`.
+  `--player-test`, `--player-seek-test`, `--list-audio-devices`,
+  `--system-audio-test`, `--scale-test`, `--rate-test`, `--scrub-benchmark`,
+  `--encode-test`, `--mic-test`, `--mux-test`, and `scripts/check.ps1`.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
@@ -56,17 +61,19 @@ separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
 mixes embedded source audio with Cap microphone and system tracks; contiguous
 same-source cuts are gapless, while source-changing cuts prebuffer and leave a
-short gap. Preview video is a custom BUI node (`src/player.odin`): MF/DXVA
+~150 ms gap. Preview video is a custom BUI node (`src/player.odin`): MF/DXVA
 sequential decode at up to 1280x720, four decode-ahead frames, and a smooth
 audio-mastered clock. On the 1080p60 fixture it holds 59.9 fps with zero
 dropped frames over 60 s; frame intervals are 16.7/17.2/20.9 ms
-p50/p95/p99 and video stays within ~10 ms of the audio clock. It requires BUI's
+p50/p95/p99 and video stays within ~10 ms of the audio clock. Source-changing
+cuts hold 59.5 fps with a 101 ms max interval and zero drops. It requires BUI's
 GPU renderer; the CPU raster is not used for 1080p60 playback. Decode p95 is
 6.9 ms at 720p versus Rust's 3.0 ms at 1080p because the current MF path stages
 DXGI to CPU; NV12 texture import is the next step. Sources that MF rejects
-(4:4:4, rotated, or HEVC without the OS extension) have no preview player.
-Output/mic/system devices are enumerated and persisted in
-`%APPDATA%\CapOdin\settings.json`.
+(4:4:4, 4:2:2, rotated, or HEVC without the OS extension) have no preview
+player. `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
+device and logs the chosen adapter. Output/mic/system devices are enumerated and
+persisted in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
 reader per source with DXVA decode and a D3D11 staging readback, so release
 builds measure a 3.4–4.7 ms drag median and bounded 26–120 ms region seeks on
@@ -128,9 +135,12 @@ powershell -NoProfile -File build.ps1 -Rebuild
 .\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\clip.mp4"
+$env:CAP_MF_ADAPTER="1"  # select a DXGI adapter; logs the actual device
+.\.build\cap-studio.exe --decode-compare --open "C:\path\to\clip.mp4"
+Remove-Item Env:CAP_MF_ADAPTER
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --av-sync-test --open "C:\path\to\clip.mp4" --av-sync-seconds 10
-.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\project.capodin.json"
+.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
 .\.build\cap-studio.exe --list-audio-devices
 .\.build\cap-studio.exe --audio-output "Speakers" --mic-device "Microphone"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
@@ -138,12 +148,57 @@ powershell -NoProfile -File build.ps1 -Rebuild
 $env:CAP_SCRUB_DECODER="ffmpeg"  # force the FFmpeg fallback for comparison
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
 .\.build\cap-studio.exe --system-audio-test
+$env:CAP_RECORD_ENCODER_STALL_MS="1000"  # one induced encoder stall
+.\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30 --no-mic
+Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
+$env:CAP_CUT_TIMING="1"  # timestamped source-change diagnostics
+.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
+Remove-Item Env:CAP_CUT_TIMING
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
 .\.build\cap-studio.exe --open-project "C:\path\to\cap-project"
 .\.build\cap-studio.exe --encode-test
 .\.build\cap-studio.exe --mic-test
 .\.build\cap-studio.exe --mux-test
 ```
+
+### One-command checks
+
+`scripts/check.ps1` builds the experiment once in Release, then runs the
+headless checks serially: smoke, timeline, decode, decode compare, scrub MF,
+scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player, player seek, A/V sync and
+export. Every child has a timeout, stale `cap-studio.exe` processes are killed,
+and logs plus `summary.txt` are written under `.build/checks/<timestamp>/`. The
+script exits nonzero on a functional or threshold failure; thresholds and the
+machine/thermal caveat live in `scripts/thresholds.psd1`. Run it from this
+directory (relative paths resolve here); the default fixture is
+`.build/sync-fixture.mp4`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
+
+# use a different fixture
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Fixture .\.build\sync-fixture-65.mp4
+
+# reuse the existing binary and shorten the playback probes
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild -PlayerSeconds 5 -AvSyncSeconds 5
+
+# Cap-project playback (player, seek and A/V checks)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -CapProject .\.build\cap-project-fixtures\a-two-clips
+
+# .capodin.json playback and export, with a target export bpp
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -OpenProject .\.build\sync-project.capodin.json -ExportBpp 0.12
+
+# functional checks only, without the two scrub benchmarks
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBenchmarks
+```
+
+The MF scrub and decode-compare checks require DXVA; a silent fallback to
+FFmpeg fails the MF run. The A/V check needs a source with audio. Decode and
+scrub checks always use `-Fixture`; `-CapProject` feeds the player/seek/A/V
+checks, while export uses `-OpenProject` or `-Fixture`. `-SkipBuild` reuses
+`.build/cap-studio.exe` without verifying that it is a Release build. The
+harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the checks; the
+FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
 
 BUI is a submodule pinned to tag `v0.5.1`. The vendored copy carries a playback
 patch: `BK_video_set_rate` drops source frames when the frame rate asked for is
