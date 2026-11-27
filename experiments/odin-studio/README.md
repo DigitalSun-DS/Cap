@@ -44,6 +44,7 @@ change the Rust desktop app; it adds a parallel implementation under
   [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
   [`docs/capture.md`](docs/capture.md) for the capture architecture.
+- See [`plan.md`](plan.md) for current status, priorities and next steps.
 
 Known limits: Odin projects save as `.capodin.json`. Rust Cap project
 directories open without being written back; **Save Cap…** writes a new

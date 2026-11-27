@@ -71,6 +71,7 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - DB: `bun run db:generate` → `bun run db:push` → `bun run db:studio`.
 - Docker: `bun run docker:up | docker:stop | docker:clean`.
 - Quality: `bun run lint`, `bun run format`, `bun run typecheck`. Rust: `cargo build -p <crate>`, `cargo test -p <crate>`.
+- Odin Studio experiment (`experiments/odin-studio`): from that directory, run `odin check src` for a fast check, then `powershell -NoProfile -File experiments/odin-studio/build.ps1 -NoRun`. Use `-Release` for performance probes. Leave the Rust app untouched.
 
 ## Coding Style & Naming
 - TypeScript / JS / JSON / CSS: **tab indent** and **double-quoted** strings, enforced by Biome (see `biome.json`). Do not configure per-file overrides.
@@ -97,6 +98,14 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - Keep secrets out of VCS; configure via `.env` from `bun run env-setup`.
 - macOS note: desktop permissions (screen/mic) apply to the terminal running `bun run dev:desktop`.
 - All other agent-facing rules (comments policy, no editing generated files, clippy/Biome shape, post-edit gates) live in **Pre-Generation Invariants** at the top of this file.
+
+## Long-Running Experiments
+
+- Split multi-milestone experiments into separate sessions by phase (capture, editor, export, performance, packaging). Hand off through a `plan.md` (for the Odin experiment, `experiments/odin-studio/plan.md`) and the docs instead of carrying an entire multi-day transcript; long roots cause repeated compaction and very large cache-read token counts.
+- Use subagents for independent research and probes. Give each a narrow deliverable, require a concise summary with key numbers and file paths, and keep raw logs, probe programs and fixtures under the ignored `.build/` directory. Commit only research that is a durable reference; do not turn a multi-thousand-line transcript into the deliverable unless it is one.
+- Measure before and after optimizing. Record the exact command, fixture, build mode, CPU/RSS and quality caveat. For Odin Studio, use a `-Release` build and the existing `--scrub-benchmark`, `--export-test` and decode tests rather than ad-hoc timing loops.
+- Batch validation: run `odin check src` for fast type checking, then one full build per change set. `build.ps1` re-applies the BUI patch and rebuilds BUI after the submodule is checked out, so defer reverting the BUI submodule until immediately before committing.
+- Keep tool output bounded: prefer `read`, `grep` and `glob` over PowerShell pipelines, and use `Select-Object -Last` or `rg` instead of dumping full build logs into the conversation.
 
 ## Deep Investigation Default
 When asked to inspect, review, optimize, secure, or fix something, do not stop at the obvious local change. First trace the full path and run a second-pass blast-radius review:
