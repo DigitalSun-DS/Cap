@@ -196,16 +196,6 @@ label = "キー入力を記録"
 description = "選択した範囲にノッチ全体が含まれる場合、新しい画面録画と範囲録画でノッチを自動的に復元します。外部ディスプレイ、部分的な範囲、ウィンドウ録画には適用されません。録画ごとにエディタで変更できます。"
 label = "画面録画にMacBookのノッチを描画"
 
-[settings.general.recording.max_fps]
-description = "画面キャプチャの最大フレームレート。"
-description_high = "画面キャプチャの最大フレームレート。値を高くすると、一部のシステムでフレーム落ちやCPU使用率の上昇が起こる場合があります。"
-fps_120 = "120 FPS"
-fps_24 = "24 FPS"
-fps_25 = "25 FPS"
-fps_30 = "30 FPS"
-fps_60 = "60 FPS（推奨）"
-label = "最大キャプチャフレームレート"
-
 [settings.general.recording.keep_drawings]
 description = "描画は消去するまで残ります。オフにすると、描いてから数秒で消えます。"
 label = "描画を画面に残す"
@@ -350,6 +340,21 @@ resolution_up_to = "最大{resolution}"
 title = "Studioモード"
 ultra = "最大限のディテール"
 ultra_description = "本格的な編集のためにディテールを最大限残します。ディスク容量を最も多く使います。"
+
+[settings.quality.studio.frame_rate]
+description = "Studioモードはこのフレームレートを上限に録画し、ディスプレイのリフレッシュレートを超えることはありません。カメラがオンのときは30 FPS以下で録画します。"
+description_high = "60 FPSを超える録画はCPUとディスク容量を多く使い、コンピュータによってはソフトウェアでエンコードされます。Studioモードがディスプレイのリフレッシュレートを超えて録画することはありません。カメラがオンのときは30 FPS以下で録画します。"
+description_match = "ディスプレイのリフレッシュレートで録画します（最大{fps} FPS）。60 FPSを超える録画はCPUとディスク容量を多く使います。カメラがオンのときは、Studioモードは30 FPS以下で録画します。"
+fps_120 = "120 FPS"
+fps_144 = "144 FPS"
+fps_165 = "165 FPS"
+fps_24 = "24 FPS"
+fps_240 = "240 FPS"
+fps_25 = "25 FPS"
+fps_30 = "30 FPS"
+fps_60 = "60 FPS（推奨）"
+label = "フレームレート"
+match_display = "ディスプレイに合わせる"
 
 [settings.quality.instant]
 description = "録画しながらアップロードされるため、停止した瞬間にリンクが使えます。最高画質が必要な場合はStudioモードを使ってください。画面が許す最高画質で録画し、最大4Kで書き出せます。"
@@ -1085,6 +1090,17 @@ screenshots_description = "スクリーンショットはここに表示され�
 view_all_recordings = "すべての録画を表示"
 view_all_screenshots = "すべてのスクリーンショットを表示"
 
+[main.link_start]
+camera = "カメラ: {name}"
+instant = "Instant モード: {target}"
+microphone = "マイク: {name}"
+none = "なし"
+requested = "リンクが録画の開始を求めています。"
+start = "録画を開始"
+studio = "Studio モード: {target}"
+system_audio = "システムオーディオ: オン"
+title = "録画を開始しますか？"
+
 [main.mic_warning]
 body = "この録画には声が入りません。マイクを選択するか、マイクなしで続けてください。"
 dont_show_again = "今後表示しない"
@@ -1559,6 +1575,10 @@ screenshot = "スクリーンショットを撮ってすぐに注釈を付けら
 studio = "あとで編集するための最高画質のローカル録画です。"
 subtitle = "画面のキャプチャ方法を選んでください"
 title = "録画モードを選択"
+
+[dialog.saving]
+in_background = "録画はまだ保存中です。完了するとライブラリに表示されます。新しい録画をすぐに開始できます。"
+title = "保存中です"
 
 [dialog.storage]
 stopped_kept = "ストレージが不足しているため録画を停止しました。録画ファイルは残されています。空き容量を確保してから、下で録画を復元してください。"
@@ -2865,6 +2885,7 @@ position = "位置"
 refining_word_timings = "単語のタイミングを調整中…"
 regenerate = "字幕を再生成"
 reset_position = "位置をリセット"
+show_existing = "字幕を表示"
 show_filler_words = "フィラーを表示"
 size_label = "サイズ"
 style = "スタイル"
@@ -4301,11 +4322,6 @@ try_free = "サインインして無料で試す"
 write = "メモを書く"
 too_short = "この通話は短すぎてまとめられません。"
 unavailable_title = "このサーバーではCap AIのメモを利用できません"
-free_left = { other = "無料であと{count}件" }
-
-[cap_ai.footer]
-last = "Cap AIが作成。無料で使えるのはこれが最後でした"
-left = { other = "Cap AIが作成。無料であと{count}件" }
 
 [cap_ai.live]
 sign_in = "サインインすると、会議の終了時にCap AIがまとめます"
@@ -4316,6 +4332,11 @@ upgrade = "Cap Proなら、会議の終了時にCap AIがまとめます"
 several = "{a}、{b}ほか"
 three = "{a}、{b}、{c}"
 two = "{a}、{b}"
+
+[cap_ai.row]
+left = { other = "Cap\u00A0AIメモは無料であと{count}件" }
+pro = "Cap\u00A0AIメモはCap\u00A0Proの機能です"
+signed_out = "Cap\u00A0AIメモを無料で試す"
 
 [cap_ai.settings]
 get_pro = "Cap Proにする"

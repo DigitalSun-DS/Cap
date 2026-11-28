@@ -198,16 +198,6 @@ label = "Capture keyboard presses"
 description = "Automatically restores the notch for new screen and area recordings when the selected region contains the complete notch. External displays, partial areas, and window recordings are left alone. Each recording can override it in the editor."
 label = "Draw the MacBook notch on screen recordings"
 
-[settings.general.recording.max_fps]
-description = "Maximum framerate for screen capture."
-description_high = { text = "Maximum framerate for screen capture. Higher values may cause drops or increased CPU usage on some systems.", context = "Shown instead of the short description when more than 60 FPS is selected." }
-fps_120 = { text = "120 FPS", max_px = 180, size = 12 }
-fps_24 = { text = "24 FPS", max_px = 180, size = 12 }
-fps_25 = { text = "25 FPS", max_px = 180, size = 12 }
-fps_30 = { text = "30 FPS", max_px = 180, size = 12 }
-fps_60 = { text = "60 FPS (Recommended)", max_px = 180, size = 12 }
-label = "Max capture framerate"
-
 [settings.general.recording.keep_drawings]
 description = "Drawings stay until you clear them. When off, each one fades a few seconds after you draw it."
 label = "Keep drawings on screen"
@@ -352,6 +342,21 @@ resolution_up_to = { text = "Up to {resolution}", context = "Shown with several 
 title = "Studio Mode"
 ultra = "Maximum detail"
 ultra_description = "Keeps the most detail for heavy editing. Uses the most disk space."
+
+[settings.quality.studio.frame_rate]
+description = "Studio Mode records up to this rate and never faster than your display refreshes. With a camera on, it records at 30 FPS or less."
+description_high = "Recording above 60 FPS uses more CPU and disk space, and some computers encode it in software. Studio Mode never records faster than your display refreshes. With a camera on, it records at 30 FPS or less."
+description_match = { text = "Records at your display's refresh rate, up to {fps} FPS. Recording above 60 FPS uses more CPU and disk space. With a camera on, Studio Mode records at 30 FPS or less.", context = "{fps} is the highest frame rate Studio Mode records on this computer: 240 on macOS, 120 on Windows and Linux." }
+fps_120 = { text = "120 FPS", max_px = 180, size = 12 }
+fps_144 = { text = "144 FPS", max_px = 180, size = 12 }
+fps_165 = { text = "165 FPS", max_px = 180, size = 12 }
+fps_24 = { text = "24 FPS", max_px = 180, size = 12 }
+fps_240 = { text = "240 FPS", max_px = 180, size = 12 }
+fps_25 = { text = "25 FPS", max_px = 180, size = 12 }
+fps_30 = { text = "30 FPS", max_px = 180, size = 12 }
+fps_60 = { text = "60 FPS (Recommended)", max_px = 180, size = 12 }
+label = "Frame rate"
+match_display = { text = "Match display", max_px = 180, size = 12 }
 
 [settings.quality.instant]
 description = "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio Mode: it records at the highest quality your screen allows, and you can export up to 4K."
@@ -1087,6 +1092,17 @@ screenshots_description = "Your screenshots will appear here. Take a screenshot 
 view_all_recordings = "View All Recordings"
 view_all_screenshots = "View All Screenshots"
 
+[main.link_start]
+camera = { text = "Camera: {name}", context = "{name} is a camera name." }
+instant = { text = "Instant mode: {target}", context = "{target} is a display or window name." }
+microphone = { text = "Microphone: {name}", context = "{name} is a microphone name." }
+none = { text = "None", context = "Shown in place of a microphone or camera name when none is used." }
+requested = "A link wants to start a recording."
+start = "Start recording"
+studio = { text = "Studio mode: {target}", context = "{target} is a display or window name." }
+system_audio = "System audio: on"
+title = "Start recording?"
+
 [main.mic_warning]
 body = "This recording will not include your voice. Select a microphone, or continue without one."
 dont_show_again = "Don't show again"
@@ -1561,6 +1577,10 @@ screenshot = "Capture and annotate screenshots instantly."
 studio = "Highest quality local recording for editing later."
 subtitle = "Select how you want to capture your screen"
 title = "Choose Recording Mode"
+
+[dialog.saving]
+in_background = "Your recording is still saving and will appear in your library when it is done. You can start a new recording now."
+title = "Still saving"
 
 [dialog.storage]
 stopped_kept = "Recording stopped because storage is low. Your recording files were kept. Free up space, then recover the recording below."
@@ -2867,6 +2887,7 @@ position = "Position"
 refining_word_timings = "Refining word timings…"
 regenerate = "Regenerate Captions"
 reset_position = "Reset Position"
+show_existing = "Show Captions"
 show_filler_words = "Show Filler Words"
 size_label = "Size"
 style = "Style"
@@ -4303,11 +4324,6 @@ try_free = "Sign in to try it free"
 write = "Write my notes"
 too_short = "This call was too short to write up."
 unavailable_title = "Cap AI notes aren't available on this server"
-free_left = { one = "{count} free note left", other = "{count} free notes left" }
-
-[cap_ai.footer]
-last = "Written by Cap AI. That was your last free note"
-left = { one = "Written by Cap AI. {count} free note left", other = "Written by Cap AI. {count} free notes left" }
 
 [cap_ai.live]
 sign_in = "Sign in and Cap AI writes this up when the meeting ends"
@@ -4318,6 +4334,11 @@ upgrade = "With Cap Pro, Cap AI writes this up when the meeting ends"
 several = { text = "{a}, {b} and others", context = "First names of people on a call when there are four or more." }
 three = { text = "{a}, {b} and {c}", context = "First names of three people on a call." }
 two = { text = "{a} and {b}", context = "First names of two people on a call." }
+
+[cap_ai.row]
+left = { one = "{count} free Cap\u00A0AI note left", other = "{count} free Cap\u00A0AI notes left", context = "Cap Pro row at the foot of the Notes sidebar: Cap AI write-ups left free on this account, next to a Get Cap Pro button. Local notes stay free and unlimited, so always say Cap AI notes. May wrap to two lines. Keep the non-breaking spaces in Cap AI and Cap Pro so the names never split." }
+pro = { text = "Cap\u00A0AI notes are part of Cap\u00A0Pro", context = "Cap Pro row in the Notes sidebar when the free Cap AI notes are used up or not known yet, next to a Get Cap Pro button. May wrap to two lines. Keep the non-breaking spaces in Cap AI and Cap Pro so the names never split." }
+signed_out = { text = "Try Cap\u00A0AI notes free", context = "Cap Pro row in the Notes sidebar for someone signed out, next to a Sign in button. May wrap to two lines. Keep the non-breaking spaces in Cap AI and Cap Pro so the names never split." }
 
 [cap_ai.settings]
 get_pro = "Get Cap Pro"
