@@ -120,8 +120,7 @@ Player-specific test rules:
 
 ## Subagents
 
-- Use subagents for independent modules, research, benchmark harnesses and
-  audits. Give each a narrow deliverable and require a concise summary with
+- Use subagents for all tasks that can be divided. Give each a narrow deliverable and require a concise summary with
   numbers and file paths.
 - Do not let two subagents run performance tests at the same time. Assign one
   test owner.
