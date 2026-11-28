@@ -426,45 +426,25 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 
 ## Headless checks
 
-```powershell
-odin test src/model        # timeline, project JSON, playback selection
-odin test src/ffmpeg       # tool names and encoder arguments
-odin test src/export       # filter graph, atempo, output duration, rate parsing
-odin test src/cap_project  # Cap import/write, path remap, non-destructive write
-odin test src/settings     # settings persistence
-odin test src/history      # undo/redo snapshots
-odin test src/recorder/queue # bounded capture queue
-odin test src/recorder/wav   # WAV writer
-.\.build\cap-studio.exe --list-tests --json
-.\.build\cap-studio-headless.exe --test export --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --test project --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --test export --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
-.\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
-.\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
-.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
-.\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
-$env:CAP_CUT_TIMING="1"  # timestamped cut diagnostics
-.\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
-Remove-Item Env:CAP_CUT_TIMING
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only export
-```
+The full command catalogue is in [`../README.md`](../README.md); these are the
+editor-relevant cases.
 
 `odin test src/model` covers the pure math, the JSON round-trip (including
 relative source paths becoming absolute on save) and the playback clock and
-frame-selection rules. `odin test src/export` pins the filter graph for normal,
-speed and missing-audio clips plus the `atempo` chains and rate parsing, with no
-FFmpeg or GPU. `src/cap_project`, `src/settings` and `src/history` cover the
-format, persistence and undo/redo boundaries at tier 0. `--test <name>` runs one
+frame-selection rules. `odin test src/editor_state` covers timeline view math,
+hit testing, trim deltas and presets, plus the trim session and playback cut
+decisions, without a window.
+`odin test src/export` pins the filter graph for normal, speed and missing-audio
+clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
+`src/cap_project`,
+`src/settings` and `src/history` cover the format, persistence and undo/redo
+boundaries at tier 0. `--test <name>` runs one
 registered case in the app binary; `--list-tests --json` is the
-machine-readable registry (flag, tier, JSON contract and argument template), and
-`cap-studio-headless.exe` runs the tier 0-1 subset without BUI. `--project-test`
-probes a real MP4, saves and reloads a project.
+machine-readable registry (flag, tier, scope, package, JSON contract and
+argument template), and `cap-studio-headless.exe` runs the tier 0-1 subset
+without BUI. `--project-test` probes a real MP4, saves and reloads a project.
+`--edit-test` runs a trim, split, delete, undo and redo sequence plus a project
+round trip without opening a window.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
 writes and inspects a temporary Cap project,

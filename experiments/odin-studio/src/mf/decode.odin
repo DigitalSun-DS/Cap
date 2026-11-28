@@ -2,8 +2,6 @@ package mf
 
 import "core:fmt"
 import "core:math"
-import "core:os"
-import "core:strconv"
 import "core:sync"
 
 import win32 "core:sys/windows"
@@ -305,6 +303,12 @@ succeeded :: #force_inline proc(hr: HRESULT) -> bool {
 	return i32(hr) >= 0
 }
 
+adapter_override: int = -1
+
+configure_adapter :: proc(index: int) {
+	adapter_override = index
+}
+
 init_d3d :: proc() -> bool {
 	if d3d_attempted {
 		return d3d_manager != nil
@@ -314,23 +318,19 @@ init_d3d :: proc() -> bool {
 	adapter: ^dxgi.IAdapter
 	adapter_selected: ^dxgi.IAdapter1
 	driver := d3d11.DRIVER_TYPE.HARDWARE
-	requested_index := 0
-	if value := os.get_env("CAP_MF_ADAPTER"); value != "" {
-		defer delete(value)
-		if parsed, ok := strconv.parse_int(value); ok && parsed >= 0 {
-			requested_index = parsed
-			raw_factory: rawptr
-			if succeeded(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, &raw_factory)) {
-				factory := cast(^dxgi.IFactory1)raw_factory
-				defer _ = factory->Release()
-				if succeeded(factory->EnumAdapters1(u32(requested_index), &adapter_selected)) {
-					adapter = cast(^dxgi.IAdapter)adapter_selected
-					driver = .UNKNOWN
-				}
+	requested_index := adapter_override
+	if requested_index >= 0 {
+		raw_factory: rawptr
+		if succeeded(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, &raw_factory)) {
+			factory := cast(^dxgi.IFactory1)raw_factory
+			defer _ = factory->Release()
+			if succeeded(factory->EnumAdapters1(u32(requested_index), &adapter_selected)) {
+				adapter = cast(^dxgi.IAdapter)adapter_selected
+				driver = .UNKNOWN
 			}
-			if adapter_selected == nil {
-				fmt.eprintln("mf: CAP_MF_ADAPTER", requested_index, "is unavailable; using the default adapter")
-			}
+		}
+		if adapter_selected == nil {
+			fmt.eprintln("mf: adapter", requested_index, "is unavailable; using the default adapter")
 		}
 	}
 	defer if adapter_selected != nil {

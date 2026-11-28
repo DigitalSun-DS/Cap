@@ -12,6 +12,15 @@ expect_contains :: proc(t: ^testing.T, args: []string, value, label: string) {
 }
 
 @(test)
+test_configure_overrides_tool_paths :: proc(t: ^testing.T) {
+	configure("C:/tools/ffmpeg.exe", "C:/tools/ffprobe.exe", "x264")
+	defer configure("", "", "")
+
+	testing.expect(t, ffmpeg_path() == "C:/tools/ffmpeg.exe", "the configured ffmpeg path wins")
+	testing.expect(t, ffprobe_path() == "C:/tools/ffprobe.exe", "the configured ffprobe path wins")
+}
+
+@(test)
 test_encoder_names_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, encoder_kind_from_name("nvenc") == .NVENC, "nvenc name")
 	testing.expect(t, encoder_kind_from_name("h264_qsv") == .QSV, "qsv codec name")

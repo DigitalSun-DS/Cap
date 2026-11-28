@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
-import "core:strconv"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -12,14 +11,15 @@ import "core:time"
 import "base:runtime"
 
 Start_Options :: struct {
-	fps:           int,
-	source:        Source,
-	mic:           bool,
-	system_audio:  bool,
-	max_height:    int,
-	encoder:       Encoder_Kind,
-	mic_device:    string,
-	system_device: string,
+	fps:              int,
+	source:           Source,
+	mic:              bool,
+	system_audio:     bool,
+	max_height:       int,
+	encoder:          Encoder_Kind,
+	mic_device:       string,
+	system_device:    string,
+	encoder_stall_ms: int,
 }
 
 Session_Stats :: struct {
@@ -79,23 +79,11 @@ frames_for_span :: proc(span: time.Duration, fps: int) -> int {
 	return int(time.duration_seconds(span) * f64(max(fps, 1)) + 0.5)
 }
 
-encoder_stall_ms :: proc() -> int {
-	value := os.get_env("CAP_RECORD_ENCODER_STALL_MS")
-	if value == "" {
-		return 0
-	}
-	ms, ok := strconv.parse_int(value)
-	if !ok {
-		return 0
-	}
-	return clamp(ms, 0, 60_000)
-}
-
 encoder_worker :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
 	q := &session.queue
 
-	if stall := encoder_stall_ms(); stall > 0 {
+	if stall := session.options.encoder_stall_ms; stall > 0 {
 		// Test hook: one sleep before the first write, then normal pacing.
 		time.sleep(time.Duration(stall) * time.Millisecond)
 	}

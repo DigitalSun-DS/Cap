@@ -21,6 +21,12 @@ Test_Tier :: enum u8 {
 	Hardware = 2,
 }
 
+Test_Scope :: enum u8 {
+	Package,
+	Headless,
+	App,
+}
+
 Test_Metric :: struct {
 	name:  string,
 	value: f64,
@@ -37,10 +43,46 @@ Test_Result :: struct {
 	started: time.Tick,
 }
 
+Test_Args :: struct {
+	name:              string,
+	open_path:         string,
+	open_project:      string,
+	keep_project:      bool,
+	player_seconds:    f64,
+	player_seek:       f64,
+	av_sync_seconds:   f64,
+	rate_speed:        f64,
+	bench_steps:       int,
+	bench_step_frames: int,
+	record_seconds:    int,
+	record_fps:        int,
+	record_mic:        bool,
+	record_system_audio: bool,
+	record_display:    int,
+	record_window:     string,
+	record_window_region: bool,
+	record_area:       [4]int,
+	has_record_area:   bool,
+}
+
+Runner_Result :: enum u8 {
+	Done,
+	Open_Ui,
+}
+
+Runner :: proc(args: ^Test_Args) -> Runner_Result
+
+Runner_Entry :: struct {
+	name: string,
+	run:  Runner,
+}
+
 Test_Spec :: struct {
 	name:    string,
 	flag:    string,
 	tier:    Test_Tier,
+	scope:   Test_Scope,
+	package_path: string,
 	needs:   string,
 	summary: string,
 	json:    bool,
@@ -48,30 +90,41 @@ Test_Spec :: struct {
 }
 
 TEST_SPECS := [?]Test_Spec {
-	{"model", "", .Model, "odin", "timeline math and project JSON in the model package", false, nil},
-	{"project", "--project-test", .Software, "video file", "project save/load against real media", true, {"--project-test", "--open", "{fixture}"}},
-	{"cap-project", "--cap-project-test", .Software, "Cap project dir", "read-only Cap project import", true, {"--cap-project-test", "--open", "{cap_project}"}},
-	{"cap-write", "--cap-write-test", .Software, "video file", "Cap project writer round trip", true, {"--cap-write-test", "--open", "{fixture}"}},
-	{"export", "--export-test", .Software, "video file, encoder", "FFmpeg timeline export with progress", true, {"--export-test", "{open_source}"}},
-	{"thumbs", "--thumbs-test", .Software, "video file", "filmstrip generation", true, {"--thumbs-test", "--open", "{fixture}"}},
-	{"encode", "--encode-test", .Software, "encoder", "raw BGRA pipe encode", false, nil},
-	{"mic", "--mic-test", .Hardware, "microphone", "mic capture to WAV", false, nil},
-	{"mux", "--mux-test", .Software, "video file", "AAC mux", false, nil},
-	{"record", "--record-test", .Hardware, "display or window", "capture session to MP4", false, nil},
-	{"smoke", "--smoke", .Hardware, "window, GPU", "native window created and rendered", true, {"--smoke"}},
-	{"shot", "--shot", .Hardware, "GPU, optional video", "offscreen render and scrub drag snapshot", true, nil},
-	{"decode", "--decode-test", .Hardware, "video file, DXVA", "scrub decoder frames and cache", true, {"--decode-test", "--open", "{fixture}"}},
-	{"decode-compare", "--decode-compare", .Hardware, "video file, DXVA", "MF frames against the FFmpeg fallback", true, {"--decode-compare", "--open", "{compare_fixture}"}},
-	{"scrub", "--scrub-benchmark", .Hardware, "video file, DXVA", "scrub drag latency", true, {"--scrub-benchmark", "--open", "{fixture}", "--bench-steps", "{bench_steps}", "--bench-step-frames", "{bench_step_frames}"}},
-	{"player", "--player-test", .Hardware, "window, GPU, audio", "preview playback pacing", true, {"--player-test", "{open_source}", "--player-seconds", "{player_seconds}"}},
-	{"player-seek", "--player-seek-test", .Hardware, "window, GPU, audio", "paused seek accuracy", true, {"--player-seek-test", "{open_source}", "--player-seek", "{seek_seconds}"}},
-	{"av-sync", "--av-sync-test", .Hardware, "window, GPU, audio", "audio master clock through a source cut", true, {"--av-sync-test", "{open_source}", "--av-sync-seconds", "{av_sync_seconds}"}},
-	{"rate", "--rate-test", .Hardware, "window, GPU, audio", "speed preset playback rate", true, {"--rate-test", "--open", "{fixture}", "--rate-speed", "2"}},
-	{"audio", "--audio-test", .Hardware, "audio device", "preview audio ring buffer", false, nil},
-	{"system-audio", "--system-audio-test", .Hardware, "loopback device", "WASAPI loopback capture", false, nil},
-	{"scale", "--scale-test", .Software, "none", "window resize scaling", false, nil},
-	{"list-sources", "--list-sources", .Software, "desktop", "enumerate capture sources", false, nil},
-	{"list-audio-devices", "--list-audio-devices", .Hardware, "audio device", "enumerate audio devices", false, nil},
+	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, nil},
+	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, nil},
+	{"options", "", .Model, .Package, "src/options", "odin", "environment options parsing and defaults", false, nil},
+	{"cli", "", .Model, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, nil},
+	{"ffmpeg", "", .Model, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, nil},
+	{"export-unit", "", .Model, .Package, "src/export", "odin", "filter graph, atempo, output duration, rate parsing", false, nil},
+	{"cap-project-unit", "", .Model, .Package, "src/cap_project", "odin", "Cap import/write, path remap, non-destructive write", false, nil},
+	{"settings", "", .Model, .Package, "src/settings", "odin", "settings persistence", false, nil},
+	{"history", "", .Model, .Package, "src/history", "odin", "undo/redo snapshots", false, nil},
+	{"queue", "", .Model, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, nil},
+	{"wav", "", .Model, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, nil},
+	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, {"--project-test", "--open", "{fixture}"}},
+	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, {"--cap-project-test", "--open", "{cap_project}"}},
+	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, {"--cap-write-test", "--open", "{fixture}"}},
+	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, {"--export-test", "{open_source}"}},
+	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, {"--thumbs-test", "--open", "{fixture}"}},
+	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, {"--edit-test", "--open", "{fixture}"}},
+	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", false, nil},
+	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", false, nil},
+	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", false, nil},
+	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", false, nil},
+	{"smoke", "--smoke", .Hardware, .App, "", "window, GPU", "native window created and rendered", true, {"--smoke"}},
+	{"shot", "--shot", .Hardware, .App, "", "GPU, optional video", "offscreen render and scrub drag snapshot", true, nil},
+	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, {"--decode-test", "--open", "{fixture}"}},
+	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, {"--decode-compare", "--open", "{compare_fixture}"}},
+	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, {"--scrub-benchmark", "--open", "{fixture}", "--bench-steps", "{bench_steps}", "--bench-step-frames", "{bench_step_frames}"}},
+	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, {"--player-test", "{open_source}", "--player-seconds", "{player_seconds}"}},
+	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, {"--player-seek-test", "{open_source}", "--player-seek", "{seek_seconds}"}},
+	{"av-sync", "--av-sync-test", .Hardware, .App, "", "window, GPU, audio", "audio master clock through a source cut", true, {"--av-sync-test", "{open_source}", "--av-sync-seconds", "{av_sync_seconds}"}},
+	{"rate", "--rate-test", .Hardware, .App, "", "window, GPU, audio", "speed preset playback rate", true, {"--rate-test", "--open", "{fixture}", "--rate-speed", "2"}},
+	{"audio", "--audio-test", .Hardware, .App, "", "audio device", "preview audio ring buffer", false, nil},
+	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", false, nil},
+	{"scale", "--scale-test", .Software, .App, "", "none", "window resize scaling", false, nil},
+	{"list-sources", "--list-sources", .Software, .App, "", "desktop", "enumerate capture sources", false, nil},
+	{"list-audio-devices", "--list-audio-devices", .Hardware, .App, "", "audio device", "enumerate audio devices", false, nil},
 }
 
 test_result: Test_Result
@@ -189,19 +242,39 @@ test_finish_process :: proc() {
 	}
 }
 
+test_scope_name :: proc(scope: Test_Scope) -> string {
+	switch scope {
+	case .Package:
+		return "package"
+	case .Headless:
+		return "headless"
+	case .App:
+		return "app"
+	}
+	return "unknown"
+}
+
 test_list :: proc(max_tier := 2) {
-	fmt.println("name             tier  json  needs                 summary")
+	fmt.println("name             tier  scope     json  needs                 summary")
 	for spec in TEST_SPECS {
 		if int(spec.tier) > max_tier {
 			continue
 		}
-		fmt.printf("%-16s %d     %-4v  %-21s %s\n", spec.name, int(spec.tier), spec.json, spec.needs, spec.summary)
+		fmt.printf(
+			"%-16s %d     %-8s  %-4v  %-21s %s\n",
+			spec.name,
+			int(spec.tier),
+			test_scope_name(spec.scope),
+			spec.json,
+			spec.needs,
+			spec.summary,
+		)
 	}
 	fmt.println()
-	fmt.println("tier 0: package suites (odin test src/model, src/ffmpeg, src/export, src/cap_project, src/settings, ...)")
-	fmt.println("tier 1: no window, GPU raster, or audio device; safe to run one after another")
+	fmt.println("tier 0: package suites (odin test <package>); no binary")
+	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
-	fmt.println("json=true: the app prints one JSON result line and exits nonzero on failure")
+	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
 	fmt.println("args: the harness command template; tokens are {fixture}, {compare_fixture}, {cap_project},")
 	fmt.println("      {open_source}, {player_seconds}, {av_sync_seconds}, {seek_seconds}, {bench_steps}, {bench_step_frames}")
 }
@@ -236,7 +309,11 @@ test_list_json :: proc(max_tier := 2) {
 		json_escape(&builder, spec.name)
 		strings.write_string(&builder, ",\"flag\":")
 		json_escape(&builder, spec.flag)
-		fmt.sbprintf(&builder, ",\"tier\":%d,\"needs\":", int(spec.tier))
+		fmt.sbprintf(&builder, ",\"tier\":%d,\"scope\":", int(spec.tier))
+		json_escape(&builder, test_scope_name(spec.scope))
+		strings.write_string(&builder, ",\"package\":")
+		json_escape(&builder, spec.package_path)
+		strings.write_string(&builder, ",\"needs\":")
 		json_escape(&builder, spec.needs)
 		strings.write_string(&builder, ",\"summary\":")
 		json_escape(&builder, spec.summary)

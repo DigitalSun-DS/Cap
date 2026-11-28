@@ -6,6 +6,7 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 expect_near :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 	testing.expectf(t, abs(actual - expected) < 1e-9, "%s: got %v, want %v", label, actual, expected)
@@ -16,16 +17,21 @@ expect_equal :: proc(t: ^testing.T, actual, expected: int, label: string) {
 }
 
 test_temp_dir :: proc() -> string {
-	base := os.get_env("TEMP")
-	defer delete(base)
+	base := os.get_env("CAP_TEST_DIR")
+	if base == "" {
+		base = os.get_env("TEMP")
+	}
 	if base == "" {
 		base = os.get_env("TMP")
-		defer delete(base)
 	}
+	unique := time.time_to_unix_nano(time.now())
+	dir := ""
 	if base == "" {
-		return strings.clone(".")
+		dir = fmt.aprintf("odin-studio-model-test-%d", unique)
+	} else {
+		defer delete(base)
+		dir = fmt.aprintf("%s/odin-studio-model-test-%d", base, unique)
 	}
-	dir := filepath.join([]string{base, "odin-studio-model-test"}) or_else "."
 	_ = os2.make_directory_all(dir)
 	return dir
 }
@@ -168,6 +174,7 @@ test_clamp_enforces_minimum_clip :: proc(t: ^testing.T) {
 @(test)
 test_project_round_trip :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
+	defer os2.remove_all(dir)
 	defer delete(dir)
 	media := test_temp_path(dir, "model-test-media.mp4")
 	defer delete(media)
@@ -226,6 +233,7 @@ test_project_round_trip :: proc(t: ^testing.T) {
 @(test)
 test_project_rejects_bad_input :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
+	defer os2.remove_all(dir)
 	defer delete(dir)
 	project := test_temp_path(dir, "model-test-bad.capodin.json")
 	defer delete(project)

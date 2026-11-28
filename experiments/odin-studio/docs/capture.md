@@ -17,8 +17,10 @@ selection:
   largest intersection and converted to output-local coordinates.
 
 Display and window enumeration use DXGI and Win32 respectively. Window capture
-size comes from the WGC item, not `GetWindowRect`: the item includes the
-invisible resize borders and can be a few pixels larger than the visible frame.
+size comes from the WGC item, not `GetWindowRect`. The item follows the DWM
+extended frame bounds, so it is a few pixels smaller than the window rect: a
+1794x753 window rect produced a 1784x748 item. The process is per-monitor DPI
+aware v2, so window items and virtual-screen rectangles are in physical pixels.
 All output dimensions are made even for H.264.
 
 ## Display and area: DXGI Desktop Duplication
@@ -34,24 +36,40 @@ composites it with GDI's `DrawIconEx` into a small DIB that is seeded from and
 copied back into the frame. This handles the cursor mask, alpha and hotspot
 without a per-pixel implementation.
 
+The display can power down while the desktop keeps composing. Desktop
+Duplication then returns black frames or fails with `E_ACCESSDENIED`, so the
+capture path wakes the display before duplicating; that HRESULT means the display
+is off or a secure desktop is active, not a recoverable frame gap.
+`DXGI_ERROR_ACCESS_LOST` and `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` are
+recoverable: the duplication is recreated, and the D3D11 device too if a second
+attempt still fails. DRM-protected content is masked out of the duplicated
+surface; the frame info reports `ProtectedContentMaskedOut`.
+
 ## Window: Windows Graphics Capture
 
 `src/recorder/wgc.odin` hand-binds the WGC COM interfaces and uses a
 free-threaded `Direct3D11CaptureFramePool`, polling `TryGetNextFrame` from the
-capture worker. It does not need a DispatcherQueue or an event handler.
+capture worker. It does not need a DispatcherQueue or an event handler. A
+non-free-threaded pool also works without a `DispatcherQueue`, but the recorder
+uses only the free-threaded path.
 
 - `IGraphicsCaptureItemInterop::CreateForWindow` creates the item.
-- Cursor capture is enabled through `IGraphicsCaptureSession2`; the yellow
-  capture border is disabled through `IGraphicsCaptureSession3` where Windows
-  supports it.
+- Cursor capture is enabled through `IGraphicsCaptureSession2`. The cursor is
+  only drawn when it is over the captured window. The yellow capture border is
+  disabled through `IGraphicsCaptureSession3` where Windows supports it;
+  disabling it needs the `graphicsCaptureWithoutBorder` capability, and without
+  that capability the call fails, often with `E_ACCESSDENIED`, so capture
+  continues with the system border.
 - Each frame's `IDirect3DSurface` is queried for `IDirect3DDxgiInterfaceAccess`
   and the underlying `ID3D11Texture2D`, copied to a staging texture and read
-  back.
+  back. WGC may pad the texture beyond the frame's `ContentSize`; only the
+  `ContentSize` rows are copied, so the packed BGRA frame is exactly that size.
 - WGC only delivers frames when the window content changes. The CFR loop
   repeats the last frame, so a static window still produces a constant-rate
   stream.
-- A closed or minimized window ends the capture with a note; the video already
-  recorded is kept.
+- A closed or minimized window ends the capture with a note; a window that stays
+  minimized or off-screen may never produce frames. The video already recorded is
+  kept.
 - The output size is fixed at the initial item size. If the window is resized,
   WGC content and DXGI crops are scaled to fit that size with centred black bars,
   so the recording keeps its dimensions. Follow mode tracks moves automatically;
@@ -71,8 +89,27 @@ returned by `GetSystemMetrics`, so the result maps directly to Desktop
 Duplication and WGC pixels.
 
 Mouse capture owns the drag; Escape, right-click, window close and a
-click-without-drag cancel. The overlay runs a nested Win32 message loop on the
-BUI UI thread and returns to BUI when the window is destroyed.
+click-without-drag cancel. A drag shorter than 8x8 pixels is a cancel. The drag
+is normalized, so dragging up or left produces the same rectangle. The overlay
+runs a nested Win32 message loop on the BUI UI thread and returns to BUI when the
+window is destroyed.
+
+The overlay draws a 2 px accent border, white corner handles and a fixed 15 px
+size label into a premultiplied BGRA DIB. The label is small on high-DPI
+displays; selection geometry is still physical pixels. Windows hit-tests a
+layered window against its alpha channel, so the transparent selection passes
+clicks through. The first press lands on the dimmed area because nothing is
+selected yet, and mouse capture keeps the rest of the drag; there is no second
+selection inside an existing one.
+
+Escape needs focus. The overlay raises and focuses itself after showing, but
+Windows can refuse a foreground steal when it is opened from a background
+context; right-click and click-without-drag cancel do not depend on focus. The
+window is destroyed before the rectangle is printed, but DWM composes
+asynchronously, so a recorder that grabs a frame immediately can catch one dimmed
+frame. Let the overlay disappear before the first capture. The 2 px border is
+drawn inside the reported rectangle, so the full area is available once it is
+gone.
 
 ## Encoder and pacing
 
@@ -115,39 +152,20 @@ Cap's `amix` normalization), trimmed to the encoded video frame count, and muxed
 as stereo AAC. `-shortest` is deliberately not used, so an audio buffer that
 reaches its limit does not truncate the video. Each buffer is currently capped
 at ten minutes in memory; system audio records one selected endpoint, with no
-per-app capture.
+per-app capture. The microphone uses the selected capture device, or the system
+default when enumeration flags none. No capture devices or zero captured samples
+means the device is unavailable, muted or access is denied.
 
 ## Headless checks
 
-```powershell
-.\.build\cap-studio.exe --list-sources
-.\.build\cap-studio.exe --record-test --record-seconds 2
-.\.build\cap-studio.exe --record-test --record-window "Notepad" --record-seconds 2
-.\.build\cap-studio.exe --record-test --record-window-region "Notepad" --record-seconds 2
-.\.build\cap-studio.exe --record-test --record-area 100 100 800 600 --record-seconds 2
-.\.build\cap-studio.exe --record-test --record-fps 120 --no-mic --record-seconds 2
-.\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
-$env:CAP_RECORD_ENCODER_STALL_MS = "1000"   # one stall before the first encoder write
-.\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30
-Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
-.\.build\cap-studio.exe --system-audio-test
-.\.build\cap-studio.exe --area-test
-```
-
-The `tools/wgc_probe` and `tools/area_probe` programs are the isolated spikes
-used to verify the two Win32 pieces before they were integrated.
+The full command catalogue is in [`../README.md`](../README.md). `--record-test`
+prints captured/encoded frames, queue drops and the microphone/system start
+offsets; `CAP_RECORD_ENCODER_STALL_MS` injects one stall before the first write.
+Capture and audio behaviour is covered by the `record`, `mic`, `list-sources` and
+`list-audio-devices` registry cases; the standalone hardware probes were
+retired.
 
 ## Current limits
 
-- One monitor at a time; an area that spans monitors is clipped to the display
-  with the largest overlap.
-- WGC window capture needs Windows 10 1903 or newer and an allowed screen
-  capture policy.
-- Window resizes are scaled to the initial output size as part of capture, with
-  DXGI cursors composited before the scale.
-- Cursor capture in window mode is WGC's; display/area use the GDI composite.
-  Cursor effects and click metadata are not recorded.
-- System audio records one selected output endpoint; there is no per-app
-  capture, and the callback-based start offset is quantized by the WASAPI
-  period. Buffers are still capped at ten minutes in memory, and camera capture
-  is absent.
+The canonical lists are [`../README.md`](../README.md) for user-facing limits and
+[`../plan.md`](../plan.md) for engineering limits.

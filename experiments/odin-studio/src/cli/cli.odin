@@ -1,0 +1,177 @@
+package cli
+
+import "core:strconv"
+
+import "../harness"
+
+Command :: enum u8 {
+	Ui,
+	List_Tests,
+	Run_Test,
+	Select_Area,
+	Set_Output,
+	Set_Mic,
+	Set_System,
+}
+
+Result :: struct {
+	command: Command,
+	json:    bool,
+	setting: string,
+	args:    harness.Test_Args,
+}
+
+parse :: proc(argv: []string) -> Result {
+	result := Result {
+		command = .Ui,
+		args = harness.Test_Args {
+			player_seconds    = 10,
+			player_seek       = 5,
+			av_sync_seconds   = 6,
+			rate_speed        = 2,
+			bench_steps       = 30,
+			bench_step_frames = 4,
+			record_seconds    = 1,
+			record_fps        = 30,
+			record_mic        = true,
+		},
+	}
+
+	for index := 1; index < len(argv); index += 1 {
+		arg := argv[index]
+		switch arg {
+		case "--area-test":
+			result.command = .Select_Area
+		case "--list-tests":
+			if result.command != .Select_Area {
+				result.command = .List_Tests
+			}
+		case "--json":
+			result.json = true
+		case "--open":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.open_path = argv[index]
+			}
+		case "--open-project":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.open_project = argv[index]
+			}
+		case "--keep-project":
+			result.args.keep_project = true
+		case "--record-seconds":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.record_seconds = max(int_value(argv[index], 1), 1)
+			}
+		case "--record-fps":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.record_fps = clamp(int_value(argv[index], 30), 1, 120)
+			}
+		case "--no-mic":
+			result.args.record_mic = false
+		case "--system-audio":
+			result.args.record_system_audio = true
+		case "--record-display":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.record_display = max(int_value(argv[index], 0), 0)
+			}
+		case "--record-window":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.record_window = argv[index]
+			}
+		case "--record-window-region":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.record_window = argv[index]
+				result.args.record_window_region = true
+			}
+		case "--record-area":
+			if index + 4 < len(argv) {
+				for i in 0 ..< 4 {
+					result.args.record_area[i] = int_value(argv[index + 1 + i], 0)
+				}
+				result.args.has_record_area = true
+				index += 4
+			}
+		case "--rate-speed":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value > 0 {
+					result.args.rate_speed = value
+				}
+			}
+		case "--av-sync-seconds":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value > 0 {
+					result.args.av_sync_seconds = value
+				}
+			}
+		case "--player-seconds":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value > 0 {
+					result.args.player_seconds = value
+				}
+			}
+		case "--player-seek":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value >= 0 {
+					result.args.player_seek = value
+				}
+			}
+		case "--bench-steps":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.bench_steps = max(int_value(argv[index], 30), 1)
+			}
+		case "--bench-step-frames":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.bench_step_frames = max(int_value(argv[index], 4), 1)
+			}
+		case "--test":
+			if index + 1 < len(argv) {
+				index += 1
+				result.command = .Run_Test
+				result.args.name = argv[index]
+			}
+		case "--audio-output", "--mic-device", "--system-device":
+			if index + 1 < len(argv) {
+				index += 1
+				result.setting = argv[index]
+				switch arg {
+				case "--audio-output":
+					result.command = .Set_Output
+				case "--mic-device":
+					result.command = .Set_Mic
+				case "--system-device":
+					result.command = .Set_System
+				}
+			}
+		case:
+			for spec in harness.test_specs() {
+				if spec.flag != "" && spec.flag == arg {
+					result.command = .Run_Test
+					result.args.name = spec.name
+				}
+			}
+		}
+	}
+
+	return result
+}
+
+int_value :: proc(text: string, fallback: int) -> int {
+	value, ok := strconv.parse_int(text)
+	if !ok {
+		return fallback
+	}
+	return int(value)
+}

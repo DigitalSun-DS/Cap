@@ -11,6 +11,7 @@ import "base:runtime"
 
 import "bui"
 import "export"
+import "model"
 import "recorder"
 
 Export_Job :: struct {
@@ -18,7 +19,7 @@ Export_Job :: struct {
 	done:    b32,
 	ok:      b32,
 	thread:  ^thread.Thread,
-	timeline: Timeline,
+	timeline: model.Timeline,
 	output:  string,
 	error:   string,
 	started: time.Time,
@@ -27,6 +28,11 @@ Export_Job :: struct {
 }
 
 export_job: Export_Job
+export_job_options: export.Export_Options
+
+export_job_configure :: proc(options: export.Export_Options) {
+	export_job_options = options
+}
 
 export_job_active :: proc() -> bool {
 	return bool(sync.atomic_load(&export_job.running))
@@ -62,7 +68,7 @@ export_worker :: proc(t: ^thread.Thread) {
 
 	sources := job.timeline.sources[:]
 	clips := job.timeline.clips[:]
-	ok, err := export.render_controlled(sources, clips, job.output, &job.control)
+	ok, err := export.render_controlled(sources, clips, job.output, &job.control, export_job_options)
 	sync.lock(&job.mutex)
 	job.ok = b32(ok)
 	job.error = err
@@ -70,7 +76,7 @@ export_worker :: proc(t: ^thread.Thread) {
 	sync.atomic_store(&job.done, true)
 }
 
-export_job_start :: proc(timeline: ^Timeline, output: string) -> (ok: bool, err: string) {
+export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool, err: string) {
 	if export_job_active() {
 		return false, "an export is already running"
 	}
@@ -81,7 +87,7 @@ export_job_start :: proc(timeline: ^Timeline, output: string) -> (ok: bool, err:
 		return false, "nothing to export"
 	}
 
-	timeline_copy(&export_job.timeline, timeline)
+	model.timeline_copy(&export_job.timeline, timeline)
 	export_job.output = strings.clone(output)
 	export_job.error = ""
 	export_job.ok = false
@@ -93,7 +99,7 @@ export_job_start :: proc(timeline: ^Timeline, output: string) -> (ok: bool, err:
 	export_job.thread = thread.create(export_worker)
 	if export_job.thread == nil {
 		sync.atomic_store(&export_job.running, false)
-		timeline_clear(&export_job.timeline)
+		model.timeline_clear(&export_job.timeline)
 		delete(export_job.output)
 		export_job.output = ""
 		return false, "could not start the export thread"
@@ -121,7 +127,7 @@ export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string)
 	sync.unlock(&export_job.mutex)
 
 	output = strings.clone(export_job.output)
-	timeline_clear(&export_job.timeline)
+	model.timeline_clear(&export_job.timeline)
 	delete(export_job.output)
 	export_job.output = ""
 	if export_job.error != "" {
@@ -144,7 +150,7 @@ export_job_shutdown :: proc() {
 		thread.destroy(export_job.thread)
 		export_job.thread = nil
 	}
-	timeline_clear(&export_job.timeline)
+	model.timeline_clear(&export_job.timeline)
 	if export_job.output != "" {
 		delete(export_job.output)
 		export_job.output = ""

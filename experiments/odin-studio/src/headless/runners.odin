@@ -1,0 +1,50 @@
+package headless
+
+import "../harness"
+
+project_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	run_project(args.open_path, args.keep_project)
+	return .Done
+}
+
+cap_project_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	run_cap_project(args.open_path)
+	return .Done
+}
+
+cap_write_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	run_cap_write(args.open_path)
+	return .Done
+}
+
+export_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	if args.open_project != "" {
+		run_export_project(args.open_project)
+	} else {
+		run_export(args.open_path)
+	}
+	return .Done
+}
+
+thumbs_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	run_thumbs(args.open_path)
+	return .Done
+}
+
+edit_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+	run_edit(args.open_path)
+	return .Done
+}
+
+HEADLESS_RUNNERS := [?]harness.Runner_Entry {
+	{"project", project_runner},
+	{"cap-project", cap_project_runner},
+	{"cap-write", cap_write_runner},
+	{"export", export_runner},
+	{"thumbs", thumbs_runner},
+	{"edit", edit_runner},
+}
+
+runners :: proc() -> []harness.Runner_Entry {
+	return HEADLESS_RUNNERS[:]
+}

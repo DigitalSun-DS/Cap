@@ -6,6 +6,8 @@ import "core:strings"
 import "core:time"
 
 import "bui"
+import "harness"
+import "model"
 
 AV_SYNC_AUDIO_LIMIT_MS :: 50.0
 AV_SYNC_VIDEO_LIMIT_MS :: 50.0
@@ -81,14 +83,14 @@ run_video_sync_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 ) {
-	test_begin("av-sync", .Hardware)
+	harness.test_begin("av-sync", .Hardware)
 	if path == "" && project_path == "" {
-		test_abort("needs --open <video> or --open-project <project>")
+		harness.test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		test_abort("GPU renderer did not become ready")
+		harness.test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -98,7 +100,7 @@ run_video_sync_test :: proc(
 		editor_load(path)
 	}
 	if !player_wait_media(win, 5000) {
-		test_abort("could not load the media")
+		harness.test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
@@ -173,8 +175,8 @@ av_sync_sample :: proc(now: time.Time, audio_ms, video_ms: ^f64) -> bool {
 	   player_has_frame() &&
 	   time.duration_seconds(time.since(av_sync_video_anchor)) >= AV_SYNC_VIDEO_SETTLE_SECONDS {
 		clip := editor.timeline.clips[editor.active_clip]
-		clip_start := timeline_clip_start(&editor.timeline, editor.active_clip)
-		expected := clip.source_in + (editor.playhead - clip_start) * clip_speed(clip)
+		clip_start := model.timeline_clip_start(&editor.timeline, editor.active_clip)
+		expected := clip.source_in + (editor.playhead - clip_start) * model.clip_speed(clip)
 		video_ms^ = max(video_ms^, abs(player_presented_time() - expected) * 1000)
 	}
 	return measured
@@ -220,7 +222,7 @@ av_sync_find_cut :: proc() -> bool {
 			continue
 		}
 		av_sync_cut_clip = index
-		av_sync_cut_boundary = timeline_clip_start(&editor.timeline, index)
+		av_sync_cut_boundary = model.timeline_clip_start(&editor.timeline, index)
 		return true
 	}
 	return false
@@ -306,21 +308,21 @@ av_sync_finish :: proc(win: ^bui.BKWindow, reason: string) {
 		AV_SYNC_AUDIO_LIMIT_MS,
 		AV_SYNC_VIDEO_LIMIT_MS,
 	)
-	test_metric("play_audio_ms", av_sync_play_audio_ms)
-	test_metric("play_video_ms", av_sync_play_video_ms)
-	test_metric("pause_audio_ms", av_sync_pause_audio_ms)
-	test_metric("pause_video_ms", av_sync_pause_video_ms)
-	test_metric("cut_audio_ms", av_sync_cut_audio_ms)
-	test_metric("cut_video_ms", av_sync_cut_video_ms)
-	test_metric("cut_gap_ms", av_sync_cut_gap_ms)
-	test_metric("cut_valid", av_sync_cut_valid ? 1 : 0)
+	harness.test_metric("play_audio_ms", av_sync_play_audio_ms)
+	harness.test_metric("play_video_ms", av_sync_play_video_ms)
+	harness.test_metric("pause_audio_ms", av_sync_pause_audio_ms)
+	harness.test_metric("pause_video_ms", av_sync_pause_video_ms)
+	harness.test_metric("cut_audio_ms", av_sync_cut_audio_ms)
+	harness.test_metric("cut_video_ms", av_sync_cut_video_ms)
+	harness.test_metric("cut_gap_ms", av_sync_cut_gap_ms)
+	harness.test_metric("cut_valid", av_sync_cut_valid ? 1 : 0)
 	if av_sync_fail != "" {
-		_ = test_fail("%s", av_sync_fail)
+		_ = harness.test_fail("%s", av_sync_fail)
 		fmt.printf("av-sync-test fail: %s\n", av_sync_fail)
 	} else {
 		fmt.println("av-sync-test ok")
 	}
-	test_end()
+	harness.test_end()
 	bui.BK_window_quit()
 }
 

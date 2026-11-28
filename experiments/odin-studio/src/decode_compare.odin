@@ -6,6 +6,7 @@ import "core:os/os2"
 
 import "export"
 import "ffmpeg"
+import "harness"
 import "mf"
 
 DECODE_COMPARE_MAX_RMSE :: 0.06
@@ -74,19 +75,19 @@ decode_compare_ffmpeg_frame :: proc(path: string, at: f64, out_w: int) -> (rgb: 
 }
 
 decode_compare_test :: proc(path: string) {
-	test_begin("decode-compare", .Hardware)
+	harness.test_begin("decode-compare", .Hardware)
 	if path == "" {
-		test_abort("pass --open <video>")
+		harness.test_abort("pass --open <video>")
 		return
 	}
 
 	thread_ok, thread_err := mf.thread_init()
 	if !thread_ok {
 		if thread_err != "" {
-			test_abort("Media Foundation unavailable: %s", thread_err)
+			harness.test_abort("Media Foundation unavailable: %s", thread_err)
 			delete(thread_err)
 		} else {
-			test_abort("Media Foundation unavailable")
+			harness.test_abort("Media Foundation unavailable")
 		}
 		return
 	}
@@ -99,30 +100,30 @@ decode_compare_test :: proc(path: string) {
 	opened, open_err := mf.open(&reader, path, u32(compare_w))
 	if !opened {
 		if open_err != "" {
-			test_abort("Media Foundation hardware decode unavailable: %s", open_err)
+			harness.test_abort("Media Foundation hardware decode unavailable: %s", open_err)
 			delete(open_err)
 		} else {
-			test_abort("Media Foundation hardware decode unavailable")
+			harness.test_abort("Media Foundation hardware decode unavailable")
 		}
-		test_detail("this check validates the hardware scrub path; no fallback is attempted")
+		harness.test_detail("this check validates the hardware scrub path; no fallback is attempted")
 		return
 	}
 	defer mf.close(&reader)
 
 	info := mf.info(&reader)
 	if info.Fps_N == 0 || info.Fps_D == 0 {
-		test_abort("the source has no frame rate")
+		harness.test_abort("the source has no frame rate")
 		return
 	}
 	fps := f64(info.Fps_N) / f64(info.Fps_D)
 	if info.Duration <= 0 {
-		test_abort("the source has no duration")
+		harness.test_abort("the source has no duration")
 		return
 	}
 	mf_out_w := int(info.Out_W)
 	mf_out_h := int(info.Out_H)
 	if mf_out_w <= 0 || mf_out_h <= 0 {
-		test_abort("Media Foundation returned no output size")
+		harness.test_abort("Media Foundation returned no output size")
 		return
 	}
 	frame_bytes := mf_out_w * mf_out_h * 3
@@ -139,17 +140,17 @@ decode_compare_test :: proc(path: string) {
 
 		mf_rgb, _, mf_ok := mf.read_frame(&reader, mf_at)
 		if !mf_ok {
-			test_abort("Media Foundation decode failed at frame %d", frame)
+			harness.test_abort("Media Foundation decode failed at frame %d", frame)
 			return
 		}
 		ffmpeg_rgb, ffmpeg_ok := decode_compare_ffmpeg_frame(path, ffmpeg_at, compare_w)
 		if !ffmpeg_ok {
-			test_abort("FFmpeg decode failed at frame %d", frame)
+			harness.test_abort("FFmpeg decode failed at frame %d", frame)
 			return
 		}
 
 		if len(mf_rgb) != frame_bytes || len(ffmpeg_rgb) != frame_bytes {
-			test_abort(
+			harness.test_abort(
 				"frame size mismatch mf %d ffmpeg %d expected %d",
 				len(mf_rgb),
 				len(ffmpeg_rgb),
@@ -183,17 +184,17 @@ decode_compare_test :: proc(path: string) {
 		}
 	}
 
-	test_metric("rmse", worst_rmse)
-	test_metric("allowance", DECODE_COMPARE_MAX_RMSE)
+	harness.test_metric("rmse", worst_rmse)
+	harness.test_metric("allowance", DECODE_COMPARE_MAX_RMSE)
 	fmt.printf(
 		"decode-compare worst rmse %.4f allowance %.2f\n",
 		worst_rmse,
 		DECODE_COMPARE_MAX_RMSE,
 	)
 	if worst_rmse > DECODE_COMPARE_MAX_RMSE {
-		test_abort("RMSE above allowance %.4f", worst_rmse)
+		harness.test_abort("RMSE above allowance %.4f", worst_rmse)
 		return
 	}
 	fmt.println("decode-compare ok")
-	test_end()
+	harness.test_end()
 }

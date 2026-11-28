@@ -4,6 +4,9 @@ The spike replaces the Rust + GPUI desktop shell with an Odin + BUI shell. The
 long-term goal is a full Odin implementation of the local Studio: capture,
 editing and local export. No server, account or cloud path exists in this app.
 
+This file keeps the design rationale and structure; status and next steps are
+linked from the status section below.
+
 ## Capture architecture
 
 See [`capture.md`](capture.md) for the source model and Win32 details.
@@ -30,15 +33,17 @@ The short version:
 
 ## Editor architecture
 
-`src/model/timeline.odin` owns the editable model; `src/editor.odin` owns preview,
-playback and the custom timeline node; `src/export/` renders the same ranges.
-See [`editor.md`](editor.md) for the full model and formulas.
+`src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
+pure view, trim-session and cut-transition decisions; `src/editor.odin` owns
+preview, playback and the custom timeline node; `src/export/` renders the same
+ranges. See [`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
   sources[]                 path, duration, size, fps, audio flag
   clips[]                   source, source_in, source_out, speed, name
 editor
+  editor_state              view math, hit tests, trim session, run/cut action
   player                    one active source: MF/DXVA reader, 4-frame queue
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
@@ -103,42 +108,13 @@ Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
 drag did not change anything.
 
-## Verified building blocks
+## Status and remaining work
 
-| Need | Odin today | Plan |
-|---|---|---|
-| UI | BUI C kit, hand-bound | grow the binding only as widgets are needed |
-| Display capture | DXGI Desktop Duplication, crop, cursor | multi-display selection is done; GPU crop is future |
-| Window capture | Windows Graphics Capture (free-threaded pool, polling) | bounded frame queue |
-| Window resize | CPU bilinear fit to the initial output, centred letterbox | GPU video processor |
-| Area selection | Layered full-virtual-screen overlay | ratios/snapping if wanted |
-| Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux, bounded capture queue | crash-safe fragments |
-| Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; device pickers; first-callback offset alignment; mixed at stop | streaming writer, sample-accurate offsets |
-| Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (hardware-only; per-file FFmpeg fallback); audio clock is the playback master, video rate-follows | BUI preview presentation latency; frame cache warmup |
-| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices, two prepared session slots | clip offsets and export track mixing |
-| Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
-| Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
-| Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |
-| Camera | none | Media Foundation source reader (phase 3) |
-
-## Phases
-
-1. **Shell (done)** — BUI window, theme switch, headless smoke and screenshot.
-2. **Capture (done)** — display, window and area sources; WGC window capture;
-   area overlay; cursor compositing; hardware H.264 selection; quality cap; mic
-   and WASAPI loopback system audio; AAC mux; resize scaling. Quality uses a
-   maximum height and FFmpeg scaling.
-3. **Camera** — Media Foundation source reader; composite the camera bubble.
-4. **Projects and editor** — timeline model, BUI custom canvas, preview through
-   a worker decoder, open/save local projects. Done: multi-clip source-range
-   model, output↔source mapping, trim/split/delete, undo/redo, speed presets,
-   project JSON, cross-clip playback, exact-frame scrub decode, filmstrip
-   fallback, preview audio, read-only Cap project import. Next: snapping and
-   Cap project writing.
-5. **Export and shell polish** — offline renderer, presets, settings,
-   permissions, tray, hotkeys. First export slice done: FFmpeg trim/concat with
-   hardware H.264 and AAC with silence fill. Next: a renderer that shares the preview's
-   per-frame mapping and composites overlays.
+The feature inventory, build commands and user-facing limits live in
+[`../README.md`](../README.md). Ordered next steps are in
+[`../plan.md`](../plan.md); per-concern gaps and deliberate non-parity are in
+[`rust-parity.md`](rust-parity.md). This file does not keep a second status or
+phase list.
 
 ## Project format
 
@@ -185,6 +161,17 @@ describes behaviour, caps and the design trade-offs behind them.
   Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
   two clocks are reconciled periodically rather than sample-locked.
 
+## Configuration
+
+`src/options` parses the `CAP_*` environment once at startup into one `Options`
+struct. `main` then configures each service once (`ffmpeg.configure`,
+`settings.configure`, `player_configure`, `decode_configure`,
+`mf.configure_adapter`, `diag_configure` and `export_job_configure`) instead of
+reading environment variables at call sites. A value therefore has one parse
+site, one default and one test surface (`odin test src/options`); changing a
+`CAP_*` variable takes effect on the next start. `src/cli` holds the shared
+command-line parsing used by the app and `tools/headless`.
+
 ## Test architecture
 
 The test surface is layered so an agent can validate the cheapest thing that
@@ -192,24 +179,23 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `check.ps1 -Tier 0` (`odin test` per package) | timeline, project JSON, playback selection, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~4 s total, no binary |
-| 1 | `check.ps1 -Tier 1 -Headless` | packages + export, project, Cap write, thumbnails, Cap import against real media | ~1 s build + ~5 s, no BUI/MSVC |
-| 2 | `check.ps1` | window, DXVA decode, playback, audio | serial, GPU-bound |
+| 0 | `check.ps1 -Tier 0` (`odin test <package>` from the registry) | timeline, project JSON, playback selection, editor view math, hit testing and trim/cut sessions, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~7 s total, no app binary (includes the registry build and the runner self-test) |
+| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~1 s build + ~5 s, no BUI/MSVC |
+| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio | serial, GPU-bound |
 
-`src/model`, `src/history`, `src/ffmpeg`, `src/export`, `src/cap_project`,
-`src/settings`, `src/harness`, `src/thumbs`, `src/headless`,
-`src/recorder/queue` and `src/recorder/wav` are real packages with `@(test)`
-suites where the code is pure. `export` imports `ffmpeg` and `model` only, so it
-never links BUI, DXGI, Media Foundation or miniaudio, and it takes
-`model.Timeline_Source`/`Timeline_Clip` directly instead of mirroring them. The
-app imports packages through the `src/*_shim.odin` aliases, so the editor and
-export call sites keep unqualified names while each package compiles and tests
-alone. `tools/headless` is a second `main` package over `harness`/`headless`
-that links no BUI, no win32 and no `src/lib`, so tier 1 runs on a clean checkout
-with only Odin and FFmpeg. Odin has no incremental compilation, so these
-boundaries are also build boundaries: package tests and the headless build never
-pay the full app link; the shipped app still links everything reachable from
-`src/main.odin`.
+`src/model`, `src/editor_state`, `src/options`, `src/cli`, `src/history`,
+`src/ffmpeg`, `src/export`, `src/cap_project`, `src/settings`, `src/harness`,
+`src/thumbs`, `src/headless`, `src/recorder/queue` and `src/recorder/wav` are
+real packages with `@(test)` suites where the code is pure. `export` imports
+`ffmpeg` and `model` only, so it never links BUI, DXGI, Media Foundation or
+miniaudio, and it takes `model.Timeline_Source`/`Timeline_Clip` directly instead
+of mirroring them. Packages are imported with qualified names; the former
+`src/*_shim.odin` alias files were removed. `tools/headless` is a second `main`
+package over `harness`/`headless` that links no BUI, no win32 and no `src/lib`,
+so tier 1 runs on a clean checkout with only Odin and FFmpeg. Odin has no
+incremental compilation, so these boundaries are also build boundaries: package
+tests and the headless build never pay the full app link; the shipped app still
+links everything reachable from `src/main.odin`.
 
 Every converted headless test prints one JSON line:
 
@@ -221,12 +207,15 @@ and exits nonzero on failure. `scripts/check.ps1` schedules tests, applies
 timeouts and gates on named metrics; assertions belong in the test. The registry
 in `src/harness/harness.odin` drives `--list-tests`, `--test` and the harness
 check list, including the argument template for each case, so the inventory is
-not duplicated in prose or in the PowerShell script.
+not duplicated in prose or in the PowerShell script. `--list-tests --json` emits
+`tier`, `scope`, `package`, `needs`, `summary` and the argument template for
+every row; `scope`/`package` are the tier boundary (package, `tools/headless` or
+app binary). Entry points, tier contents and the `check.ps1` schedule are in
+[`../README.md`](../README.md).
 
 Fixtures come from `scripts/fixtures.ps1` and are described by
 `scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
-without B-frames to match the capture encoder; a High-profile B-frame file
-currently falls back to the FFmpeg preview decoder and is a separate repro.
+without B-frames to match the capture encoder.
 `bars-1080p60.mp4` is low-frequency content for the MF-vs-FFmpeg comparison,
 because dense test patterns overstate chroma-scaling differences.
 `CAP_TEST_DIR` and `CAP_SETTINGS_PATH` isolate artifacts and device settings so
@@ -243,10 +232,11 @@ two runs (or two agents) can share a machine.
   window capture and resize scaling; multi-monitor edge cases still need work.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
-- `src/editor.odin` still mixes the editable session state (selection, drag,
-  prepared run, undo stacks over BUI node handles) with the BUI node/draw layer;
-  its pure pieces now live in `model` and `history`, and the remaining split is
-  view vs state.
+- `src/editor.odin` mixes UI and playback effects with editable session state;
+  the decisions now live in the pure packages: `model` owns the timeline,
+  `history` owns undo stacks, and `editor_state` owns selection, trim sessions,
+  run boundaries and the cut transition. `editor.odin` applies the state and
+  keeps the BUI node/draw layer.
 - Preview/export parity still needs the real-media export check; the graph math
   now consumes `model.Timeline` directly, so the old mirrored types cannot drift.
 - GPL/AGPL applies to the whole linked app.

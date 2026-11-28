@@ -14,10 +14,15 @@ App_Settings :: struct {
 }
 
 app_settings: App_Settings
+settings_file: string
+
+configure :: proc(path: string) {
+	settings_file = path
+}
 
 settings_path :: proc() -> string {
-	if override := os.get_env("CAP_SETTINGS_PATH"); override != "" {
-		return override
+	if settings_file != "" {
+		return strings.clone(settings_file)
 	}
 	appdata := os.get_env("APPDATA")
 	if appdata != "" {

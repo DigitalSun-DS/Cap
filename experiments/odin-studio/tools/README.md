@@ -1,15 +1,23 @@
-# Probes
+# Tools
 
-Small standalone programs used to validate pieces of the recorder without the
-app. Build each from `experiments/odin-studio` with:
+`headless/` is the tier 0-1 entry point. It is a second `main` package over
+`src/harness` and `src/headless` that links no BUI, no win32 and no `src/lib`, so
+it builds and runs on a clean checkout with only Odin and FFmpeg.
+
+Build it from `experiments/odin-studio`:
 
 ```powershell
-C:\development\tools\odin\odin.exe build tools/<name> -out:tools/<name>/<name>.exe -debug
+powershell -NoProfile -File build.ps1 -Headless -Release
 ```
 
-- `capture_probe` — DXGI Desktop Duplication: captures 90 frames of the primary
-  output, writes `out/frame0.bmp`, `out/frames.bgra` and `out/meta.txt`.
-  It creates a small moving topmost window so a static desktop still produces
-  frames, and wakes the display before duplicating.
-- `mic_probe` — miniaudio capture: 3 s at 48 kHz mono s16 to `out/mic_probe.wav`.
-  Prints device names, peak and RMS.
+Run one case or list the inventory:
+
+```powershell
+.\.build\cap-studio-headless.exe --list-tests
+.\.build\cap-studio-headless.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
+```
+
+The standalone hardware probes were retired. Their WGC, desktop duplication,
+cursor and audio checks now live in the registry cases in
+`src/harness/harness.odin` and are scheduled by `scripts/check.ps1`; the area
+overlay is exercised by the app's `--area-test` and `--record-area`.

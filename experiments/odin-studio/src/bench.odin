@@ -6,6 +6,7 @@ import "core:slice"
 import "core:time"
 
 import "export"
+import "harness"
 
 BENCH_REGION_FRACTIONS := [5]f64{0.02, 0.17, 0.5, 0.83, 0.98}
 
@@ -43,18 +44,18 @@ bench_wait_frame :: proc(
 }
 
 run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
-	test_begin("scrub", .Hardware)
+	harness.test_begin("scrub", .Hardware)
 	if path == "" {
-		test_abort("pass --open <video>")
+		harness.test_abort("pass --open <video>")
 		return
 	}
 	duration, width, height, fps, _, probe_err := export.probe_media(path)
 	if probe_err != "" {
-		test_abort("probe: %s", probe_err)
+		harness.test_abort("probe: %s", probe_err)
 		return
 	}
 	if duration <= 0 || fps <= 0 {
-		test_abort("the source needs a duration and frame rate")
+		harness.test_abort("the source needs a duration and frame rate")
 		return
 	}
 
@@ -62,7 +63,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 	fps_f := f64(fps)
 	drag_frames := steps * step_frames
 	if drag_frames > last_frame {
-		test_abort("a %d-frame drag does not fit in this %.2fs source", drag_frames, duration)
+		harness.test_abort("a %d-frame drag does not fit in this %.2fs source", drag_frames, duration)
 		return
 	}
 
@@ -70,7 +71,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 	defer decode_stop()
 	out_w := preview_width_for(int(width), int(height))
 	if _, warm := bench_wait_frame(path, 0, fps_f, last_frame, out_w); !warm {
-		test_abort("the first frame did not decode")
+		harness.test_abort("the first frame did not decode")
 		return
 	}
 
@@ -91,7 +92,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 		start := min(int(f64(last_frame) * fraction), last_frame - drag_frames)
 		seek_ms, seek_ok := bench_wait_frame(path, start, fps_f, last_frame, out_w)
 		if !seek_ok {
-			test_abort("a region seek did not decode")
+			harness.test_abort("a region seek did not decode")
 			return
 		}
 		max_seek = max(max_seek, seek_ms)
@@ -101,7 +102,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 			frame := start + step * step_frames
 			ms, ok := bench_wait_frame(path, frame, fps_f, last_frame, out_w)
 			if !ok {
-				test_abort("drag frame %d (step %d) did not decode", frame, step)
+				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
 			}
 			append(&region, ms)
@@ -121,14 +122,14 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 	stats := decode_stats()
 	median := bench_percentile(drag[:], 0.5)
 	p95 := bench_percentile(drag[:], 0.95)
-	test_metric("drag_median_ms", median)
-	test_metric("drag_p95_ms", p95)
-	test_metric("max_seek_ms", max_seek)
-	test_metric("requests", f64(stats.requests))
-	test_metric("restarts", f64(stats.restarts))
-	test_metric("seeks", f64(stats.seeks))
-	test_metric("backend_mf", stats.backend == "mf" ? 1 : 0)
-	test_metric("backend_ffmpeg", stats.backend == "ffmpeg" ? 1 : 0)
+	harness.test_metric("drag_median_ms", median)
+	harness.test_metric("drag_p95_ms", p95)
+	harness.test_metric("max_seek_ms", max_seek)
+	harness.test_metric("requests", f64(stats.requests))
+	harness.test_metric("restarts", f64(stats.restarts))
+	harness.test_metric("seeks", f64(stats.seeks))
+	harness.test_metric("backend_mf", stats.backend == "mf" ? 1 : 0)
+	harness.test_metric("backend_ffmpeg", stats.backend == "ffmpeg" ? 1 : 0)
 	fmt.printf(
 		"scrub-benchmark dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
 		median,
@@ -138,5 +139,5 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 		stats.seeks,
 		stats.backend,
 	)
-	test_end()
+	harness.test_end()
 }

@@ -42,7 +42,7 @@ $taskkill = Join-Path $env:SystemRoot "System32\taskkill.exe"
 if (-not (Test-Path -LiteralPath $taskkill)) {
     $taskkill = "taskkill.exe"
 }
-$invariant = [Globalization.CultureInfo]::InvariantCulture
+. (Join-Path $PSScriptRoot "CheckLib.ps1")
 
 $script:results = New-Object System.Collections.ArrayList
 $script:runFailed = $false
@@ -73,16 +73,7 @@ $script:perfInformational = ($script:buildMode -eq "Debug") -or ($script:tierInd
 
 $script:onlyNames = @()
 $script:useOnly = ($Only -ne "")
-$packageChecks = [ordered]@{
-    "model"       = "src/model"
-    "ffmpeg"      = "src/ffmpeg"
-    "export-unit" = "src/export"
-    "cap-project-unit" = "src/cap_project"
-    "settings"    = "src/settings"
-    "history"     = "src/history"
-    "queue"       = "src/recorder/queue"
-    "wav"         = "src/recorder/wav"
-}
+$script:packageChecks = [ordered]@{}
 if ($script:useOnly) {
     $script:onlyNames = @($Only -split "," | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" })
     if ($script:onlyNames.Count -eq 0) {
@@ -91,9 +82,9 @@ if ($script:useOnly) {
     }
 }
 
-$appOnlyNames = @($script:onlyNames | Where-Object { -not $packageChecks.Contains($_) })
+$appOnlyNames = @()
 if ($script:useOnly) {
-    $script:modelOnly = ($appOnlyNames.Count -eq 0)
+    $script:modelOnly = $false
 } else {
     $script:modelOnly = ($Tier -eq "0")
 }
@@ -118,163 +109,6 @@ $script:avSyncSeconds = $AvSyncSeconds
 $script:exportBppText = "default (CQ/CRF)"
 $script:thresholds = $null
 
-function ConvertTo-WindowsArgument {
-    param([string]$Value)
-    if ($null -eq $Value -or $Value.Length -eq 0) {
-        return '""'
-    }
-    if ($Value -notmatch '[\s"]') {
-        return $Value
-    }
-    $builder = New-Object System.Text.StringBuilder
-    [void]$builder.Append('"')
-    $backslashes = 0
-    foreach ($character in $Value.ToCharArray()) {
-        if ($character -eq '\') {
-            $backslashes += 1
-            continue
-        }
-        if ($character -eq '"') {
-            [void]$builder.Append('\' * ($backslashes * 2 + 1))
-            [void]$builder.Append('"')
-            $backslashes = 0
-            continue
-        }
-        if ($backslashes -gt 0) {
-            [void]$builder.Append('\' * $backslashes)
-            $backslashes = 0
-        }
-        [void]$builder.Append($character)
-    }
-    if ($backslashes -gt 0) {
-        [void]$builder.Append('\' * ($backslashes * 2))
-    }
-    [void]$builder.Append('"')
-    return $builder.ToString()
-}
-
-function ConvertTo-InvariantText {
-    param([double]$Value)
-    return $Value.ToString($invariant)
-}
-
-function Resolve-UserPath {
-    param([string]$Path, [string]$Base)
-    if ([IO.Path]::IsPathRooted($Path)) {
-        return [IO.Path]::GetFullPath($Path)
-    }
-    return [IO.Path]::GetFullPath([IO.Path]::Combine($Base, $Path))
-}
-
-function Read-LogText {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) {
-        return ""
-    }
-    try {
-        $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
-        if ($null -eq $text) {
-            return ""
-        }
-        return [string]$text
-    } catch {
-        return ""
-    }
-}
-
-function Find-Match {
-    param([string]$Text, [string]$Pattern)
-    return [regex]::Match($Text, $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
-}
-
-function New-Validation {
-    param(
-        [bool]$Ok,
-        [string]$Measured,
-        [string]$Limit,
-        [string]$Details = ""
-    )
-    return [pscustomobject]@{
-        Ok       = $Ok
-        Measured = $Measured
-        Limit    = $Limit
-        Details  = $Details
-    }
-}
-
-function Find-JsonResult {
-    param([string]$Text)
-    foreach ($line in ($Text -split "`r?`n")) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed.StartsWith('{"test":')) {
-            continue
-        }
-        try {
-            return ($trimmed | ConvertFrom-Json)
-        } catch {
-            return $null
-        }
-    }
-    return $null
-}
-
-function Test-JsonOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $result = Find-JsonResult $Out
-    if ($null -eq $result) {
-        return New-Validation -Ok $false -Measured "no json" -Limit "-" -Details "the app did not print a JSON result line"
-    }
-
-    $problems = @()
-    $measured = @()
-    foreach ($property in $result.metrics.PSObject.Properties) {
-        $value = [double]$property.Value
-        $measured += ("{0}={1:0.###}" -f $property.Name, $value)
-    }
-    if ($measured.Count -eq 0) {
-        $measured += "ok"
-    }
-
-    $limitText = @()
-    if ($Context.ContainsKey("Gates")) {
-        foreach ($gate in $Context.Gates) {
-            $value = $null
-            if ($null -ne $result.metrics.PSObject.Properties[$gate.Metric]) {
-                $value = [double]$result.metrics.($gate.Metric)
-            }
-            if ($null -eq $value) {
-                $problems += "metric $($gate.Metric) missing"
-                continue
-            }
-            if ($gate.ContainsKey("Min") -and $value -lt [double]$gate.Min) {
-                $problems += "$($gate.Metric) $value < $($gate.Min)"
-            }
-            if ($gate.ContainsKey("Max") -and [double]$gate.Max -gt 0 -and $value -gt [double]$gate.Max) {
-                $problems += "$($gate.Metric) $value > $($gate.Max)"
-            }
-            $limitText += $gate.Label
-        }
-    }
-    if ($Context.ContainsKey("MaxWallSeconds") -and [double]$Context.MaxWallSeconds -gt 0 -and $null -ne $Context.Seconds) {
-        if ([double]$Context.Seconds -gt [double]$Context.MaxWallSeconds) {
-            $problems += "wall $($Context.Seconds) s > $($Context.MaxWallSeconds) s"
-        }
-        $limitText += "wall <= $($Context.MaxWallSeconds) s"
-    }
-    if ($limitText.Count -eq 0) {
-        $limitText += "report only"
-    }
-
-    $details = @()
-    if ($null -ne $result.detail -and [string]$result.detail -ne "") {
-        $details += [string]$result.detail
-    }
-    $details += $problems
-
-    $ok = ([bool]$result.ok) -and ($problems.Count -eq 0)
-    return New-Validation -Ok $ok -Measured ($measured -join ", ") -Limit ($limitText -join ", ") -Details ($details -join "; ")
-}
-
 function Add-Result {
     param(
         [string]$Check,
@@ -295,6 +129,64 @@ function Add-Result {
     if ($Status -eq "FAIL") {
         $script:runFailed = $true
     }
+}
+
+function Resolve-Odin {
+    $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
+    if (-not $odin) {
+        $odin = "C:\development\tools\odin\odin.exe"
+    }
+    if (-not (Test-Path -LiteralPath $odin)) {
+        return ""
+    }
+    return $odin
+}
+
+function Get-TierZeroChecks {
+    $odin = Resolve-Odin
+    if ($odin -eq "") {
+        throw "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
+    }
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    $listExe = Join-Path $outDir "cap-studio-list.exe"
+    $sources = @(
+        (Join-Path $studio "src"),
+        (Join-Path $studio "tools/headless")
+    )
+    $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $sources |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    $rebuild = -not (Test-Path -LiteralPath $listExe)
+    if (-not $rebuild) {
+        $listItem = Get-Item -LiteralPath $listExe
+        $rebuild = ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $listItem.LastWriteTime)
+    }
+    if ($rebuild) {
+        Push-Location $studio
+        try {
+            & $odin build "tools/headless" "-out:$listExe" "-debug" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "odin could not build the test list binary"
+            }
+        } finally {
+            Pop-Location
+        }
+    }
+    $output = & $listExe --list-tests --json
+    if ($LASTEXITCODE -ne 0 -or $null -eq $output) {
+        throw "could not read --list-tests --json from $listExe"
+    }
+    $rows = ConvertFrom-Json -InputObject ([string]::Join("", @($output)))
+    $checks = [ordered]@{}
+    foreach ($row in $rows) {
+        if ([int]$row.tier -eq 0 -and [string]$row.package -ne "") {
+            $checks[[string]$row.name] = [string]$row.package
+        }
+    }
+    if ($checks.Count -eq 0) {
+        throw "the test registry has no tier 0 package suites"
+    }
+    return $checks
 }
 
 function Invoke-ProcessWithTimeout {
@@ -432,19 +324,25 @@ function Invoke-PackageCheck {
         [string]$Name,
         [string]$Package
     )
-    $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
-    if (-not $odin) {
-        $odin = "C:\development\tools\odin\odin.exe"
-    }
-    if (-not (Test-Path -LiteralPath $odin)) {
+    $odin = Resolve-Odin
+    if ($odin -eq "") {
         Add-Result -Check $Name -Status "FAIL" -Measured "odin missing" -Limit "-" -Seconds $null -Details "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
         return
     }
 
     Write-Host "[$Name] odin test $Package"
+    $packageDir = Join-Path $script:runDir $Name
+    New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+    $workDir = Join-Path $packageDir "work"
+    New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+    $packagePath = [IO.Path]::GetFullPath((Join-Path $studio $Package))
     $stdoutPath = Join-Path $script:runDir "$Name.out.log"
     $stderrPath = Join-Path $script:runDir "$Name.err.log"
-    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", $Package) -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    $environment = @{
+        CAP_TEST_DIR      = $packageDir
+        CAP_SETTINGS_PATH = (Join-Path $packageDir "settings.json")
+    }
+    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", $packagePath) -WorkingDirectory $workDir -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $environment
     if ($run.TimedOut) {
         Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $modelTimeout)
         return
@@ -455,20 +353,13 @@ function Invoke-PackageCheck {
     }
 
     $text = (Read-LogText $stdoutPath) + "`n" + (Read-LogText $stderrPath)
-    $summary = Find-Match $text 'Finished (\d+) tests? in ([0-9.]+)\s*(\S+)'
-    $measured = "tests ran"
-    if ($summary.Success) {
-        $count = $summary.Groups[1].Value
-        $duration = [double]$summary.Groups[2].Value
-        $unit = $summary.Groups[3].Value
-        if ($unit.StartsWith("ms")) {
-            $measured = "$count tests, $([Math]::Round($duration, 1)) ms"
-        } elseif ($unit.StartsWith("s")) {
-            $measured = "$count tests, $([Math]::Round($duration * 1000, 1)) ms"
-        } else {
-            $measured = "$count tests, $([Math]::Round($duration, 1)) us"
-        }
+    $summary = Get-SuiteSummary $text
+    if ($null -eq $summary -or $summary.Count -lt 1) {
+        $details = "expected a 'Finished N tests' line; the suite is empty or crashed"
+        Add-Result -Check $Name -Status "FAIL" -Measured "no tests ran" -Limit "-" -Seconds $run.Seconds -Details $details
+        return
     }
+    $measured = Format-SuiteMeasured $summary
     if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
         $exitText = "exit code unavailable"
         if ($null -ne $run.ExitCode) {
@@ -478,6 +369,27 @@ function Invoke-PackageCheck {
         return
     }
     Add-Result -Check $Name -Status "PASS" -Measured $measured -Limit "-" -Seconds $run.Seconds
+}
+
+function Invoke-SelfCheck {
+    $scriptPath = Join-Path $PSScriptRoot "check-selftest.ps1"
+    Write-Host "[selftest] $scriptPath"
+    $stdoutPath = Join-Path $script:runDir "selftest.out.log"
+    $stderrPath = Join-Path $script:runDir "selftest.err.log"
+    $run = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $scriptPath) -WorkingDirectory $studio -TimeoutSeconds 60 -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    if ($run.TimedOut) {
+        Add-Result -Check "selftest" -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details "the check runner self-test timed out"
+        return
+    }
+    if (-not $run.Started) {
+        Add-Result -Check "selftest" -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
+        return
+    }
+    if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+        Add-Result -Check "selftest" -Status "FAIL" -Measured "exit $($run.ExitCode)" -Limit "-" -Seconds $run.Seconds -Details "see selftest.out.log and selftest.err.log"
+        return
+    }
+    Add-Result -Check "selftest" -Status "PASS" -Measured "runner helpers" -Limit "-" -Seconds $run.Seconds
 }
 
 function Initialize-Fixtures {
@@ -760,13 +672,31 @@ if ($PSBoundParameters.ContainsKey("ExportBpp")) {
 }
 
 $runId = Get-Date -Format "yyyyMMdd-HHmmss"
-$script:runDir = Join-Path (Join-Path $studio ".build") (Join-Path "checks" $runId)
+$script:runDir = Join-Path (Join-Path $outDir "checks") "$runId-$PID"
 $suffix = 1
 while (Test-Path -LiteralPath $script:runDir) {
-    $script:runDir = Join-Path (Join-Path $studio ".build") (Join-Path "checks" "$runId-$suffix")
+    $script:runDir = Join-Path (Join-Path $outDir "checks") "$runId-$PID-$suffix"
     $suffix += 1
 }
 New-Item -ItemType Directory -Force -Path $script:runDir | Out-Null
+
+$packageListError = ""
+try {
+    $script:packageChecks = Get-TierZeroChecks
+} catch {
+    $packageListError = $_.Exception.Message
+}
+if ($packageListError -ne "") {
+    Add-Result -Check "registry" -Status "FAIL" -Measured "unavailable" -Limit "-" -Seconds $null -Details $packageListError
+    Write-Host "check.ps1: $packageListError" -ForegroundColor Red
+    exit 1
+}
+$appOnlyNames = @($script:onlyNames | Where-Object { -not $script:packageChecks.Contains($_) })
+if ($script:useOnly) {
+    $script:modelOnly = ($appOnlyNames.Count -eq 0)
+} else {
+    $script:modelOnly = ($Tier -eq "0")
+}
 
 $preflightErrors = @()
 if ($script:skipBuild) {
@@ -829,14 +759,18 @@ if ($preflightErrors.Count -gt 0) {
 try {
     if ($script:useOnly) {
         foreach ($packageName in $script:onlyNames) {
-            if ($packageChecks.Contains($packageName)) {
-                Invoke-PackageCheck -Name $packageName -Package $packageChecks[$packageName]
+            if ($script:packageChecks.Contains($packageName)) {
+                Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
             }
         }
     } else {
-        foreach ($packageName in $packageChecks.Keys) {
-            Invoke-PackageCheck -Name $packageName -Package $packageChecks[$packageName]
+        foreach ($packageName in $script:packageChecks.Keys) {
+            Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
         }
+    }
+
+    if (-not $script:useOnly -and $canRun) {
+        Invoke-SelfCheck
     }
 
     if ($canRun -and -not $script:modelOnly) {
@@ -1035,7 +969,7 @@ try {
             }
         }
 
-        $knownNames = @($packageChecks.Keys)
+        $knownNames = @($script:packageChecks.Keys)
         $knownNames += @($registry | Where-Object { [bool]$_.json -and $_.name -ne "shot" } | ForEach-Object { $_.name })
         $knownNames += @("scrub-mf", "scrub-ffmpeg")
         $knownNames = @($knownNames | Select-Object -Unique)

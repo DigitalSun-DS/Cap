@@ -110,15 +110,17 @@ diag_path :: proc(name: string) -> string {
 	return fmt.aprintf("%s\\%s", diag_dir, name)
 }
 
+diag_enabled: bool
+
+diag_configure :: proc(enabled: bool) {
+	diag_enabled = enabled
+}
+
 diag_init :: proc() {
 	if diag_ready {
 		return
 	}
-	enabled := os.get_env("CAP_DIAG")
-	defer if enabled != "" {
-		delete(enabled)
-	}
-	if enabled == "" || enabled == "0" {
+	if !diag_enabled {
 		return
 	}
 	appdata := os.get_env("APPDATA")

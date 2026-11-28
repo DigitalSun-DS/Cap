@@ -1,24 +1,29 @@
 package wav
 
+import "core:fmt"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 test_temp_dir :: proc() -> string {
-	if dir := os.get_env("CAP_TEST_DIR"); dir != "" {
-		return dir
+	base := os.get_env("CAP_TEST_DIR")
+	if base == "" {
+		base = os.get_env("TEMP")
 	}
-	base := os.get_env("TEMP")
 	if base == "" {
 		base = os.get_env("TMP")
 	}
-	defer delete(base)
+	unique := time.time_to_unix_nano(time.now())
+	dir := ""
 	if base == "" {
-		return strings.clone(".")
+		dir = fmt.aprintf("odin-studio-wav-test-%d", unique)
+	} else {
+		defer delete(base)
+		dir = fmt.aprintf("%s/odin-studio-wav-test-%d", base, unique)
 	}
-	dir := filepath.join([]string{base, "odin-studio-wav-test"}) or_else strings.clone(".")
 	_ = os2.make_directory_all(dir)
 	return dir
 }

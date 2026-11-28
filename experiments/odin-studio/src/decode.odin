@@ -3,7 +3,6 @@ package main
 import "core:c"
 import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:os/os2"
 import "core:sync"
 import "core:thread"
@@ -14,6 +13,7 @@ import "base:runtime"
 import "bui"
 import "export"
 import "ffmpeg"
+import "harness"
 import "mf"
 
 SCRUB_CACHE_LIMIT :: 48
@@ -315,10 +315,14 @@ decode_session_start_ffmpeg :: proc(
 	return true
 }
 
+scrub_force_ffmpeg: bool
+
+decode_configure :: proc(scrub_decoder: string) {
+	scrub_force_ffmpeg = scrub_decoder == "ffmpeg"
+}
+
 decode_want_mf :: proc() -> bool {
-	env := os.get_env("CAP_SCRUB_DECODER")
-	defer delete(env)
-	return env != "ffmpeg"
+	return !scrub_force_ffmpeg
 }
 
 decode_session_start_mf :: proc(
@@ -935,9 +939,9 @@ decode_invalidate :: proc(source: int) {
 }
 
 decode_test :: proc(path: string) {
-	test_begin("decode", .Hardware)
+	harness.test_begin("decode", .Hardware)
 	if path == "" {
-		test_abort("no input")
+		harness.test_abort("no input")
 		return
 	}
 	decode_start()
@@ -973,7 +977,7 @@ decode_test :: proc(path: string) {
 			break
 		}
 		if !found {
-			test_abort("timed out at %.2f s", at)
+			harness.test_abort("timed out at %.2f s", at)
 			return
 		}
 	}
@@ -988,10 +992,10 @@ decode_test :: proc(path: string) {
 		if _, _, _, ok := decode_take(); ok {
 			elapsed := time.duration_milliseconds(time.since(started))
 			stats := decode_stats()
-			test_metric("frames", f64(frames))
-			test_metric("cache_ms", elapsed)
-			test_metric("restarts", f64(stats.restarts))
-			test_metric("seeks", f64(stats.seeks))
+			harness.test_metric("frames", f64(frames))
+			harness.test_metric("cache_ms", elapsed)
+			harness.test_metric("restarts", f64(stats.restarts))
+			harness.test_metric("seeks", f64(stats.seeks))
 			fmt.println("decode-test cache ms", elapsed)
 			fmt.println(
 				"decode-test decoder",
@@ -1002,9 +1006,9 @@ decode_test :: proc(path: string) {
 				stats.seeks,
 			)
 			fmt.println("decode-test ok")
-			test_end()
+			harness.test_end()
 			return
 		}
 	}
-	test_abort("cache miss")
+	harness.test_abort("cache miss")
 }

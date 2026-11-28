@@ -47,21 +47,29 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   process, a window, a GPU or an audio device.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
   `package main`. Keep pure packages free of win32, BUI and process imports.
-  Use the app-binary harness for integration and hardware behavior.
+  Use the app-binary harness for integration and hardware behavior. Timeline
+  view math, hit testing, trim deltas, trim sessions, audio run boundaries, the
+  cut transition and speed presets live in `src/editor_state`; add new pure
+  editor logic there, not in `editor.odin`.
 - Use the lowest sufficient tier: tier 0 package tests, tier 1 software/process
   work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or `src/lib`), tier 2
   window/GPU/audio. Reserve tier 2 for player, decoder, capture and audio
   changes.
 - `scripts/check.ps1` schedules, times out and gates on named metrics.
   Assertions belong in the test, not in PowerShell. Use `-Only <name>` to run
-  one case and `-DebugBuild` for fast correctness runs.
+  one case and `-DebugBuild` for fast correctness runs. The runner's own
+  helpers are covered by `scripts/check-selftest.ps1`, which runs as part of a
+  full tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
-- A new case is one row in `src/harness/harness.odin` (flag, tier, `json` and
-  the argument template) plus its runner. `--list-tests --json` is the
-  machine-readable inventory and `check.ps1` builds its schedule from it; do not
-  add a second hard-coded name list.
+- A new case is one row in `src/harness/harness.odin` (flag, tier, scope,
+  `json`, args) plus a runner in the matching runner table: the `headless`
+  package table for tier 1, `src/runners.odin` for the app binary. Scope is
+  `package` (tier 0, `odin test <package>`), `headless` (tier 1) or `app` (tier 2).
+  `--list-tests --json` is the machine-readable inventory; `check.ps1` derives
+  the tier 0 package list from it and builds `cap-studio-list.exe` on demand,
+  so do not add a second hard-coded name list.
 - Wait on state, never a settle sleep. Await a ready condition, a decoded frame
   or a deadline loop that pumps the window. A new `time.sleep` in a test path
   must be a measured interval, not a settling window.
@@ -113,8 +121,10 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 
 ## Performance Tuning
 
-- Parameterize before tuning. Expose tuning values as environment or CLI
-  options and sweep one build; do not edit a constant and rebuild per value.
+- Parameterize before tuning. Expose tuning values as `CAP_*` environment
+  variables parsed once in `src/options` and handed to the service through its
+  configure proc; do not read environment variables at call sites. Sweep one
+  build; do not edit a constant and rebuild per value.
 - Batch 2-5 related edits and all diagnostics the hypothesis needs, then check,
   build once and run one short probe. A build for another log line is waste.
 - Use 5-10 s probes while tuning; one 60 s acceptance run per milestone.

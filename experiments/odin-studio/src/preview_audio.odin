@@ -14,6 +14,7 @@ import "base:runtime"
 import ma "vendor:miniaudio"
 
 import "ffmpeg"
+import "settings"
 
 PREVIEW_AUDIO_RATE :: 48000
 PREVIEW_AUDIO_CHANNELS :: 2
@@ -124,21 +125,21 @@ preview_audio_device :: proc() -> bool {
 	config.dataCallback = preview_audio_callback
 	config.pUserData = rawptr(&preview_audio)
 	device_id: ma.device_id
-	if id, found := audio_device_id(.Playback, app_settings.output_device); found {
+	if id, found := audio_device_id(.Playback, settings.app_settings.output_device); found {
 		device_id = id
 		config.playback.pDeviceID = &device_id
-	} else if app_settings.output_device != "" {
-		fmt.eprintln("preview audio: output device not found, using default:", app_settings.output_device)
+	} else if settings.app_settings.output_device != "" {
+		fmt.eprintln("preview audio: output device not found, using default:", settings.app_settings.output_device)
 	}
 	result := ma.device_init(audio_context(), &config, &preview_audio.device)
 	if result != .SUCCESS {
 		fmt.eprintln("preview audio: device init failed:", result)
 		preview_audio.device_failed = true
-		preview_audio.device_name = strings.clone(app_settings.output_device)
+		preview_audio.device_name = strings.clone(settings.app_settings.output_device)
 		return false
 	}
 	preview_audio.device_ready = true
-	preview_audio.device_name = strings.clone(app_settings.output_device)
+	preview_audio.device_name = strings.clone(settings.app_settings.output_device)
 	latency := u64(preview_audio.device.playback.internalPeriodSizeInFrames) *
 		u64(max(preview_audio.device.playback.internalPeriods, 1))
 	if latency == 0 {
@@ -150,14 +151,14 @@ preview_audio_device :: proc() -> bool {
 
 preview_audio_refresh_device :: proc() {
 	if preview_audio.device_failed {
-		if preview_audio.device_name != app_settings.output_device {
+		if preview_audio.device_name != settings.app_settings.output_device {
 			preview_audio.device_failed = false
 			delete(preview_audio.device_name)
 			preview_audio.device_name = ""
 		}
 		return
 	}
-	if preview_audio.device_ready && preview_audio.device_name != app_settings.output_device {
+	if preview_audio.device_ready && preview_audio.device_name != settings.app_settings.output_device {
 		if preview_audio.device_running {
 			_ = ma.device_stop(&preview_audio.device)
 			preview_audio.device_running = false

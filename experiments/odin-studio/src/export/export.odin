@@ -26,6 +26,10 @@ Render_Control :: struct {
 	has_process: bool,
 }
 
+Export_Options :: struct {
+	bits_per_pixel: f64,
+}
+
 control_progress :: proc(control: ^Render_Control) -> f64 {
 	if control == nil {
 		return 0
@@ -53,8 +57,16 @@ control_cancelled :: proc(control: ^Render_Control) -> bool {
 	return control.cancel
 }
 
-render :: proc(sources: []model.Timeline_Source, clips: []model.Timeline_Clip, output: string) -> (ok: bool, err: string) {
-	return render_controlled(sources, clips, output, nil)
+render :: proc(
+	sources: []model.Timeline_Source,
+	clips: []model.Timeline_Clip,
+	output: string,
+	options := Export_Options{},
+) -> (
+	ok: bool,
+	err: string,
+) {
+	return render_controlled(sources, clips, output, nil, options)
 }
 
 render_controlled :: proc(
@@ -62,6 +74,7 @@ render_controlled :: proc(
 	clips: []model.Timeline_Clip,
 	output: string,
 	control: ^Render_Control,
+	options := Export_Options{},
 ) -> (
 	ok: bool,
 	err: string,
@@ -206,14 +219,10 @@ render_controlled :: proc(
 	kind := ffmpeg.encoder_pick()
 	bitrate_args: ffmpeg.Encoder_Export_Args
 	defer ffmpeg.encoder_export_args_destroy(&bitrate_args)
-	if bpp_text := os.get_env("CAP_EXPORT_BPP"); bpp_text != "" {
-		defer delete(bpp_text)
-		bpp, parsed := strconv.parse_f64(bpp_text)
-		if parsed && bpp > 0 && first.fps > 0 {
-			bitrate := int(f64(out_width * out_height * first.fps) * bpp)
-			if bitrate > 0 {
-				bitrate_args = ffmpeg.encoder_export_bitrate_args(kind, bitrate)
-			}
+	if options.bits_per_pixel > 0 && first.fps > 0 {
+		bitrate := int(f64(out_width * out_height * first.fps) * options.bits_per_pixel)
+		if bitrate > 0 {
+			bitrate_args = ffmpeg.encoder_export_bitrate_args(kind, bitrate)
 		}
 	}
 	if len(bitrate_args.values) > 0 {

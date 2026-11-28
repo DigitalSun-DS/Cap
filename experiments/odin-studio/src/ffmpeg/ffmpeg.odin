@@ -51,9 +51,19 @@ encoder_kind_from_name :: proc(name: string) -> Encoder_Kind {
 	return .Auto
 }
 
+ffmpeg_tool: string
+ffprobe_tool: string
+encoder_override: string
+
+configure :: proc(ffmpeg_path, ffprobe_path, encoder_name: string) {
+	ffmpeg_tool = ffmpeg_path
+	ffprobe_tool = ffprobe_path
+	encoder_override = encoder_name
+}
+
 ffmpeg_path :: proc() -> string {
-	if env := os.get_env("CAP_FFMPEG"); env != "" {
-		return env
+	if ffmpeg_tool != "" {
+		return ffmpeg_tool
 	}
 
 	exe_dir := filepath.dir(os.args[0])
@@ -70,8 +80,8 @@ ffmpeg_path :: proc() -> string {
 }
 
 ffprobe_path :: proc() -> string {
-	if env := os.get_env("CAP_FFPROBE"); env != "" {
-		return env
+	if ffprobe_tool != "" {
+		return ffprobe_tool
 	}
 
 	exe_dir := filepath.dir(os.args[0])
@@ -226,8 +236,8 @@ encoder_pick :: proc() -> Encoder_Kind {
 	}
 	known = true
 
-	if env := os.get_env("CAP_ENCODER"); env != "" {
-		k := encoder_kind_from_name(env)
+	if encoder_override != "" {
+		k := encoder_kind_from_name(encoder_override)
 		if k != .Auto && encoder_probe(k) {
 			picked = k
 			return picked

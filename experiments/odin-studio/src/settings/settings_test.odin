@@ -17,13 +17,11 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 	}
 	path := fmt.aprintf("%s/settings-test-%d.json", base, time.time_to_unix_nano(time.now()))
 	defer delete(path)
-	restore := os.get_env("CAP_SETTINGS_PATH")
-	defer delete(restore)
 	_ = os2.remove(path)
 	defer os2.remove(path)
-
-	_ = os.set_env("CAP_SETTINGS_PATH", path)
-	defer os.set_env("CAP_SETTINGS_PATH", restore)
+	restore := settings_file
+	defer configure(restore)
+	configure(path)
 	defer {
 		settings_replace(&app_settings.output_device, "")
 		settings_replace(&app_settings.mic_device, "")
@@ -53,5 +51,5 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 
 	got := settings_path()
 	defer delete(got)
-	testing.expect(t, got == path, "CAP_SETTINGS_PATH wins")
+	testing.expect(t, got == path, "the configured path wins")
 }

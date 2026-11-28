@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:time"
 
 import "bui"
+import "harness"
+import "model"
 
 player_test_active: bool
 player_test_measuring: bool
@@ -19,14 +21,14 @@ run_player_seek_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 ) {
-	test_begin("player-seek", .Hardware)
+	harness.test_begin("player-seek", .Hardware)
 	if path == "" && project_path == "" {
-		test_abort("needs --open <video> or --open-project <project>")
+		harness.test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		test_abort("GPU renderer did not become ready")
+		harness.test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -36,13 +38,13 @@ run_player_seek_test :: proc(
 		editor_load(path)
 	}
 	if !player_wait_media(win, 5000) {
-		test_abort("could not load the media")
+		harness.test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
 	target := clamp(seconds, 0, max(editor_duration() - 0.1, 0))
 	editor_show_time(target, true)
-	_, expected := timeline_at(&editor.timeline, target)
+	_, expected := model.timeline_at(&editor.timeline, target)
 	start := time.now()
 	for time.duration_seconds(time.since(start)) < 2 {
 		player_update()
@@ -61,10 +63,10 @@ run_player_seek_test :: proc(
 		player_has_frame(),
 		player_error(),
 	)
-	test_metric("target_s", target)
-	test_metric("expected_s", expected)
-	test_metric("presented_s", presented)
-	test_metric("delta_ms", abs(presented - expected) * 1000)
+	harness.test_metric("target_s", target)
+	harness.test_metric("expected_s", expected)
+	harness.test_metric("presented_s", presented)
+	harness.test_metric("delta_ms", abs(presented - expected) * 1000)
 	if ok && target > 0.5 && editor_duration() >= 2 {
 		player_stats_reset()
 		editor_play_from(0, true)
@@ -77,8 +79,8 @@ run_player_seek_test :: proc(
 		replay_presented := player_presented_time()
 		replay_ok := editor.playing && stats.frames > 0 && stats.seeks <= 5 &&
 			replay_presented < target - 0.5 && !player_error()
-		test_metric("replay_frames", f64(stats.frames))
-		test_metric("replay_seeks", f64(stats.seeks))
+		harness.test_metric("replay_frames", f64(stats.frames))
+		harness.test_metric("replay_seeks", f64(stats.seeks))
 		fmt.printf(
 			"player-seek-test replay frames=%d seeks=%d presented=%.3f playhead=%.3f\n",
 			stats.frames,
@@ -88,16 +90,16 @@ run_player_seek_test :: proc(
 		)
 		editor_pause()
 		if !replay_ok {
-			_ = test_fail("replay seek storm after a backward start")
+			_ = harness.test_fail("replay seek storm after a backward start")
 			ok = false
 		}
 	}
 	if ok {
 		fmt.println("player-seek-test ok")
 	} else {
-		_ = test_fail("did not settle on the requested frame")
+		_ = harness.test_fail("did not settle on the requested frame")
 	}
-	test_end()
+	harness.test_end()
 	bui.BK_window_quit()
 }
 
@@ -141,14 +143,14 @@ run_player_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 ) {
-	test_begin("player", .Hardware)
+	harness.test_begin("player", .Hardware)
 	if path == "" && project_path == "" {
-		test_abort("needs --open <video> or --open-project <project>")
+		harness.test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		test_abort("GPU renderer did not become ready")
+		harness.test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -158,7 +160,7 @@ run_player_test :: proc(
 		editor_load(path)
 	}
 	if !player_wait_media(win, 5000) {
-		test_abort("could not load the media")
+		harness.test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
@@ -249,16 +251,16 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			stats.lag[1] <= 33 &&
 			stats.drops == 0 &&
 			!player_error()
-		test_metric("fps", fps)
-		test_metric("expected_fps", expected_fps)
-		test_metric("frames", f64(stats.frames))
-		test_metric("drops", f64(stats.drops))
-		test_metric("interval_p99_ms", stats.interval[2])
-		test_metric("lag_p95_ms", stats.lag[1])
+		harness.test_metric("fps", fps)
+		harness.test_metric("expected_fps", expected_fps)
+		harness.test_metric("frames", f64(stats.frames))
+		harness.test_metric("drops", f64(stats.drops))
+		harness.test_metric("interval_p99_ms", stats.interval[2])
+		harness.test_metric("lag_p95_ms", stats.lag[1])
 		if passed {
 			fmt.println("player-test ok")
 		} else {
-			_ = test_fail(
+			_ = harness.test_fail(
 				"below the preview acceptance bar: fps %.1f/%.1f drops %d intervalP99 %.1f/%.1f lagP95 %.1f",
 				fps,
 				expected_fps,
@@ -269,7 +271,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			)
 			fmt.eprintln("player-test: below the preview acceptance bar")
 		}
-		test_end()
+		harness.test_end()
 		bui.BK_window_quit()
 		return true
 	}

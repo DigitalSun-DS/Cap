@@ -2,8 +2,6 @@ package main
 
 import "core:c"
 import "core:fmt"
-import "core:os"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -13,59 +11,30 @@ import "base:runtime"
 
 import "bui"
 import "mf"
+import "model"
 
 PLAYER_SLOTS :: 5
 PLAYER_WIDTH :: 1280
 PLAYER_MAX_HEIGHT :: 720
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
 
-playback_config := DEFAULT_PLAYBACK_CONFIG
-
-playback_config_number :: proc(name: string, fallback: f64) -> f64 {
-	value := os.get_env(name)
-	if value == "" {
-		return fallback
-	}
-	defer delete(value)
-	parsed, ok := strconv.parse_f64(value)
-	if !ok || parsed < 0 {
-		return fallback
-	}
-	return parsed
-}
-
-playback_config_load :: proc() {
-	playback_config = DEFAULT_PLAYBACK_CONFIG
-	playback_config.lead_seconds =
-		playback_config_number("CAP_PLAYER_LEAD_MS", playback_config.lead_seconds * 1000) / 1000
-	playback_config.stale_frames =
-		playback_config_number("CAP_PLAYER_STALE_FRAMES", playback_config.stale_frames)
-	playback_config.snap_seconds =
-		playback_config_number("CAP_PLAYER_SNAP_MS", playback_config.snap_seconds * 1000) / 1000
-	playback_config.correction =
-		playback_config_number("CAP_PLAYER_CORRECTION", playback_config.correction)
-	playback_config.late_seconds =
-		playback_config_number("CAP_PLAYER_LATE_MS", playback_config.late_seconds * 1000) / 1000
-	playback_config.rewind_seconds =
-		playback_config_number("CAP_PLAYER_REWIND_MS", playback_config.rewind_seconds * 1000) / 1000
-	playback_config.start_backoff =
-		playback_config_number("CAP_PLAYER_START_BACKOFF_MS", playback_config.start_backoff * 1000) / 1000
-}
-
-cut_timing_known: bool
+playback_config := model.DEFAULT_PLAYBACK_CONFIG
+preview_width_cap: int
 cut_timing_enabled: bool
+cut_timing_known: bool
 cut_timing_origin: time.Tick
 cut_timing_origin_set: bool
+player_stage_enabled: bool = true
+
+player_configure :: proc(playback: model.Playback_Config, preview_width: int, stage: bool, cut_timing: bool) {
+	playback_config = playback
+	preview_width_cap = preview_width
+	player_stage_enabled = stage
+	cut_timing_enabled = cut_timing
+	cut_timing_known = true
+}
 
 cut_timing_on :: proc() -> bool {
-	if !cut_timing_known {
-		value := os.get_env("CAP_CUT_TIMING")
-		cut_timing_enabled = value != "" && value != "0"
-		if value != "" {
-			delete(value)
-		}
-		cut_timing_known = true
-	}
 	return cut_timing_enabled
 }
 
@@ -215,7 +184,6 @@ Player_Stats :: struct {
 }
 
 player_init :: proc(win: ^bui.BKWindow) {
-	playback_config_load()
 	_ = cut_timing_on()
 	_ = cut_timing_now()
 	player.win = win
@@ -318,22 +286,10 @@ player_shutdown :: proc() {
 	player.presenting = -1
 }
 
-player_width_env_known: bool
-player_width_env: int
-
 preview_width_for :: proc(src_w, src_h: int) -> int {
-	if !player_width_env_known {
-		player_width_env_known = true
-		if value := os.get_env("CAP_PREVIEW_WIDTH"); value != "" {
-			defer delete(value)
-			if parsed, ok := strconv.parse_int(value); ok && parsed > 0 {
-				player_width_env = int(parsed)
-			}
-		}
-	}
 	width := PLAYER_WIDTH
-	if player_width_env > 0 {
-		width = player_width_env
+	if preview_width_cap > 0 {
+		width = preview_width_cap
 	}
 	if src_w > 0 && src_h > 0 {
 		height := width * src_h / src_w
@@ -638,7 +594,7 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
 		pts[i] = player.slots[index].pts
 	}
-	selection := playback_select(
+	selection := model.playback_select(
 		pts[:player.q_len],
 		clock,
 		playing,
@@ -746,9 +702,9 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 		newest = max(newest, player.slots[last].pts)
 	}
 	if newest > -1e29 {
-		late := playback_is_late(target, newest, 0, playback_config)
+		late := model.playback_is_late(target, newest, 0, playback_config)
 		rewind := player.presented_valid && !player.presented_stale &&
-			playback_is_rewind(target, player.presented_pts, playback_config)
+			model.playback_is_rewind(target, player.presented_pts, playback_config)
 		if late || rewind {
 			player_request_seek_locked(target)
 			player.stat_seeks += 1
@@ -765,17 +721,7 @@ player_staged_ready :: proc(path: string, target: f64) -> bool {
 		abs(player.staged_target - target) < 0.05
 }
 
-player_stage_enabled: bool = true
-player_stage_env_known: bool
-
 player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
-	if !player_stage_env_known {
-		player_stage_env_known = true
-		if value := os.get_env("CAP_PLAYER_STAGE"); value != "" {
-			defer delete(value)
-			player_stage_enabled = value != "0"
-		}
-	}
 	if !player_stage_enabled || path == "" || player.stage_thread == nil {
 		return
 	}
@@ -1104,8 +1050,8 @@ player_update :: proc() {
 			} else {
 				delta := time.duration_seconds(time.tick_since(player.smooth_tick))
 				player.smooth_tick = now
-				smooth := Playback_Clock{pts = player.smooth_pts, valid = true}
-				playback_clock_step(&smooth, delta, target, speed, playback_config)
+				smooth := model.Playback_Clock{pts = player.smooth_pts, valid = true}
+				model.playback_clock_step(&smooth, delta, target, speed, playback_config)
 				player.smooth_pts = smooth.pts
 			}
 			player_follow(path, target, speed)

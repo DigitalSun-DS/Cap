@@ -129,39 +129,15 @@ hardware-decodable, and the disable is per file.
 
 ## Deliberate non-parity for now
 
-- No transitions, fullscreen text holds, overlays, captions, keyboard tracks or
-  per-clip audio modes.
-- Cap project writing is display-only: `Save Cap…` emits timeline clips and
-  remapped recording segments, omits transitions, holds, camera, cursor,
-  keyboard and the other tracks, and points a muxed segment's `mic` at the same
-  `display.mp4` as an off-spec shortcut. The Odin project file remains a simpler
-  source + clip schema.
-- Microphone, output and system-audio devices are selectable and persisted in
-  `%APPDATA%\CapOdin\settings.json`. Preview audio mixes embedded, microphone
-  and system tracks and owns the playback clock. Contiguous clips share one
-  session; a source-changing cut swaps in a second prebuffered session and a
-  staged MF reader (cut audio 5.8–9.9 ms, video 10.0 ms). A prepared cut still
-  needs ~2.5 s of lead time; edits made inside that window fall back to the
-  reopen path.
-- No camera capture; the camera toggle was removed rather than left fake.
-- No window/display thumbnails, source cards, permissions onboarding, crash
-  recovery, tray/hotkeys or library.
-- No GPU crop/compositing; capture is CPU readback into FFmpeg and export is an
-  FFmpeg filter graph rather than a compositor.
+The canonical limits lists are [`../README.md`](../README.md) for user-facing
+limits and [`../plan.md`](../plan.md) for engineering limits; the per-concern
+rows above say what is deliberately the same and what is still missing. The
+camera toggle was removed rather than left fake, and the Odin project file
+remains a simpler source + clip schema.
 
 ## Suggested next slices
 
-1. **Preview decode**: import MF NV12 textures directly into BUI's D3D11
-   raster to remove the CPU readback (the cut double buffer is now in place).
-2. **Project compatibility**: extend the new Cap project writer
-   (`project-config.json` + `recording-meta.json` + media placement) with
-   transitions, holds and per-track data, and split muxed audio into separate
-   microphone/system files.
-3. **Export parity**: move to a per-frame output→source render loop and add
-   overlays/audio mixing.
-4. **Capture polish**: crash-safe fragmented output, a streaming audio writer,
-   per-app loopback and multi-monitor area selection.
-5. **Camera** when it becomes a priority.
+See [`../plan.md`](../plan.md) for the current ordered next steps.
 
 ## References
 

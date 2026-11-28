@@ -11,6 +11,7 @@ import "core:time"
 import "../cap_project"
 import "../export"
 import "../harness"
+import "../history"
 import "../model"
 import "../thumbs"
 
@@ -98,11 +99,17 @@ run_export_project :: proc(path: string) {
 	export_timeline(&timeline)
 }
 
+headless_export_options: export.Export_Options
+
+configure :: proc(options: export.Export_Options) {
+	headless_export_options = options
+}
+
 export_timeline :: proc(timeline: ^model.Timeline) {
 	output := harness.test_path("export-test.mp4")
 	defer delete(output)
 
-	ok, err := export.render(timeline.sources[:], timeline.clips[:], output)
+	ok, err := export.render(timeline.sources[:], timeline.clips[:], output, headless_export_options)
 	if !harness.test_require(ok, "render: %s", err) {
 		harness.test_end()
 		return
@@ -120,6 +127,158 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_metric("audio", out_audio ? 1 : 0)
 	_ = harness.test_require(out_duration > 0, "the export has no duration")
 	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
+	harness.test_end()
+}
+
+edit_push :: proc(stack: ^[dynamic]history.Snapshot, timeline: ^model.Timeline) {
+	history.push(stack, history.take(timeline))
+}
+
+edit_undo :: proc(
+	timeline: ^model.Timeline,
+	undo, redo: ^[dynamic]history.Snapshot,
+) -> bool {
+	if len(undo) == 0 {
+		return false
+	}
+	history.push(redo, history.take(timeline))
+	last := len(undo) - 1
+	history.apply(&undo[last], timeline)
+	history.free(&undo[last])
+	pop(undo)
+	return true
+}
+
+edit_redo :: proc(
+	timeline: ^model.Timeline,
+	undo, redo: ^[dynamic]history.Snapshot,
+) -> bool {
+	if len(redo) == 0 {
+		return false
+	}
+	history.push(undo, history.take(timeline))
+	last := len(redo) - 1
+	history.apply(&redo[last], timeline)
+	history.free(&redo[last])
+	pop(redo)
+	return true
+}
+
+run_edit :: proc(path: string) {
+	harness.test_begin("edit", .Software)
+	if path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	if probe_err != "" {
+		harness.test_abort("probe: %s", probe_err)
+		delete(probe_err)
+		return
+	}
+	if duration < model.MIN_CLIP_SECONDS * 8 {
+		harness.test_abort("the clip is too short for an edit sequence")
+		return
+	}
+
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	undo: [dynamic]history.Snapshot
+	redo: [dynamic]history.Snapshot
+	defer history.clear_all(&undo)
+	defer history.clear_all(&redo)
+
+	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	full := min(duration, 3.0)
+	_ = model.timeline_add_clip(&timeline, source, 0, full, 1)
+
+	edit_push(&undo, &timeline)
+	if !harness.test_require(model.timeline_trim_end(&timeline, 0, full * 0.8), "trim the clip") {
+		harness.test_end()
+		return
+	}
+	trimmed := model.timeline_duration(&timeline)
+	if !harness.test_require(abs(trimmed - full * 0.8) < 1e-6, "the trim shortens the timeline") {
+		harness.test_end()
+		return
+	}
+
+	edit_push(&undo, &timeline)
+	split_at := trimmed * 0.5
+	new_index, split_ok := model.timeline_split(&timeline, split_at)
+	if !harness.test_require(split_ok && new_index == 1, "split at the playhead") {
+		harness.test_end()
+		return
+	}
+	if !harness.test_require(len(timeline.clips) == 2, "the split adds a clip") {
+		harness.test_end()
+		return
+	}
+	_ = harness.test_require(
+		abs(model.timeline_duration(&timeline) - trimmed) < 1e-6,
+		"the split preserves the duration",
+	)
+
+	edit_push(&undo, &timeline)
+	if !harness.test_require(model.timeline_delete(&timeline, 1), "delete the selected clip") {
+		harness.test_end()
+		return
+	}
+	_ = harness.test_require(len(timeline.clips) == 1, "the delete removes the clip")
+
+	if !harness.test_require(edit_undo(&timeline, &undo, &redo), "undo the delete") {
+		harness.test_end()
+		return
+	}
+	_ = harness.test_require(len(timeline.clips) == 2, "undo restores the deleted clip")
+
+	if !harness.test_require(edit_undo(&timeline, &undo, &redo), "undo the split") {
+		harness.test_end()
+		return
+	}
+	_ = harness.test_require(len(timeline.clips) == 1, "undo merges the split")
+	_ = harness.test_require(
+		abs(model.timeline_duration(&timeline) - trimmed) < 1e-6,
+		"undo restores the trimmed duration",
+	)
+
+	if !harness.test_require(edit_redo(&timeline, &undo, &redo), "redo the split") {
+		harness.test_end()
+		return
+	}
+	if !harness.test_require(len(timeline.clips) == 2, "redo splits again") {
+		harness.test_end()
+		return
+	}
+
+	project_path := harness.test_path("edit-test.capodin.json")
+	defer delete(project_path)
+	defer os.remove(project_path)
+	ok, save_err := model.project_save(project_path, &timeline, "edit-test")
+	if !harness.test_require(ok, "save: %s", save_err) {
+		harness.test_end()
+		return
+	}
+	loaded, name, loaded_ok, load_err := model.project_load(project_path)
+	defer model.timeline_clear(&loaded)
+	defer delete(name)
+	if !harness.test_require(loaded_ok, "load: %s", load_err) {
+		harness.test_end()
+		return
+	}
+	_ = harness.test_require(len(loaded.clips) == 2, "the saved project keeps both clips")
+	_ = harness.test_require(
+		len(loaded.clips) == 2 &&
+		abs(loaded.clips[0].source_in) < 1e-9 &&
+		abs(loaded.clips[0].source_out - split_at) < 1e-6 &&
+		abs(loaded.clips[1].source_in - split_at) < 1e-6,
+		"the saved ranges survive the round trip",
+	)
+
+	harness.test_metric("clips", f64(len(timeline.clips)))
+	harness.test_metric("duration_s", model.timeline_duration(&timeline))
+	harness.test_metric("undo_depth", f64(len(undo)))
+	harness.test_metric("redo_depth", f64(len(redo)))
 	harness.test_end()
 }
 

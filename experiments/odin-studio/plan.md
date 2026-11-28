@@ -1,7 +1,9 @@
 # Odin Studio Plan
 
 Status: local-only Odin + BUI experiment in `experiments/odin-studio`. The Rust
-app and the rest of the repository are untouched.
+app and the rest of the repository are untouched. [`README.md`](README.md) owns
+what works today, the build/command catalogue and user-facing limits; this file
+is the milestone and handoff record. Design rationale is in `docs/`.
 
 ## Where we are
 
@@ -10,118 +12,20 @@ app and the rest of the repository are untouched.
 - The branch is ahead of `upstream/main` by the experiment commits.
 - Scratch/benchmark fixtures and build output live under the ignored `.build/`
   directory.
-
-### Working
-
-- Display, window and area capture: DXGI for display/area, WGC for
-  follow-window, cursor compositing, window-resize scaling.
-- Hardware H.264 recording with NVENC → QSV → AMF → MF → x264 selection,
-  one-second GOPs, CFR pacing, microphone and WASAPI loopback system audio,
-  AAC mux. Capture feeds a bounded queue (4 ready + 2 worker-held frames) to a
-  dedicated encoder worker; a full queue evicts the oldest frame, so an encoder
-  stall never stalls capture. Mic and loopback align their first callback
-  offsets when mixed.
-- Multi-clip editor: trim, split, ripple delete, last-clip guard, undo/redo,
-  speed presets, zoom/Fit, play/pause, JPEG filmstrip. The preview player fills
-  the space above the timeline; dragging the grip above the timeline changes the
-  split (100 px timeline floor, 160 px video floor) and the split follows window
-  resizes. The video lane is a fixed 38 px inside the timeline, so extra timeline
-  height does not stretch the clip bar.
-- Exact-frame scrubbing:
-  - default: warm Media Foundation source reader + D3D11/DXVA, RGB32 at the
-    drawn preview size capped at 1280×720, staged DXGI readback, one-sample
-    look-ahead, 48-frame cache. Hardware-only: missing DXVA or a non-DXGI sample
-    is rejected once per file and that source uses the FFmpeg stream; there is
-    no CPU copy path;
-  - fallback: persistent FFmpeg `image2pipe` stream, eight-frame prefetch,
-    24-frame catch-up, 48-frame cache;
-  - drag preview: a decoded frame is shown as soon as it lands, even when the
-    pointer has already moved past it, so a fast drag updates at the decode rate
-    instead of freezing; superseded MF decodes are delivered rather than dropped.
-    Exact frames draw through a custom streaming-texture node (no shared image
-    atlas, no whole-window relayout per frame). The 1–4 thumbs/second filmstrip
-    is the drag-start placeholder and the trim preview, never alternated with
-    exact frames on the same node. The displayed imbuf is pinned so cache
-    eviction cannot free it, and on release the overlay holds until the player
-    presents the seeked frame. `CAP_PREVIEW_WIDTH` overrides the 1280×720 cap;
-  - `CAP_SCRUB_DECODER=ffmpeg` forces the fallback; `CAP_MF_ADAPTER=<index>`
-    selects a DXGI adapter and logs the actual adapter;
-  - `--decode-compare` checks MF against FFmpeg frames (RMSE/PSNR) at the
-    preview width so the hardware path's color and scaling stay within the
-    recorded allowance.
-- Projects: atomic `.capodin.json` save/open with 2 s debounced autosave;
-  read-only Cap project import; **Save Cap…** display-only writer.
-- Export: FFmpeg timeline graph, hardware H.264, AAC with silence fill for
-  missing source audio, progress and cancellation; `CAP_ENCODER` and
-  `CAP_EXPORT_BPP` controls.
-- Preview audio: the audio clock is the playback master; a miniaudio device is
-  fed by a multi-track FFmpeg ring buffer (embedded source audio plus Cap mic and
-  system tracks), with output/mic/system device selection persisted in
-  `%APPDATA%\CapOdin\settings.json`. Contiguous same-source cuts share one
-  session. A source-changing cut arms a second prebuffered session and a second
-  pre-seeked MF reader about 2.5 s ahead, then flips the audio callback to the
-  new ring and swaps the reader at the boundary without stopping the device.
-  Cut timing is in [`docs/performance.md`](docs/performance.md); the staged swap
-  replaced a historical reader-reopen stall.
-- Preview video: a custom BUI player node (`player.odin`) reads the active
-  source through the MF/DXVA sequential reader at up to 1280x720, keeps four
-  decoded frames queued, and follows the audio clock through a smooth QPC clock.
-  It draws at the node origin and is hidden while the scrub overlay is visible,
-  so a frame cannot land in the raster's top-left or show twice. A seek keeps the
-  last frame on screen but marks it stale and excludes it from follow feedback;
-  replaying from an earlier position no longer livelocks in a per-frame rewind
-  seek. A staged second reader decodes the next source's first frame ahead of a
-  cut and the worker swaps readers plus that frame without a reopen. Playback
-  pauses when the window loses focus, and F9 pauses while the editor has focus;
-  the frame
-  callback also drains pending mouse, keyboard and focus messages, so switching
-  to another app cannot leave playback running in the background and the render
-  queue cannot hide clicks until playback ends. `--player-test` and
-  `--player-seek-test` cover it; measured cadence and A/V lag are in
-  [`docs/performance.md`](docs/performance.md). `--player-seek-test` replays
-  from 0 after a 5 s seek and requires new frames with no follow-seek storm.
-- Regression harness: tier 2 of `scripts/check.ps1` builds Release once and runs
-  the headless suite serially with timeouts, stale-process cleanup, metric gates
-  and logs under `.build/checks/<timestamp>/`. Tests print one JSON result line
-  and exit nonzero on failure; `--list-tests` is the registry.
-- Test loop: `src/model` (`odin test src/model`) covers timeline math,
-  project JSON and the playback clock/selection rules; `src/cap_project` covers
-  Cap import/write and path remap; `src/settings` covers persistence;
-  `src/history` covers undo/redo snapshots; `src/recorder/queue` and
-  `src/recorder/wav` cover capture-queue eviction and the WAV writer;
-  `src/ffmpeg` covers tool/encoder arguments and `src/export` covers the filter
-  graph, all without a binary or hardware. `check.ps1 -Tier 0|1|2` runs the
-  fastest sufficient gate, `-Headless` keeps tier 0-1 free of BUI/MSVC,
-  `-Only <name>` runs one case and `-DebugBuild` keeps correctness runs fast.
-  Tier 0/1 default to Debug and the tiny fixture, tier 2 to Release and the
-  1080p60 fixture. `scripts/fixtures.ps1` generates and verifies deterministic
-  fixtures, and `CAP_TEST_DIR` / `CAP_SETTINGS_PATH` / `CAP_BUILD_DIR` isolate
-  concurrent runs.
-- Decoupling: `src/export` and `src/cap_project` now import `src/ffmpeg`
-  instead of `recorder`, so export/cap-project tests no longer link BUI, DXGI,
-  Media Foundation or miniaudio. `src/player.odin` keeps the device/thread
-  paths; the clock and frame-selection rules live in `src/model/playback.odin`
-  and are unit tested, with `CAP_PLAYER_*` overrides for one-build sweeps.
+- Feature status is in [`README.md`](README.md) (Status); this file does not
+  repeat the inventory.
 
 ### Performance (release build, 1080p60 fixture)
 
-Frozen scrub, player and export measurements live in
-[`docs/performance.md`](docs/performance.md). The scrub benchmark runs at the
-1280×720 preview cap while the editor decodes at the drawn preview box, so the
-benchmark is the worst case and the editor holds the last frame while the next
-frame decodes. The MF path is the default; the FFmpeg stream is the fallback.
-The hardware scaler differs from FFmpeg in chroma upsampling, which is
-acceptable for scrubbing but not pixel-identical.
-
-Matched-size export comparison (the distinct Rust-pipeline comparison):
-
-| Pair | Rust | Odin |
-|---|---|---|
-| Social (~34 MB) | 113.2 s, 121 CPU-s | 6.96 s, 25.3 CPU-s |
-| Web (~29 MB) | 99.5 s, 107.3 CPU-s | 6.59 s, 24.6 CPU-s |
-
-This is a pipeline comparison, not a language result: Rust runs the full
-compositor; Odin runs an FFmpeg filter graph. Quality/SSIM caveats are in the
+Frozen scrub, player and export measurements, including the matched-size export
+comparison, live in [`docs/performance.md`](docs/performance.md). The scrub
+benchmark runs at the 1280×720 preview cap while the editor decodes at the drawn
+preview box, so the benchmark is the worst case and the editor holds the last
+frame while the next frame decodes. The MF path is the default; the FFmpeg stream
+is the fallback. The hardware scaler differs from FFmpeg in chroma upsampling,
+which is acceptable for scrubbing but not pixel-identical. The export comparison
+is a pipeline comparison, not a language result: Rust runs the full compositor;
+Odin runs an FFmpeg filter graph. Quality and SSIM caveats are in the
 performance doc.
 
 ### Verified
@@ -150,33 +54,7 @@ segment. Numbers for every case are in
 
 ### Known limits
 
-- Cap writer is display-only: no transitions, camera, cursor, keyboard,
-  separate microphone/system tracks, or other Cap tracks. Save still writes
-  `.capodin.json` unless **Save Cap…** is used.
-- Preview video is hardware-only and requires BUI's GPU renderer. It decodes
-  at up to 1280x720 and has no fallback for sources MF rejects (4:4:4, 4:2:2,
-  rotated, or HEVC without the OS extension). A source-changing cut stages a
-  second reader and a second audio session while the current clip plays, so the
-  switch costs about one decode instead of a reader reopen; only edits made
-  within the 2.5 s preparation window fall back to the reopen path. The decode
-  path still stages DXGI to CPU and packs ARGB, so its p95 is higher than
-  Rust's. Scrub frames use the same cap but keep the PPM/`BKImBuf` conversion,
-  so a 1280x720 scrub costs more than the editor's box-sized decode. See
-  [`docs/performance.md`](docs/performance.md). A backward drag through uncached
-  frames on the FFmpeg fallback restarts the `image2pipe` session (a visible
-  stall); the 48-frame cache makes short reversals immediate.
-- Export is a filter graph, not the preview compositor: no transitions,
-  overlays, camera or cursor; quality presets are not byte-matched to Rust.
-- Encoder stalls are bounded by the capture queue, but output is not
-  crash-safe/fragmented. System audio records one selected endpoint and both
-  audio buffers are still capped at ten minutes in memory.
-- Camera, Instant mode, screenshots, local AI, Library and all server/account
-  features are out of scope for now.
-- MF is hardware-only: missing DXVA, a non-DXGI sample, rotated video, 4:4:4,
-  4:2:2 or HEVC without the OS extension is unsupported for that file. MF logs
-  once and the source uses FFmpeg; a different file retries the hardware path.
-  The default adapter is the primary display's GPU; `CAP_MF_ADAPTER` can select
-  another, but there is no automatic discrete-GPU preference.
+- Export quality presets are not byte-matched to Rust.
 - High-profile H.264 with B-frames fails the MF read at frame 0 and falls back
   to FFmpeg on the Intel UHD 630 (found with the generated fixture; a
   `-profile:v main -bf 0` file decodes). Export uses x264 `medium`/NVENC `p5`,
@@ -410,12 +288,29 @@ tracks, and plays the same mix.
 Landed:
 
 - `scripts/check.ps1` drives every check from `--list-tests --json`; the
-  registry in `src/harness/harness.odin` carries each case's flag, tier, JSON
-  contract and argument template, so `-Only` names and the check list no longer
-  live in the script. It builds once (`-SkipBuild` verifies the recorded mode and
+  registry in `src/harness/harness.odin` carries each case's flag, tier, scope,
+  JSON contract and argument template, so `-Only` names and the check list no
+  longer live in the script. Tier 0 rows run as `odin test <package>`, tier 1
+  rows in `tools/headless`, and tier 2 rows in the app binary. The script builds
+  a small `cap-studio-list.exe` from `tools/headless` on first use and derives
+  the tier 0 package list from each row's `package` field instead of a
+  hard-coded list. It builds once (`-SkipBuild` verifies the recorded mode and
   source freshness) and runs the tier in order strictly one at a time, with
   per-check `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`, timeouts and no machine-wide
   process kill.
+- Tier 0 now includes `editor-state` (timeline view math, hit testing, trim
+  sessions, audio run boundaries and the cut transition), `options` (environment
+  parsing) and `cli` (shared argument parsing). Tier 1 now includes `edit`
+  (`--edit-test`): a trim, split, delete, undo and redo sequence plus a project
+  round trip without a window.
+- `editor.odin` now applies, rather than implements, the interaction state:
+  `editor_state` owns the trim session (begin, update, commit/cancel), the audio
+  run boundary, the next-run prepare candidate and the cut transition, so the
+  trim and source-cut paths are unit-testable without a window. The BUI node,
+  thumbnail and player effects stay in `editor.odin`.
+- `scripts/check-selftest.ps1` tests the runner itself (Windows argument
+  quoting, JSON result parsing, metric gates and suite-summary parsing) and
+  runs as part of a full tier 0 pass.
 - `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 42 ms
   at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
   drops, player fps within 1% of the source, player seek within the
@@ -426,14 +321,15 @@ Landed:
 - Region seek and export wall are recorded but not gated by default: the first
   MF seek includes DXVA initialization, and `--export-test` prints no wall time.
   `ScrubSeekGateMs` and `ExportMaxWallSeconds` opt in.
-- First end-to-end run passes all ten checks. A `-OpenProject` run on the
-  two-source cut project also passes, including the cut checks and export. The
+- First end-to-end run passes the whole scheduled suite. A `-OpenProject` run on
+  the two-source cut project also passes, including the cut checks and export. The
   first run exposed a harness bug:
   PowerShell 5.1's `Start-Process -PassThru` reported no exit code, so every
   check was marked failed. The runner now uses `Diagnostics.Process` with
   asynchronous stream capture and reads `ExitCode` after `WaitForExit()`.
 - The double-buffer cut path was verified with `-OpenProject` on the two-source
-  cut: all ten checks pass, including the staged reader and second audio session.
+  cut: every scheduled check passes, including the staged reader and second audio
+  session.
   The cut project is the regression for that path; the default single-fixture
   run never crosses a source boundary. Numbers are in
   [`docs/performance.md`](docs/performance.md).
@@ -461,8 +357,6 @@ Remaining:
 - `os2.process_start` mutates handle inheritance and is not serialized across
   the recorder, thumbs, export and decode workers. If intermittent pipe/stall
   issues appear, add a process-spawn lock or use non-inheritable pipes.
-- The preview decode path still copies each DXGI surface to CPU and packs ARGB;
-  removing that readback is the main remaining playback CPU cost.
 - The Cap writer format is underdocumented relative to the Rust reader; keep
   fixtures and an explicit ignored-fields list.
 - Benchmark numbers are laptop-thermal-sensitive; always report build mode and
@@ -470,59 +364,27 @@ Remaining:
 
 ## Commands
 
+The full catalogue, including every headless mode and `CAP_*` override, is in
+[`README.md`](README.md). Handoff commands:
+
 ```powershell
 # fast loops (no app binary)
 cd experiments/odin-studio
 odin check src
 odin check src/export -no-entry-point
 odin test src/model
-odin test src/ffmpeg
-odin test src/export
-odin test src/cap_project
-odin test src/settings
-odin test src/history
-odin test src/recorder/queue
-odin test src/recorder/wav
+odin test src/editor_state
 
 # release build
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
 
-# tier 0-1 binary: no BUI, no MSVC, no src/lib
+# tier 0-1 binary and registry
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Headless -Release
 .\experiments\odin-studio\.build\cap-studio-headless.exe --list-tests --json
 
 # one registered case
-.\experiments\odin-studio\.build\cap-studio.exe --list-tests --json
-.\experiments\odin-studio\.build\cap-studio.exe --test export --open ".build\fixtures\tiny-320x180-30.mp4"
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
-
-# headless checks
-.\experiments\odin-studio\.build\cap-studio.exe --smoke
-.\experiments\odin-studio\.build\cap-studio.exe --decode-test --open "C:\path\clip.mp4"
-.\experiments\odin-studio\.build\cap-studio.exe --decode-compare --open "C:\path\clip.mp4"
-.\experiments\odin-studio\.build\cap-studio.exe --scrub-benchmark --open "C:\path\clip.mp4" --bench-steps 30 --bench-step-frames 4
-.\experiments\odin-studio\.build\cap-studio.exe --player-test --open "C:\path\clip.mp4" --player-seconds 60
-.\experiments\odin-studio\.build\cap-studio.exe --player-test --open-project "C:\path\two-source.capodin.json" --player-seconds 12
-.\experiments\odin-studio\.build\cap-studio.exe --player-seek-test --open "C:\path\clip.mp4" --player-seek 10
-.\experiments\odin-studio\.build\cap-studio.exe --av-sync-test --open-project "C:\path\two-source.capodin.json" --av-sync-seconds 14
-.\experiments\odin-studio\.build\cap-studio.exe --export-test --open "C:\path\clip.mp4"
-
-# force the FFmpeg fallback / select an adapter / disable staged cuts
-$env:CAP_SCRUB_DECODER = "ffmpeg"
-.\experiments\odin-studio\.build\cap-studio.exe --scrub-benchmark --open "C:\path\clip.mp4" --bench-steps 30 --bench-step-frames 4
-Remove-Item Env:CAP_SCRUB_DECODER
-$env:CAP_MF_ADAPTER = "1"
-.\experiments\odin-studio\.build\cap-studio.exe --decode-compare --open "C:\path\clip.mp4"
-Remove-Item Env:CAP_MF_ADAPTER
-$env:CAP_PLAYER_STAGE = "0"
-.\experiments\odin-studio\.build\cap-studio.exe --player-test --open-project "C:\path\two-source.capodin.json" --player-seconds 12
-Remove-Item Env:CAP_PLAYER_STAGE
-
-# capture stall acceptance
-$env:CAP_RECORD_ENCODER_STALL_MS = "1000"
-.\experiments\odin-studio\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30 --no-mic
-Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 
 # one-command serial suite
 powershell -NoProfile -ExecutionPolicy Bypass -File experiments/odin-studio/scripts/check.ps1 -SkipBuild
@@ -530,8 +392,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File experiments/odin-studio/scri
 
 ## References
 
-- `README.md` — features, build, headless checks.
-- `docs/architecture.md` — capture/editor/export architecture.
+- `README.md` — features, build, headless checks, user-facing limits.
+- `docs/architecture.md` — capture/editor/export architecture and design
+  rationale.
 - `docs/editor.md` — timeline, project, export, tests.
 - `docs/capture.md` — display/window/area/cursor/encoder design.
 - `docs/rust-parity.md` — comparison with the Rust Studio.
