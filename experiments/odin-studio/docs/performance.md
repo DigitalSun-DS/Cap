@@ -191,29 +191,52 @@ Results on the 1080p60 fixture (`--player-test`, Release):
 |---|---:|---:|---:|---:|---:|
 | 60 s single clip | 59.9 | 16.7 / 17.2 / 20.9 | 6.9 | -8.0 | 0 |
 | Two contiguous 4 s clips | 59.9 | 16.7 / 17.1 / 18.7 | 8.4 | -10.1 | 0 |
-| Source-changing cut, two 5 s clips | 59.5 | 16.7 / 18.4 / 20.8 | 6.8 | -8.3 | 0 |
-| Source-changing cut, no audio, 30 fps | 29.7 | 33.3 / 37.3 / 37.9 | 4.7 | -7.7 | 0 |
+| Source-changing cut, two 5 s clips | 59.8 | 16.7 / 20.8 / 21.1 (max 37.5) | 7.1 | -3.3 | 0 |
+| Source-changing cut, no audio, 30 fps | 29.8 | 33.3 / 33.7 / 37.2 (max 66.8) | 8.2 | -7.9 | 0 |
 | 30 fps source | 30.0 | 33.3 / 33.6 / 33.7 | 8.0 | -9.2 | 0 |
 
 Negative lag means video is presented slightly ahead of the audio clock. The
 60 s audio clock stayed within 0 ms of wall time in that run; `--av-sync-test`
-now covers play, pause/resume and a source-changing cut. A 10 s single-source
-run measured 8.8 ms audio-clock and 16.7 ms video-follow error; the cut project
-measured 6.9 ms audio clock, 6.2 ms pause audio, 6.9 ms cut audio, 13.3–16.7 ms
-video follow, with a 152 ms cut gap reported separately. All limits are 50 ms.
+now covers play, pause/resume and a source-changing cut. A 12 s cut-project run
+measured 7.3 ms audio-clock and 13.3 ms video-follow error; pause measured
+5.2 ms audio / 13.3 ms video, and the cut measured 5.8 ms audio / 10.0 ms video.
+The cut gap is reported from the probe's 25 ms tick, so 41–55 ms is its floor;
+`CAP_CUT_TIMING=1` shows the audio session swap at 0.01 ms and the reader switch
+at ~8 ms. All limits are 50 ms.
 `--player-seek-test` settles within one frame (10,000 ms target: 10,000 ms
 presented). `--audio-test` remains the isolated device-clock probe; its maximum
-error was 11.1 ms.
+error was 10.5 ms.
 
-The source-changing cut row is new. Before the fix, the same 12 s project
-measured 28.9 fps with a 5.05 s maximum frame interval: after the source
-changed, `player_follow` compared the new clip's target against the previous
-clip's stale presented timestamp and requested a seek on every UI frame, which
-discarded the worker's freshly decoded frames. The cut also blocked the UI
-thread while audio prebuffered. The player now compares only against times valid
-for the current reader, and cut audio prebuffers while the new MF reader opens.
-The first new frame now lands 88–172 ms after the boundary; the measured cut gap
-is 152 ms, and the remaining cost is MF open plus the first hardware read.
+### Gapless source-changing cuts
+
+The source-changing cut row is the second iteration of this path. Before the
+stale-timestamp fix, the same 12 s project measured 28.9 fps with a 5.05 s
+maximum frame interval: after the source changed, `player_follow` compared the
+new clip's target against the previous clip's stale presented timestamp and
+requested a seek on every UI frame, which discarded the worker's freshly decoded
+frames. The first fix prebuffered audio off the UI thread but still reopened the
+MF reader at the boundary: the first new frame landed 88–172 ms after it and the
+cut gap measured 152 ms.
+
+The current path prepares both sides about 2.5 s before the boundary. The editor
+fills the inactive audio session slot (`preview_audio_prepare`) and asks a
+dedicated staging thread to open, seek and decode one frame from the next source
+(`player_stage`). At the cut `preview_audio_activate_pending` flips the audio
+callback to the prebuffered ring while the device keeps running (0.01 ms),
+`player_switch` hands the staged reader and frame to the player worker (~8 ms),
+and the A/V clock continues on the new source. Measured on the two 5 s clip
+project: 59.8 fps, zero drops, 33.0 ms maximum frame interval, 21.2 ms p99, and
+5.8–9.9 ms cut audio error. The 30 fps no-audio cut measured 29.8 fps, zero
+drops and a 66.8 ms maximum interval (two 33 ms frames).
+
+The first working slice exposed a session-slot bug: `pending` defaulted to 0
+instead of -1, so arming a cut stopped the *active* audio session and the editor
+fell back to the wall clock (10–17 dropped frames and a ~300 ms interval). The
+slot is initialized to -1 and `pending == active` is rejected. Frames also keep
+their own draw size now, so a cut between sources of different sizes cannot draw
+the previous frame with the new dimensions. The shared D3D11 immediate context
+is serialized across the player, staging and scrub readers now that a second
+decoder can run during playback.
 
 Replay exposed the same feedback pattern without a cut. Starting from an earlier
 position left the last presented frame on screen; its timestamp was still

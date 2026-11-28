@@ -72,6 +72,8 @@ Player_Slot :: struct {
 	pts:  f64,
 	dur:  f64,
 	seq:  u64,
+	w:    int,
+	h:    int,
 }
 
 Player :: struct {
@@ -80,7 +82,7 @@ Player :: struct {
 
 	mutex: sync.Mutex,
 	cond:  sync.Cond,
-	thread: ^thread.Thread,
+	worker_thread: ^thread.Thread,
 	running: b32,
 	stop:    b32,
 
@@ -88,6 +90,9 @@ Player :: struct {
 	request_open:  bool,
 	request_path:  string,
 	request_seek:  bool,
+	request_switch: bool,
+	request_switch_path: string,
+	request_switch_width: int,
 	request_target: f64,
 	request_speed: f64,
 
@@ -143,6 +148,27 @@ Player :: struct {
 	stat_queue_max: int,
 	frame_calls:    u64,
 	draw_calls:     u64,
+
+	staged_reader: mf.Reader,
+	staged_path:   string,
+	staged_target: f64,
+	staged_out_w:  int,
+	staged_out_h:  int,
+	staged_fps:    f64,
+	staged_argb:   [dynamic]u32,
+	staged_pts:    f64,
+	staged_dur:    f64,
+	staged_ready:  bool,
+
+	stage_thread:      ^thread.Thread,
+	stage_mutex:       sync.Mutex,
+	stage_cond:        sync.Cond,
+	stage_stop:        bool,
+	stage_cancel:      bool,
+	stage_request:     bool,
+	stage_request_path: string,
+	stage_request_target: f64,
+	stage_request_width: int,
 }
 
 player: Player
@@ -192,14 +218,22 @@ player_start :: proc() {
 	}
 	player.stop = false
 	sync.atomic_store(&player.running, true)
-	player.thread = thread.create(player_worker)
-	if player.thread == nil {
+	player.worker_thread = thread.create(player_worker)
+	if player.worker_thread == nil {
 		sync.atomic_store(&player.running, false)
 		player.source_error = true
 		return
 	}
-	player.thread.data = rawptr(&player)
-	thread.start(player.thread)
+	player.worker_thread.data = rawptr(&player)
+	thread.start(player.worker_thread)
+	if player.stage_thread == nil {
+		player.stage_stop = false
+		player.stage_thread = thread.create(player_stage_worker)
+		if player.stage_thread != nil {
+			player.stage_thread.data = rawptr(&player)
+			thread.start(player.stage_thread)
+		}
+	}
 }
 
 player_shutdown :: proc() {
@@ -208,19 +242,32 @@ player_shutdown :: proc() {
 		sync.lock(&player.mutex)
 		sync.cond_broadcast(&player.cond)
 		sync.unlock(&player.mutex)
-		if player.thread != nil {
-			thread.join(player.thread)
-			thread.destroy(player.thread)
-			player.thread = nil
+		if player.worker_thread != nil {
+			thread.join(player.worker_thread)
+			thread.destroy(player.worker_thread)
+			player.worker_thread = nil
 		}
 		sync.atomic_store(&player.running, false)
 	}
+	if player.stage_thread != nil {
+		sync.lock(&player.stage_mutex)
+		player.stage_stop = true
+		sync.cond_broadcast(&player.stage_cond)
+		sync.unlock(&player.stage_mutex)
+		thread.join(player.stage_thread)
+		thread.destroy(player.stage_thread)
+		player.stage_thread = nil
+	}
 	mf.close(&player.reader)
+	mf.close(&player.staged_reader)
 	for i in 0 ..< PLAYER_SLOTS {
 		delete(player.slots[i].argb)
 	}
 	if player.request_path != "" {
 		delete(player.request_path)
+	}
+	if player.request_switch_path != "" {
+		delete(player.request_switch_path)
 	}
 	if player.source_path != "" {
 		delete(player.source_path)
@@ -228,6 +275,13 @@ player_shutdown :: proc() {
 	if player.target_path != "" {
 		delete(player.target_path)
 	}
+	if player.staged_path != "" {
+		delete(player.staged_path)
+	}
+	if player.stage_request_path != "" {
+		delete(player.stage_request_path)
+	}
+	delete(player.staged_argb)
 	delete(player.stat_decode)
 	delete(player.stat_interval)
 	delete(player.stat_lag)
@@ -299,8 +353,14 @@ player_clear :: proc() {
 	}
 	player.request_open = false
 	player.request_seek = false
+	player.request_switch = false
+	if player.request_switch_path != "" {
+		delete(player.request_switch_path)
+		player.request_switch_path = ""
+	}
 	sync.cond_broadcast(&player.cond)
 	sync.unlock(&player.mutex)
+	player_stage_cancel()
 }
 
 player_request_open_locked :: proc(path: string, target: f64, speed: f64) {
@@ -315,6 +375,11 @@ player_request_open_locked :: proc(path: string, target: f64, speed: f64) {
 	player.request_path = strings.clone(path)
 	player.request_open = true
 	player.request_seek = false
+	player.request_switch = false
+	if player.request_switch_path != "" {
+		delete(player.request_switch_path)
+		player.request_switch_path = ""
+	}
 	player.request_target = target
 	player.request_speed = speed
 	player.generation += 1
@@ -330,6 +395,12 @@ player_request_open_locked :: proc(path: string, target: f64, speed: f64) {
 }
 
 player_request_seek_locked :: proc(target: f64) {
+	cut_timing_mark(
+		"player.seek_request target=%.3f presented=%.3f clock=%.3f",
+		target,
+		player.presented_pts,
+		player.clock,
+	)
 	player.request_seek = true
 	player.request_target = target
 	player.generation += 1
@@ -374,6 +445,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	}
 	sync.cond_broadcast(&player.cond)
 	sync.unlock(&player.mutex)
+	player_stage_cancel()
 	if player.node != nil {
 		if player.win != nil && player.playing {
 			bui.BK_window_request_frame(player.win, 1)
@@ -397,6 +469,7 @@ player_pause :: proc() {
 	player_clear_locked()
 	sync.cond_broadcast(&player.cond)
 	sync.unlock(&player.mutex)
+	player_stage_cancel()
 	diag_log("player_pause done")
 }
 
@@ -429,6 +502,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	}
 	sync.cond_broadcast(&player.cond)
 	sync.unlock(&player.mutex)
+	player_stage_cancel()
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -526,6 +600,7 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	sync.lock(&player.mutex)
 	defer sync.unlock(&player.mutex)
 
+	drops_before := player.stat_drops
 	if player.q_len == 0 {
 		return false
 	}
@@ -612,6 +687,15 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	if lag > PLAYER_LATE_SECONDS * 1000 {
 		player.stat_late += 1
 	}
+	if player.stat_drops - drops_before > 1 {
+		cut_timing_mark(
+			"player.drop_burst n=%d clock=%.3f presented=%.3f next=%.3f",
+			player.stat_drops - drops_before,
+			clock,
+			slot.pts,
+			player.q_len > 0 ? player.slots[player.queue[player.q_head]].pts : 0,
+		)
+	}
 	sync.cond_broadcast(&player.cond)
 	return true
 }
@@ -620,6 +704,9 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 	sync.lock(&player.mutex)
 	defer sync.unlock(&player.mutex)
 
+	if player.request_switch {
+		return
+	}
 	if !player.source_open || player.source_path != path {
 		if !player.source_open && (player.opening || player.request_open) {
 			return
@@ -653,6 +740,240 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 			sync.cond_broadcast(&player.cond)
 		}
 	}
+}
+
+player_staged_ready :: proc(path: string, target: f64) -> bool {
+	sync.lock(&player.mutex)
+	defer sync.unlock(&player.mutex)
+	return player.staged_ready &&
+		player.staged_path == path &&
+		abs(player.staged_target - target) < 0.05
+}
+
+player_stage_enabled: bool = true
+player_stage_env_known: bool
+
+player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
+	if !player_stage_env_known {
+		player_stage_env_known = true
+		if value := os.get_env("CAP_PLAYER_STAGE"); value != "" {
+			defer delete(value)
+			player_stage_enabled = value != "0"
+		}
+	}
+	if !player_stage_enabled || path == "" || player.stage_thread == nil {
+		return
+	}
+	width := preview_width_for(src_w, src_h)
+	sync.lock(&player.mutex)
+	if player.staged_ready && player.staged_path == path &&
+	   abs(player.staged_target - target) < 0.05 {
+		sync.unlock(&player.mutex)
+		return
+	}
+	sync.unlock(&player.mutex)
+
+	sync.lock(&player.stage_mutex)
+	if player.stage_request && player.stage_request_path == path &&
+	   abs(player.stage_request_target - target) < 0.05 {
+		sync.unlock(&player.stage_mutex)
+		return
+	}
+	if player.stage_request_path != "" {
+		delete(player.stage_request_path)
+	}
+	player.stage_request_path = strings.clone(path)
+	player.stage_request_target = target
+	player.stage_request_width = width
+	player.stage_request = true
+	player.stage_cancel = false
+	sync.cond_broadcast(&player.stage_cond)
+	sync.unlock(&player.stage_mutex)
+	cut_timing_mark("player.stage target=%.3f", target)
+}
+
+player_stage_cancel :: proc() {
+	if player.stage_thread == nil {
+		return
+	}
+	sync.lock(&player.stage_mutex)
+	if player.stage_request_path != "" {
+		delete(player.stage_request_path)
+		player.stage_request_path = ""
+	}
+	player.stage_request = false
+	player.stage_cancel = true
+	sync.cond_broadcast(&player.stage_cond)
+	sync.unlock(&player.stage_mutex)
+
+	sync.lock(&player.mutex)
+	player.staged_ready = false
+	sync.unlock(&player.mutex)
+}
+
+player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: int) -> bool {
+	sync.lock(&player.mutex)
+	if !player.staged_ready || player.staged_path != path ||
+	   abs(player.staged_target - source_time) > 0.05 {
+		sync.unlock(&player.mutex)
+		return false
+	}
+	if player.request_switch_path != "" {
+		delete(player.request_switch_path)
+	}
+	player.request_switch_path = strings.clone(path)
+	player.request_switch_width = preview_width_for(src_w, src_h)
+	player.request_switch = true
+	player.request_open = false
+	player.request_seek = false
+	player.request_target = source_time
+	player.request_speed = speed
+	player.playing = true
+	player.paused_target = source_time
+	player.clock = source_time
+	player.smooth_pts = source_time
+	player.smooth_valid = false
+	player.seek_pending = true
+	player.source_eof = false
+	player.presented_stale = true
+	player.generation += 1
+	player_clear_locked()
+	sync.cond_broadcast(&player.cond)
+	sync.unlock(&player.mutex)
+	cut_timing_mark("player.request_switch target=%.3f", source_time)
+	if player.node != nil {
+		bui.BK_custom_request_frame(player.node, 0)
+		bui.BK_node_invalidate(player.node)
+	}
+	return true
+}
+
+player_stage_worker :: proc(t: ^thread.Thread) {
+	context = runtime.default_context()
+	p := cast(^Player)t.data
+	if p == nil {
+		return
+	}
+	ok, err := mf.thread_init()
+	if !ok {
+		fmt.eprintln("player: preview staging unavailable:", err)
+		diag_log("player_stage_worker MF unavailable: %s", err)
+		delete(err)
+		return
+	}
+	defer mf.thread_shutdown()
+	diag_log("player_stage_worker started")
+
+	for {
+		sync.lock(&p.stage_mutex)
+		for !p.stage_stop && !p.stage_request && !p.stage_cancel {
+			sync.cond_wait(&p.stage_cond, &p.stage_mutex)
+		}
+		if p.stage_stop {
+			sync.unlock(&p.stage_mutex)
+			break
+		}
+		p.stage_cancel = false
+		has_request := p.stage_request
+		p.stage_request = false
+		path := p.stage_request_path
+		p.stage_request_path = ""
+		target := p.stage_request_target
+		width := p.stage_request_width
+		sync.unlock(&p.stage_mutex)
+
+		sync.lock(&p.mutex)
+		old_reader := p.staged_reader
+		p.staged_reader = {}
+		old_argb := p.staged_argb
+		p.staged_argb = nil
+		if p.staged_path != "" {
+			delete(p.staged_path)
+			p.staged_path = ""
+		}
+		p.staged_ready = false
+		sync.unlock(&p.mutex)
+		mf.close(&old_reader)
+
+		if !has_request {
+			delete(old_argb)
+			delete(path)
+			continue
+		}
+
+		local: mf.Reader
+		opened, open_err := mf.open(&local, path, u32(max(width, 2)))
+		if !opened {
+			diag_log("player_stage_worker open failed: %s", open_err)
+			if open_err != "" {
+				delete(open_err)
+			}
+			mf.close(&local)
+			delete(old_argb)
+			delete(path)
+			continue
+		}
+		info := mf.info(&local)
+		out_w := int(info.Out_W)
+		out_h := int(info.Out_H)
+		fps := info.Fps_D > 0 ? f64(info.Fps_N) / f64(info.Fps_D) : 30
+		resize(&old_argb, out_w * out_h)
+		seek_ok := mf.seek(&local, max(target - PLAYER_START_BACKOFF, 0))
+		half_frame := 0.5 / max(fps, f64(1))
+		skip_until := target - min(PLAYER_START_BACKOFF, half_frame)
+		frame_pts := 0.0
+		frame_dur := 0.0
+		frame_ok := false
+		if seek_ok {
+			for _ in 0 ..< 240 {
+				pts, dur, read_ok := mf.read_next_argb(&local, old_argb[:])
+				if !read_ok {
+					break
+				}
+				seconds := f64(pts) / 1e7
+				if seconds < skip_until {
+					continue
+				}
+				frame_pts = seconds
+				frame_dur = dur > 0 ? f64(dur) / 1e7 : 1 / max(fps, f64(1))
+				frame_ok = true
+				break
+			}
+		}
+		if !frame_ok {
+			diag_log("player_stage_worker could not read a frame from %s", path)
+			mf.close(&local)
+			delete(old_argb)
+			delete(path)
+			continue
+		}
+
+		sync.lock(&p.mutex)
+		p.staged_reader = local
+		p.staged_path = strings.clone(path)
+		p.staged_target = target
+		p.staged_out_w = out_w
+		p.staged_out_h = out_h
+		p.staged_fps = fps
+		p.staged_argb = old_argb
+		p.staged_pts = frame_pts
+		p.staged_dur = frame_dur
+		p.staged_ready = true
+		drops := p.stat_drops
+		sync.unlock(&p.mutex)
+		cut_timing_mark("player.staged target=%.3f pts=%.3f drops=%d", target, frame_pts, drops)
+		delete(path)
+	}
+
+	sync.lock(&p.mutex)
+	mf.close(&p.staged_reader)
+	if p.staged_path != "" {
+		delete(p.staged_path)
+		p.staged_path = ""
+	}
+	p.staged_ready = false
+	sync.unlock(&p.mutex)
+	diag_log("player_stage_worker stopped")
 }
 
 player_node_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
@@ -693,7 +1014,10 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
 
-	aspect := f32(player.out_w) / f32(player.out_h)
+	aspect := f32(slot.w) / f32(slot.h)
+	if slot.w <= 0 || slot.h <= 0 {
+		return
+	}
 	draw_w := w
 	draw_h := w / aspect
 	if draw_h > h {
@@ -704,8 +1028,8 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	y := f32(rect[1]) + (h - draw_h) * 0.5
 	pixmap := bui.BuiPixmap {
 		px = cast([^]u32)raw_data(slot.argb),
-		w = c.int(player.out_w),
-		h = c.int(player.out_h),
+		w = c.int(slot.w),
+		h = c.int(slot.h),
 		key = slot.seq,
 		format = bui.BUI_PIXMAP_ARGB,
 		stream = PLAYER_STREAM,
@@ -834,6 +1158,7 @@ player_worker :: proc(t: ^thread.Thread) {
 		sync.lock(&p.mutex)
 
 		for !bool(sync.atomic_load(&p.stop)) && !p.request_open && !p.request_seek &&
+		   !p.request_switch &&
 		   (p.source_eof || p.q_len >= PLAYER_SLOTS - 1 || (!p.playing && !p.seek_pending)) {
 			sync.cond_wait(&p.cond, &p.mutex)
 		}
@@ -845,9 +1170,81 @@ player_worker :: proc(t: ^thread.Thread) {
 		gen := p.generation
 		open_requested := p.request_open
 		seek_requested := p.request_seek
+		switch_requested := p.request_switch
 		path := ""
 		target := p.request_target
 		width := p.out_w
+		if switch_requested {
+			p.request_switch = false
+			p.request_open = false
+			p.request_seek = false
+			p.source_eof = false
+			p.read_failures = 0
+			p.opening = false
+			switch_path := p.request_switch_path
+			p.request_switch_path = ""
+			if p.staged_ready {
+				// The staged reader and its decoded frame are handed to this
+				// worker; the stage thread only publishes and never touches them
+				// again until the next request.
+				old_reader := p.reader
+				p.reader = p.staged_reader
+				p.staged_reader = {}
+				if p.source_path != "" {
+					delete(p.source_path)
+				}
+				p.source_path = p.staged_path
+				p.staged_path = ""
+				p.out_w = p.staged_out_w
+				p.out_h = p.staged_out_h
+				p.fps = p.staged_fps
+				for i in 0 ..< PLAYER_SLOTS {
+					resize(&p.slots[i].argb, p.out_w * p.out_h)
+				}
+				slot_index := -1
+				if p.free_len > 0 {
+					slot_index = p.free_slots[p.free_len - 1]
+					p.free_len -= 1
+				}
+				if slot_index >= 0 {
+					slot_argb := p.slots[slot_index].argb
+					p.slots[slot_index].argb = p.staged_argb
+					p.staged_argb = slot_argb
+					slot := &p.slots[slot_index]
+					slot.pts = p.staged_pts
+					slot.dur = p.staged_dur
+					slot.w = p.out_w
+					slot.h = p.out_h
+					slot.seq = 0
+					p.queue[(p.q_head + p.q_len) % PLAYER_SLOTS] = slot_index
+					p.q_len += 1
+					p.frame_duration = slot.dur > 0 ? slot.dur : 1 / max(p.fps, f64(1))
+				}
+				p.staged_ready = false
+				p.staged_pts = 0
+				p.staged_dur = 0
+				p.skip_until = -1e30
+				p.seek_pending = false
+				p.source_open = true
+				sync.atomic_store(&p.source_error, false)
+				p.stat_seeks += 1
+				queued := p.q_len
+				drops := p.stat_drops
+				sync.cond_broadcast(&p.cond)
+				sync.unlock(&p.mutex)
+				mf.close(&old_reader)
+				delete(switch_path)
+				cut_timing_mark("player.switched queued=%d drops=%d", queued, drops)
+				continue
+			}
+			p.request_open = true
+			p.request_path = switch_path
+			p.out_w = p.request_switch_width
+			sync.cond_broadcast(&p.cond)
+			sync.unlock(&p.mutex)
+			cut_timing_mark("player.switch_fallback")
+			continue
+		}
 		if open_requested {
 			path = p.request_path
 			p.request_path = ""
@@ -1008,6 +1405,8 @@ player_worker :: proc(t: ^thread.Thread) {
 		slot := &p.slots[slot_index]
 		slot.pts = pts_seconds
 		slot.dur = dur > 0 ? f64(dur) / 1e7 : 1 / max(p.fps, f64(1))
+		slot.w = p.out_w
+		slot.h = p.out_h
 		p.queue[(p.q_head + p.q_len) % PLAYER_SLOTS] = slot_index
 		p.q_len += 1
 		if first_after_control {

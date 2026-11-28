@@ -85,15 +85,20 @@ seek every 100 ms. A one-second GOP keeps the final exact seek short.
 Preview audio is the master clock: `preview_audio.odin` keeps a miniaudio
 playback device and streams FFmpeg `s16le` PCM for the active clip into a small
 ring buffer. It starts at the mapped source time, applies the clip speed with an
-`atempo` chain, stops on pause and restarts at clip boundaries. The player
-corrects its smooth clock toward the device position and snaps only on large
-jumps (above 150 ms; normal audio callback quantization is filtered). A
-source-changing cut prebuffers the next audio graph while the MF reader reopens
-instead of blocking the UI thread; the first new frame lands 88–172 ms after the
-boundary. `--av-sync-test` covers play, pause/resume and that cut: on the
-1080p60 fixture, play stayed within 8.8 ms audio clock and 16.7 ms video follow,
-pause measured 8.5/13.3 ms, the cut measured 6.9/16.7 ms with a 152 ms gap, and
-both limits are 50 ms.
+`atempo` chain, and stops on pause. Two session slots share the one device.
+Contiguous same-source cuts keep consuming one slot. About 2.5 s before a
+source-changing run ends, the editor fills the inactive slot and stages the next
+MF reader; at the boundary the callback is flipped to the new ring (0.01 ms, no
+device stop) and the player worker swaps readers plus the predecoded first
+frame (~8 ms). The player corrects its smooth clock toward the device position
+and snaps only on large jumps (above 150 ms; normal audio callback quantization
+is filtered).
+
+`--av-sync-test` covers play, pause/resume and that cut: on the 1080p60 fixture,
+play stayed within 7.3 ms audio clock and 13.3 ms video follow, pause measured
+5.2/13.3 ms, the cut measured 5.8 ms audio / 10.0 ms video, and both limits are
+50 ms. The cut gap is reported from a 25 ms probe tick, so 41–55 ms is the
+measurement floor; `CAP_CUT_TIMING=1` shows the swap at 0.0 ms.
 
 Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
@@ -111,7 +116,7 @@ drag did not change anything.
 | Encoder / mux | bundled FFmpeg, hardware H.264, AAC mux, bounded capture queue | crash-safe fragments |
 | Mic / system audio | miniaudio capture; WASAPI loopback with keepalive; device pickers; first-callback offset alignment; mixed at stop | streaming writer, sample-accurate offsets |
 | Editor preview | BUI Media Foundation video + JPEG scrub filmstrip + warm MF/DXVA exact-frame worker (hardware-only; per-file FFmpeg fallback); audio clock is the playback master, video rate-follows | BUI preview presentation latency; frame cache warmup |
-| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices | ~150 ms source-changing cut gap; two-session double buffer |
+| Preview audio | multi-track FFmpeg PCM ring buffer (embedded + Cap mic + Cap system), miniaudio device, audio master clock, persisted output/mic/system devices, two prepared session slots | clip offsets and export track mixing |
 | Timeline | source-range clips, trims, split, delete, undo, zoom, speed presets | snapping, transitions |
 | Project files | `.capodin.json` atomic save/open with 2 s debounced autosave | Cap project import and display-only writer |
 | Export | FFmpeg `trim`/`concat` graph, worker thread, progress/cancel, hardware H.264 | shared compositor path |

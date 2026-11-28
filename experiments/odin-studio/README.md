@@ -60,19 +60,21 @@ same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
 mixes embedded source audio with Cap microphone and system tracks; contiguous
-same-source cuts are gapless, while source-changing cuts prebuffer and leave a
-~150 ms gap. Preview video is a custom BUI node (`src/player.odin`): MF/DXVA
-sequential decode at up to 1280x720, four decode-ahead frames, and a smooth
-audio-mastered clock. On the 1080p60 fixture it holds 59.9 fps with zero
+same-source cuts are gapless, and a source-changing cut swaps in a second
+prebuffered session plus a staged MF reader with ~6–10 ms cut audio error and a
+~8 ms reader switch. Preview video is a custom BUI node (`src/player.odin`):
+MF/DXVA sequential decode at up to 1280x720, four decode-ahead frames, and a
+smooth audio-mastered clock. On the 1080p60 fixture it holds 59.9 fps with zero
 dropped frames over 60 s; frame intervals are 16.7/17.2/20.9 ms
-p50/p95/p99 and video stays within ~10 ms of the audio clock. Source-changing
-cuts hold 59.5 fps with a 101 ms max interval and zero drops. It requires BUI's
+p50/p95/p99 and video stays within ~10 ms of the audio clock. The two-source cut
+holds 59.8 fps with a 33 ms max interval and zero drops. It requires BUI's
 GPU renderer; the CPU raster is not used for 1080p60 playback. Decode p95 is
 6.9 ms at 720p versus Rust's 3.0 ms at 1080p because the current MF path stages
 DXGI to CPU; NV12 texture import is the next step. Sources that MF rejects
 (4:4:4, 4:2:2, rotated, or HEVC without the OS extension) have no preview
 player. `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
-device and logs the chosen adapter. Output/mic/system devices are enumerated and
+device and logs the chosen adapter; `CAP_PLAYER_STAGE=0` disables the second
+staged reader for diagnosis. Output/mic/system devices are enumerated and
 persisted in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
 reader per source with DXVA decode and a D3D11 staging readback, so release
@@ -154,6 +156,9 @@ Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 $env:CAP_CUT_TIMING="1"  # timestamped source-change diagnostics
 .\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
 Remove-Item Env:CAP_CUT_TIMING
+$env:CAP_PLAYER_STAGE="0"  # disable the staged next reader (fallback comparison)
+.\.build\cap-studio.exe --player-test --open-project "C:\path\to\two-source.capodin.json" --player-seconds 12
+Remove-Item Env:CAP_PLAYER_STAGE
 $env:CAP_DIAG="1"  # stage log, UI watchdog and hang dump under %APPDATA%\CapOdin
 .\.build\cap-studio.exe --open "C:\path\to\clip.mp4"
 Remove-Item Env:CAP_DIAG

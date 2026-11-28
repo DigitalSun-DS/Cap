@@ -58,9 +58,12 @@ app and the rest of the repository are untouched.
   fed by a multi-track FFmpeg ring buffer (embedded source audio plus Cap mic and
   system tracks), with output/mic/system device selection persisted in
   `%APPDATA%\CapOdin\settings.json`. Contiguous same-source cuts share one
-  session; a source-changing cut reopens the player and prebuffers audio with a
-  measured 152 ms gap (down from a 5 s stall caused by a stale seek loop and
-  UI-thread prebuffer).
+  session. A source-changing cut arms a second prebuffered session and a second
+  pre-seeked MF reader about 2.5 s ahead, then flips the audio callback to the
+  new ring and swaps the reader at the boundary without stopping the device:
+  measured cut audio 5.8–9.9 ms and video 10.0 ms, and `--av-sync-test` reports
+  41–55 ms for the cut gap because its own 25 ms tick is the floor (down from a
+  152 ms reader-reopen stall).
 - Preview video: a custom BUI player node (`player.odin`) reads the active
   source through the MF/DXVA sequential reader at up to 1280x720, keeps four
   decoded frames queued, and follows the audio clock through a smooth QPC clock.
@@ -68,15 +71,17 @@ app and the rest of the repository are untouched.
   so a frame cannot land in the raster's top-left or show twice. A seek keeps the
   last frame on screen but marks it stale and excludes it from follow feedback;
   replaying from an earlier position no longer livelocks in a per-frame rewind
-  seek. Playback pauses when the window loses focus, and F9 pauses while the
-  editor has focus; the frame callback also drains pending mouse, keyboard and
-  focus messages, so switching to another app cannot leave playback running in
-  the background and the render queue cannot hide clicks until playback ends.
-  `--player-test` and `--player-seek-test` cover it; 60 s at 1080p60
-  measured 59.9 fps, zero dropped frames, 20.9 ms p99 frame interval and ~8 ms
-  A/V lag. A two-source cut project measured 59.5 fps, a 101 ms max interval and
-  zero drops. `--player-seek-test` also replays from 0 after a 5 s seek and
-  requires new frames with at most five follow seeks (90 frames / 0 seeks).
+  seek. A staged second reader decodes the next source's first frame ahead of a
+  cut and the worker swaps readers plus that frame in ~8 ms. Playback pauses when
+  the window loses focus, and F9 pauses while the editor has focus; the frame
+  callback also drains pending mouse, keyboard and focus messages, so switching
+  to another app cannot leave playback running in the background and the render
+  queue cannot hide clicks until playback ends. `--player-test` and
+  `--player-seek-test` cover it; a 12 s two-source cut measured 59.8 fps, zero
+  dropped frames, 21.2 ms p99 interval and a 33.0 ms max interval, and the 60 s
+  single-clip run measured 59.9 fps, zero drops, 20.9 ms p99 and ~8 ms A/V lag.
+  `--player-seek-test` replays from 0 after a 5 s seek and requires new frames
+  with at most five follow seeks (90 frames / 0 seeks).
 - Regression harness: `scripts/check.ps1` builds Release once and runs the
   headless suite serially with timeouts, stale-process cleanup, thresholds and
   logs under `.build/checks/<timestamp>/`.
@@ -118,18 +123,20 @@ anamorphic, and HEVC `hev1`; unsupported files fall back once), `--decode-compar
 `--scrub-benchmark` (MF 15.7 ms median / 20.9 ms p95 at 1280×720; zero misses),
 `--project-test`,
 `--cap-project-test`, `--cap-write-test`, `--thumbs-test`, `--audio-test` (max
-clock error 11 ms), `--av-sync-test` (play, pause/resume and a source-changing
-cut: 5.8–8.8 ms audio clock, 13.3–16.7 ms video follow, 6.2–8.5 ms pause audio,
-6.9 ms cut audio, 152 ms cut gap; both limits 50 ms), `--player-test`
+clock error 10.5 ms), `--av-sync-test` (play, pause/resume and a source-changing
+cut: 5.6–7.3 ms audio clock, 13.3 ms video follow, 5.2–9.2 ms pause audio,
+5.8–9.9 ms cut audio / 10.0 ms cut video, 41–55 ms reported cut gap; both limits
+50 ms), `--player-test`
 (60 s single clip, two contiguous 4 s clips, a 30 fps source and a two-source
 cut: 59.5–60.1 fps on the 60 fps clips, 29.7–30.0 fps on the 30 fps sources,
-zero dropped frames; cut max interval 101 ms), `--player-seek-test` (5 s target,
-5.000 s presented; replay from 0: 90 frames / 0 follow seeks),
+zero dropped frames; cut max interval 33 ms, p99 21.2 ms), `--player-seek-test`
+(5 s target, 5.000 s presented; replay from 0: 90 frames / 0 follow seeks),
 `--list-audio-devices`, `--rate-test`,
 `--record-test` (10 s baseline: 300/300 frames, zero drops; 30 s with a 1 s
 induced stall: 900/900 frames, 30 drops, 30.000 s), `scripts/check.ps1` (full
-serial suite passes: MF p95 16.6 ms, FFmpeg p95 35.3 ms at the 1280x720 cap,
-player 59.8 fps/zero drops, seek 0 ms, av-sync within limits, export 8.5 s),
+serial suite passes on the two-source cut project: MF p95 18.1 ms, FFmpeg p95
+34.3 ms at the 1280x720 cap, player 59.8 fps/zero drops, seek 0 ms, av-sync
+within limits, export 3.2 s),
 and `--export-test` on silent, real-audio and mixed-audio
 sources. The mixed export was checked at −17.2 dB in the real 2× segment and
 −91 dB in the silent segment.
@@ -141,9 +148,11 @@ sources. The mixed export was checked at −17.2 dB in the real 2× segment and
   `.capodin.json` unless **Save Cap…** is used.
 - Preview video is hardware-only and requires BUI's GPU renderer. It decodes
   at up to 1280x720 and has no fallback for sources MF rejects (4:4:4, 4:2:2,
-  rotated, or HEVC without the OS extension). Source-changing cuts reopen the
-  reader and hold the last frame for a measured ~150 ms; a two-reader double
-  buffer remains. The decode path still stages DXGI to CPU and packs ARGB:
+  rotated, or HEVC without the OS extension). A source-changing cut stages a
+  second reader and a second audio session while the current clip plays, so the
+  switch costs about one decode (~8 ms) instead of a reader reopen; only edits
+  made within the 2.5 s preparation window fall back to the reopen path. The
+  decode path still stages DXGI to CPU and packs ARGB:
   6.9 ms p95 at 720p versus Rust's 3.0 ms at 1080p. Scrub frames use the same
   cap but keep the PPM/`BKImBuf` conversion, so a 1280x720 scrub costs ~15.7 ms
   median on the Intel adapter; the editor's box-sized decode is cheaper. A
@@ -252,11 +261,16 @@ Done:
   against that position, so the initial offset stays small. Pause takes the
   audio position before stopping.
 - Contiguous clips from the same source at the same speed share one audio
-  session, so splits and trims across those cuts are gapless. A source-changing
-  cut reopens the MF reader while the next audio session prebuffers; it no
-  longer blocks the UI thread and no longer seeks on every frame against a
-  stale presented timestamp. The first new frame lands 88–172 ms after the
-  boundary; measured cut gap is 152 ms.
+  session, so splits and trims across those cuts are gapless. When the current
+  run ends within 2.5 s, the editor prepares the next source-changing run:
+  `preview_audio_prepare` fills a second ring in the inactive session slot and
+  `player_stage` opens, seeks and decodes one frame on a separate MF thread. At
+  the boundary `preview_audio_activate_pending` flips the callback to the
+  prebuffered slot (0.01 ms swap, no device stop) and `player_switch` swaps the
+  staged reader and queues its frame (~8 ms), so no reader reopen, first-read or
+  audio-restart stall remains. `CAP_PLAYER_STAGE=0` disables staging for
+  diagnosis. The shared D3D11 immediate context is serialized across the player,
+  staging and scrub readers.
 - A backward start (replay after a seek or a scrub) marks the last presented
   frame stale. It stays on screen until the new position decodes, but it is
   excluded from follow feedback, so the player no longer requests a rewind seek
@@ -293,23 +307,25 @@ Done:
 
 Measured on the 1080p60 laptop fixture:
 
-- `--audio-test`: max clock error 11.1 ms (5.6–10.8 ms across runs).
+- `--audio-test`: max clock error 10.5 ms (5.6–10.8 ms across runs).
 - 60 s `--player-test`: 59.9 fps, zero dropped frames; frame interval
   p50/p95/p99 16.7/17.2/20.9 ms; decode p95 6.9 ms; A/V lag p95 −8.0 ms
   (video slightly ahead); audio clock 0 ms drift.
 - Two contiguous 4 s clips: 59.9 fps, zero drops, p99 interval 18.7 ms.
-- Two-source cut (two 5 s clips): 59.5 fps, zero drops, max interval 101 ms,
-  decode p95 6.8 ms; no-audio 30 fps cut: 29.7 fps, zero drops, max 79.6 ms.
+- Two-source cut (two 5 s clips, 12 s run): 59.8 fps, zero drops, max interval
+  33.0 ms, p99 21.2 ms, decode p95 7.1 ms; the staged switch landed in ~8 ms at
+  the boundary; no-audio 30 fps cut: 29.8 fps, zero drops, max 66.8 ms.
+- Gapless cut switch: the audio session swap is 0.01 ms and the device keeps
+  running; cut audio error 5.8–9.9 ms and video follow 10.0 ms. The reported
+  `cutGapMs` is 41–55 ms because the av-sync probe samples at 25 ms and arms
+  before the boundary; `CAP_CUT_TIMING=1` shows activate/swap at 0.0 ms.
 - 30 fps source: 30.0 fps, zero drops, p99 interval 33.7 ms.
-- 10 s `--av-sync-test`: 5.8–8.8 ms audio-clock error, 13.3–16.7 ms video
-  follow; pause 6.2–8.5 ms audio / 13.3 ms video; cut 6.9 ms audio / 16.7 ms
-  video with a 152 ms gap; both limits 50 ms.
+- 10 s `--av-sync-test`: 5.6–7.3 ms audio-clock error, 13.3 ms video follow;
+  pause 5.2–9.2 ms audio / 13.3 ms video; cut 5.8–9.9 ms audio / 10.0 ms video
+  with a 41–55 ms reported gap; both limits 50 ms.
 
 Remaining:
 
-- A two-session/two-reader double buffer would remove the remaining ~150 ms
-  source-changing cut gap; the current fix reopens the reader and prebuffers
-  audio without blocking the UI.
 - The decode path stages each DXGI surface to CPU and packs ARGB, so p95 is
   6.9 ms at 720p versus Rust's 3.0 ms at 1080p. Import NV12 textures directly
   into BUI's D3D11 raster to remove the readback.
@@ -321,11 +337,10 @@ Remaining:
 
 Done when: a 60 s clip stays within ~50 ms A/V drift through play, pause, seek
 and a clip boundary; selected devices survive restart; Cap separate tracks are
-audible. Met on the 1080p60 fixture: play 8.8 ms, pause 8.5 ms, cut 6.9 ms
-audio / 16.7 ms video after a 152 ms gap; device choices persist in
+audible. Met on the 1080p60 fixture: play 5.6–7.3 ms, pause 5.2–9.2 ms, cut 5.8 ms
+audio / 10.0 ms video with a sub-frame source switch; device choices persist in
 `settings.json`; the Cap mic/system mix fixture is audible. Remaining items are
-the double buffer, NV12 import, single-track compositing, clip offsets and
-export track mixing.
+NV12 import, single-track compositing, clip offsets and export track mixing.
 
 ### 3. Bounded capture queue and system-audio timestamps
 
@@ -420,6 +435,12 @@ Landed:
   PowerShell 5.1's `Start-Process -PassThru` reported no exit code, so every
   check was marked failed. The runner now uses `Diagnostics.Process` with
   asynchronous stream capture and reads `ExitCode` after `WaitForExit()`.
+- The double-buffer cut path was verified with `-OpenProject` on the two-source
+  cut: all ten checks pass at MF p95 18.1 ms, FFmpeg p95 34.3 ms, player
+  59.8 fps / zero drops (max interval 37.5 ms), seek 0 ms, cut audio 5.8 ms /
+  video 10.0 ms, and a 10 s export in 3.2 s. The cut project is the regression
+  for the staged reader and second audio session; the default single-fixture
+  run never crosses a source boundary.
 
 Remaining:
 
@@ -467,13 +488,16 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
 .\experiments\odin-studio\.build\cap-studio.exe --av-sync-test --open-project "C:\path\two-source.capodin.json" --av-sync-seconds 14
 .\experiments\odin-studio\.build\cap-studio.exe --export-test --open "C:\path\clip.mp4"
 
-# force the FFmpeg fallback / select an adapter
+# force the FFmpeg fallback / select an adapter / disable staged cuts
 $env:CAP_SCRUB_DECODER = "ffmpeg"
 .\experiments\odin-studio\.build\cap-studio.exe --scrub-benchmark --open "C:\path\clip.mp4" --bench-steps 30 --bench-step-frames 4
 Remove-Item Env:CAP_SCRUB_DECODER
 $env:CAP_MF_ADAPTER = "1"
 .\experiments\odin-studio\.build\cap-studio.exe --decode-compare --open "C:\path\clip.mp4"
 Remove-Item Env:CAP_MF_ADAPTER
+$env:CAP_PLAYER_STAGE = "0"
+.\experiments\odin-studio\.build\cap-studio.exe --player-test --open-project "C:\path\two-source.capodin.json" --player-seconds 12
+Remove-Item Env:CAP_PLAYER_STAGE
 
 # capture stall acceptance
 $env:CAP_RECORD_ENCODER_STALL_MS = "1000"

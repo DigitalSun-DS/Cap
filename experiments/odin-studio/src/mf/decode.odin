@@ -294,6 +294,8 @@ d3d_device: ^d3d11.IDevice
 d3d_context: ^d3d11.IDeviceContext
 d3d_manager: ^IMFDXGIDeviceManager
 d3d_attempted: bool
+// The immediate context is shared by the player, staging and scrub readers.
+d3d_context_mutex: sync.Mutex
 
 mf_mutex: sync.Mutex
 mf_users: int
@@ -734,6 +736,8 @@ readback_dxgi :: proc(
 	if !succeeded(dxgi_buffer->GetSubresourceIndex(&sub)) {
 		return .Failed
 	}
+	sync.lock(&d3d_context_mutex)
+	defer sync.unlock(&d3d_context_mutex)
 	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
 
 	mapped: d3d11.MAPPED_SUBRESOURCE

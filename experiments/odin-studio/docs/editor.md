@@ -94,10 +94,16 @@ Playback:
    or before the clock plus a 12 ms lead and drops frames older than 2.5 frame
    intervals.
 4. `editor.playhead` follows the audio position; at `source_out` the next clip
-   is selected. Contiguous same-source cuts reuse the open reader. A
-   source-changing cut reopens the reader while the next audio graph prebuffers;
-   the first new frame lands 88–172 ms after the boundary and the measured cut
-   gap is 152 ms. The player only compares the follow target against timestamps
+   is selected. Contiguous same-source cuts reuse the open reader and the audio
+   session. For a source-changing cut the editor prepares a second audio session
+   in the inactive slot and stages a second reader (`player_stage`) about 2.5 s
+   before the boundary. At the cut `preview_audio_activate_pending` flips the
+   callback to the prebuffered ring without stopping the device, and
+   `player_switch` swaps the staged reader and queues its predecoded frame, so
+   the first new frame lands ~8 ms after the boundary and cut audio stays within
+   ~10 ms. `CAP_PLAYER_STAGE=0` disables reader staging for diagnosis; edits
+   made inside the preparation window fall back to reopening the reader. The
+   player only compares the follow target against timestamps
    valid for the current reader, so a source change cannot trigger a stale
    rewind/seek storm. A seek keeps its last frame on screen but marks that frame
    stale; it is excluded from the follow feedback until a frame from the new
@@ -159,16 +165,17 @@ preview decode cap.
 
 Preview audio is separate from the player's video path. `preview_audio.odin`
 opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and runs one
-FFmpeg graph per playback session, mixing up to three tracks: embedded source
+FFmpeg graph per playback run, mixing up to three tracks: embedded source
 audio, the Cap microphone track and the Cap system track. Each track gets
 `atempo`, `adelay`, per-track gain and silence fill; the mix is `amix` +
-`apad` + `atrim`. A worker fills a two-second ring buffer and the device
-callback consumes it. The device position (minus its period latency) is the
-playback master: the editor playhead follows it, while the player advances a
-smooth QPC clock and corrects it toward that position. Playback falls back to
-the same clock when the source has no audio. Contiguous clips from the same
-source at the same speed share one audio session, so those cuts are gapless;
-other cuts prebuffer the next graph before switching. Device choices are
+`apad` + `atrim`. A worker fills a two-second ring buffer per session and the
+device callback consumes the active one. The device position (minus its period
+latency) is the playback master: the editor playhead follows it, while the
+player advances a smooth QPC clock and corrects it toward that position.
+Playback falls back to the same clock when the source has no audio. Contiguous
+clips from the same source at the same speed share one audio session, so those
+cuts are gapless; other cuts prepare the next graph in the inactive session
+slot and swap at the boundary without stopping the device. Device choices are
 enumerated with miniaudio and persisted in `%APPDATA%\CapOdin\settings.json`.
 
 `--audio-test` measures the audio clock against wall time. `--av-sync-test`
@@ -176,11 +183,15 @@ plays through the real editor loop and covers play, pause/resume and, when the
 timeline contains a source-changing cut, playback across that boundary. It
 ignores documented settle windows after restart or cut, reports audio-clock and
 video-follow error per phase, and reports the cut gap separately rather than
-failing on it. On this laptop the play phase stayed within 5.8–8.8 ms audio
-clock and 13.3–16.7 ms video follow; pause measured 6.2–8.5 ms audio and
-13.3 ms video; the cut measured 6.9 ms audio and 16.7 ms video with a 152 ms
-gap. Both test limits are 50 ms. `CAP_CUT_TIMING=1` prints timestamped marks
-for the UI, audio prebuffer, reader open/seek and first presented frame.
+failing on it. On this laptop the play phase stayed within 5.6–7.3 ms audio
+clock and 13.3 ms video follow; pause measured 5.2–9.2 ms audio and 13.3 ms
+video; the cut measured 5.8–9.9 ms audio and 10.0 ms video. The reported gap is
+41–55 ms because the probe samples at 25 ms and arms before the boundary; cut
+timing shows the swap itself at 0.0 ms. Both test limits are 50 ms.
+`CAP_CUT_TIMING=1` prints timestamped marks for the UI, audio preparation,
+session activation, reader staging, the reader switch and the first presented
+frame. `CAP_PLAYER_STAGE=0` disables the staged reader so the fallback path can
+be compared.
 
 ## Project files
 
