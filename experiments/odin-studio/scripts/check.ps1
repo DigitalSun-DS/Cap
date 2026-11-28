@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Fixture = ".build/fixtures/sync-a-1080p60.mp4",
+    [string]$Fixture = "",
     [string]$CapProject,
     [string]$OpenProject,
     [switch]$SkipBuild,
@@ -9,7 +9,10 @@ param(
     [double]$AvSyncSeconds = 10,
     [double]$ExportBpp,
     [ValidateSet("0", "1", "2", "all")]
-    [string]$Tier = "all"
+    [string]$Tier = "all",
+    [switch]$DebugBuild,
+    [switch]$ReleaseBuild,
+    [string]$Only = ""
 )
 
 Set-StrictMode -Version Latest
@@ -34,16 +37,68 @@ $script:results = New-Object System.Collections.ArrayList
 $script:runFailed = $false
 $script:runDir = ""
 $script:tier = $Tier
-$script:modelOnly = ($Tier -eq "0")
 $script:tierIndex = 2
 if ($Tier -ne "all") {
     $script:tierIndex = [int]$Tier
 }
+
+if ($DebugBuild -and $ReleaseBuild) {
+    Write-Host "check.ps1: use only one of -DebugBuild and -ReleaseBuild" -ForegroundColor Red
+    exit 1
+}
+$script:buildMode = "Debug"
+if ($script:tierIndex -ge 2) { $script:buildMode = "Release" }
+if ($ReleaseBuild) { $script:buildMode = "Release" }
+if ($DebugBuild) { $script:buildMode = "Debug" }
+$script:buildModeForced = [bool]($DebugBuild -or $ReleaseBuild)
+$script:perfInformational = ($script:buildMode -eq "Debug") -or ($script:tierIndex -le 1)
+
+$script:onlyNames = @()
+$script:useOnly = ($Only -ne "")
+$packageChecks = [ordered]@{
+    "model"       = "src/model"
+    "ffmpeg"      = "src/ffmpeg"
+    "export-unit" = "src/export"
+}
+if ($script:useOnly) {
+    $knownNames = @("model", "ffmpeg", "export-unit", "smoke", "timeline", "decode", "decode-compare", "scrub-mf", "scrub-ffmpeg", "player", "player-seek", "av-sync", "export")
+    foreach ($piece in ($Only -split ",")) {
+        $name = $piece.Trim().ToLowerInvariant()
+        if ($name -eq "") { continue }
+        if ($knownNames -notcontains $name) {
+            Write-Host "check.ps1: unknown -Only name '$name'; known names: $($knownNames -join ', ')" -ForegroundColor Red
+            exit 1
+        }
+        if ($script:onlyNames -notcontains $name) {
+            $script:onlyNames += $name
+        }
+    }
+    if ($script:onlyNames.Count -eq 0) {
+        Write-Host "check.ps1: -Only needs at least one name; known names: $($knownNames -join ', ')" -ForegroundColor Red
+        exit 1
+    }
+}
+
+$appOnlyNames = @($script:onlyNames | Where-Object { -not $packageChecks.Contains($_) })
+if ($script:useOnly) {
+    $script:modelOnly = ($appOnlyNames.Count -eq 0)
+} else {
+    $script:modelOnly = ($Tier -eq "0")
+}
+
+if (-not $PSBoundParameters.ContainsKey("Fixture") -or $Fixture -eq "") {
+    if ($script:tierIndex -le 1) {
+        $Fixture = ".build/fixtures/tiny-320x180-30.mp4"
+    } else {
+        $Fixture = ".build/fixtures/sync-a-1080p60.mp4"
+    }
+}
+
 $script:startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
 $script:fixturePath = ""
 $script:openProjectPath = ""
 $script:capProjectPath = ""
-$script:builtRelease = $false
+$script:builtBinary = $false
 $script:skipBuild = [bool]$SkipBuild
 $script:skipBenchmarks = [bool]$SkipBenchmarks
 $script:playerSeconds = $PlayerSeconds
@@ -375,40 +430,46 @@ function Invoke-ProcessWithTimeout {
     }
 }
 
-function Invoke-ModelCheck {
+function Invoke-PackageCheck {
+    param(
+        [string]$Name,
+        [string]$Package
+    )
     $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
     if (-not $odin) {
         $odin = "C:\development\tools\odin\odin.exe"
     }
     if (-not (Test-Path -LiteralPath $odin)) {
-        Add-Result -Check "model" -Status "FAIL" -Measured "odin missing" -Limit "-" -Seconds $null -Details "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
+        Add-Result -Check $Name -Status "FAIL" -Measured "odin missing" -Limit "-" -Seconds $null -Details "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
         return
     }
 
-    Write-Host "[model] odin test src/model"
-    $stdoutPath = Join-Path $script:runDir "model.out.log"
-    $stderrPath = Join-Path $script:runDir "model.err.log"
-    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", "src/model") -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    Write-Host "[$Name] odin test $Package"
+    $stdoutPath = Join-Path $script:runDir "$Name.out.log"
+    $stderrPath = Join-Path $script:runDir "$Name.err.log"
+    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", $Package) -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
     if ($run.TimedOut) {
-        Add-Result -Check "model" -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $modelTimeout)
+        Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $modelTimeout)
         return
     }
     if (-not $run.Started) {
-        Add-Result -Check "model" -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
+        Add-Result -Check $Name -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
         return
     }
 
     $text = (Read-LogText $stdoutPath) + "`n" + (Read-LogText $stderrPath)
-    $summary = Find-Match $text 'Finished (\d+) tests? in ([0-9.]+) ?(m?s)'
+    $summary = Find-Match $text 'Finished (\d+) tests? in ([0-9.]+)\s*(\S+)'
     $measured = "tests ran"
     if ($summary.Success) {
         $count = $summary.Groups[1].Value
         $duration = [double]$summary.Groups[2].Value
         $unit = $summary.Groups[3].Value
-        if ($unit -eq "ms") {
-            $measured = "$count tests, $duration ms"
-        } else {
+        if ($unit.StartsWith("ms")) {
+            $measured = "$count tests, $([Math]::Round($duration, 1)) ms"
+        } elseif ($unit.StartsWith("s")) {
             $measured = "$count tests, $([Math]::Round($duration * 1000, 1)) ms"
+        } else {
+            $measured = "$count tests, $([Math]::Round($duration, 1)) us"
         }
     }
     if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
@@ -416,10 +477,10 @@ function Invoke-ModelCheck {
         if ($null -ne $run.ExitCode) {
             $exitText = "exit code $($run.ExitCode)"
         }
-        Add-Result -Check "model" -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $run.Seconds -Details "see model.out.log and model.err.log"
+        Add-Result -Check $Name -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $run.Seconds -Details "see $Name.out.log and $Name.err.log"
         return
     }
-    Add-Result -Check "model" -Status "PASS" -Measured $measured -Limit "-" -Seconds $run.Seconds
+    Add-Result -Check $Name -Status "PASS" -Measured $measured -Limit "-" -Seconds $run.Seconds
 }
 
 function Initialize-Fixtures {
@@ -428,9 +489,13 @@ function Initialize-Fixtures {
     if ($missing.Count -eq 0) {
         return
     }
-    $defaultFixture = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4"))
-    if ([IO.Path]::GetFullPath($FixturePaths[0]) -ne $defaultFixture) {
-        throw "fixture not found: $($missing -join ', ') (only the default fixture is generated automatically)"
+    $generatedFixtures = @(
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-320x180-30.mp4")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4"))
+    )
+    if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($FixturePaths[0])) {
+        throw "fixture not found: $($missing -join ', ') (only generated fixtures are created automatically)"
     }
     if (-not (Test-Path -LiteralPath $fixturesScript -PathType Leaf)) {
         throw "fixture missing and scripts/fixtures.ps1 was not found"
@@ -544,10 +609,14 @@ function Write-Summary {
     param([string]$RunDirectory)
 
     $buildText = "not completed"
-    if ($script:builtRelease) {
-        $buildText = "Release (build.ps1 -Release -NoRun)"
+    if ($script:builtBinary) {
+        if ($script:buildMode -eq "Release") {
+            $buildText = "Release (build.ps1 -Release -NoRun)"
+        } else {
+            $buildText = "Debug (build.ps1 -NoRun)"
+        }
     } elseif ($script:skipBuild) {
-        $buildText = "skipped (-SkipBuild; existing binary, build mode not verified)"
+        $buildText = "skipped (-SkipBuild; existing binary, build mode not verified; requested $($script:buildMode))"
     }
 
     $projectText = "none (fixture)"
@@ -557,6 +626,11 @@ function Write-Summary {
         $projectText = "Cap project $($script:capProjectPath)"
     }
 
+    $onlyText = "all in tier"
+    if ($script:useOnly) {
+        $onlyText = $script:onlyNames -join ", "
+    }
+
     $lines = @()
     $lines += "Cap Studio headless checks"
     $lines += "Started: $script:startedAt"
@@ -564,7 +638,16 @@ function Write-Summary {
     $lines += "PowerShell: $($PSVersionTable.PSVersion)"
     $lines += "Studio: $studio"
     $lines += "Tier: $script:tier"
+    $lines += "Only: $onlyText"
     $lines += "Build: $buildText"
+    if ($script:buildModeForced) {
+        $lines += "Build mode: $($script:buildMode) (forced)"
+    } else {
+        $lines += "Build mode: $($script:buildMode)"
+    }
+    if ($script:perfInformational) {
+        $lines += "Perf gates: informational only, not authoritative ($($script:thresholds.DebugPerfCaveat))"
+    }
     $lines += "Fixture: $script:fixturePath"
     if ($script:compareFixturePath -ne $script:fixturePath) {
         $lines += "Compare fixture: $script:compareFixturePath"
@@ -752,19 +835,37 @@ if ($preflightErrors.Count -gt 0) {
 }
 
 try {
-    Invoke-ModelCheck
+    if ($script:useOnly) {
+        foreach ($packageName in $script:onlyNames) {
+            if ($packageChecks.Contains($packageName)) {
+                Invoke-PackageCheck -Name $packageName -Package $packageChecks[$packageName]
+            }
+        }
+    } else {
+        foreach ($packageName in $packageChecks.Keys) {
+            Invoke-PackageCheck -Name $packageName -Package $packageChecks[$packageName]
+        }
+    }
 
     if ($canRun -and -not $script:modelOnly) {
         if ($script:skipBuild) {
             $exeItem = Get-Item -LiteralPath $exe
-            Write-Host "Skipping build; using existing .build/cap-studio.exe (Release mode not verified)."
-            Add-Result -Check "build" -Status "SKIP" -Measured ("existing, {0:yyyy-MM-dd HH:mm}" -f $exeItem.LastWriteTime) -Limit "-" -Seconds $null -Details "Release mode not verified; run without -SkipBuild for a Release build"
+            Write-Host "Skipping build; using existing .build/cap-studio.exe ($($script:buildMode) mode not verified)."
+            Add-Result -Check "build" -Status "SKIP" -Measured ("existing, {0:yyyy-MM-dd HH:mm}" -f $exeItem.LastWriteTime) -Limit "-" -Seconds $null -Details "build mode not verified (-SkipBuild); requested $($script:buildMode); run without -SkipBuild for a $($script:buildMode) build"
         } else {
             Stop-CapStudioProcesses
-            Write-Host "Building Release (build.ps1 -Release -NoRun) ..."
+            if ($script:buildMode -eq "Release") {
+                Write-Host "Building Release (build.ps1 -Release -NoRun) ..."
+            } else {
+                Write-Host "Building Debug (build.ps1 -NoRun) ..."
+            }
             $buildOut = Join-Path $script:runDir "build.out.log"
             $buildErr = Join-Path $script:runDir "build.err.log"
-            $buildArguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $buildScript, "-Release", "-NoRun")
+            $buildArguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $buildScript)
+            if ($script:buildMode -eq "Release") {
+                $buildArguments += "-Release"
+            }
+            $buildArguments += "-NoRun"
             $buildRun = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments $buildArguments -WorkingDirectory $studio -TimeoutSeconds $buildTimeout -StdOutPath $buildOut -StdErrPath $buildErr -Environment $null
             if ($buildRun.TimedOut) {
                 Add-Result -Check "build" -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $buildRun.Seconds -Details ("build timed out after {0:0} s" -f $buildTimeout)
@@ -780,8 +881,8 @@ try {
                 Add-Result -Check "build" -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $buildRun.Seconds -Details "see build.out.log and build.err.log"
                 $canRun = $false
             } else {
-                Add-Result -Check "build" -Status "PASS" -Measured "Release" -Limit "-" -Seconds $buildRun.Seconds
-                $script:builtRelease = $true
+                Add-Result -Check "build" -Status "PASS" -Measured $script:buildMode -Limit "-" -Seconds $buildRun.Seconds
+                $script:builtBinary = $true
             }
             if ($canRun -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
                 Add-Result -Check "preflight" -Status "FAIL" -Measured "binary missing" -Limit "-" -Seconds $null -Details "build did not produce $exe"
@@ -830,8 +931,12 @@ try {
             @{ Name = "export"; Label = "export-test"; Tier = 1; Arguments = $exportArguments; Timeout = $exportTimeout; Environment = $exportEnvironment; Validator = "Test-JsonOutput"; Context = @{ MaxWallSeconds = $exportMaxWall } }
         )
 
-        $tierIndex = $script:tierIndex
-        $checks = @($checks | Where-Object { $_.Tier -le $tierIndex })
+        if ($script:useOnly) {
+            $checks = @($checks | Where-Object { $script:onlyNames -contains $_.Name })
+        } else {
+            $tierIndex = $script:tierIndex
+            $checks = @($checks | Where-Object { $_.Tier -le $tierIndex })
+        }
 
         $total = $checks.Count
         $index = 1

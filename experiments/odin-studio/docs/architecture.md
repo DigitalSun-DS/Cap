@@ -192,15 +192,18 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `odin test src/model` | timeline math, trims/splits, speed, project JSON | ~1 s, no binary |
+| 0 | `odin test src/model`, `src/ffmpeg`, `src/export` | timeline, project JSON, playback selection, encoder args, export graph | ~0.6 s each, no binary |
 | 1 | `check.ps1 -Tier 1` | model + `--timeline-test` + `--export-test` | build + ~10 s |
 | 2 | `check.ps1 -Tier 2` | window, DXVA decode, playback, audio | serial, GPU-bound |
 
-`src/model` is a real package: pure Odin, no win32/BUI/process imports. The app
-imports it through the aliases in `src/model_shim.odin`, so the editor and
-export code keep unqualified names while the package can be compiled and tested
-alone. Odin has no incremental compilation, so this boundary is also the build
-boundary: model work never pays the full link.
+`src/model`, `src/ffmpeg` and `src/export` are real packages. `src/export`
+imports `ffmpeg` and `model` only; it no longer imports `recorder`, so its tests
+do not link BUI, DXGI, Media Foundation or miniaudio. The app imports the model
+through the aliases in `src/model_shim.odin`, so the editor and export call sites
+keep unqualified names while the package compiles and tests alone. Odin has no
+incremental compilation, so this boundary is also the build boundary: package
+tests and package checks never pay the full app link; the shipped app still
+links everything reachable from `src/main.odin`.
 
 Every converted headless test prints one JSON line:
 
@@ -233,4 +236,10 @@ two runs (or two agents) can share a machine.
   window capture and resize scaling; multi-monitor edge cases still need work.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
+- `src/cap_project.odin` and `src/settings.odin` still live in `package main`,
+  so they have no `odin test` package suite; their checks are integration-only.
+  Moving them into packages is the next test-boundary win.
+- `export.Source`/`export.Clip` still mirror the model types. The export graph
+  tests pin the graph math, but preview/export parity still needs the real-media
+  export check until the plan is built from `model.Timeline`.
 - GPL/AGPL applies to the whole linked app.

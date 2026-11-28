@@ -9,7 +9,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
-import "../recorder"
+import "../ffmpeg"
 
 Source :: struct {
 	path:      string,
@@ -208,7 +208,7 @@ render_controlled :: proc(
 	defer delete(args)
 	append(
 		&args,
-		recorder.ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel",
 		"warning",
@@ -221,23 +221,23 @@ render_controlled :: proc(
 	}
 	append(&args, "-filter_complex", filter)
 	append(&args, "-map", "[vout]", "-map", "[aout]")
-	kind := recorder.encoder_pick()
-	bitrate_args: recorder.Encoder_Export_Args
-	defer recorder.encoder_export_args_destroy(&bitrate_args)
+	kind := ffmpeg.encoder_pick()
+	bitrate_args: ffmpeg.Encoder_Export_Args
+	defer ffmpeg.encoder_export_args_destroy(&bitrate_args)
 	if bpp_text := os.get_env("CAP_EXPORT_BPP"); bpp_text != "" {
 		defer delete(bpp_text)
 		bpp, parsed := strconv.parse_f64(bpp_text)
 		if parsed && bpp > 0 && first.fps > 0 {
 			bitrate := int(f64(out_width * out_height * first.fps) * bpp)
 			if bitrate > 0 {
-				bitrate_args = recorder.encoder_export_bitrate_args(kind, bitrate)
+				bitrate_args = ffmpeg.encoder_export_bitrate_args(kind, bitrate)
 			}
 		}
 	}
 	if len(bitrate_args.values) > 0 {
 		append(&args, ..bitrate_args.values[:])
 	} else {
-		append(&args, ..recorder.encoder_export_args(kind))
+		append(&args, ..ffmpeg.encoder_export_args(kind))
 	}
 	append(&args, "-c:a", "aac", "-b:a", "192k")
 
@@ -434,6 +434,10 @@ write_filter_graph :: proc(
 		if index > 0 {
 			strings.write_byte(builder, ';')
 		}
+		speed := clip.speed
+		if !is_finite(speed) || speed <= 0 {
+			speed = 1
+		}
 		fmt.sbprintf(
 			builder,
 			"[%d:v]trim=start=%.6f:end=%.6f,setpts=",
@@ -441,10 +445,10 @@ write_filter_graph :: proc(
 			clip.source_in,
 			clip.source_out,
 		)
-		if clip.speed == 1 {
+		if speed == 1 {
 			strings.write_string(builder, "PTS-STARTPTS")
 		} else {
-			fmt.sbprintf(builder, "(PTS-STARTPTS)/%.9f", clip.speed)
+			fmt.sbprintf(builder, "(PTS-STARTPTS)/%.9f", speed)
 		}
 		fmt.sbprintf(
 			builder,
@@ -465,10 +469,10 @@ write_filter_graph :: proc(
 				clip.source_in,
 				clip.source_out,
 			)
-			write_atempo(builder, clip.speed)
+			write_atempo(builder, speed)
 			fmt.sbprintf(builder, "[a%d]", index)
 		} else {
-			duration := (clip.source_out - clip.source_in) / max(clip.speed, 0.0001)
+			duration := (clip.source_out - clip.source_in) / max(speed, 0.0001)
 			fmt.sbprintf(
 				builder,
 				"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d]",
@@ -488,7 +492,7 @@ write_filter_graph :: proc(
 
 @(private="package")
 write_atempo :: proc(builder: ^strings.Builder, speed: f64) {
-	if speed == 1 {
+	if !is_finite(speed) || speed <= 0 || abs(speed - 1) <= 1e-9 {
 		return
 	}
 	// FFmpeg's atempo only accepts factors in 0.5..2.0, so chained factors cover other speeds.
@@ -509,7 +513,7 @@ write_atempo :: proc(builder: ^strings.Builder, speed: f64) {
 @(private="package")
 probe_video :: proc(path: string) -> (width, height, fps: int, err: string) {
 	args := []string{
-		recorder.ffprobe_path(),
+		ffmpeg.ffprobe_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-select_streams", "v:0",
@@ -558,7 +562,7 @@ probe_video :: proc(path: string) -> (width, height, fps: int, err: string) {
 @(private="package")
 probe_duration :: proc(path: string) -> (duration: f64, err: string) {
 	args := []string{
-		recorder.ffprobe_path(),
+		ffmpeg.ffprobe_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-show_entries", "format=duration",
@@ -585,7 +589,7 @@ probe_duration :: proc(path: string) -> (duration: f64, err: string) {
 @(private="package")
 probe_audio :: proc(path: string) -> (has_audio: bool, err: string) {
 	args := []string{
-		recorder.ffprobe_path(),
+		ffmpeg.ffprobe_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-select_streams", "a:0",

@@ -1630,6 +1630,8 @@ main :: proc() {
 	keep_project := false
 	list_sources_flag := false
 	list_audio_devices_flag := false
+	list_tests_flag := false
+	json_output := false
 	for arg in os.args {
 		if arg == "--smoke" {
 			smoke = true
@@ -1704,8 +1706,10 @@ main :: proc() {
 			list_sources_flag = true
 		}
 		if arg == "--list-tests" {
-			test_list()
-			return
+			list_tests_flag = true
+		}
+		if arg == "--json" {
+			json_output = true
 		}
 		if arg == "--list-audio-devices" {
 			list_audio_devices_flag = true
@@ -1721,8 +1725,18 @@ main :: proc() {
 		}
 	}
 
+	if list_tests_flag {
+		if json_output {
+			test_list_json()
+		} else {
+			test_list()
+		}
+		return
+	}
+
 	open_path := ""
 	open_project_path := ""
+	test_name := ""
 	record_source := recorder.Source {kind = .Display, display_index = 0}
 	record_seconds := 1
 	record_fps := 30
@@ -1735,6 +1749,9 @@ main :: proc() {
 			i += 1
 		} else if os.args[i] == "--open-project" && i + 1 < len(os.args) {
 			open_project_path = os.args[i + 1]
+			i += 1
+		} else if os.args[i] == "--test" && i + 1 < len(os.args) {
+			test_name = os.args[i + 1]
 			i += 1
 		} else if os.args[i] == "--record-seconds" && i + 1 < len(os.args) {
 			record_seconds = max(arg_int(os.args[i + 1], 1), 1)
@@ -1828,6 +1845,101 @@ main :: proc() {
 	}
 
 	headless_playback = player_test || player_seek_test || av_sync_test || rate_test
+
+	if test_name != "" {
+		switch test_name {
+		case "timeline":
+			timeline_test()
+			return
+		case "project":
+			run_project_test(open_path, keep_project)
+			return
+		case "cap-project":
+			cap_project_test(open_path)
+			return
+		case "cap-write":
+			cap_project_write_test(open_path)
+			return
+		case "export":
+			if open_project_path != "" {
+				run_export_project_test(open_project_path)
+			} else {
+				run_export_test(open_path)
+			}
+			return
+		case "thumbs":
+			run_thumbs_test(open_path)
+			return
+		case "encode":
+			run_encode_test()
+			return
+		case "mic":
+			run_mic_test()
+			return
+		case "mux":
+			run_mux_test()
+			return
+		case "record":
+			run_record_test(
+				{
+					fps = record_fps,
+					source = record_source,
+					mic = record_mic,
+					system_audio = record_system_audio,
+					mic_device = app_settings.mic_device,
+					system_device = app_settings.system_device,
+				},
+				record_seconds,
+			)
+			return
+		case "smoke":
+			smoke = true
+		case "shot":
+			shot = true
+		case "decode":
+			decode_test(open_path)
+			return
+		case "decode-compare":
+			decode_compare_test(open_path)
+			return
+		case "scrub":
+			run_scrub_benchmark(open_path, scrub_benchmark_steps, scrub_benchmark_step_frames)
+			return
+		case "player":
+			player_test = true
+		case "player-seek":
+			player_seek_test = true
+		case "av-sync":
+			av_sync_test = true
+		case "rate":
+			rate_test = true
+		case "audio":
+			preview_audio_test(open_path)
+			preview_audio_shutdown()
+			return
+		case "system-audio":
+			recorder.system_audio_test(app_settings.system_device)
+			return
+		case "scale":
+			recorder.scale_test()
+			return
+		case "list-sources":
+			list_sources()
+			return
+		case "list-audio-devices":
+			list_audio_devices()
+			return
+		case:
+			spec, known := test_spec_by_name(test_name)
+			if known {
+				fmt.eprintf("--test %s: no in-process runner (use %s)\n", test_name, spec.flag)
+			} else {
+				fmt.eprintf("--test %s: unknown test name\n", test_name)
+			}
+			os.exit(2)
+		}
+		headless_playback = player_test || player_seek_test || av_sync_test || rate_test
+	}
 
 	if list_audio_devices_flag {
 		list_audio_devices()

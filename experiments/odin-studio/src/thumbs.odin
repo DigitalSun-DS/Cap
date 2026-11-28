@@ -10,7 +10,7 @@ import "core:time"
 
 import "base:runtime"
 
-import "recorder"
+import "ffmpeg"
 
 THUMB_WIDTH :: 480
 
@@ -80,7 +80,7 @@ thumbs_worker :: proc(t: ^thread.Thread) {
 	}
 
 	args := []string{
-		recorder.ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-i", set.path,

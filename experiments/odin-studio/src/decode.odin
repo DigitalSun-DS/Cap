@@ -13,8 +13,8 @@ import "base:runtime"
 
 import "bui"
 import "export"
+import "ffmpeg"
 import "mf"
-import "recorder"
 
 SCRUB_CACHE_LIMIT :: 48
 SCRUB_PREFETCH_FRAMES :: 8
@@ -260,7 +260,7 @@ decode_session_start_ffmpeg :: proc(
 	)
 	defer delete(filter)
 	args := []string{
-		recorder.ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-threads", "4",

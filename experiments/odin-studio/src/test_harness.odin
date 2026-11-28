@@ -81,6 +81,7 @@ test_begin :: proc(name: string, tier: Test_Tier) {
 
 test_metric :: proc(name: string, value: f64) {
 	if test_result.count >= len(test_result.metrics) {
+		fmt.eprintf("test_metric: no room for %s\n", name)
 		return
 	}
 	test_result.metrics[test_result.count] = {name = name, value = value}
@@ -188,6 +189,38 @@ test_list :: proc() {
 	fmt.println("tier 1: no window, GPU raster, or audio device; safe to run one after another")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("every converted test prints one JSON result line; exit code is 1 when a test fails")
+}
+
+test_list_json :: proc() {
+	builder: strings.Builder
+	strings.builder_init(&builder, context.temp_allocator)
+	defer strings.builder_destroy(&builder)
+
+	strings.write_byte(&builder, '[')
+	for spec, index in TEST_SPECS {
+		if index > 0 {
+			strings.write_byte(&builder, ',')
+		}
+		strings.write_string(&builder, "{\"name\":")
+		json_escape(&builder, spec.name)
+		fmt.sbprintf(&builder, ",\"tier\":%d,\"needs\":", int(spec.tier))
+		json_escape(&builder, spec.needs)
+		strings.write_string(&builder, ",\"summary\":")
+		json_escape(&builder, spec.summary)
+		strings.write_byte(&builder, '}')
+	}
+	strings.write_byte(&builder, ']')
+
+	fmt.println(strings.to_string(builder))
+}
+
+test_spec_by_name :: proc(name: string) -> (Test_Spec, bool) {
+	for spec in TEST_SPECS {
+		if spec.name == name {
+			return spec, true
+		}
+	}
+	return {}, false
 }
 
 test_dir :: proc() -> string {

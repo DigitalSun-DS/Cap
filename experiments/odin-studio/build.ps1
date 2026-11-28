@@ -14,6 +14,47 @@ $bui = Join-Path $studio "vendor/bui"
 $build = Join-Path $studio ".build/bui"
 $libDir = Join-Path $studio "src/lib"
 $exe = Join-Path $studio ".build/cap-studio.exe"
+$patch = Join-Path $studio "patches/bui-video-rate.patch"
+
+$buiCommit = "unknown"
+$revParse = & cmd.exe /d /c "git -C `"$bui`" rev-parse --short HEAD 2>nul"
+if ($LASTEXITCODE -eq 0) {
+    $revLines = @($revParse)
+    if ($revLines.Count -gt 0) {
+        $firstLine = [string]$revLines[0]
+        if ($firstLine.Trim() -ne "") { $buiCommit = $firstLine.Trim() }
+    }
+}
+$patchKey = "nopatch"
+if (Test-Path $patch) {
+    $patchKey = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12)
+}
+$cacheKey = "$buiCommit-$patchKey"
+$cacheRoot = $env:CAP_BUI_LIB_DIR
+if (-not $cacheRoot) { $cacheRoot = Join-Path $studio ".build/lib-cache" }
+$cacheDir = Join-Path $cacheRoot $cacheKey
+$libNames = @("bui_kit.lib", "bui_core.lib", "bui_gpu.lib")
+
+function Test-BuiLibCache {
+    param([string]$Dir)
+    foreach ($name in $libNames) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir $name))) { return $false }
+    }
+    return $true
+}
+
+function Copy-BuiLibCache {
+    param([string]$Dir)
+    New-Item -ItemType Directory -Force $libDir | Out-Null
+    foreach ($name in $libNames) {
+        Copy-Item -LiteralPath (Join-Path $Dir $name) -Destination (Join-Path $libDir $name) -Force
+    }
+}
+
+function Save-BuiLibCache {
+    New-Item -ItemType Directory -Force $cacheDir | Out-Null
+    Get-ChildItem -LiteralPath $libDir -Filter *.lib | Copy-Item -Destination $cacheDir -Force
+}
 
 $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
 if (-not $odin) { $odin = "C:\development\tools\odin\odin.exe" }
@@ -32,7 +73,6 @@ if (-not $OdinOnly) {
     $vcvars = Join-Path $vsPath "VC/Auxiliary/Build/vcvars64.bat"
     if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found under $vsPath." }
 
-    $patch = Join-Path $studio "patches/bui-video-rate.patch"
     $patchApplied = $false
     if (Test-Path $patch) {
         & cmd.exe /d /c "git -C `"$bui`" apply --check `"$patch`" >nul 2>nul"
@@ -48,6 +88,14 @@ if (-not $OdinOnly) {
     }
 
     $needBuild = $Rebuild -or $patchApplied -or -not (Test-Path (Join-Path $libDir "bui_kit.lib"))
+    $cacheHit = $false
+    if ($needBuild -and -not $Rebuild -and (Test-BuiLibCache $cacheDir)) {
+        Copy-BuiLibCache $cacheDir
+        $cacheHit = $true
+        $needBuild = $false
+        Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
+    }
+
     if ($needBuild) {
         New-Item -ItemType Directory -Force $build | Out-Null
         $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$bui`" -B `"$build`" -G `"NMake Makefiles`" " +
@@ -58,13 +106,27 @@ if (-not $OdinOnly) {
         Write-Host "> building bui_kit" -ForegroundColor DarkGray
         & cmd.exe /d /c $configure
         if ($LASTEXITCODE -ne 0) { throw "BUI build failed with exit code $LASTEXITCODE" }
-    }
 
-    New-Item -ItemType Directory -Force $libDir | Out-Null
-    Get-ChildItem -Path $build -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
+        New-Item -ItemType Directory -Force $libDir | Out-Null
+        Get-ChildItem -Path $build -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
+        Save-BuiLibCache
+        Write-Host "> bui lib cache filled: $cacheDir" -ForegroundColor DarkGray
+    }
+    elseif (-not $cacheHit) {
+        New-Item -ItemType Directory -Force $libDir | Out-Null
+        if (Test-Path $build) {
+            Get-ChildItem -Path $build -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
+        }
+    }
 }
 elseif (-not (Test-Path (Join-Path $libDir "bui_kit.lib"))) {
-    throw "-OdinOnly needs src/lib/bui_kit.lib; run build.ps1 -BuildOnly once first."
+    if (Test-BuiLibCache $cacheDir) {
+        Copy-BuiLibCache $cacheDir
+        Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
+    }
+    else {
+        throw "-OdinOnly needs src/lib/bui_kit.lib; run build.ps1 -BuildOnly once first."
+    }
 }
 
 if ($BuildOnly) {

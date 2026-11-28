@@ -193,6 +193,14 @@ session activation, reader staging, the reader switch and the first presented
 frame. `CAP_PLAYER_STAGE=0` disables the staged reader so the fallback path can
 be compared.
 
+The clock and frame-selection rules live in `src/model/playback.odin` and are
+unit tested without a GPU. The defaults can be swept from one build:
+`CAP_PLAYER_LEAD_MS` (12), `CAP_PLAYER_STALE_FRAMES` (2.5),
+`CAP_PLAYER_SNAP_MS` (150), `CAP_PLAYER_CORRECTION` (0.08),
+`CAP_PLAYER_LATE_MS` (250), `CAP_PLAYER_REWIND_MS` (500) and
+`CAP_PLAYER_START_BACKOFF_MS` (50). `src/player.odin` keeps the device, thread
+and readback paths; the pure step returns the same clock and queue decisions.
+
 ## Project files
 
 The app saves a single JSON file (`.capodin.json`) next to whatever location the
@@ -419,7 +427,13 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 ## Headless checks
 
 ```powershell
-odin test src/model  # timeline math and project JSON, no binary
+odin test src/model   # timeline, project JSON, playback selection
+odin test src/ffmpeg  # tool names and encoder arguments
+odin test src/export  # filter graph, atempo, output duration, rate parsing
+.\.build\cap-studio.exe --list-tests --json
+.\.build\cap-studio.exe --test timeline
+.\.build\cap-studio.exe --test project --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --test export --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
@@ -434,12 +448,18 @@ $env:CAP_CUT_TIMING="1"  # timestamped cut diagnostics
 .\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\two-source.capodin.json" --av-sync-seconds 12
 Remove-Item Env:CAP_CUT_TIMING
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only export
 ```
 
-`odin test src/model` covers the pure math and the JSON round-trip (including
-relative source paths becoming absolute on save); `--timeline-test` exercises
-the same model through the app binary, with split, trim, delete, mapping and JSON
-round-trip on a synthetic source. `--project-test` probes a real MP4, saves and reloads a project.
+`odin test src/model` covers the pure math, the JSON round-trip (including
+relative source paths becoming absolute on save) and the playback clock and
+frame-selection rules. `odin test src/export` pins the filter graph for normal,
+speed and missing-audio clips plus the `atempo` chains and rate parsing, with no
+FFmpeg or GPU. `--test <name>` runs one registered case in the app binary;
+`--list-tests --json` is the machine-readable registry. `--timeline-test`
+exercises the same model through the app binary, with split, trim, delete,
+mapping and JSON round-trip on a synthetic source. `--project-test` probes a real
+MP4, saves and reloads a project.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
 writes and inspects a temporary Cap project,

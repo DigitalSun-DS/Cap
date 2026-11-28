@@ -17,12 +17,40 @@ import "mf"
 PLAYER_SLOTS :: 5
 PLAYER_WIDTH :: 1280
 PLAYER_MAX_HEIGHT :: 720
-PLAYER_LEAD_SECONDS :: 0.012
-PLAYER_SNAP_SECONDS :: 0.150
-PLAYER_LATE_SECONDS :: 0.250
-PLAYER_REWIND_SECONDS :: 0.500
-PLAYER_START_BACKOFF :: 0.050
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
+
+playback_config := DEFAULT_PLAYBACK_CONFIG
+
+playback_config_number :: proc(name: string, fallback: f64) -> f64 {
+	value := os.get_env(name)
+	if value == "" {
+		return fallback
+	}
+	defer delete(value)
+	parsed, ok := strconv.parse_f64(value)
+	if !ok || parsed < 0 {
+		return fallback
+	}
+	return parsed
+}
+
+playback_config_load :: proc() {
+	playback_config = DEFAULT_PLAYBACK_CONFIG
+	playback_config.lead_seconds =
+		playback_config_number("CAP_PLAYER_LEAD_MS", playback_config.lead_seconds * 1000) / 1000
+	playback_config.stale_frames =
+		playback_config_number("CAP_PLAYER_STALE_FRAMES", playback_config.stale_frames)
+	playback_config.snap_seconds =
+		playback_config_number("CAP_PLAYER_SNAP_MS", playback_config.snap_seconds * 1000) / 1000
+	playback_config.correction =
+		playback_config_number("CAP_PLAYER_CORRECTION", playback_config.correction)
+	playback_config.late_seconds =
+		playback_config_number("CAP_PLAYER_LATE_MS", playback_config.late_seconds * 1000) / 1000
+	playback_config.rewind_seconds =
+		playback_config_number("CAP_PLAYER_REWIND_MS", playback_config.rewind_seconds * 1000) / 1000
+	playback_config.start_backoff =
+		playback_config_number("CAP_PLAYER_START_BACKOFF_MS", playback_config.start_backoff * 1000) / 1000
+}
 
 cut_timing_known: bool
 cut_timing_enabled: bool
@@ -187,6 +215,7 @@ Player_Stats :: struct {
 }
 
 player_init :: proc(win: ^bui.BKWindow) {
+	playback_config_load()
 	_ = cut_timing_on()
 	_ = cut_timing_now()
 	player.win = win
@@ -604,43 +633,29 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	if player.q_len == 0 {
 		return false
 	}
-	limit := clock + PLAYER_LEAD_SECONDS
-	chosen := -1
-	if playing {
-		frame_duration := max(player.frame_duration, 1.0 / 120.0)
-		stale := clock - frame_duration * 2.5
-		for player.q_len > 0 {
-			index := player.queue[player.q_head]
-			if player.slots[index].pts >= stale {
-				break
-			}
-			player.free_slots[player.free_len] = index
-			player.free_len += 1
-			player.q_head = (player.q_head + 1) % PLAYER_SLOTS
-			player.q_len -= 1
-			player.stat_drops += 1
-		}
-		for i in 0 ..< player.q_len {
-			index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
-			if player.slots[index].pts <= limit {
-				chosen = i
-			}
-		}
-		if chosen < 0 && !player.presented_valid {
-			chosen = 0
-		}
-	} else {
-		best := f64(1e30)
-		for i in 0 ..< player.q_len {
-			index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
-			distance := abs(player.slots[index].pts - clock)
-			if distance < best {
-				best = distance
-				chosen = i
-			}
-		}
+	pts: [PLAYER_SLOTS]f64
+	for i in 0 ..< player.q_len {
+		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
+		pts[i] = player.slots[index].pts
 	}
-	if chosen < 0 {
+	selection := playback_select(
+		pts[:player.q_len],
+		clock,
+		playing,
+		player.frame_duration,
+		player.presented_valid,
+		playback_config,
+	)
+	for _ in 0 ..< selection.dropped {
+		index := player.queue[player.q_head]
+		player.free_slots[player.free_len] = index
+		player.free_len += 1
+		player.q_head = (player.q_head + 1) % PLAYER_SLOTS
+		player.q_len -= 1
+		player.stat_drops += 1
+	}
+	chosen := selection.chosen
+	if chosen < 0 || chosen >= player.q_len {
 		return false
 	}
 
@@ -684,7 +699,7 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	if player.stats_active {
 		append(&player.stat_lag, lag)
 	}
-	if lag > PLAYER_LATE_SECONDS * 1000 {
+	if lag > playback_config.late_seconds * 1000 {
 		player.stat_late += 1
 	}
 	if player.stat_drops - drops_before > 1 {
@@ -731,9 +746,9 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 		newest = max(newest, player.slots[last].pts)
 	}
 	if newest > -1e29 {
-		late := target > newest + PLAYER_LATE_SECONDS
+		late := playback_is_late(target, newest, 0, playback_config)
 		rewind := player.presented_valid && !player.presented_stale &&
-			target < player.presented_pts - PLAYER_REWIND_SECONDS
+			playback_is_rewind(target, player.presented_pts, playback_config)
 		if late || rewind {
 			player_request_seek_locked(target)
 			player.stat_seeks += 1
@@ -918,9 +933,9 @@ player_stage_worker :: proc(t: ^thread.Thread) {
 		out_h := int(info.Out_H)
 		fps := info.Fps_D > 0 ? f64(info.Fps_N) / f64(info.Fps_D) : 30
 		resize(&old_argb, out_w * out_h)
-		seek_ok := mf.seek(&local, max(target - PLAYER_START_BACKOFF, 0))
+		seek_ok := mf.seek(&local, max(target - playback_config.start_backoff, 0))
 		half_frame := 0.5 / max(fps, f64(1))
-		skip_until := target - min(PLAYER_START_BACKOFF, half_frame)
+		skip_until := target - min(playback_config.start_backoff, half_frame)
 		frame_pts := 0.0
 		frame_dur := 0.0
 		frame_ok := false
@@ -1089,13 +1104,9 @@ player_update :: proc() {
 			} else {
 				delta := time.duration_seconds(time.tick_since(player.smooth_tick))
 				player.smooth_tick = now
-				player.smooth_pts += delta * speed
-				error := target - player.smooth_pts
-				if abs(error) > PLAYER_SNAP_SECONDS {
-					player.smooth_pts = target
-				} else {
-					player.smooth_pts += error * 0.08
-				}
+				smooth := Playback_Clock{pts = player.smooth_pts, valid = true}
+				playback_clock_step(&smooth, delta, target, speed, playback_config)
+				player.smooth_pts = smooth.pts
 			}
 			player_follow(path, target, speed)
 			player.clock = player.smooth_pts
@@ -1329,7 +1340,7 @@ player_worker :: proc(t: ^thread.Thread) {
 		if open_requested || seek_requested {
 			diag_log("player_worker seek %.3f", target)
 			seek_start := time.tick_now()
-			seeked := mf.seek(&p.reader, max(target - PLAYER_START_BACKOFF, 0))
+			seeked := mf.seek(&p.reader, max(target - playback_config.start_backoff, 0))
 			cut_timing_span("player.seek", seek_start)
 			diag_log(
 				"player_worker seek %v in %.1f ms",
@@ -1346,7 +1357,7 @@ player_worker :: proc(t: ^thread.Thread) {
 				continue
 			}
 			half_frame := 0.5 / max(p.fps, f64(1))
-			p.skip_until = target - min(PLAYER_START_BACKOFF, half_frame)
+			p.skip_until = target - min(playback_config.start_backoff, half_frame)
 		}
 
 		first_after_control := open_requested || seek_requested

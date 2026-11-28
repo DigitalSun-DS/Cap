@@ -7,6 +7,7 @@
     # machine needs a fresh baseline. Laptop thermals move scrub p95 by a few
     # milliseconds, so run one probe at a time on a Release build.
     Caveat = "Baseline 2026-11-28 generated testsrc2 fixture (i7-9750H / RTX 2060 laptop, Intel UHD 630 default adapter). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
+    DebugPerfCaveat = "Debug builds and tier <= 1 runs are for correctness; perf gates still report and gate but are informational, not authoritative."
 
     MfDragP95Ms = 26.0
     FfmpegDragP95Ms = 50.0

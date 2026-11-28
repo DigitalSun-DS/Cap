@@ -12,7 +12,7 @@ import "core:time"
 import "core:unicode/utf8"
 
 import "export"
-import "recorder"
+import "ffmpeg"
 
 CAP_META_FILE :: "recording-meta.json"
 CAP_CONFIG_FILE :: "project-config.json"
@@ -195,7 +195,7 @@ cap_audio_gain :: proc(muted: bool, volume_db: f32) -> f32 {
 
 cap_probe_audio_duration :: proc(path: string) -> (duration: f64, ok: bool) {
 	args := []string{
-		recorder.ffprobe_path(),
+		ffmpeg.ffprobe_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-select_streams", "a:0",

@@ -72,10 +72,13 @@ fltp stereo so `concat` sees a matching layout:
 ```
 
 The concat outputs are mapped explicitly. Encoding uses
-`recorder.encoder_export_args(recorder.encoder_pick())` by default, or a
+`ffmpeg.encoder_export_args(ffmpeg.encoder_pick())` by default, or a
 bits-per-pixel target from `CAP_EXPORT_BPP` via
-`recorder.encoder_export_bitrate_args`; audio is AAC at 192k,
+`ffmpeg.encoder_export_bitrate_args`; audio is AAC at 192k,
 `-movflags +faststart`, and CFR at the first source's fps when known.
+
+`odin test src/export` covers the filter graph, `atempo` chaining, output
+duration and rate parsing without FFmpeg, a window, or the capture stack.
 
 ## Limitations and risks
 

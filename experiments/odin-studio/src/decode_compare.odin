@@ -5,8 +5,8 @@ import "core:math"
 import "core:os/os2"
 
 import "export"
+import "ffmpeg"
 import "mf"
-import "recorder"
 
 DECODE_COMPARE_MAX_RMSE :: 0.06
 DECODE_COMPARE_FRACTIONS := [5]f64{0.0, 0.05, 0.25, 0.5, 0.9}
@@ -17,7 +17,7 @@ decode_compare_ffmpeg_frame :: proc(path: string, at: f64, out_w: int) -> (rgb: 
 	filter := fmt.aprintf("scale=%d:-2", out_w)
 	defer delete(filter)
 	args := []string{
-		recorder.ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "error",
 		"-ss", seconds_text,

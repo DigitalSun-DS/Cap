@@ -14,6 +14,14 @@ Timeline :: model.Timeline
 Project_Source :: model.Project_Source
 Project_Clip :: model.Project_Clip
 Project_File :: model.Project_File
+Playback_Config :: model.Playback_Config
+Playback_Clock :: model.Playback_Clock
+Playback_Selection :: model.Playback_Selection
+DEFAULT_PLAYBACK_CONFIG :: model.DEFAULT_PLAYBACK_CONFIG
+playback_clock_step :: model.playback_clock_step
+playback_select :: model.playback_select
+playback_is_late :: model.playback_is_late
+playback_is_rewind :: model.playback_is_rewind
 
 clip_source_span :: model.clip_source_span
 normalize_speed :: model.normalize_speed

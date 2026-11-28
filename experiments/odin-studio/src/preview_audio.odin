@@ -13,7 +13,7 @@ import "base:runtime"
 
 import ma "vendor:miniaudio"
 
-import "recorder"
+import "ffmpeg"
 
 PREVIEW_AUDIO_RATE :: 48000
 PREVIEW_AUDIO_CHANNELS :: 2
@@ -282,7 +282,7 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 	args: [dynamic]string
 	defer delete(args)
 
-	append(&args, recorder.ffmpeg_path(), "-hide_banner", "-loglevel", "error")
+	append(&args, ffmpeg.ffmpeg_path(), "-hide_banner", "-loglevel", "error")
 	for index in valid[:valid_count] {
 		track := tracks[index]
 		start := fmt.aprintf("%.6f", max(track.start, 0))

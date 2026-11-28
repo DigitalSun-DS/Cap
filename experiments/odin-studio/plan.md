@@ -86,10 +86,19 @@ app and the rest of the repository are untouched.
   the headless suite serially with timeouts, stale-process cleanup, metric gates
   and logs under `.build/checks/<timestamp>/`. Tests print one JSON result line
   and exit nonzero on failure; `--list-tests` is the registry.
-- Test loop: `src/model` is a pure package (`odin test src/model`, ~1 s) for
-  timeline math and project JSON; `check.ps1 -Tier 0|1|2` runs the fastest
-  sufficient gate. `scripts/fixtures.ps1` generates and verifies deterministic
+- Test loop: `src/model` (`odin test src/model`) covers timeline math, project
+  JSON and the playback clock/selection rules; `src/ffmpeg` covers tool/encoder
+  arguments and `src/export` covers the filter graph, all without a binary or
+  hardware. `check.ps1 -Tier 0|1|2` runs the fastest sufficient gate;
+  `-Only <name>` runs one case and `-DebugBuild` keeps correctness runs fast.
+  Tier 0/1 default to Debug and the tiny fixture, tier 2 to Release and the
+  1080p60 fixture. `scripts/fixtures.ps1` generates and verifies deterministic
   fixtures, and `CAP_TEST_DIR` / `CAP_SETTINGS_PATH` isolate concurrent runs.
+- Decoupling: `src/export` and `src/cap_project` now import `src/ffmpeg`
+  instead of `recorder`, so export/cap-project tests no longer link BUI, DXGI,
+  Media Foundation or miniaudio. `src/player.odin` keeps the device/thread
+  paths; the clock and frame-selection rules live in `src/model/playback.odin`
+  and are unit tested, with `CAP_PLAYER_*` overrides for one-build sweeps.
 
 ### Performance (release build, 1080p60 fixture)
 
@@ -457,9 +466,9 @@ Landed:
 Remaining:
 
 - Add the minimal CI path for the experiment without building the Rust app.
-  CI still needs a Windows desktop session: player and scrub checks need DXVA
-  and audio output, export needs FFmpeg and an encoder, while timeline and
-  decode can run without the player path.
+  Tier 0 needs only Odin; tier 1 needs FFmpeg but no GPU because
+  `export`/`cap_project` no longer link `recorder`. The player and scrub checks
+  still need a Windows desktop session with DXVA and an audio device.
 
 ### 8. Packaging and docs
 
@@ -485,8 +494,22 @@ Remaining:
 ## Commands
 
 ```powershell
+# fast loops (no app binary)
+cd experiments/odin-studio
+odin check src
+odin check src/export -no-entry-point
+odin test src/model
+odin test src/ffmpeg
+odin test src/export
+
 # release build
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
+
+# one registered case
+.\experiments\odin-studio\.build\cap-studio.exe --list-tests --json
+.\experiments\odin-studio\.build\cap-studio.exe --test export --open ".build\fixtures\tiny-320x180-30.mp4"
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only timeline -DebugBuild
 
 # headless checks
 .\experiments\odin-studio\.build\cap-studio.exe --smoke
