@@ -16,6 +16,9 @@ App_Settings :: struct {
 app_settings: App_Settings
 
 settings_path :: proc() -> string {
+	if override := os.get_env("CAP_SETTINGS_PATH"); override != "" {
+		return override
+	}
 	appdata := os.get_env("APPDATA")
 	if appdata != "" {
 		defer delete(appdata)

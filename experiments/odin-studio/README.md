@@ -38,7 +38,9 @@ change the Rust desktop app; it adds a parallel implementation under
   forces an encoder; `CAP_EXPORT_BPP` (for example `0.12`) targets a
   bits-per-pixel bitrate like Rust's quality presets instead of the CQ/CRF
   default.
-- **Headless checks** — `--smoke`, `--shot`, `--record-test`, `--list-sources`,
+- **Headless checks** — one binary, one JSON result line per test, exit code 1
+  on failure. `--list-tests` prints the registry with tier/needs/summary:
+  `--smoke`, `--shot`, `--record-test`, `--list-sources`,
   `--record-window`, `--record-window-region`, `--record-area`,
   `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`, `--timeline-test`,
   `--project-test`, `--cap-project-test`, `--cap-write-test`, `--export-test`,
@@ -105,6 +107,9 @@ Requirements:
 - PowerShell
 
 ```powershell
+# model unit tests: timeline math and project JSON, no build or hardware
+odin test src/model
+
 # builds BUI if needed, copies its libs, then runs the app
 powershell -NoProfile -File build.ps1
 
@@ -114,11 +119,18 @@ powershell -NoProfile -File build.ps1 -NoRun
 # optimized build for performance probes
 powershell -NoProfile -File build.ps1 -Release -NoRun
 
+# rebuild only the Odin package after the BUI libs exist (fast inner loop)
+powershell -NoProfile -File build.ps1 -Release -NoRun -OdinOnly
+
 # force a fresh BUI build
 powershell -NoProfile -File build.ps1 -Rebuild
 
+# deterministic fixtures
+powershell -NoProfile -File scripts\fixtures.ps1
+powershell -NoProfile -File scripts\fixtures.ps1 -Verify
+
 # non-interactive checks
-.\.build\cap-studio.exe --smoke
+.\.build\cap-studio.exe --list-tests
 .\.build\cap-studio.exe --shot
 .\.build\cap-studio.exe --list-sources
 .\.build\cap-studio.exe --record-test --record-seconds 2
@@ -175,17 +187,27 @@ a hang, not to compare frame rates.
 
 ### One-command checks
 
-`scripts/check.ps1` builds the experiment once in Release, then runs the
-headless checks serially: smoke, timeline, decode, decode compare, scrub MF,
-scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player, player seek, A/V sync and
-export. Every child has a timeout, stale `cap-studio.exe` processes are killed,
-and logs plus `summary.txt` are written under `.build/checks/<timestamp>/`. The
-script exits nonzero on a functional or threshold failure; thresholds and the
-machine/thermal caveat live in `scripts/thresholds.psd1`. Run it from this
-directory (relative paths resolve here); the default fixture is
-`.build/sync-fixture.mp4`:
+`scripts/check.ps1` runs the check tiers in order: tier 0 is `odin test src/model`
+(no binary), tier 1 adds the software checks, and tier 2 builds the experiment
+once in Release and runs the hardware suite serially: smoke, timeline, decode,
+decode compare, scrub MF, scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player,
+player seek, A/V sync and export. Every child has a timeout, stale
+`cap-studio.exe` processes are killed, and logs plus `summary.txt` are written
+under `.build/checks/<timestamp>/`. Every converted test prints one JSON result
+line that the harness parses and gates on named metrics; the script exits
+nonzero on a functional or threshold failure. Thresholds and the machine/thermal
+caveat live in `scripts/thresholds.psd1`. Run it from this directory (relative
+paths resolve here); the default fixture is
+`.build/fixtures/sync-a-1080p60.mp4`:
 
 ```powershell
+# model unit tests only: fast enough for every edit (~1 s)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 0
+
+# model + timeline + export, no window or GPU (~10 s after a build)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -SkipBuild
+
+# the full hardware suite
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
 # use a different fixture
@@ -198,11 +220,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBui
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -CapProject .\.build\cap-project-fixtures\a-two-clips
 
 # .capodin.json playback and export, with a target export bpp
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -OpenProject .\.build\sync-project.capodin.json -ExportBpp 0.12
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -OpenProject .\.build\fixtures\cut-project.capodin.json -ExportBpp 0.12
 
 # functional checks only, without the two scrub benchmarks
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBenchmarks
 ```
+
+Fixtures are reproducible: `scripts/fixtures.ps1` generates
+`.build/fixtures/` (a 2 s tiny clip, a 30 s 1080p60 sync pair, a `bars` clip for
+the decoder comparison and `cut-project.capodin.json`) and refreshes
+`scripts/fixtures.manifest.json`; `-Verify` checks them without writing. The
+harness generates missing default fixtures once. Set `CAP_TEST_DIR` and
+`CAP_SETTINGS_PATH` to isolate concurrent runs from each other and from the
+developer's real device settings.
 
 The MF scrub and decode-compare checks require DXVA; a silent fallback to
 FFmpeg fails the MF run. The A/V check needs a source with audio. Decode and
@@ -224,8 +254,13 @@ from `.build/bui/`.
 
 ```
 build.ps1              CMake + odin driver
+scripts/fixtures.ps1   deterministic fixture generator and verifier
+scripts/check.ps1      tiered test runner and metric gates
 src/main.odin          app shell, source picker, recording actions
-src/timeline.odin      source-range clips, mapping, edits, project JSON
+src/model/             pure timeline math, project JSON, @(test) suite
+src/model_shim.odin    aliases so app call sites stay unqualified
+src/test_harness.odin  test tiers, JSON results, --list-tests, CAP_TEST_DIR
+src/timeline_smoke.odin app-level timeline/project check
 src/editor.odin        preview, timeline, playback, scrub coordination
 src/cap_project.odin   Cap recording-meta/project-config import and write
 src/export/            FFmpeg timeline renderer (separate package)

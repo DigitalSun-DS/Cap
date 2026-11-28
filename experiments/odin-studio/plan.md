@@ -82,9 +82,14 @@ app and the rest of the repository are untouched.
   single-clip run measured 59.9 fps, zero drops, 20.9 ms p99 and ~8 ms A/V lag.
   `--player-seek-test` replays from 0 after a 5 s seek and requires new frames
   with at most five follow seeks (90 frames / 0 seeks).
-- Regression harness: `scripts/check.ps1` builds Release once and runs the
-  headless suite serially with timeouts, stale-process cleanup, thresholds and
-  logs under `.build/checks/<timestamp>/`.
+- Regression harness: tier 2 of `scripts/check.ps1` builds Release once and runs
+  the headless suite serially with timeouts, stale-process cleanup, metric gates
+  and logs under `.build/checks/<timestamp>/`. Tests print one JSON result line
+  and exit nonzero on failure; `--list-tests` is the registry.
+- Test loop: `src/model` is a pure package (`odin test src/model`, ~1 s) for
+  timeline math and project JSON; `check.ps1 -Tier 0|1|2` runs the fastest
+  sufficient gate. `scripts/fixtures.ps1` generates and verifies deterministic
+  fixtures, and `CAP_TEST_DIR` / `CAP_SETTINGS_PATH` isolate concurrent runs.
 
 ### Performance (release build, 1080p60 fixture)
 
@@ -171,6 +176,13 @@ sources. The mixed export was checked at −17.2 dB in the real 2× segment and
   once and the source uses FFmpeg; a different file retries the hardware path.
   The default adapter is the primary display's GPU; `CAP_MF_ADAPTER` can select
   another, but there is no automatic discrete-GPU preference.
+- High-profile H.264 with B-frames fails the MF read at frame 0 and falls back
+  to FFmpeg on the Intel UHD 630 (found with the generated fixture; a
+  `-profile:v main -bf 0` file decodes). Export uses x264 `medium`/NVENC `p5`,
+  which produce B-frames, so some exported files and real recordings have no
+  hardware preview. Repro: encode with `-profile:v high -bf 2` and run
+  `--decode-test` or `--decode-compare`; no fixture in the default suite covers
+  it yet.
 
 ## Next steps
 

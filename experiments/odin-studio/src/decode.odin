@@ -935,8 +935,9 @@ decode_invalidate :: proc(source: int) {
 }
 
 decode_test :: proc(path: string) {
+	test_begin("decode", .Hardware)
 	if path == "" {
-		fmt.eprintln("decode-test: no input")
+		test_abort("no input")
 		return
 	}
 	decode_start()
@@ -944,6 +945,7 @@ decode_test :: proc(path: string) {
 	_, src_w, src_h, _, _, _ := export.probe_media(path)
 	width := preview_width_for(src_w, src_h)
 	times := [7]f64{0.0, 0.1, 0.2, 0.3, 0.4, 10.0, 0.2}
+	frames := 0
 	for at in times {
 		started := time.now()
 		decode_request(0, path, at, 30, width)
@@ -965,10 +967,13 @@ decode_test :: proc(path: string) {
 			elapsed := time.duration_milliseconds(time.since(started))
 			fmt.println("decode-test frame", at, "at", frame_at, "size", width, height, "ms", elapsed)
 			found = width > 0 && height > 0
+			if found {
+				frames += 1
+			}
 			break
 		}
 		if !found {
-			fmt.eprintln("decode-test: timed out")
+			test_abort("timed out at %.2f s", at)
 			return
 		}
 	}
@@ -982,8 +987,12 @@ decode_test :: proc(path: string) {
 		}
 		if _, _, _, ok := decode_take(); ok {
 			elapsed := time.duration_milliseconds(time.since(started))
-			fmt.println("decode-test cache ms", elapsed)
 			stats := decode_stats()
+			test_metric("frames", f64(frames))
+			test_metric("cache_ms", elapsed)
+			test_metric("restarts", f64(stats.restarts))
+			test_metric("seeks", f64(stats.seeks))
+			fmt.println("decode-test cache ms", elapsed)
 			fmt.println(
 				"decode-test decoder",
 				stats.backend,
@@ -993,8 +1002,9 @@ decode_test :: proc(path: string) {
 				stats.seeks,
 			)
 			fmt.println("decode-test ok")
+			test_end()
 			return
 		}
 	}
-	fmt.eprintln("decode-test: cache miss")
+	test_abort("cache miss")
 }

@@ -30,7 +30,7 @@ The short version:
 
 ## Editor architecture
 
-`src/timeline.odin` owns the editable model; `src/editor.odin` owns preview,
+`src/model/timeline.odin` owns the editable model; `src/editor.odin` owns preview,
 playback and the custom timeline node; `src/export/` renders the same ranges.
 See [`editor.md`](editor.md) for the full model and formulas.
 
@@ -184,6 +184,43 @@ openable during the transition, and a Cap writer is the next persistence step.
   millisecond.
   Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
   two clocks are reconciled every 500 ms rather than sample-locked.
+
+## Test architecture
+
+The test surface is layered so an agent can validate the cheapest thing that
+can fail, instead of linking the whole app for every change.
+
+| Tier | Entry point | Scope | Cost |
+|---|---|---|---|
+| 0 | `odin test src/model` | timeline math, trims/splits, speed, project JSON | ~1 s, no binary |
+| 1 | `check.ps1 -Tier 1` | model + `--timeline-test` + `--export-test` | build + ~10 s |
+| 2 | `check.ps1 -Tier 2` | window, DXVA decode, playback, audio | serial, GPU-bound |
+
+`src/model` is a real package: pure Odin, no win32/BUI/process imports. The app
+imports it through the aliases in `src/model_shim.odin`, so the editor and
+export code keep unqualified names while the package can be compiled and tested
+alone. Odin has no incremental compilation, so this boundary is also the build
+boundary: model work never pays the full link.
+
+Every converted headless test prints one JSON line:
+
+```
+{"test":"scrub","tier":2,"ok":true,"seconds":6.1,"metrics":{"drag_p95_ms":16.3,...},"detail":""}
+```
+
+and exits nonzero on failure. `scripts/check.ps1` schedules tests, applies
+timeouts and gates on named metrics; assertions belong in the test. The registry
+in `src/test_harness.odin` drives `--list-tests`, so the test inventory is not
+duplicated in prose.
+
+Fixtures come from `scripts/fixtures.ps1` and are described by
+`scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
+without B-frames to match the capture encoder; a High-profile B-frame file
+currently falls back to the FFmpeg preview decoder and is a separate repro.
+`bars-1080p60.mp4` is low-frequency content for the MF-vs-FFmpeg comparison,
+because dense test patterns overstate chroma-scaling differences.
+`CAP_TEST_DIR` and `CAP_SETTINGS_PATH` isolate artifacts and device settings so
+two runs (or two agents) can share a machine.
 
 ## Risks
 

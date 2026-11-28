@@ -19,13 +19,14 @@ run_player_seek_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 ) {
+	test_begin("player-seek", .Hardware)
 	if path == "" && project_path == "" {
-		fmt.println("player-seek-test needs --open <video> or --open-project <project>")
+		test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		fmt.println("player-seek-test: GPU renderer did not become ready")
+		test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -34,9 +35,8 @@ run_player_seek_test :: proc(
 	} else {
 		editor_load(path)
 	}
-	time.sleep(500 * time.Millisecond)
-	if len(editor.timeline.clips) == 0 {
-		fmt.println("player-seek-test could not load the media")
+	if !player_wait_media(win, 5000) {
+		test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
@@ -61,6 +61,10 @@ run_player_seek_test :: proc(
 		player_has_frame(),
 		player_error(),
 	)
+	test_metric("target_s", target)
+	test_metric("expected_s", expected)
+	test_metric("presented_s", presented)
+	test_metric("delta_ms", abs(presented - expected) * 1000)
 	if ok && target > 0.5 && editor_duration() >= 2 {
 		player_stats_reset()
 		editor_play_from(0, true)
@@ -73,6 +77,8 @@ run_player_seek_test :: proc(
 		replay_presented := player_presented_time()
 		replay_ok := editor.playing && stats.frames > 0 && stats.seeks <= 5 &&
 			replay_presented < target - 0.5 && !player_error()
+		test_metric("replay_frames", f64(stats.frames))
+		test_metric("replay_seeks", f64(stats.seeks))
 		fmt.printf(
 			"player-seek-test replay frames=%d seeks=%d presented=%.3f playhead=%.3f\n",
 			stats.frames,
@@ -82,15 +88,16 @@ run_player_seek_test :: proc(
 		)
 		editor_pause()
 		if !replay_ok {
-			fmt.eprintln("player-seek-test: replay seek storm after a backward start")
+			_ = test_fail("replay seek storm after a backward start")
 			ok = false
 		}
 	}
 	if ok {
 		fmt.println("player-seek-test ok")
 	} else {
-		fmt.eprintln("player-seek-test: did not settle on the requested frame")
+		_ = test_fail("did not settle on the requested frame")
 	}
+	test_end()
 	bui.BK_window_quit()
 }
 
@@ -107,18 +114,41 @@ player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
 	return bui.BK_window_gpu(win) != 0
 }
 
+player_media_ready :: proc() -> bool {
+	return len(editor.timeline.clips) > 0 && editor.video != nil
+}
+
+player_ready :: proc() -> bool {
+	return player_media_ready() && player_has_frame()
+}
+
+player_wait_media :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
+	start := time.now()
+	for time.duration_milliseconds(time.since(start)) < f64(timeout_ms) {
+		if player_ready() {
+			return true
+		}
+		player_update()
+		_ = bui.BK_window_pump()
+		bui.BK_window_render_now(win)
+		time.sleep(2 * time.Millisecond)
+	}
+	return player_ready()
+}
+
 run_player_test :: proc(
 	win: ^bui.BKWindow,
 	path, project_path: string,
 	seconds: f64,
 ) {
+	test_begin("player", .Hardware)
 	if path == "" && project_path == "" {
-		fmt.println("player-test needs --open <video> or --open-project <project>")
+		test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		fmt.println("player-test: GPU renderer did not become ready")
+		test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -127,9 +157,8 @@ run_player_test :: proc(
 	} else {
 		editor_load(path)
 	}
-	time.sleep(500 * time.Millisecond)
-	if len(editor.timeline.clips) == 0 || editor.video == nil {
-		fmt.println("player-test could not load the media")
+	if !player_wait_media(win, 5000) {
+		test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
@@ -215,15 +244,32 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		}
 		interval_limit := 1500.0 / expected_fps
 		fmt.printf("player-test expectedFps=%.1f\n", expected_fps)
-		if fps >= expected_fps * 0.98 &&
-		   stats.interval[2] <= interval_limit &&
-		   stats.lag[1] <= 33 &&
-		   stats.drops == 0 &&
-		   !player_error() {
+		passed := fps >= expected_fps * 0.98 &&
+			stats.interval[2] <= interval_limit &&
+			stats.lag[1] <= 33 &&
+			stats.drops == 0 &&
+			!player_error()
+		test_metric("fps", fps)
+		test_metric("expected_fps", expected_fps)
+		test_metric("frames", f64(stats.frames))
+		test_metric("drops", f64(stats.drops))
+		test_metric("interval_p99_ms", stats.interval[2])
+		test_metric("lag_p95_ms", stats.lag[1])
+		if passed {
 			fmt.println("player-test ok")
 		} else {
+			_ = test_fail(
+				"below the preview acceptance bar: fps %.1f/%.1f drops %d intervalP99 %.1f/%.1f lagP95 %.1f",
+				fps,
+				expected_fps,
+				stats.drops,
+				stats.interval[2],
+				interval_limit,
+				stats.lag[1],
+			)
 			fmt.eprintln("player-test: below the preview acceptance bar")
 		}
+		test_end()
 		bui.BK_window_quit()
 		return true
 	}

@@ -1,17 +1,15 @@
 @{
-    # Ceilings for the 1080p60 sync fixture, baselined 2026-11-27 on the
-    # i7-9750H / RTX 2060 laptop used in docs/performance.md. These are
-    # regression ceilings, not targets: a faster machine should land well
-    # below them, and a slower machine needs a fresh baseline. Laptop thermals
-    # move scrub p95 by a few milliseconds, so run one probe at a time on a
-    # Release build and do not compare runs from different power profiles.
-    # --scrub-benchmark now decodes at the 1280x720 preview cap (the editor
-    # itself decodes at the drawn preview box, typically narrower).
-    Caveat = "Baseline 2026-11-27 (i7-9750H / RTX 2060 laptop, default display adapter). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
+    # Ceilings for the generated 1080p60 sync fixture (testsrc2 + sine,
+    # `scripts/fixtures.ps1`), re-baselined 2026-11-28 on the i7-9750H /
+    # RTX 2060 laptop (Intel UHD 630 is the default adapter). The previous
+    # ad-hoc screen-capture fixture was cheaper to decode, so the FFmpeg p95
+    # ceiling moved; these are regression ceilings, not targets, and a slower
+    # machine needs a fresh baseline. Laptop thermals move scrub p95 by a few
+    # milliseconds, so run one probe at a time on a Release build.
+    Caveat = "Baseline 2026-11-28 generated testsrc2 fixture (i7-9750H / RTX 2060 laptop, Intel UHD 630 default adapter). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
 
     MfDragP95Ms = 26.0
-    FfmpegDragP95Ms = 42.0
-    PlayerFpsTolerancePct = 1.0
+    FfmpegDragP95Ms = 50.0
     PlayerMaxDrops = 0
     PlayerSeekToleranceSeconds = 0.1
     AvSyncAudioLimitMs = 50.0
@@ -29,6 +27,7 @@
     # not performance thresholds.
     BenchSteps = 30
     BenchStepFrames = 4
+    ModelTimeoutSeconds = 120
     BuildTimeoutSeconds = 900
     SmokeTimeoutSeconds = 60
     TimelineTimeoutSeconds = 60

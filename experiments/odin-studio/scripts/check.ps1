@@ -1,13 +1,15 @@
 [CmdletBinding()]
 param(
-    [string]$Fixture = ".build/sync-fixture.mp4",
+    [string]$Fixture = ".build/fixtures/sync-a-1080p60.mp4",
     [string]$CapProject,
     [string]$OpenProject,
     [switch]$SkipBuild,
     [switch]$SkipBenchmarks,
     [double]$PlayerSeconds = 10,
     [double]$AvSyncSeconds = 10,
-    [double]$ExportBpp
+    [double]$ExportBpp,
+    [ValidateSet("0", "1", "2", "all")]
+    [string]$Tier = "all"
 )
 
 Set-StrictMode -Version Latest
@@ -16,6 +18,7 @@ $ErrorActionPreference = "Stop"
 $studio = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $studio ".build\cap-studio.exe"
 $buildScript = Join-Path $studio "build.ps1"
+$fixturesScript = Join-Path $studio "scripts/fixtures.ps1"
 $thresholdsPath = Join-Path $PSScriptRoot "thresholds.psd1"
 $powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 if (-not (Test-Path -LiteralPath $powershellExe)) {
@@ -30,6 +33,12 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 $script:results = New-Object System.Collections.ArrayList
 $script:runFailed = $false
 $script:runDir = ""
+$script:tier = $Tier
+$script:modelOnly = ($Tier -eq "0")
+$script:tierIndex = 2
+if ($Tier -ne "all") {
+    $script:tierIndex = [int]$Tier
+}
 $script:startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
 $script:fixturePath = ""
 $script:openProjectPath = ""
@@ -75,11 +84,6 @@ function ConvertTo-WindowsArgument {
     }
     [void]$builder.Append('"')
     return $builder.ToString()
-}
-
-function ConvertTo-InvariantDouble {
-    param([string]$Text)
-    return [double]::Parse($Text, [Globalization.NumberStyles]::Float, $invariant)
 }
 
 function ConvertTo-InvariantText {
@@ -143,6 +147,79 @@ function New-Validation {
         Limit    = $Limit
         Details  = $Details
     }
+}
+
+function Find-JsonResult {
+    param([string]$Text)
+    foreach ($line in ($Text -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed.StartsWith('{"test":')) {
+            continue
+        }
+        try {
+            return ($trimmed | ConvertFrom-Json)
+        } catch {
+            return $null
+        }
+    }
+    return $null
+}
+
+function Test-JsonOutput {
+    param([string]$Out, [string]$Err, [hashtable]$Context)
+    $result = Find-JsonResult $Out
+    if ($null -eq $result) {
+        return New-Validation -Ok $false -Measured "no json" -Limit "-" -Details "the app did not print a JSON result line"
+    }
+
+    $problems = @()
+    $measured = @()
+    foreach ($property in $result.metrics.PSObject.Properties) {
+        $value = [double]$property.Value
+        $measured += ("{0}={1:0.###}" -f $property.Name, $value)
+    }
+    if ($measured.Count -eq 0) {
+        $measured += "ok"
+    }
+
+    $limitText = @()
+    if ($Context.ContainsKey("Gates")) {
+        foreach ($gate in $Context.Gates) {
+            $value = $null
+            if ($null -ne $result.metrics.PSObject.Properties[$gate.Metric]) {
+                $value = [double]$result.metrics.($gate.Metric)
+            }
+            if ($null -eq $value) {
+                $problems += "metric $($gate.Metric) missing"
+                continue
+            }
+            if ($gate.ContainsKey("Min") -and $value -lt [double]$gate.Min) {
+                $problems += "$($gate.Metric) $value < $($gate.Min)"
+            }
+            if ($gate.ContainsKey("Max") -and [double]$gate.Max -gt 0 -and $value -gt [double]$gate.Max) {
+                $problems += "$($gate.Metric) $value > $($gate.Max)"
+            }
+            $limitText += $gate.Label
+        }
+    }
+    if ($Context.ContainsKey("MaxWallSeconds") -and [double]$Context.MaxWallSeconds -gt 0 -and $null -ne $Context.Seconds) {
+        if ([double]$Context.Seconds -gt [double]$Context.MaxWallSeconds) {
+            $problems += "wall $($Context.Seconds) s > $($Context.MaxWallSeconds) s"
+        }
+        $limitText += "wall <= $($Context.MaxWallSeconds) s"
+    }
+    if ($limitText.Count -eq 0) {
+        $limitText += "report only"
+    }
+
+    $details = @()
+    if ($null -ne $result.detail -and [string]$result.detail -ne "") {
+        $details += [string]$result.detail
+    }
+    $details += $problems
+
+    $ok = ([bool]$result.ok) -and ($problems.Count -eq 0)
+    return New-Validation -Ok $ok -Measured ($measured -join ", ") -Limit ($limitText -join ", ") -Details ($details -join "; ")
 }
 
 function Add-Result {
@@ -298,336 +375,71 @@ function Invoke-ProcessWithTimeout {
     }
 }
 
-function Test-SmokeOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    if (-not (Find-Match $Out '(?m)^smoke ok:').Success) {
-        return New-Validation -Ok $false -Measured "no success line" -Limit "-" -Details "smoke did not print its success line"
+function Invoke-ModelCheck {
+    $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
+    if (-not $odin) {
+        $odin = "C:\development\tools\odin\odin.exe"
     }
-    return New-Validation -Ok $true -Measured "window rendered" -Limit "-"
-}
-
-function Test-TimelineOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^timeline-test:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $line = Find-Match $Out '(?m)^timeline-test ok'
-    if (-not $line.Success) {
-        return New-Validation -Ok $false -Measured "no success line" -Limit "-" -Details "timeline test did not print ok"
-    }
-    $duration = Find-Match $Out '(?m)^timeline-test ok\s+\S+\s+([0-9.]+)'
-    $measured = "ok"
-    if ($duration.Success) {
-        $measured = "duration $($duration.Groups[1].Value) s"
-    }
-    return New-Validation -Ok $true -Measured $measured -Limit "-"
-}
-
-function Test-DecodeOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^decode-test:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    if (-not (Find-Match $Out '(?m)^decode-test ok').Success) {
-        return New-Validation -Ok $false -Measured "no success line" -Limit "-" -Details "decode test did not print ok"
-    }
-    $frames = [regex]::Matches($Out, '(?m)^decode-test frame ').Count
-    $cache = Find-Match $Out '(?m)^decode-test cache ms\s+([0-9.]+)'
-    $measured = "$frames frames"
-    if ($cache.Success) {
-        $measured += ", cache $($cache.Groups[1].Value) ms"
-    }
-    return New-Validation -Ok $true -Measured $measured -Limit "-"
-}
-
-function Test-DecodeCompareOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^decode-compare:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $summary = Find-Match $Out '(?m)^decode-compare worst rmse ([0-9.]+) allowance ([0-9.]+)'
-    if (-not $summary.Success) {
-        return New-Validation -Ok $false -Measured "no rmse summary" -Limit "-" -Details "decode compare did not print a worst-rmse summary"
-    }
-    $rmse = ConvertTo-InvariantDouble $summary.Groups[1].Value
-    $allowance = ConvertTo-InvariantDouble $summary.Groups[2].Value
-    if (-not (Find-Match $Out '(?m)^decode-compare ok').Success) {
-        return New-Validation -Ok $false -Measured "rmse $rmse" -Limit "<= $allowance" -Details "decode compare did not print ok"
-    }
-    if ($rmse -gt $allowance) {
-        return New-Validation -Ok $false -Measured "rmse $rmse" -Limit "<= $allowance" -Details "rmse above the app's printed allowance"
-    }
-    return New-Validation -Ok $true -Measured "rmse $rmse" -Limit "<= $allowance"
-}
-
-function Test-ScrubOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $missed = Find-Match $Err '(?m)^bench_wait_frame missed'
-    if ($missed.Success) {
-        return New-Validation -Ok $false -Measured "missed frame" -Limit "-" -Details $missed.Value.Trim()
-    }
-    $failure = Find-Match $Err '(?m)^scrub-benchmark:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $summary = Find-Match $Out '(?m)^scrub-benchmark dragMedianMs=([0-9.]+) dragP95Ms=([0-9.]+) requests=(\d+) restarts=(\d+) seeks=(\d+) decoder=(\w+)'
-    if (-not $summary.Success) {
-        return New-Validation -Ok $false -Measured "no drag summary" -Limit "-" -Details "scrub benchmark returned before its drag summary"
+    if (-not (Test-Path -LiteralPath $odin)) {
+        Add-Result -Check "model" -Status "FAIL" -Measured "odin missing" -Limit "-" -Seconds $null -Details "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
+        return
     }
 
-    $median = ConvertTo-InvariantDouble $summary.Groups[1].Value
-    $p95 = ConvertTo-InvariantDouble $summary.Groups[2].Value
-    $requests = [int]$summary.Groups[3].Value
-    $decoder = $summary.Groups[6].Value
-    $expectedDecoder = [string]$Context.ExpectedDecoder
-    $p95Limit = [double]$Context.P95Limit
-    $seekGate = [double]$Context.SeekGateMs
+    Write-Host "[model] odin test src/model"
+    $stdoutPath = Join-Path $script:runDir "model.out.log"
+    $stderrPath = Join-Path $script:runDir "model.err.log"
+    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", "src/model") -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    if ($run.TimedOut) {
+        Add-Result -Check "model" -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $modelTimeout)
+        return
+    }
+    if (-not $run.Started) {
+        Add-Result -Check "model" -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
+        return
+    }
 
-    $maxSeek = 0.0
-    $regions = [regex]::Matches($Out, '(?m)^scrub-benchmark region at=[0-9.]+ seekMs=([0-9.]+) ')
-    foreach ($region in $regions) {
-        $seek = ConvertTo-InvariantDouble $region.Groups[1].Value
-        if ($seek -gt $maxSeek) {
-            $maxSeek = $seek
+    $text = (Read-LogText $stdoutPath) + "`n" + (Read-LogText $stderrPath)
+    $summary = Find-Match $text 'Finished (\d+) tests? in ([0-9.]+) ?(m?s)'
+    $measured = "tests ran"
+    if ($summary.Success) {
+        $count = $summary.Groups[1].Value
+        $duration = [double]$summary.Groups[2].Value
+        $unit = $summary.Groups[3].Value
+        if ($unit -eq "ms") {
+            $measured = "$count tests, $duration ms"
+        } else {
+            $measured = "$count tests, $([Math]::Round($duration * 1000, 1)) ms"
         }
     }
-
-    $details = @()
-    if ($decoder -ne $expectedDecoder) {
-        $details += "decoder=$decoder, expected=$expectedDecoder"
-    }
-    if ($p95 -gt $p95Limit) {
-        $details += "p95 $p95 ms > $p95Limit ms"
-    }
-    if ($seekGate -gt 0 -and $maxSeek -gt $seekGate) {
-        $details += "region seek $maxSeek ms > $seekGate ms"
-    }
-
-    $measured = "p95 $p95 ms (median $median), $requests req, $decoder, max seek $maxSeek ms"
-    $limitText = "p95 <= $p95Limit ms"
-    if ($seekGate -gt 0) {
-        $limitText += ", seek <= $seekGate ms"
-    }
-    return New-Validation -Ok ($details.Count -eq 0) -Measured $measured -Limit $limitText -Details ($details -join "; ")
-}
-
-function Test-PlayerOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^player-test:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $stdoutFailure = Find-Match $Out '(?m)^player-test(:| needs|could not)'
-    if ($stdoutFailure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $stdoutFailure.Value.Trim()
-    }
-    $line = Find-Match $Out '(?m)^player-test frames=(\d+) fps=([0-9.]+)[^\r\n]*\bdrops=(\d+)[^\r\n]*\berror=(\w+)'
-    if (-not $line.Success) {
-        return New-Validation -Ok $false -Measured "no player summary" -Limit "-" -Details "player test did not print frames/fps/drops"
-    }
-    $frames = [int]$line.Groups[1].Value
-    $fps = ConvertTo-InvariantDouble $line.Groups[2].Value
-    $drops = [int]$line.Groups[3].Value
-    $errorText = $line.Groups[4].Value
-
-    $expectedLine = Find-Match $Out '(?m)^player-test expectedFps=([0-9.]+)'
-    if (-not $expectedLine.Success) {
-        return New-Validation -Ok $false -Measured "no expected fps" -Limit "-" -Details "player test did not print expectedFps"
-    }
-    $expectedFps = ConvertTo-InvariantDouble $expectedLine.Groups[1].Value
-
-    if (-not (Find-Match $Out '(?m)^player-test ok').Success) {
-        return New-Validation -Ok $false -Measured "fps $fps, drops $drops" -Limit "-" -Details "player test did not print ok"
-    }
-
-    $tolerancePct = [double]$Context.FpsTolerancePct
-    $maxDrops = [int]$Context.MaxDrops
-    $floor = $expectedFps * (1.0 - $tolerancePct / 100.0)
-    $shortfallPct = 0.0
-    if ($expectedFps -gt 0) {
-        $shortfallPct = [Math]::Max(0.0, ($expectedFps - $fps) / $expectedFps * 100.0)
-    }
-
-    $details = @()
-    if ($fps -lt $floor) {
-        $details += "fps $fps < $floor (expected $expectedFps, shortfall $shortfallPct%, tolerance $tolerancePct%)"
-    }
-    if ($drops -gt $maxDrops) {
-        $details += "drops $drops > $maxDrops"
-    }
-    if ($errorText -match '^(true|1)$') {
-        $details += "error=$errorText"
-    }
-
-    $measured = "fps $fps/$expectedFps, drops $drops, frames $frames"
-    $limitText = "fps >= $floor, drops <= $maxDrops"
-    return New-Validation -Ok ($details.Count -eq 0) -Measured $measured -Limit $limitText -Details ($details -join "; ")
-}
-
-function Test-PlayerSeekOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^player-seek-test:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $stdoutFailure = Find-Match $Out '(?m)^player-seek-test (needs|could not)'
-    if ($stdoutFailure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $stdoutFailure.Value.Trim()
-    }
-    $line = Find-Match $Out '(?m)^player-seek-test target=([0-9.]+) expected=([0-9.]+) presented=([0-9.]+) frame=(\w+) error=(\w+)'
-    if (-not $line.Success) {
-        return New-Validation -Ok $false -Measured "no seek summary" -Limit "-" -Details "player seek test did not print target/expected/presented"
-    }
-    $expected = ConvertTo-InvariantDouble $line.Groups[2].Value
-    $presented = ConvertTo-InvariantDouble $line.Groups[3].Value
-    $frameText = $line.Groups[4].Value
-    $errorText = $line.Groups[5].Value
-
-    if (-not (Find-Match $Out '(?m)^player-seek-test ok').Success) {
-        return New-Validation -Ok $false -Measured "presented $presented s" -Limit "-" -Details "player seek test did not print ok"
-    }
-
-    $tolerance = [double]$Context.ToleranceSeconds
-    $delta = [Math]::Abs($presented - $expected)
-    $details = @()
-    if ($frameText -notmatch '^(true|1)$') {
-        $details += "frame=$frameText"
-    }
-    if ($errorText -match '^(true|1)$') {
-        $details += "error=$errorText"
-    }
-    if ($delta -gt $tolerance) {
-        $details += "delta $delta s > $tolerance s"
-    }
-
-    $measured = "frame=$frameText, delta $($delta * 1000) ms, presented $presented s"
-    $limitText = "delta <= $($tolerance * 1000) ms, frame=true"
-    return New-Validation -Ok ($details.Count -eq 0) -Measured $measured -Limit $limitText -Details ($details -join "; ")
-}
-
-function Test-AvSyncOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^av-sync-test:'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
-    }
-    $stdoutFailure = Find-Match $Out '(?m)^av-sync-test(:| needs|could not)'
-    if ($stdoutFailure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $stdoutFailure.Value.Trim()
-    }
-
-    $failLine = Find-Match $Out '(?m)^av-sync-test fail:'
-    if (-not $failLine.Success) {
-        $failLine = Find-Match $Err '(?m)^av-sync-test fail:'
-    }
-
-    $line = Find-Match $Out '(?m)^av-sync-test audioClockMs=([0-9.]+) videoFollowMs=([0-9.]+) pauseAudioMs=([0-9.]+) pauseVideoMs=([0-9.]+) cutAudioMs=([0-9.]+) cutVideoMs=([0-9.]+) cutGapMs=([0-9.]+) audioLimit=([0-9.]+) videoLimit=([0-9.]+)'
-    if (-not $line.Success) {
-        $details = "av-sync test did not print its final summary"
-        if ($failLine.Success) {
-            $details = $failLine.Value.Trim()
+    if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+        $exitText = "exit code unavailable"
+        if ($null -ne $run.ExitCode) {
+            $exitText = "exit code $($run.ExitCode)"
         }
-        return New-Validation -Ok $false -Measured "no sync summary" -Limit "-" -Details $details
+        Add-Result -Check "model" -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $run.Seconds -Details "see model.out.log and model.err.log"
+        return
     }
-
-    $audioClockMs = ConvertTo-InvariantDouble $line.Groups[1].Value
-    $videoFollowMs = ConvertTo-InvariantDouble $line.Groups[2].Value
-    $pauseAudioMs = ConvertTo-InvariantDouble $line.Groups[3].Value
-    $pauseVideoMs = ConvertTo-InvariantDouble $line.Groups[4].Value
-    $cutAudioMs = ConvertTo-InvariantDouble $line.Groups[5].Value
-    $cutVideoMs = ConvertTo-InvariantDouble $line.Groups[6].Value
-    $cutGapMs = ConvertTo-InvariantDouble $line.Groups[7].Value
-
-    $audioLimit = [double]$Context.AudioLimitMs
-    $videoLimit = [double]$Context.VideoLimitMs
-    $measured = "audio clock/pause/cut $audioClockMs/$pauseAudioMs/$cutAudioMs ms, video follow/pause/cut $videoFollowMs/$pauseVideoMs/$cutVideoMs ms, gap $cutGapMs ms"
-    $limitText = "audio clock/pause/cut <= $audioLimit ms, video follow/pause/cut <= $videoLimit ms"
-
-    $details = @()
-    if ($failLine.Success) {
-        $details += $failLine.Value.Trim()
-    }
-    if ($audioClockMs -gt $audioLimit) {
-        $details += "audio clock $audioClockMs ms > $audioLimit ms"
-    }
-    if ($pauseAudioMs -gt $audioLimit) {
-        $details += "pause audio $pauseAudioMs ms > $audioLimit ms"
-    }
-    if ($cutAudioMs -gt $audioLimit) {
-        $details += "cut audio $cutAudioMs ms > $audioLimit ms"
-    }
-    if ($videoFollowMs -gt $videoLimit) {
-        $details += "video follow $videoFollowMs ms > $videoLimit ms"
-    }
-    if ($pauseVideoMs -gt $videoLimit) {
-        $details += "pause video $pauseVideoMs ms > $videoLimit ms"
-    }
-    if ($cutVideoMs -gt $videoLimit) {
-        $details += "cut video $cutVideoMs ms > $videoLimit ms"
-    }
-    if (-not (Find-Match $Out '(?m)^av-sync-test ok').Success -and -not $failLine.Success) {
-        $details += "av-sync test did not print ok"
-    }
-
-    return New-Validation -Ok ($details.Count -eq 0) -Measured $measured -Limit $limitText -Details ($details -join "; ")
+    Add-Result -Check "model" -Status "PASS" -Measured $measured -Limit "-" -Seconds $run.Seconds
 }
 
-function Test-ExportOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $failure = Find-Match $Err '(?m)^export-test(?! ok )'
-    if ($failure.Success) {
-        return New-Validation -Ok $false -Measured "failed" -Limit "-" -Details $failure.Value.Trim()
+function Initialize-Fixtures {
+    param([string[]]$FixturePaths)
+    $missing = @($FixturePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($missing.Count -eq 0) {
+        return
     }
-    $line = Find-Match $Out '(?m)^export-test ok (.+?) duration ([0-9.]+) size (\d+) (\d+) fps ([0-9.]+) audio (\w+)'
-    if (-not $line.Success) {
-        return New-Validation -Ok $false -Measured "no export summary" -Limit "-" -Details "export test did not print its ok summary"
+    $defaultFixture = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4"))
+    if ([IO.Path]::GetFullPath($FixturePaths[0]) -ne $defaultFixture) {
+        throw "fixture not found: $($missing -join ', ') (only the default fixture is generated automatically)"
     }
-
-    $outputPath = $line.Groups[1].Value
-    $duration = ConvertTo-InvariantDouble $line.Groups[2].Value
-    $width = [int]$line.Groups[3].Value
-    $height = [int]$line.Groups[4].Value
-    $fps = ConvertTo-InvariantDouble $line.Groups[5].Value
-    $audio = $line.Groups[6].Value
-
-    $details = @()
-    $outputExists = Test-Path -LiteralPath $outputPath -PathType Leaf
-    if (-not $outputExists -and -not [IO.Path]::IsPathRooted($outputPath)) {
-        $resolved = [IO.Path]::GetFullPath([IO.Path]::Combine([string]$Context.Studio, $outputPath))
-        $outputExists = Test-Path -LiteralPath $resolved -PathType Leaf
-        if ($outputExists) {
-            $outputPath = $resolved
-        }
+    if (-not (Test-Path -LiteralPath $fixturesScript -PathType Leaf)) {
+        throw "fixture missing and scripts/fixtures.ps1 was not found"
     }
-    if (-not $outputExists) {
-        $details += "output file missing: $outputPath"
+    Write-Host "fixtures missing; generating with scripts/fixtures.ps1 (one time, about 20 s) ..."
+    $run = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $fixturesScript) -WorkingDirectory $studio -TimeoutSeconds 900 -StdOutPath (Join-Path $script:runDir "fixtures.out.log") -StdErrPath (Join-Path $script:runDir "fixtures.err.log") -Environment $null
+    if ($run.TimedOut -or $null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+        throw "scripts/fixtures.ps1 failed; see fixtures.out.log and fixtures.err.log"
     }
-    if ($duration -le 0) {
-        $details += "duration $duration s"
-    }
-    if ($width -le 0 -or $height -le 0) {
-        $details += "size ${width}x${height}"
-    }
-    if ($fps -le 0) {
-        $details += "fps $fps"
-    }
-
-    $wallSeconds = [double]$Context.Seconds
-    $maxWall = [double]$Context.MaxWallSeconds
-    if ($maxWall -gt 0 -and $wallSeconds -gt $maxWall) {
-        $details += "wall $wallSeconds s > $maxWall s"
-    }
-
-    $wallText = [Math]::Round($wallSeconds, 1)
-    $measured = "wall $wallText s, duration $duration s, ${width}x${height} @ $fps fps, audio=$audio"
-    $limitText = "wall report only"
-    if ($maxWall -gt 0) {
-        $limitText = "wall <= $maxWall s"
-    }
-    return New-Validation -Ok ($details.Count -eq 0) -Measured $measured -Limit $limitText -Details ($details -join "; ")
 }
 
 function Invoke-CapCheck {
@@ -647,9 +459,17 @@ function Invoke-CapCheck {
     $stdoutPath = Join-Path $script:runDir "${Name}.out.log"
     $stderrPath = Join-Path $script:runDir "${Name}.err.log"
 
+    $checkEnvironment = @{}
+    if ($null -ne $Environment) {
+        foreach ($key in $Environment.Keys) {
+            $checkEnvironment[$key] = $Environment[$key]
+        }
+    }
+    $checkEnvironment["CAP_TEST_DIR"] = (Join-Path $script:runDir $Name)
+
     Stop-CapStudioProcesses
     try {
-        $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $Arguments -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $Environment
+        $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $Arguments -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $checkEnvironment
         if ($run.TimedOut) {
             Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $TimeoutSeconds)
             return
@@ -743,8 +563,12 @@ function Write-Summary {
     $lines += "Machine: $env:COMPUTERNAME ($([Environment]::OSVersion.VersionString))"
     $lines += "PowerShell: $($PSVersionTable.PSVersion)"
     $lines += "Studio: $studio"
+    $lines += "Tier: $script:tier"
     $lines += "Build: $buildText"
     $lines += "Fixture: $script:fixturePath"
+    if ($script:compareFixturePath -ne $script:fixturePath) {
+        $lines += "Compare fixture: $script:compareFixturePath"
+    }
     $lines += "Project: $projectText"
     $lines += "PlayerSeconds: $script:playerSeconds"
     $lines += "AvSyncSeconds: $script:avSyncSeconds"
@@ -807,7 +631,6 @@ function Get-ThresholdValue {
 try {
     $mfP95 = [double](Get-ThresholdValue $thresholds "MfDragP95Ms")
     $ffmpegP95 = [double](Get-ThresholdValue $thresholds "FfmpegDragP95Ms")
-    $fpsTolerance = [double](Get-ThresholdValue $thresholds "PlayerFpsTolerancePct")
     $playerMaxDrops = [int](Get-ThresholdValue $thresholds "PlayerMaxDrops")
     $seekTolerance = [double](Get-ThresholdValue $thresholds "PlayerSeekToleranceSeconds")
     $avAudioLimit = [double](Get-ThresholdValue $thresholds "AvSyncAudioLimitMs")
@@ -816,6 +639,7 @@ try {
     $exportMaxWall = [double](Get-ThresholdValue $thresholds "ExportMaxWallSeconds")
     $benchSteps = [int](Get-ThresholdValue $thresholds "BenchSteps")
     $benchStepFrames = [int](Get-ThresholdValue $thresholds "BenchStepFrames")
+    $modelTimeout = [double](Get-ThresholdValue $thresholds "ModelTimeoutSeconds")
     $buildTimeout = [double](Get-ThresholdValue $thresholds "BuildTimeoutSeconds")
     $smokeTimeout = [double](Get-ThresholdValue $thresholds "SmokeTimeoutSeconds")
     $timelineTimeout = [double](Get-ThresholdValue $thresholds "TimelineTimeoutSeconds")
@@ -828,13 +652,12 @@ try {
     $exportTimeout = [double](Get-ThresholdValue $thresholds "ExportTimeoutSeconds")
 
     if ($mfP95 -le 0 -or $ffmpegP95 -le 0) { throw "scrub p95 thresholds must be positive" }
-    if ($fpsTolerance -lt 0 -or $fpsTolerance -ge 100) { throw "PlayerFpsTolerancePct must be between 0 and 100" }
     if ($playerMaxDrops -lt 0) { throw "PlayerMaxDrops must be zero or greater" }
     if ($seekTolerance -le 0) { throw "PlayerSeekToleranceSeconds must be positive" }
     if ($avAudioLimit -le 0 -or $avVideoLimit -le 0) { throw "A/V sync limits must be positive" }
     if ($seekGate -lt 0 -or $exportMaxWall -lt 0) { throw "optional gates must be zero or greater" }
     if ($benchSteps -lt 1 -or $benchStepFrames -lt 1) { throw "benchmark steps must be at least one" }
-    $timeouts = @($buildTimeout, $smokeTimeout, $timelineTimeout, $decodeTimeout, $decodeCompareTimeout, $scrubTimeout, $playerTimeoutBase, $avSyncTimeoutBase, $playerSeekTimeout, $exportTimeout)
+    $timeouts = @($modelTimeout, $buildTimeout, $smokeTimeout, $timelineTimeout, $decodeTimeout, $decodeCompareTimeout, $scrubTimeout, $playerTimeoutBase, $avSyncTimeoutBase, $playerSeekTimeout, $exportTimeout)
     foreach ($timeout in $timeouts) {
         if ($timeout -le 0) { throw "all harness timeouts must be positive" }
     }
@@ -897,10 +720,28 @@ if ($CapProject -and $OpenProject) {
     }
 }
 $script:fixturePath = Resolve-UserPath $Fixture $studio
-if (-not (Test-Path -LiteralPath $script:fixturePath -PathType Leaf)) {
-    $preflightErrors += "fixture not found: $script:fixturePath"
+$defaultFixturePath = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4"))
+$script:compareFixturePath = $script:fixturePath
+if ([IO.Path]::GetFullPath($script:fixturePath) -eq $defaultFixturePath) {
+    $script:compareFixturePath = Join-Path (Split-Path -Parent $script:fixturePath) "bars-1080p60.mp4"
 }
-if (-not $script:skipBuild -and -not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
+if (-not $script:modelOnly) {
+    $requiredFixtures = @($script:fixturePath)
+    if ($script:tierIndex -ge 2 -and $script:compareFixturePath -ne $script:fixturePath) {
+        $requiredFixtures += $script:compareFixturePath
+    }
+    try {
+        Initialize-Fixtures $requiredFixtures
+    } catch {
+        $preflightErrors += $_.Exception.Message
+    }
+    foreach ($requiredFixture in $requiredFixtures) {
+        if (-not (Test-Path -LiteralPath $requiredFixture -PathType Leaf)) {
+            $preflightErrors += "fixture not found: $requiredFixture"
+        }
+    }
+}
+if (-not $script:modelOnly -and -not $script:skipBuild -and -not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
     $preflightErrors += "build script not found: $buildScript"
 }
 
@@ -911,7 +752,9 @@ if ($preflightErrors.Count -gt 0) {
 }
 
 try {
-    if ($canRun) {
+    Invoke-ModelCheck
+
+    if ($canRun -and -not $script:modelOnly) {
         if ($script:skipBuild) {
             $exeItem = Get-Item -LiteralPath $exe
             Write-Host "Skipping build; using existing .build/cap-studio.exe (Release mode not verified)."
@@ -947,7 +790,7 @@ try {
         }
     }
 
-    if ($canRun) {
+    if ($canRun -and -not $script:modelOnly) {
         $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
         $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
         if ($script:skipBenchmarks) {
@@ -975,17 +818,20 @@ try {
         $exportArguments = @("--export-test") + $exportSourceArguments
 
         $checks = @(
-            @{ Name = "smoke"; Label = "smoke"; Arguments = @("--smoke"); Timeout = $smokeTimeout; Environment = $defaultEnvironment; Validator = "Test-SmokeOutput"; Context = @{} },
-            @{ Name = "timeline"; Label = "timeline"; Arguments = @("--timeline-test"); Timeout = $timelineTimeout; Environment = $defaultEnvironment; Validator = "Test-TimelineOutput"; Context = @{} },
-            @{ Name = "decode"; Label = "decode-test"; Arguments = @("--decode-test", "--open", $script:fixturePath); Timeout = $decodeTimeout; Environment = $defaultEnvironment; Validator = "Test-DecodeOutput"; Context = @{} },
-            @{ Name = "decode-compare"; Label = "decode-compare"; Arguments = @("--decode-compare", "--open", $script:fixturePath); Timeout = $decodeCompareTimeout; Environment = $defaultEnvironment; Validator = "Test-DecodeCompareOutput"; Context = @{} },
-            @{ Name = "scrub-mf"; Label = "scrub MF"; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $defaultEnvironment; Validator = "Test-ScrubOutput"; Context = @{ ExpectedDecoder = "mf"; P95Limit = $mfP95; SeekGateMs = $seekGate } },
-            @{ Name = "scrub-ffmpeg"; Label = "scrub FFmpeg"; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $ffmpegEnvironment; Validator = "Test-ScrubOutput"; Context = @{ ExpectedDecoder = "ffmpeg"; P95Limit = $ffmpegP95; SeekGateMs = $seekGate } },
-            @{ Name = "player"; Label = "player-test"; Arguments = $playerArguments; Timeout = ($playerTimeoutBase + $PlayerSeconds); Environment = $defaultEnvironment; Validator = "Test-PlayerOutput"; Context = @{ FpsTolerancePct = $fpsTolerance; MaxDrops = $playerMaxDrops } },
-            @{ Name = "player-seek"; Label = "player-seek-test"; Arguments = $playerSeekArguments; Timeout = $playerSeekTimeout; Environment = $defaultEnvironment; Validator = "Test-PlayerSeekOutput"; Context = @{ ToleranceSeconds = $seekTolerance } },
-            @{ Name = "av-sync"; Label = "av-sync-test"; Arguments = $avSyncArguments; Timeout = ($avSyncTimeoutBase + $AvSyncSeconds); Environment = $defaultEnvironment; Validator = "Test-AvSyncOutput"; Context = @{ AudioLimitMs = $avAudioLimit; VideoLimitMs = $avVideoLimit } },
-            @{ Name = "export"; Label = "export-test"; Arguments = $exportArguments; Timeout = $exportTimeout; Environment = $exportEnvironment; Validator = "Test-ExportOutput"; Context = @{ Studio = $studio; MaxWallSeconds = $exportMaxWall; Seconds = 0.0 } }
+            @{ Name = "smoke"; Label = "smoke"; Tier = 2; Arguments = @("--smoke"); Timeout = $smokeTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
+            @{ Name = "timeline"; Label = "timeline"; Tier = 1; Arguments = @("--timeline-test"); Timeout = $timelineTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
+            @{ Name = "decode"; Label = "decode-test"; Tier = 2; Arguments = @("--decode-test", "--open", $script:fixturePath); Timeout = $decodeTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" }) } },
+            @{ Name = "decode-compare"; Label = "decode-compare"; Tier = 2; Arguments = @("--decode-compare", "--open", $script:compareFixturePath); Timeout = $decodeCompareTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
+            @{ Name = "scrub-mf"; Label = "scrub MF"; Tier = 2; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" }) } },
+            @{ Name = "scrub-ffmpeg"; Label = "scrub FFmpeg"; Tier = 2; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $ffmpegEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" }) } },
+            @{ Name = "player"; Label = "player-test"; Tier = 2; Arguments = $playerArguments; Timeout = ($playerTimeoutBase + $PlayerSeconds); Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drops"; Max = $playerMaxDrops; Label = "drops <= $playerMaxDrops" }) } },
+            @{ Name = "player-seek"; Label = "player-seek-test"; Tier = 2; Arguments = $playerSeekArguments; Timeout = $playerSeekTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "delta_ms"; Max = ($seekTolerance * 1000); Label = "delta <= $($seekTolerance * 1000) ms" }) } },
+            @{ Name = "av-sync"; Label = "av-sync-test"; Tier = 2; Arguments = $avSyncArguments; Timeout = ($avSyncTimeoutBase + $AvSyncSeconds); Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "play_audio_ms"; Max = $avAudioLimit; Label = "audio <= $avAudioLimit ms" }, @{ Metric = "play_video_ms"; Max = $avVideoLimit; Label = "video <= $avVideoLimit ms" }) } },
+            @{ Name = "export"; Label = "export-test"; Tier = 1; Arguments = $exportArguments; Timeout = $exportTimeout; Environment = $exportEnvironment; Validator = "Test-JsonOutput"; Context = @{ MaxWallSeconds = $exportMaxWall } }
         )
+
+        $tierIndex = $script:tierIndex
+        $checks = @($checks | Where-Object { $_.Tier -le $tierIndex })
 
         $total = $checks.Count
         $index = 1

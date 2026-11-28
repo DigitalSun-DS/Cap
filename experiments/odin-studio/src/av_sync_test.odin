@@ -81,13 +81,14 @@ run_video_sync_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 ) {
+	test_begin("av-sync", .Hardware)
 	if path == "" && project_path == "" {
-		fmt.println("av-sync-test needs --open <video> or --open-project <project>")
+		test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
 		return
 	}
 	if !player_wait_gpu(win, 5000) {
-		fmt.println("av-sync-test: GPU renderer did not become ready")
+		test_abort("GPU renderer did not become ready")
 		bui.BK_window_quit()
 		return
 	}
@@ -96,9 +97,8 @@ run_video_sync_test :: proc(
 	} else {
 		editor_load(path)
 	}
-	time.sleep(500 * time.Millisecond)
-	if len(editor.timeline.clips) == 0 || editor.video == nil {
-		fmt.println("av-sync-test could not load the media")
+	if !player_wait_media(win, 5000) {
+		test_abort("could not load the media")
 		bui.BK_window_quit()
 		return
 	}
@@ -306,11 +306,21 @@ av_sync_finish :: proc(win: ^bui.BKWindow, reason: string) {
 		AV_SYNC_AUDIO_LIMIT_MS,
 		AV_SYNC_VIDEO_LIMIT_MS,
 	)
+	test_metric("play_audio_ms", av_sync_play_audio_ms)
+	test_metric("play_video_ms", av_sync_play_video_ms)
+	test_metric("pause_audio_ms", av_sync_pause_audio_ms)
+	test_metric("pause_video_ms", av_sync_pause_video_ms)
+	test_metric("cut_audio_ms", av_sync_cut_audio_ms)
+	test_metric("cut_video_ms", av_sync_cut_video_ms)
+	test_metric("cut_gap_ms", av_sync_cut_gap_ms)
+	test_metric("cut_valid", av_sync_cut_valid ? 1 : 0)
 	if av_sync_fail != "" {
+		_ = test_fail("%s", av_sync_fail)
 		fmt.printf("av-sync-test fail: %s\n", av_sync_fail)
 	} else {
 		fmt.println("av-sync-test ok")
 	}
+	test_end()
 	bui.BK_window_quit()
 }
 

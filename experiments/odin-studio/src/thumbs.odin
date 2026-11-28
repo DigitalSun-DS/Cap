@@ -33,6 +33,17 @@ thumbs_ready :: proc(set: ^Thumb_Set) -> bool {
 	return bool(sync.atomic_load(&set.done)) && !bool(set.failed) && set.count > 0
 }
 
+thumbs_wait :: proc(set: ^Thumb_Set, timeout: time.Duration) -> bool {
+	started := time.now()
+	for !bool(sync.atomic_load(&set.done)) {
+		if time.since(started) > timeout {
+			return false
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	return true
+}
+
 thumbs_path :: proc(set: ^Thumb_Set, index: int, buf: []u8) -> cstring {
 	if set.dir == "" {
 		return nil

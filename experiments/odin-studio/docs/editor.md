@@ -1,6 +1,6 @@
 # Editor and timeline
 
-The editor is a local, single-source-of-truth timeline in `src/timeline.odin`
+The editor is a local, single-source-of-truth timeline in `src/model/timeline.odin`
 with the UI, preview and playback in `src/editor.odin`. Export uses the same
 clip ranges through `src/export/`.
 
@@ -419,6 +419,7 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 ## Headless checks
 
 ```powershell
+odin test src/model  # timeline math and project JSON, no binary
 .\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
@@ -435,8 +436,10 @@ Remove-Item Env:CAP_CUT_TIMING
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild
 ```
 
-`--timeline-test` exercises split, trim, delete, mapping and JSON round-trip on a
-synthetic source. `--project-test` probes a real MP4, saves and reloads a project.
+`odin test src/model` covers the pure math and the JSON round-trip (including
+relative source paths becoming absolute on save); `--timeline-test` exercises
+the same model through the app binary, with split, trim, delete, mapping and JSON
+round-trip on a synthetic source. `--project-test` probes a real MP4, saves and reloads a project.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
 writes and inspects a temporary Cap project,

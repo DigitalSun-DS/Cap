@@ -1,0 +1,469 @@
+[CmdletBinding()]
+param(
+    [string]$Dir = ".build/fixtures",
+    [switch]$Force,
+    [switch]$Verify
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$studio = Split-Path -Parent $PSScriptRoot
+$invariant = [Globalization.CultureInfo]::InvariantCulture
+$durationTolerance = 0.5
+$fpsTolerance = 0.5
+
+$videoFixtures = @(
+    [ordered]@{
+        name = "tiny-320x180-30.mp4"
+        duration = 2.0
+        width = 320
+        height = 180
+        fps = 30
+        crf = 28
+        gop = 30
+        audioBitrate = "96k"
+    },
+    [ordered]@{
+        name = "sync-a-1080p60.mp4"
+        duration = 30.0
+        width = 1920
+        height = 1080
+        fps = 60
+        crf = 18
+        gop = 60
+        audioBitrate = "192k"
+    },
+    [ordered]@{
+        name = "bars-1080p60.mp4"
+        duration = 10.0
+        width = 1920
+        height = 1080
+        fps = 60
+        crf = 18
+        gop = 60
+        audioBitrate = "192k"
+        pattern = "bars"
+        filter = "drawbox=x='mod(t*80,1800)':y=400:w=320:h=240:color=0x00A0FF@0.8:t=fill"
+    }
+)
+$copyFixture = "sync-b-1080p60.mp4"
+$projectFixture = "cut-project.capodin.json"
+
+function Resolve-UserPath {
+    param([string]$Path, [string]$Base)
+    if ([IO.Path]::IsPathRooted($Path)) {
+        return [IO.Path]::GetFullPath($Path)
+    }
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($Base, $Path))
+}
+
+function Resolve-Tool {
+    param([string]$Name, [string]$EnvironmentName, [string]$BundledPath)
+    $override = [Environment]::GetEnvironmentVariable($EnvironmentName)
+    if (-not [string]::IsNullOrEmpty($override)) {
+        if (-not (Test-Path -LiteralPath $override -PathType Leaf)) {
+            throw "$EnvironmentName points at '$override', but that file does not exist."
+        }
+        return (Resolve-Path -LiteralPath $override).ProviderPath
+    }
+    if (Test-Path -LiteralPath $BundledPath -PathType Leaf) {
+        return [IO.Path]::GetFullPath($BundledPath)
+    }
+    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($null -eq $command) {
+        throw "$Name was not found. Set $EnvironmentName, or add $Name to PATH."
+    }
+    return $command.Path
+}
+
+function Write-TextFile {
+    param([string]$Path, [string]$Text)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $Text, $encoding)
+}
+
+function ConvertTo-QuotedArgument {
+    param([string]$Value)
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') {
+        return $Value
+    }
+    return '"' + ($Value -replace '"', '\"') + '"'
+}
+
+function ConvertTo-CommandLine {
+    param([string]$Executable, [string[]]$Arguments)
+    $parts = New-Object System.Collections.ArrayList
+    [void]$parts.Add((ConvertTo-QuotedArgument $Executable))
+    foreach ($argument in $Arguments) {
+        [void]$parts.Add((ConvertTo-QuotedArgument $argument))
+    }
+    return ($parts -join " ")
+}
+
+function New-VideoArguments {
+    param([System.Collections.Specialized.OrderedDictionary]$Spec, [string]$Output)
+    $duration = $Spec["duration"].ToString($invariant)
+    $rate = $Spec["fps"].ToString($invariant)
+    $size = "$($Spec["width"])x$($Spec["height"])"
+    $pattern = "testsrc2=size=${size}:rate=${rate}:duration=${duration}"
+    if ($Spec.Contains("pattern") -and $Spec["pattern"] -eq "bars") {
+        $pattern = "smptehdbars=size=${size}:rate=${rate}:duration=${duration}"
+    }
+    $arguments = New-Object System.Collections.ArrayList
+    # Main profile without B-frames matches the capture encoder (p1/ull) and the
+    # MF/DXVA preview path. High-profile B-frame files are a separate repro:
+    # the preview decoder falls back to FFmpeg on them.
+    foreach ($argument in @(
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-f", "lavfi",
+            "-i", $pattern,
+            "-f", "lavfi",
+            "-i", "sine=frequency=440:sample_rate=48000:duration=${duration}"
+        )) {
+        [void]$arguments.Add($argument)
+    }
+    if ($Spec.Contains("filter")) {
+        [void]$arguments.Add("-vf")
+        [void]$arguments.Add($Spec["filter"])
+    }
+    foreach ($argument in @(
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-profile:v", "main",
+            "-bf", "0",
+            "-crf", $Spec["crf"].ToString($invariant),
+            "-g", $Spec["gop"].ToString($invariant),
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", $Spec["audioBitrate"],
+            "-shortest",
+            "-movflags", "+faststart",
+            $Output
+        )) {
+        [void]$arguments.Add($argument)
+    }
+    return $arguments.ToArray()
+}
+
+function ConvertTo-PortableCommand {
+    param([string]$Text)
+    $portable = $Text.Replace((ConvertTo-QuotedArgument $script:ffmpeg), "ffmpeg")
+    $portable = $portable.Replace($script:ffmpeg, "ffmpeg")
+    if ($portable.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {
+        $portable = "." + $portable.Substring($studio.Length)
+    }
+    $portable = $portable.Replace($studio + "\", ".\").Replace($studio + "/", "./")
+    return $portable
+}
+
+function Invoke-Ffmpeg {
+    param([string[]]$Arguments, [string]$Output)
+    & $script:ffmpeg @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "ffmpeg exited $LASTEXITCODE while writing $(Split-Path -Leaf $Output)."
+    }
+}
+
+function ConvertTo-Rate {
+    param([string]$Value)
+    $parts = $Value.Split("/")
+    if ($parts.Length -ne 2) {
+        return [double]::Parse($Value, $invariant)
+    }
+    $numerator = [double]::Parse($parts[0], $invariant)
+    $denominator = [double]::Parse($parts[1], $invariant)
+    if ($denominator -eq 0) {
+        return 0.0
+    }
+    return $numerator / $denominator
+}
+
+function Get-MediaProbe {
+    param([string]$Path)
+    $arguments = @(
+        "-v", "error",
+        "-show_entries", "stream=codec_type,width,height,r_frame_rate",
+        "-show_entries", "format=duration",
+        "-of", "json",
+        $Path
+    )
+    $raw = & $script:ffprobe @arguments 2>&1
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        throw "ffprobe exited $exitCode for $Path"
+    }
+    $data = (($raw | Out-String).Trim() | ConvertFrom-Json)
+    if ($null -eq $data -or $null -eq $data.format) {
+        throw "ffprobe returned no format data for $Path"
+    }
+    $duration = [double]::Parse([string]$data.format.duration, $invariant)
+    $video = @($data.streams) | Where-Object { $_.codec_type -eq "video" } | Select-Object -First 1
+    if ($null -eq $video) {
+        throw "ffprobe found no video stream in $Path"
+    }
+    return [ordered]@{
+        duration = $duration
+        width = [int]$video.width
+        height = [int]$video.height
+        fps = ConvertTo-Rate ([string]$video.r_frame_rate)
+    }
+}
+
+function Add-ProbeProblems {
+    param([string]$Name, $Probe, $Spec, [System.Collections.ArrayList]$Problems)
+    if ([math]::Abs($Probe["duration"] - $Spec["duration"]) -gt $durationTolerance) {
+        [void]$Problems.Add(("{0} duration {1:N3}s, expected {2:N3}s +-{3}s" -f $Name, $Probe["duration"], $Spec["duration"], $durationTolerance))
+    }
+    if ($Probe["width"] -ne $Spec["width"] -or $Probe["height"] -ne $Spec["height"]) {
+        [void]$Problems.Add(("{0} size {1}x{2}, expected {3}x{4}" -f $Name, $Probe["width"], $Probe["height"], $Spec["width"], $Spec["height"]))
+    }
+    if ([math]::Abs($Probe["fps"] - $Spec["fps"]) -gt $fpsTolerance) {
+        [void]$Problems.Add(("{0} fps {1:N2}, expected {2}" -f $Name, $Probe["fps"], $Spec["fps"]))
+    }
+}
+
+function New-CutProject {
+    $sources = @()
+    foreach ($name in @("sync-a-1080p60.mp4", "sync-b-1080p60.mp4")) {
+        $sources += [ordered]@{
+            path = $name
+            duration = 30
+            width = 1920
+            height = 1080
+            fps = 60
+            hasAudio = $true
+        }
+    }
+    $clips = @(
+        [ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 8; name = "same-source-a" },
+        [ordered]@{ recordingSegment = 0; timescale = 1; start = 8; end = 14; name = "same-source-b" },
+        [ordered]@{ recordingSegment = 1; timescale = 1; start = 2; end = 10; name = "source-change" }
+    )
+    $project = [ordered]@{
+        version = 1
+        name = "cut-project"
+        sources = $sources
+        clips = $clips
+    }
+    return ($project | ConvertTo-Json -Depth 6)
+}
+
+$fixtureDir = Resolve-UserPath $Dir $studio
+$ffmpeg = Resolve-Tool "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
+$ffprobe = Resolve-Tool "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
+
+if ($Verify) {
+    $problems = New-Object System.Collections.ArrayList
+    foreach ($spec in $videoFixtures) {
+        $name = $spec["name"]
+        $path = Join-Path $fixtureDir $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            [void]$problems.Add("missing fixture: $path")
+            continue
+        }
+        try {
+            $probe = Get-MediaProbe $path
+        } catch {
+            [void]$problems.Add("$name could not be probed: $($_.Exception.Message)")
+            continue
+        }
+        Add-ProbeProblems $name $probe $spec $problems
+        Write-Output ([string]::Format(
+                $invariant,
+                "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+                $name,
+                $probe["duration"],
+                $probe["width"],
+                $probe["height"],
+                $probe["fps"],
+                (Get-Item -LiteralPath $path).Length,
+                $path))
+    }
+
+    $copyPath = Join-Path $fixtureDir $copyFixture
+    if (-not (Test-Path -LiteralPath $copyPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $copyPath")
+    } else {
+        try {
+            $copyProbe = Get-MediaProbe $copyPath
+            Add-ProbeProblems $copyFixture $copyProbe $videoFixtures[1] $problems
+            Write-Output ([string]::Format(
+                    $invariant,
+                    "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+                    $copyFixture,
+                    $copyProbe["duration"],
+                    $copyProbe["width"],
+                    $copyProbe["height"],
+                    $copyProbe["fps"],
+                    (Get-Item -LiteralPath $copyPath).Length,
+                    $copyPath))
+        } catch {
+            [void]$problems.Add("$copyFixture could not be probed: $($_.Exception.Message)")
+        }
+    }
+
+    $projectPath = Join-Path $fixtureDir $projectFixture
+    if (-not (Test-Path -LiteralPath $projectPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $projectPath")
+    } else {
+        try {
+            $project = (Get-Content -LiteralPath $projectPath -Raw | ConvertFrom-Json)
+            $sources = @($project.sources)
+            $clips = @($project.clips)
+            if ([int]$project.version -ne 1) {
+                [void]$problems.Add("$projectFixture version is $($project.version), expected 1")
+            }
+            if ($sources.Count -eq 0) {
+                [void]$problems.Add("$projectFixture has no sources")
+            }
+            foreach ($source in $sources) {
+                $relative = [string]$source.path
+                if ([string]::IsNullOrWhiteSpace($relative)) {
+                    [void]$problems.Add("$projectFixture has a source without a path")
+                    continue
+                }
+                $resolved = Resolve-UserPath $relative (Split-Path -Parent $projectPath)
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    [void]$problems.Add("$projectFixture references missing media: $relative")
+                }
+            }
+            if ($clips.Count -eq 0) {
+                [void]$problems.Add("$projectFixture has no clips")
+            }
+            foreach ($clip in $clips) {
+                $segment = [int]$clip.recordingSegment
+                if ($segment -lt 0 -or $segment -ge $sources.Count) {
+                    [void]$problems.Add("$projectFixture has a clip for missing source $segment")
+                }
+            }
+            Write-Output ([string]::Format($invariant, "fixture: {0} {1} clips {2} sources {3} bytes {4}", $projectFixture, $clips.Count, $sources.Count, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
+        } catch {
+            [void]$problems.Add("$projectFixture does not parse: $($_.Exception.Message)")
+        }
+    }
+
+    if ($problems.Count -gt 0) {
+        foreach ($problem in $problems) {
+            Write-Output "problem: $problem"
+        }
+        Write-Output "fixtures verify failed: $($problems.Count) problem(s) in $fixtureDir"
+        exit 1
+    }
+    Write-Output "fixtures ok: $fixtureDir"
+    exit 0
+}
+
+if (-not (Test-Path -LiteralPath $fixtureDir -PathType Container)) {
+    New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
+}
+
+foreach ($spec in $videoFixtures) {
+    $name = $spec["name"]
+    $path = Join-Path $fixtureDir $name
+    $arguments = New-VideoArguments $spec $path
+    if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $Force) {
+        Write-Output "fixture: $name exists, skipped (use -Force to regenerate) $path"
+        continue
+    }
+    Invoke-Ffmpeg $arguments $path
+    $size = (Get-Item -LiteralPath $path).Length
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $name, $size, $path))
+}
+
+$sourcePath = Join-Path $fixtureDir $videoFixtures[1]["name"]
+$copyPath = Join-Path $fixtureDir $copyFixture
+$copyCommand = "Copy-Item -LiteralPath " + (ConvertTo-QuotedArgument $sourcePath) + " -Destination " + (ConvertTo-QuotedArgument $copyPath) + " -Force"
+if ((Test-Path -LiteralPath $copyPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $copyFixture exists, skipped (use -Force to regenerate) $copyPath"
+} else {
+    Copy-Item -LiteralPath $sourcePath -Destination $copyPath -Force
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $copyFixture, (Get-Item -LiteralPath $copyPath).Length, $copyPath))
+}
+
+$projectPath = Join-Path $fixtureDir $projectFixture
+if ((Test-Path -LiteralPath $projectPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $projectFixture exists, skipped (use -Force to regenerate) $projectPath"
+} else {
+    $projectJson = New-CutProject
+    Write-TextFile $projectPath ($projectJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $projectFixture, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
+}
+
+$manifestFixtures = New-Object System.Collections.ArrayList
+$copyProbe = Get-MediaProbe $copyPath
+foreach ($spec in $videoFixtures) {
+    $name = $spec["name"]
+    $path = Join-Path $fixtureDir $name
+    $probe = Get-MediaProbe $path
+    $arguments = New-VideoArguments $spec $path
+    [void]$manifestFixtures.Add([ordered]@{
+            name = $name
+            bytes = (Get-Item -LiteralPath $path).Length
+            sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            duration = $probe["duration"]
+            width = $probe["width"]
+            height = $probe["height"]
+            fps = $probe["fps"]
+            command = ConvertTo-PortableCommand (ConvertTo-CommandLine $ffmpeg $arguments)
+        })
+    Write-Output ([string]::Format(
+            $invariant,
+            "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+            $name,
+            $probe["duration"],
+            $probe["width"],
+            $probe["height"],
+            $probe["fps"],
+            (Get-Item -LiteralPath $path).Length,
+            $path))
+}
+[void]$manifestFixtures.Add([ordered]@{
+        name = $copyFixture
+        bytes = (Get-Item -LiteralPath $copyPath).Length
+        sha256 = (Get-FileHash -LiteralPath $copyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        duration = $copyProbe["duration"]
+        width = $copyProbe["width"]
+        height = $copyProbe["height"]
+        fps = $copyProbe["fps"]
+        command = ConvertTo-PortableCommand $copyCommand
+    })
+Write-Output ([string]::Format(
+        $invariant,
+        "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+        $copyFixture,
+        $copyProbe["duration"],
+        $copyProbe["width"],
+        $copyProbe["height"],
+        $copyProbe["fps"],
+        (Get-Item -LiteralPath $copyPath).Length,
+        $copyPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $projectFixture
+        bytes = (Get-Item -LiteralPath $projectPath).Length
+        sha256 = (Get-FileHash -LiteralPath $projectPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-CutProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $projectFixture, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
+
+$generator = $PSCommandPath
+if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {
+    $generator = $generator.Substring($studio.Length).TrimStart([char[]]@('\', '/')) -replace '\\', '/'
+}
+$manifest = [ordered]@{
+    generator = $generator
+    fixtures = $manifestFixtures.ToArray()
+}
+$manifestJson = $manifest | ConvertTo-Json -Depth 6
+$manifestPath = Join-Path $fixtureDir "manifest.json"
+Write-TextFile $manifestPath ($manifestJson + [Environment]::NewLine)
+Write-Output "manifest: $manifestPath"
+$defaultFixtureDir = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures"))
+if ([string]::Equals($fixtureDir, $defaultFixtureDir, [StringComparison]::OrdinalIgnoreCase)) {
+    $committedManifestPath = Join-Path $PSScriptRoot "fixtures.manifest.json"
+    Write-TextFile $committedManifestPath ($manifestJson + [Environment]::NewLine)
+    Write-Output "manifest: $committedManifestPath"
+}
+Write-Output "fixtures ok: $fixtureDir"

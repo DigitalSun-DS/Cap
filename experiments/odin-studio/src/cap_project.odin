@@ -758,7 +758,7 @@ cap_project_write_test :: proc(source_path: string) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	unused_path := fmt.aprintf("%s/cap-write-unused.mp4", work_dir())
+	unused_path := test_path("cap-write-unused.mp4")
 	defer delete(unused_path)
 	_ = timeline_add_source(
 		&timeline,
@@ -788,10 +788,8 @@ cap_project_write_test :: proc(source_path: string) {
 	_ = timeline_add_clip(&timeline, source, 0, first_out, 1)
 	_ = timeline_add_clip(&timeline, source, second_in, second_out, 1, "tail")
 
-	root := filepath.join(
-		[]string{work_dir(), fmt.tprintf("cap-write-%d", time.time_to_unix_nano(time.now()))},
-		context.temp_allocator,
-	) or_else ""
+	root := test_path(fmt.tprintf("cap-write-%d", time.time_to_unix_nano(time.now())))
+	defer delete(root)
 	if root == "" {
 		fmt.eprintln("cap-write-test: could not resolve the fixture path")
 		return

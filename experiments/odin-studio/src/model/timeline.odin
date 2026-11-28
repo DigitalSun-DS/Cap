@@ -1,4 +1,4 @@
-package main
+package model
 
 import "core:encoding/json"
 import "core:fmt"
@@ -340,7 +340,13 @@ project_resolve_source :: proc(project_path, source_path: string) -> string {
 	if source_path == "" || project_path_is_absolute(source_path) {
 		return strings.clone(source_path)
 	}
-	joined := filepath.join([]string{filepath.dir(project_path), source_path}) or_else source_path
+	dir := filepath.dir(project_path)
+	defer delete(dir)
+	joined, join_err := filepath.join([]string{dir, source_path})
+	if join_err != nil {
+		return strings.clone(source_path)
+	}
+	defer delete(joined)
 	return strings.clone(joined)
 }
 
@@ -360,6 +366,18 @@ project_load_audio :: proc(
 	}
 }
 
+project_absolute_source :: proc(path: string, owned: ^[dynamic]string) -> string {
+	if path == "" || filepath.is_abs(path) {
+		return path
+	}
+	absolute, ok := filepath.abs(path)
+	if !ok {
+		return path
+	}
+	append(owned, absolute)
+	return absolute
+}
+
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
 	file := Project_File {
 		version = PROJECT_VERSION,
@@ -372,19 +390,27 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 		delete(file.clips)
 	}
 
+	owned_paths: [dynamic]string
+	defer {
+		for owned in owned_paths {
+			delete(owned)
+		}
+		delete(owned_paths)
+	}
+
 	for source, i in timeline.sources {
 		file.sources[i] = Project_Source {
-			path           = source.path,
+			path           = project_absolute_source(source.path, &owned_paths),
 			duration       = source.duration,
 			width          = source.width,
 			height         = source.height,
 			fps            = source.fps,
 			hasAudio       = source.has_audio,
-			micPath        = source.mic.path,
+			micPath        = project_absolute_source(source.mic.path, &owned_paths),
 			micStart       = source.mic.start,
 			micDuration    = source.mic.duration,
 			micGain        = source.mic.gain,
-			systemPath     = source.system.path,
+			systemPath     = project_absolute_source(source.system.path, &owned_paths),
 			systemStart    = source.system.start,
 			systemDuration = source.system.duration,
 			systemGain     = source.system.gain,
@@ -505,91 +531,3 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	return timeline, name, true, ""
 }
 
-timeline_test :: proc() {
-	timeline: Timeline
-	defer timeline_clear(&timeline)
-	fake_path := filepath.join([]string{work_dir(), "timeline-test-media.mp4"}) or_else "timeline-test-media.mp4"
-	defer delete(fake_path)
-	if !os.write_entire_file(fake_path, []u8{0}) {
-		fmt.eprintln("timeline-test: could not create media placeholder")
-		return
-	}
-	defer os.remove(fake_path)
-	source := timeline_add_source(&timeline, fake_path, 10, 1920, 1080, 30, true)
-	_ = timeline_add_clip(&timeline, source, 1, 5, 1)
-
-	assert(abs(timeline_duration(&timeline) - 4) < 1e-9)
-	index, source_time := timeline_at(&timeline, 2)
-	assert(index == 0 && abs(source_time - 3) < 1e-9)
-
-	new_index, split := timeline_split(&timeline, 1.5)
-	assert(split && new_index == 1)
-	assert(abs(timeline.clips[0].source_in - 1) < 1e-9)
-	assert(abs(timeline.clips[0].source_out - 2.5) < 1e-9)
-	assert(abs(timeline.clips[1].source_in - 2.5) < 1e-9)
-	assert(abs(timeline.clips[1].source_out - 5) < 1e-9)
-	assert(abs(timeline_duration(&timeline) - 4) < 1e-9)
-
-	_ = timeline_trim_start(&timeline, 0, 1.5)
-	assert(abs(timeline_duration(&timeline) - 3.5) < 1e-9)
-	_ = timeline_trim_end(&timeline, 1, 4)
-	assert(abs(timeline_duration(&timeline) - 2.5) < 1e-9)
-
-	index, source_time = timeline_at(&timeline, 1.25)
-	assert(index == 1 && abs(source_time - 2.75) < 1e-9)
-
-	assert(timeline_delete(&timeline, 0))
-	assert(len(timeline.clips) == 1)
-	assert(abs(timeline.clips[0].source_in - 2.5) < 1e-9)
-
-	timeline.sources[0].mic = {
-		path     = strings.clone(fake_path),
-		duration = 2.5,
-		start    = -0.25,
-		gain     = 0.5,
-	}
-	timeline.sources[0].system = {
-		path     = strings.clone(fake_path),
-		duration = 1.5,
-		start    = 0.125,
-		gain     = 0,
-	}
-
-	project_file := filepath.join([]string{work_dir(), "timeline-test.capodin.json"}) or_else "timeline-test.capodin.json"
-	defer delete(project_file)
-	ok, err := project_save(project_file, &timeline, "timeline-test")
-	assert(ok)
-	if !ok {
-		fmt.eprintln("timeline-test save:", err)
-		return
-	}
-	defer os.remove(project_file)
-
-	loaded, name, loaded_ok, load_err := project_load(project_file)
-	defer timeline_clear(&loaded)
-	defer delete(name)
-	if !loaded_ok {
-		fmt.eprintln("timeline-test load:", load_err)
-		return
-	}
-	assert(name == "timeline-test")
-	assert(len(loaded.sources) == 1)
-	assert(len(loaded.clips) == 1)
-	assert(abs(timeline_duration(&loaded) - 1.5) < 1e-9)
-	assert(filepath.base(loaded.sources[0].mic.path) == "timeline-test-media.mp4")
-	assert(abs(loaded.sources[0].mic.duration - 2.5) < 1e-9)
-	assert(abs(loaded.sources[0].mic.start + 0.25) < 1e-9)
-	assert(abs(loaded.sources[0].mic.gain - 0.5) < 1e-9)
-	assert(filepath.base(loaded.sources[0].system.path) == "timeline-test-media.mp4")
-	assert(abs(loaded.sources[0].system.duration - 1.5) < 1e-9)
-	assert(abs(loaded.sources[0].system.start - 0.125) < 1e-9)
-	assert(abs(loaded.sources[0].system.gain) < 1e-9)
-
-	loaded.clips[0].speed = 2
-	assert(abs(timeline_duration(&loaded) - 0.75) < 1e-9)
-	index, source_time = timeline_at(&loaded, 0.375)
-	assert(index == 0 && abs(source_time - 3.25) < 1e-9)
-	loaded.clips[0].speed = 1
-
-	fmt.println("timeline-test ok", name, timeline_duration(&loaded))
-}
