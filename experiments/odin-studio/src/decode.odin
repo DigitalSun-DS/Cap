@@ -12,10 +12,10 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "export"
 import "mf"
 import "recorder"
 
-SCRUB_FRAME_WIDTH :: 640
 SCRUB_CACHE_LIMIT :: 48
 SCRUB_PREFETCH_FRAMES :: 8
 SCRUB_MF_PREFETCH_FRAMES :: 0
@@ -37,6 +37,7 @@ Decode_Session :: struct {
 	path:        string,
 	source:      int,
 	rate:        f64,
+	out_w:       int,
 	next_frame:  int,
 	process:     os2.Process,
 	pipe:        ^os2.File,
@@ -66,6 +67,7 @@ Decode_Service :: struct {
 	request_path:   string,
 	request_time:   f64,
 	request_fps:    f64,
+	request_width:  int,
 	request_frame:  int,
 	request_gen:    u64,
 	request_source: int,
@@ -77,6 +79,7 @@ Decode_Service :: struct {
 	ready_gen:      u64,
 	ready:          b32,
 	front:          ^bui.BKImBuf,
+	displayed:      ^bui.BKImBuf,
 	mf_unavailable:        b32,
 	mf_disabled_path_hash: u64,
 }
@@ -147,7 +150,7 @@ decode_cache_add :: proc(source: int, frame: int, ib: ^bui.BKImBuf) {
 	}
 	oldest := -1
 	for entry, index in decode.cache {
-		if entry.ib == decode.front || entry.ib == decode.ready_ib {
+		if entry.ib == decode.front || entry.ib == decode.ready_ib || entry.ib == decode.displayed {
 			continue
 		}
 		if oldest < 0 || entry.used < decode.cache[oldest].used {
@@ -175,12 +178,13 @@ decode_session_can_serve :: proc(
 	path: string,
 	source: int,
 	rate: f64,
+	out_w: int,
 	frame: int,
 ) -> bool {
 	if !session.active || session.killed {
 		return false
 	}
-	if session.path != path || session.source != source || session.rate != rate {
+	if session.path != path || session.source != source || session.rate != rate || session.out_w != out_w {
 		return false
 	}
 	if session.backend == .MF {
@@ -239,6 +243,7 @@ decode_session_start_ffmpeg :: proc(
 	path: string,
 	source: int,
 	rate: f64,
+	out_w: int,
 	frame: int,
 ) -> bool {
 	start_seconds: [32]u8
@@ -247,7 +252,12 @@ decode_session_start_ffmpeg :: proc(
 	start_text := fmt.bprintf(start_seconds[:], "%.6f", start_time)
 	rate_seconds: [32]u8
 	rate_text := fmt.bprintf(rate_seconds[:], "%.6f", rate)
-	filter := fmt.aprintf("fps=%s,scale=%d:-2", rate_text, SCRUB_FRAME_WIDTH)
+	filter := fmt.aprintf(
+		"fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease",
+		rate_text,
+		out_w,
+		PLAYER_MAX_HEIGHT,
+	)
 	defer delete(filter)
 	args := []string{
 		recorder.ffmpeg_path(),
@@ -283,6 +293,7 @@ decode_session_start_ffmpeg :: proc(
 		path       = fmt.aprintf("%s", path),
 		source     = source,
 		rate       = rate,
+		out_w      = out_w,
 		next_frame = frame,
 		process    = process,
 		pipe       = read_end,
@@ -315,6 +326,7 @@ decode_session_start_mf :: proc(
 	path: string,
 	source: int,
 	rate: f64,
+	out_w: int,
 	frame: int,
 ) -> bool {
 	session := Decode_Session {
@@ -322,10 +334,11 @@ decode_session_start_mf :: proc(
 		path       = fmt.aprintf("%s", path),
 		source     = source,
 		rate       = rate,
+		out_w      = out_w,
 		next_frame = frame,
 		active     = true,
 	}
-	opened, open_err := mf.open(&session.mf, path, SCRUB_FRAME_WIDTH)
+	opened, open_err := mf.open(&session.mf, path, u32(out_w))
 	if !opened {
 		if open_err != "" {
 			fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", open_err)
@@ -377,14 +390,15 @@ decode_session_start :: proc(
 	path: string,
 	source: int,
 	rate: f64,
+	out_w: int,
 	frame: int,
 ) -> bool {
 	if decode_want_mf() && !decode_mf_disabled_for(path) {
-		if decode_session_start_mf(service, path, source, rate, frame) {
+		if decode_session_start_mf(service, path, source, rate, out_w, frame) {
 			return true
 		}
 	}
-	return decode_session_start_ffmpeg(service, path, source, rate, frame)
+	return decode_session_start_ffmpeg(service, path, source, rate, out_w, frame)
 }
 
 decode_buffer_read :: proc(session: ^Decode_Session) -> bool {
@@ -486,7 +500,7 @@ decode_mf_deliver :: proc(
 	}
 
 	sync.lock(&service.mutex)
-	if service.session.killed || service.request_gen != gen {
+	if service.session.killed {
 		sync.unlock(&service.mutex)
 		bui.BK_imbuf_free(ib)
 		return true
@@ -560,6 +574,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 		fps := 30.0
 		source := -1
 		frame := 0
+		out_w := 0
 		gen: u64
 		has := false
 
@@ -578,6 +593,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 			fps = service.request_fps
 			source = service.request_source
 			frame = service.request_frame
+			out_w = service.request_width
 			gen = service.request_gen
 			has = true
 			service.has_request = false
@@ -595,7 +611,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 			decode_mark_ready(service, source, at, gen, ib)
 			cached = true
 		}
-		serve := decode_session_can_serve(&service.session, path, source, rate, frame)
+		serve := decode_session_can_serve(&service.session, path, source, rate, out_w, frame)
 		sync.unlock(&service.mutex)
 		if cached {
 			delete(path)
@@ -603,7 +619,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 		}
 		if !serve {
 			decode_session_close(service)
-			if !decode_session_start(service, path, source, rate, frame) {
+			if !decode_session_start(service, path, source, rate, out_w, frame) {
 				delete(path)
 				continue
 			}
@@ -619,7 +635,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 			}
 			decode_disable_mf(path)
 			decode_session_close(service)
-			if !decode_session_start_ffmpeg(service, path, source, rate, frame) {
+			if !decode_session_start_ffmpeg(service, path, source, rate, out_w, frame) {
 				delete(path)
 				continue
 			}
@@ -652,7 +668,7 @@ decode_worker :: proc(t: ^thread.Thread) {
 			ib := bui.BK_imbuf_decode(
 				raw_data(jpeg),
 				c.size_t(len(jpeg)),
-				SCRUB_FRAME_WIDTH,
+				c.int(service.session.out_w),
 				0,
 			)
 			decode_buffer_trim(&service.session, len(jpeg))
@@ -765,6 +781,7 @@ decode_stop :: proc() {
 	decode_clear_cache()
 	decode.ready_ib = nil
 	decode.front = nil
+	decode.displayed = nil
 	decode.has_request = false
 	decode.ready = false
 	sync.unlock(&decode.mutex)
@@ -780,7 +797,7 @@ decode_clear_cache :: proc() {
 	decode.cache = nil
 }
 
-decode_request :: proc(source: int, path: string, at: f64, fps: f64) {
+decode_request :: proc(source: int, path: string, at: f64, fps: f64, out_w: int) {
 	if path == "" || source < 0 {
 		return
 	}
@@ -802,7 +819,7 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64) {
 	cached := decode_cache_find(source, frame) != nil
 	if !cached && decode.session.active && !decode.session.killed &&
 	   decode.session.backend == .FFmpeg {
-		if !decode_session_can_serve(&decode.session, path, source, scrub_rate(fps), frame) {
+		if !decode_session_can_serve(&decode.session, path, source, scrub_rate(fps), out_w, frame) {
 			decode_session_stop_locked(&decode)
 		}
 	}
@@ -814,6 +831,7 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64) {
 	decode.request_path = fmt.aprintf("%s", path)
 	decode.request_time = at
 	decode.request_fps = fps
+	decode.request_width = out_w
 	decode.request_frame = frame
 	decode.request_source = source
 	decode.request_gen += 1
@@ -838,6 +856,26 @@ decode_take :: proc() -> (ib: ^bui.BKImBuf, source: int, at: f64, ok: bool) {
 	decode.ready = false
 	decode.front = decode.ready_ib
 	return decode.ready_ib, decode.ready_source, decode.ready_time, true
+}
+
+decode_take_source :: proc(source: int) -> (ib: ^bui.BKImBuf, at: f64, ok: bool) {
+	if !bool(sync.atomic_load(&decode.running)) {
+		return
+	}
+	sync.lock(&decode.mutex)
+	defer sync.unlock(&decode.mutex)
+	if !bool(decode.ready) || decode.ready_ib == nil || decode.ready_source != source {
+		return
+	}
+	decode.ready = false
+	decode.front = decode.ready_ib
+	return decode.ready_ib, decode.ready_time, true
+}
+
+decode_display :: proc(ib: ^bui.BKImBuf) {
+	sync.lock(&decode.mutex)
+	decode.displayed = ib
+	sync.unlock(&decode.mutex)
 }
 
 decode_wait :: proc(timeout: time.Duration) -> bool {
@@ -869,6 +907,7 @@ decode_invalidate :: proc(source: int) {
 		decode_clear_cache()
 		decode.ready_ib = nil
 		decode.front = nil
+		decode.displayed = nil
 		decode.ready = false
 		decode.request_gen += 1
 		decode.has_request = false
@@ -887,7 +926,7 @@ decode_invalidate :: proc(source: int) {
 		prefix := fmt.aprintf("%d:", source)
 		matches := len(entry.key) >= len(prefix) && entry.key[:len(prefix)] == prefix
 		delete(prefix)
-		if matches && entry.ib != decode.front {
+		if matches && entry.ib != decode.front && entry.ib != decode.displayed {
 			bui.BK_imbuf_free(entry.ib)
 			delete(entry.key)
 			ordered_remove(&decode.cache, index)
@@ -902,10 +941,12 @@ decode_test :: proc(path: string) {
 	}
 	decode_start()
 	defer decode_stop()
+	_, src_w, src_h, _, _, _ := export.probe_media(path)
+	width := preview_width_for(src_w, src_h)
 	times := [7]f64{0.0, 0.1, 0.2, 0.3, 0.4, 10.0, 0.2}
 	for at in times {
 		started := time.now()
-		decode_request(0, path, at, 30)
+		decode_request(0, path, at, 30, width)
 		deadline := time.now()
 		found := false
 		for time.since(deadline) < 8 * time.Second {
@@ -933,7 +974,7 @@ decode_test :: proc(path: string) {
 	}
 
 	started := time.now()
-	decode_request(0, path, 0.1, 30)
+	decode_request(0, path, 0.1, 30, width)
 	deadline := time.now()
 	for time.since(deadline) < 2 * time.Second {
 		if !decode_wait(2 * time.Second) {

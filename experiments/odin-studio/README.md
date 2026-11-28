@@ -225,7 +225,7 @@ src/editor.odin        preview, timeline, playback, scrub coordination
 src/cap_project.odin   Cap recording-meta/project-config import and write
 src/export/            FFmpeg timeline renderer (separate package)
 src/export_job.odin    background export worker and UI polling
-src/thumbs.odin        background JPEG filmstrip for scrubbing
+src/thumbs.odin        background JPEG filmstrip for trim previews
 src/decode.odin        worker-owned exact frame decode and scrub cache
 src/mf/decode.odin     warm Media Foundation/DXVA reader and staged RGB readback
 src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio

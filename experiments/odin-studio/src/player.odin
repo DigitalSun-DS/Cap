@@ -3,6 +3,7 @@ package main
 import "core:c"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -234,8 +235,23 @@ player_shutdown :: proc() {
 	player.presenting = -1
 }
 
-player_width_for :: proc(src_w, src_h: int) -> int {
+player_width_env_known: bool
+player_width_env: int
+
+preview_width_for :: proc(src_w, src_h: int) -> int {
+	if !player_width_env_known {
+		player_width_env_known = true
+		if value := os.get_env("CAP_PREVIEW_WIDTH"); value != "" {
+			defer delete(value)
+			if parsed, ok := strconv.parse_int(value); ok && parsed > 0 {
+				player_width_env = int(parsed)
+			}
+		}
+	}
 	width := PLAYER_WIDTH
+	if player_width_env > 0 {
+		width = player_width_env
+	}
 	if src_w > 0 && src_h > 0 {
 		height := width * src_h / src_w
 		if height > PLAYER_MAX_HEIGHT {
@@ -340,7 +356,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	if path_changed {
 		cut_timing_mark("player.request_open target=%.3f", source_time)
 		player_request_open_locked(path, source_time, speed)
-		player.out_w = player_width_for(src_w, src_h)
+		player.out_w = preview_width_for(src_w, src_h)
 	} else if !player.source_open {
 		player.request_target = source_time
 		player.request_speed = speed
@@ -350,7 +366,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 		} else if !player.request_open {
 			cut_timing_mark("player.request_open_repeat target=%.3f", source_time)
 			player_request_open_locked(path, source_time, speed)
-			player.out_w = player_width_for(src_w, src_h)
+			player.out_w = preview_width_for(src_w, src_h)
 		}
 	} else {
 		cut_timing_mark("player.request_seek target=%.3f", source_time)
@@ -397,7 +413,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	path_changed := player.target_path != path
 	if path_changed {
 		player_request_open_locked(path, source_time, 1)
-		player.out_w = player_width_for(src_w, src_h)
+		player.out_w = preview_width_for(src_w, src_h)
 	} else if !player.source_open {
 		player.request_target = source_time
 		if player.opening {
@@ -405,7 +421,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 			player.seek_pending = true
 		} else if !player.request_open {
 			player_request_open_locked(path, source_time, 1)
-			player.out_w = player_width_for(src_w, src_h)
+			player.out_w = preview_width_for(src_w, src_h)
 		}
 	} else if player.presented_stale ||
 	   abs(source_time - player.presented_pts) > max(player.frame_duration, 0.002) {

@@ -22,18 +22,33 @@ app and the rest of the repository are untouched.
   stall never stalls capture. Mic and loopback align their first callback
   offsets when mixed.
 - Multi-clip editor: trim, split, ripple delete, last-clip guard, undo/redo,
-  speed presets, zoom/Fit, play/pause, JPEG filmstrip.
+  speed presets, zoom/Fit, play/pause, JPEG filmstrip. The preview player fills
+  the space above the timeline; dragging the grip above the timeline changes the
+  split (100 px timeline floor, 160 px video floor) and the split follows window
+  resizes. The video lane is a fixed 38 px inside the timeline, so extra timeline
+  height does not stretch the clip bar.
 - Exact-frame scrubbing:
-  - default: warm Media Foundation source reader + D3D11/DXVA, RGB32 at 640×H,
-    staged DXGI readback, one-sample look-ahead, 48-frame cache. Hardware-only:
-    missing DXVA or a non-DXGI sample is rejected once per file and that source
-    uses the FFmpeg stream; there is no CPU copy path;
+  - default: warm Media Foundation source reader + D3D11/DXVA, RGB32 at the
+    drawn preview size capped at 1280×720, staged DXGI readback, one-sample
+    look-ahead, 48-frame cache. Hardware-only: missing DXVA or a non-DXGI sample
+    is rejected once per file and that source uses the FFmpeg stream; there is
+    no CPU copy path;
   - fallback: persistent FFmpeg `image2pipe` stream, eight-frame prefetch,
     24-frame catch-up, 48-frame cache;
+  - drag preview: a decoded frame is shown as soon as it lands, even when the
+    pointer has already moved past it, so a fast drag updates at the decode rate
+    instead of freezing; superseded MF decodes are delivered rather than dropped.
+    Exact frames draw through a custom streaming-texture node (no shared image
+    atlas, no whole-window relayout per frame). The 1–4 thumbs/second filmstrip
+    is the drag-start placeholder and the trim preview, never alternated with
+    exact frames on the same node. The displayed imbuf is pinned so cache
+    eviction cannot free it, and on release the overlay holds until the player
+    presents the seeked frame. `CAP_PREVIEW_WIDTH` overrides the 1280×720 cap;
   - `CAP_SCRUB_DECODER=ffmpeg` forces the fallback; `CAP_MF_ADAPTER=<index>`
     selects a DXGI adapter and logs the actual adapter;
-  - `--decode-compare` checks MF against FFmpeg frames (RMSE/PSNR) so the
-    hardware path's color and scaling stay within the recorded allowance.
+  - `--decode-compare` checks MF against FFmpeg frames (RMSE/PSNR) at the
+    preview width so the hardware path's color and scaling stay within the
+    recorded allowance.
 - Projects: atomic `.capodin.json` save/open with 2 s debounced autosave;
   read-only Cap project import; **Save Cap…** display-only writer.
 - Export: FFmpeg timeline graph, hardware H.264, AAC with silence fill for
@@ -70,16 +85,18 @@ app and the rest of the repository are untouched.
 
 | Path | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
-| MF + DXVA (default) | 4.7–4.8 ms | 5.3–7.6 ms | 26–119 ms (median ~53) |
-| FFmpeg stream (fallback) | 9.7–9.9 ms | 13.0–13.8 ms | 105–157 ms |
-| Rust scrub benchmark | 11.2 ms | 20.9 ms | 40–88 ms (median 49) |
+| MF + DXVA (default, 1280×720 cap) | 15.3–15.7 ms | 16.6–20.9 ms | 26–86 ms (median ~53) |
+| FFmpeg stream (fallback, 1280×720 cap) | 27.8–28.5 ms | 32.6–35.3 ms | 125–157 ms |
+| Rust scrub benchmark (1248×702) | 11.2 ms | 20.9 ms | 40–88 ms (median 49) |
 
-The latest 300-request MF run (60 one-frame steps over five regions) measured
-3.4 ms median and 4.8 ms p95 with zero misses and a 119.5 ms cold seek. The
-119 ms MF case is the first far seek after warmup, where DXVA initializes;
-steady-state region seeks are 26–72 ms. The hardware scaler differs from
-FFmpeg by about 3.5 % RMSE (chroma upsampling), acceptable for scrubbing but not
-pixel-identical. See `docs/performance.md`.
+The editor decodes at the drawn preview box (about 742 px wide in the default
+window) and caps at 1280×720, so the benchmark is the worst case; the previous
+640×360 scrub path measured 3.4–7.2 ms median and 4.8–9.6 ms p95 with zero
+misses and a 119.5 ms cold seek. The 1280×720 path is still under a 60 Hz
+request interval and the editor holds the last frame while the next decodes. The
+hardware scaler differs from FFmpeg by about 2.2 % RMSE at 1280×720 on the sync
+fixture (chroma upsampling), acceptable for scrubbing but not pixel-identical.
+See `docs/performance.md`.
 
 Matched-size export comparison:
 
@@ -97,8 +114,9 @@ performance doc.
 `--smoke`, `--timeline-test`, `--decode-test` (fixture, a real recording,
 H.264 4:4:4, H.264 4:2:2, HEVC 8/10-bit `hvc1`, rotated with a display matrix,
 anamorphic, and HEVC `hev1`; unsupported files fall back once), `--decode-compare`
-(Intel 3.60 % RMSE / 28.9 dB; NVIDIA 1.25 % / 38.1 dB; allowance 6 %),
-`--scrub-benchmark` (306 requests, zero misses), `--project-test`,
+(1280×720: Intel 2.24 % RMSE / 33.1 dB; NVIDIA 1.39 % / 37.1 dB; allowance 6 %),
+`--scrub-benchmark` (MF 15.7 ms median / 20.9 ms p95 at 1280×720; zero misses),
+`--project-test`,
 `--cap-project-test`, `--cap-write-test`, `--thumbs-test`, `--audio-test` (max
 clock error 11 ms), `--av-sync-test` (play, pause/resume and a source-changing
 cut: 5.8–8.8 ms audio clock, 13.3–16.7 ms video follow, 6.2–8.5 ms pause audio,
@@ -110,8 +128,9 @@ zero dropped frames; cut max interval 101 ms), `--player-seek-test` (5 s target,
 `--list-audio-devices`, `--rate-test`,
 `--record-test` (10 s baseline: 300/300 frames, zero drops; 30 s with a 1 s
 induced stall: 900/900 frames, 30 drops, 30.000 s), `scripts/check.ps1` (full
-serial suite passes: MF p95 7.3 ms, FFmpeg p95 14.2 ms, player 59.8 fps/zero
-drops, export 8.7 s), and `--export-test` on silent, real-audio and mixed-audio
+serial suite passes: MF p95 16.6 ms, FFmpeg p95 35.3 ms at the 1280x720 cap,
+player 59.8 fps/zero drops, seek 0 ms, av-sync within limits, export 8.5 s),
+and `--export-test` on silent, real-audio and mixed-audio
 sources. The mixed export was checked at −17.2 dB in the real 2× segment and
 −91 dB in the silent segment.
 
@@ -125,7 +144,12 @@ sources. The mixed export was checked at −17.2 dB in the real 2× segment and
   rotated, or HEVC without the OS extension). Source-changing cuts reopen the
   reader and hold the last frame for a measured ~150 ms; a two-reader double
   buffer remains. The decode path still stages DXGI to CPU and packs ARGB:
-  6.9 ms p95 at 720p versus Rust's 3.0 ms at 1080p.
+  6.9 ms p95 at 720p versus Rust's 3.0 ms at 1080p. Scrub frames use the same
+  cap but keep the PPM/`BKImBuf` conversion, so a 1280x720 scrub costs ~15.7 ms
+  median on the Intel adapter; the editor's box-sized decode is cheaper. A
+  backward drag through uncached frames on the FFmpeg fallback restarts the
+  `image2pipe` session (~150 ms per jump); the 48-frame cache makes short
+  reversals immediate.
 - Export is a filter graph, not the preview compositor: no transitions,
   overlays, camera or cursor; quality presets are not byte-matched to Rust.
 - Encoder stalls are bounded by the capture queue, but output is not
@@ -154,24 +178,42 @@ Done:
 - The disable is per file (FNV hash of the path), so one unsupported file no
   longer downgrades every later file.
 - Added `--decode-compare`; it decodes five matching frames through MF and
-  FFmpeg, reports RMSE/PSNR and fails above a 6 % allowance. Measured worst
-  case: 3.60 % RMSE / 28.9 dB.
-- 300 alternating seeks over five regions of the fixture pass with zero misses;
-  drag median 3.4 ms, p95 4.8 ms, first cold seek 119.5 ms.
+  FFmpeg at the production preview width, reports RMSE/PSNR and fails above a
+  6 % allowance. Measured worst case at 1280x720: 2.24 % RMSE / 33.1 dB on the
+  Intel UHD 630 and 1.39 % / 37.1 dB on the RTX 2060.
+- 300 alternating seeks over five regions of the fixture pass with zero misses.
+  At the old 640x360 scrub width the drag was 3.4 ms median / 4.8 ms p95 with a
+  119.5 ms first cold seek; at the 1280x720 preview cap it is 15.7 / 20.9 ms with
+  a ~86 ms first cold seek. The editor decodes at the drawn preview box
+  (typically narrower) and holds the last frame while the next decodes.
 - H.264 4:4:4, H.264 4:2:2 and HEVC without the OS extension fall back with one
   log line (4:4:4/4:2:2 fail at `ReadSample`; HEVC is rejected at open with
   `0xc00d5212`).
 - The FFmpeg stream also passes 306 requests on the HEVC file; the session
   start seeks 1 ms early to keep the final frame seekable.
 - Added `CAP_MF_ADAPTER=<index>` plus a one-line actual-adapter log. The
-  primary adapter here is the Intel UHD 630 (3.60 % RMSE / 28.9 dB); index 1 is
-  the NVIDIA RTX 2060 (1.25 % / 38.1 dB). Both are under the 6 % allowance.
+  primary adapter here is the Intel UHD 630 (2.24 % RMSE / 33.1 dB); index 1 is
+  the NVIDIA RTX 2060 (1.39 % / 37.1 dB). Both are under the 6 % allowance.
 - Regenerated a real rotated phone fixture with a 90° display matrix. MF rejects
-  it once and FFmpeg decodes at 640x1138. The test exposed that two MF error
-  paths returned string literals while callers freed them, corrupting the heap
-  after the fallback; all MF errors are allocator-owned now. Anamorphic video
-  plays through MF at 640x320; the old rotated fixture had no rotation metadata
-  and was replaced.
+  it once and FFmpeg decodes it at 405x720 in the preview box. The test exposed
+  that two MF error paths returned string literals while callers freed them,
+  corrupting the heap after the fallback; all MF errors are allocator-owned now.
+  Anamorphic video plays through MF at 1080x540; the old rotated fixture had no
+  rotation metadata and was replaced.
+- Scrubbing no longer alternates between the JPEG filmstrip and exact frames:
+  the filmstrip is the drag-start placeholder under a separate exact-frame
+  overlay, exact frames are never swapped back to thumbnails, and the displayed
+  imbuf is pinned in the cache. A release keeps the last exact frame until the
+  player presents the seeked position. Exact frames are decoded at the drawn
+  preview size (up to 1280x720) instead of a fixed 640 px, removing the visible
+  softness during a scrub. A drag now shows the newest decoded frame even when
+  the pointer has moved past it, and superseded MF decodes are delivered: the
+  preview used to freeze during a fast seek-bound drag because every frame was
+  rejected until the pointer stopped. Measured in the windowed GPU path: 164
+  updates over 200 medium steps (~53/s) and 14 over 60 fast seek-bound steps
+  (~15/s, GOP-preroll bound), with 0.9 ms of UI render per frame; the exact
+  overlay is a streaming custom node, so a drag no longer adds atlas entries or
+  relayouts the whole window.
 - `scripts/check.ps1` runs the MF and FFmpeg scrub checks in the serial suite.
 
 Remaining:
@@ -182,11 +224,16 @@ Remaining:
 - Keep the no-pool decision unless the matrix shows steady-state seeks
   regressing: current seek median is ~Rust parity and the first seek is
   bounded by DXVA initialization.
+- Convert MF scrub frames straight to a borrowed ARGB `BKImBuf` (the player's
+  `read_next_argb` path) instead of RGB24 → PPM → `BK_imbuf_decode`. That
+  removes a full-frame copy and the PPM parse at 1280x720; measure before
+  changing the shipped width.
 
 Done when: 300 alternating seeks across the fixture and a real recording have
 zero failures; unsupported files fall back once; first seek is bounded; no drag
-regression. This holds for every file and adapter available on this machine;
-the HEVC-extension and RDP/VM rows remain environment-blocked.
+regression at the played-back preview size. This holds for every file and
+adapter available on this machine; the HEVC-extension and RDP/VM rows remain
+environment-blocked.
 
 ### 2. Preview playback: audio master clock, devices and player
 
@@ -355,8 +402,9 @@ Landed:
   a timeout; stale `cap-studio.exe` is killed before each check and on failure;
   logs and `summary.txt` land under `.build/checks/<timestamp>/`; the script
   exits nonzero on failure.
-- `scripts/thresholds.psd1` gates MF drag p95 <= 8 ms, FFmpeg drag p95 <= 16 ms,
-  zero player drops, player fps within 1% of the source, player seek within the
+- `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 42 ms
+  at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
+  drops, player fps within 1% of the source, player seek within the
   test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms.
   `--decode-compare` uses the app's printed 6% RMSE allowance. These are
   ceilings for the 1080p60 fixture on the 2026-11-27 laptop baseline;
@@ -365,13 +413,13 @@ Landed:
   MF seek includes DXVA initialization, and `--export-test` prints no wall time.
   `ScrubSeekGateMs` and `ExportMaxWallSeconds` opt in.
 - First end-to-end run passes all ten checks: MF p95 7.3 ms, FFmpeg p95
-  14.2 ms, player 59.8 fps with zero drops, seek 0 ms error, av-sync within
-  limits, export 8.7 s. A `-OpenProject` run on the two-source cut project also
-  passes (player 59.4 fps, av-sync cut within limits, 10 s export in 3.1 s).
-  The first run exposed a harness bug: PowerShell 5.1's `Start-Process -PassThru`
-  reported no exit code, so every check was marked failed. The runner now uses
-  `Diagnostics.Process` with asynchronous stream capture and reads `ExitCode`
-  after `WaitForExit()`.
+  14.2 ms (both at the old 640x360 scrub width), player 59.8 fps with zero
+  drops, seek 0 ms error, av-sync within limits, export 8.7 s. A `-OpenProject`
+  run on the two-source cut project also passes (player 59.4 fps, av-sync cut
+  within limits, 10 s export in 3.1 s). The first run exposed a harness bug:
+  PowerShell 5.1's `Start-Process -PassThru` reported no exit code, so every
+  check was marked failed. The runner now uses `Diagnostics.Process` with
+  asynchronous stream capture and reads `ExitCode` after `WaitForExit()`.
 
 Remaining:
 
@@ -389,8 +437,8 @@ Remaining:
 
 ## Risks / open questions
 
-- MF hardware/color behavior varies by GPU and driver; the ~3.5 % RMSE is a
-  scrubbing-only trade-off.
+- MF hardware/color behavior varies by GPU and driver; the 1.4–2.2 % RMSE at
+  1280x720 is a scrubbing-only trade-off.
 - `os2.process_start` mutates handle inheritance and is not serialized across
   the recorder, thumbs, export and decode workers. If intermittent pipe/stall
   issues appear, add a process-spawn lock or use non-inheritable pipes.

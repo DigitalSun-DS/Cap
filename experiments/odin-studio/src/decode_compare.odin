@@ -4,17 +4,17 @@ import "core:fmt"
 import "core:math"
 import "core:os/os2"
 
+import "export"
 import "mf"
 import "recorder"
 
 DECODE_COMPARE_MAX_RMSE :: 0.06
-DECODE_COMPARE_WIDTH :: 640
 DECODE_COMPARE_FRACTIONS := [5]f64{0.0, 0.05, 0.25, 0.5, 0.9}
 
-decode_compare_ffmpeg_frame :: proc(path: string, at: f64) -> (rgb: []u8, ok: bool) {
+decode_compare_ffmpeg_frame :: proc(path: string, at: f64, out_w: int) -> (rgb: []u8, ok: bool) {
 	seconds: [32]u8
 	seconds_text := fmt.bprintf(seconds[:], "%.6f", at)
-	filter := fmt.aprintf("scale=%d:-2", DECODE_COMPARE_WIDTH)
+	filter := fmt.aprintf("scale=%d:-2", out_w)
 	defer delete(filter)
 	args := []string{
 		recorder.ffmpeg_path(),
@@ -91,8 +91,11 @@ decode_compare_test :: proc(path: string) {
 	}
 	defer mf.thread_shutdown()
 
+	_, src_w, src_h, _, _, _ := export.probe_media(path)
+	compare_w := preview_width_for(src_w, src_h)
+
 	reader: mf.Reader
-	opened, open_err := mf.open(&reader, path, DECODE_COMPARE_WIDTH)
+	opened, open_err := mf.open(&reader, path, u32(compare_w))
 	if !opened {
 		if open_err != "" {
 			fmt.eprintln("decode-compare: Media Foundation hardware decode unavailable:", open_err)
@@ -138,7 +141,7 @@ decode_compare_test :: proc(path: string) {
 			fmt.eprintln("decode-compare: Media Foundation decode failed at frame", frame)
 			return
 		}
-		ffmpeg_rgb, ffmpeg_ok := decode_compare_ffmpeg_frame(path, ffmpeg_at)
+		ffmpeg_rgb, ffmpeg_ok := decode_compare_ffmpeg_frame(path, ffmpeg_at, compare_w)
 		if !ffmpeg_ok {
 			return
 		}

@@ -5,10 +5,12 @@
     # below them, and a slower machine needs a fresh baseline. Laptop thermals
     # move scrub p95 by a few milliseconds, so run one probe at a time on a
     # Release build and do not compare runs from different power profiles.
-    Caveat = "Baseline 2026-11-27 (i7-9750H / RTX 2060 laptop). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
+    # --scrub-benchmark now decodes at the 1280x720 preview cap (the editor
+    # itself decodes at the drawn preview box, typically narrower).
+    Caveat = "Baseline 2026-11-27 (i7-9750H / RTX 2060 laptop, default display adapter). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
 
-    MfDragP95Ms = 8.0
-    FfmpegDragP95Ms = 16.0
+    MfDragP95Ms = 26.0
+    FfmpegDragP95Ms = 42.0
     PlayerFpsTolerancePct = 1.0
     PlayerMaxDrops = 0
     PlayerSeekToleranceSeconds = 0.1

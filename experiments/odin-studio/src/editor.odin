@@ -58,7 +58,15 @@ Editor :: struct {
 	preview:        ^bui.BKNode,
 	preview_frame:  ^bui.BKNode,
 	scrub_image:    ^bui.BKNode,
+	scrub_frame:    ^bui.BKNode,
+	scrub_ib:       ^bui.BKImBuf,
+	scrub_serial:   u64,
 	timeline_node:  ^bui.BKNode,
+	grip_dragging:  bool,
+	grip_press_y:   f32,
+	grip_start_height: f64,
+	grip_max_height: f64,
+	timeline_height: f64,
 	play_button:    ^bui.BKNode,
 	time_label:     ^bui.BKNode,
 	length_label:   ^bui.BKNode,
@@ -90,6 +98,9 @@ Editor :: struct {
 	scrub_exact:    bool,
 	scrub_exact_time: f64,
 	scrub_exact_source: int,
+	scrub_release:  bool,
+	scrub_release_at: time.Time,
+	scrub_release_time: f64,
 	last_label:     time.Time,
 	last_timeline:  time.Time,
 	last_seek:      time.Time,
@@ -104,9 +115,19 @@ Editor :: struct {
 editor: Editor
 editor_frame_calls: u64
 timeline_class: bui.BKCustomClass
+timeline_grip_class: bui.BKCustomClass
+scrub_class: bui.BKCustomClass
 
 MAX_UNDO :: 64
 EDITOR_AUDIO_STARVE_SECONDS :: 0.15
+TIMELINE_MIN_HEIGHT :: 100
+TIMELINE_DEFAULT_HEIGHT :: 120
+TIMELINE_TRACK_TOP :: 55
+TIMELINE_TRACK_HEIGHT :: 38
+TIMELINE_GRIP_HEIGHT :: 12
+PREVIEW_MIN_HEIGHT :: 160
+SCRUB_MIN_WIDTH :: 320
+SCRUB_STREAM :: u64(0x5343_5255_422D_4652)
 
 theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
 	color: [4]f32
@@ -395,13 +416,81 @@ editor_active_thumbs :: proc() -> ^Thumb_Set {
 	return &media.thumbs
 }
 
+scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
+	context = runtime.default_context()
+	if !editor.scrub_shown || editor.scrub_ib == nil {
+		return
+	}
+	width, height: c.int
+	if bui.BK_imbuf_size(editor.scrub_ib, &width, &height) <= 0 || width <= 0 || height <= 0 {
+		return
+	}
+	px := bui.BK_imbuf_pixels(editor.scrub_ib, 0)
+	if px == nil {
+		return
+	}
+	rect: [4]c.int
+	bui.BK_node_rect(node, &rect[0])
+	w := f32(rect[2])
+	h := f32(rect[3])
+	if w <= 0 || h <= 0 {
+		return
+	}
+	black := [4]f32{0, 0, 0, 1}
+	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
+
+	aspect := f32(width) / f32(height)
+	draw_w := w
+	draw_h := w / aspect
+	if draw_h > h {
+		draw_h = h
+		draw_w = h * aspect
+	}
+	pixmap := bui.BuiPixmap {
+		px = px,
+		w = width,
+		h = height,
+		key = editor.scrub_serial,
+		format = bui.BUI_PIXMAP_ARGB,
+		stream = SCRUB_STREAM,
+	}
+	bui.BUI_raster_image(
+		r,
+		f32(rect[0]) + (w - draw_w) * 0.5,
+		f32(rect[1]) + (h - draw_h) * 0.5,
+		draw_w,
+		draw_h,
+		&pixmap,
+		nil,
+		1,
+		0,
+	)
+}
+
+editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
+	editor.scrub_frame = node
+	scrub_class = bui.BKCustomClass {
+		draw = scrub_frame_draw,
+		natural_w = 640,
+		natural_h = 360,
+	}
+	_ = bui.BK_custom_set(node, &scrub_class, nil)
+}
+
 editor_show_video :: proc() {
 	editor.scrub_shown = false
 	editor.scrub_exact = false
+	editor.scrub_release = false
+	editor.scrub_ib = nil
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 	}
+	if editor.scrub_frame != nil {
+		bui.BK_geom_set_manager(editor.scrub_frame, bui.BK_GEOM_NONE)
+		bui.BK_node_invalidate(editor.scrub_frame)
+	}
+	decode_display(nil)
 	if player.node != nil {
 		bui.BK_geom_set_manager(player.node, bui.BK_GEOM_PLACE)
 	}
@@ -424,6 +513,10 @@ editor_show_scrub :: proc() {
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_PLACE)
+	}
+	if editor.scrub_frame != nil {
+		bui.BK_geom_set_manager(editor.scrub_frame, bui.BK_GEOM_PLACE)
+		bui.BK_node_invalidate(editor.scrub_frame)
 	}
 	if editor.preview_frame != nil {
 		bui.BK_node_relayout(editor.preview_frame)
@@ -457,6 +550,20 @@ editor_refresh_thumb :: proc(at: f64) {
 	}
 	editor.last_thumb = index
 	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
+	decode_display(nil)
+}
+
+editor_scrub_width :: proc(src_w, src_h: int) -> int {
+	width := preview_width_for(src_w, src_h)
+	if editor.preview_frame != nil && src_w > 0 && src_h > 0 {
+		rect: [4]c.int
+		bui.BK_node_rect(editor.preview_frame, &rect[0])
+		if rect[2] > 0 && rect[3] > 0 {
+			contained := min(int(rect[2]), int(rect[3]) * src_w / src_h)
+			width = clamp(contained, SCRUB_MIN_WIDTH, width)
+		}
+	}
+	return max(width &~ 1, 2)
 }
 
 editor_request_scrub_frame :: proc() {
@@ -469,7 +576,13 @@ editor_request_scrub_frame :: proc() {
 		return
 	}
 	source := &editor.timeline.sources[source_index]
-	decode_request(source_index, source.path, source_time, f64(source.fps))
+	decode_request(
+		source_index,
+		source.path,
+		source_time,
+		f64(source.fps),
+		editor_scrub_width(int(source.width), int(source.height)),
+	)
 }
 
 editor_update_labels :: proc() {
@@ -567,7 +680,11 @@ editor_set_active_source :: proc(index: int) {
 	}
 }
 
-editor_show_time :: proc(output: f64, exact: bool) -> (clip_index: int, source_time: f64) {
+editor_show_time :: proc(
+	output: f64,
+	exact: bool,
+	hold_overlay := false,
+) -> (clip_index: int, source_time: f64) {
 	clip_index, source_time = timeline_at(&editor.timeline, output)
 	if clip_index < 0 {
 		return -1, 0
@@ -579,7 +696,7 @@ editor_show_time :: proc(output: f64, exact: bool) -> (clip_index: int, source_t
 	editor.scrub_time = editor.playhead
 
 	if exact && !editor.playing {
-		if !editor.scrubbing {
+		if !editor.scrubbing && !hold_overlay {
 			editor_show_video()
 		}
 		source := &editor.timeline.sources[clip.source]
@@ -623,23 +740,6 @@ editor_scrub_to :: proc(x: f32) {
 		editor.scrub_exact = false
 	}
 
-	set := editor_active_thumbs()
-	if set != nil && thumbs_ready(set) {
-		if !editor.scrub_shown {
-			editor_show_scrub()
-		}
-		editor_refresh_thumb(source_time)
-	} else {
-		if editor.scrub_shown {
-			editor_show_video()
-		}
-		if time.since(editor.last_seek) > 150 * time.Millisecond {
-			src := &editor.timeline.sources[clip.source]
-			player_show(src.path, source_time, src.width, src.height)
-			editor.last_seek = time.now()
-		}
-	}
-
 	editor_update_labels()
 	editor_invalidate_timeline()
 }
@@ -651,6 +751,7 @@ editor_begin_scrub :: proc(x: f32) {
 	editor.scrubbing = true
 	editor.drag_was_playing = editor.playing
 	editor.scrub_exact = false
+	editor.scrub_release = false
 	if editor.playing {
 		editor_sync_playhead()
 		editor.playing = false
@@ -661,13 +762,16 @@ editor_begin_scrub :: proc(x: f32) {
 	}
 	editor.last_seek = {}
 	editor.last_thumb = -1
+	editor_scrub_to(x)
 	set := editor_active_thumbs()
 	if set != nil && thumbs_ready(set) {
-		editor_show_scrub()
-	} else {
-		editor_show_video()
+		if !editor.scrub_shown {
+			editor_show_scrub()
+		}
+		if clip_index, source_time := timeline_at(&editor.timeline, editor.scrub_time); clip_index >= 0 {
+			editor_refresh_thumb(source_time)
+		}
 	}
-	editor_scrub_to(x)
 }
 
 editor_end_scrub :: proc() {
@@ -675,13 +779,43 @@ editor_end_scrub :: proc() {
 		return
 	}
 	editor.scrubbing = false
-	editor_show_video()
-	editor_show_time(editor.playhead, true)
+	hold_overlay := editor.scrub_shown && !editor.drag_was_playing
+	if hold_overlay {
+		editor.scrub_release = true
+		editor.scrub_release_at = time.now()
+	}
+	_, source_time := editor_show_time(editor.playhead, true, hold_overlay)
+	if hold_overlay {
+		editor.scrub_release_time = source_time
+	}
 	if editor.drag_was_playing {
 		editor_play_from(editor.playhead, true)
 	}
 	editor.drag_was_playing = false
 	editor_update_play_button()
+}
+
+editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
+	if !editor.scrub_release {
+		return false
+	}
+	if editor.playing {
+		editor_show_video()
+		return false
+	}
+	fps := 30.0
+	if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
+		fps = f64(editor.timeline.sources[editor.active_source].fps)
+	}
+	tolerance := max(1.0 / scrub_rate(fps), 0.01)
+	arrived := player_has_frame() &&
+		abs(player_presented_time() - editor.scrub_release_time) <= tolerance
+	if arrived || player_error() || time.since(editor.scrub_release_at) > 250*time.Millisecond {
+		editor_show_video()
+		return false
+	}
+	bui.BK_custom_request_frame(node, 16)
+	return true
 }
 
 editor_add_audio_track :: proc(
@@ -1134,6 +1268,8 @@ editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
 	editor.selected = index
 	editor_push_undo()
 	editor.last_thumb = -1
+	editor.scrub_ib = nil
+	editor.scrub_release = false
 }
 
 editor_drag_trim :: proc(x: f32) {
@@ -1254,8 +1390,8 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 		t += step
 	}
 
-	bar_y := y + h * 0.46
-	bar_h := h * 0.32
+	bar_y := y + TIMELINE_TRACK_TOP
+	bar_h := f32(TIMELINE_TRACK_HEIGHT)
 	for clip, index in editor.timeline.clips {
 		start := timeline_clip_start(&editor.timeline, index)
 		end := start + clip_duration(clip)
@@ -1521,6 +1657,10 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		}
 	}
 
+	if editor_settle_scrub_release(node) {
+		return
+	}
+
 	if editor.playing {
 		if editor.video == nil || editor.active_clip < 0 || editor.active_clip >= len(editor.timeline.clips) {
 			editor_pause()
@@ -1581,26 +1721,25 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	}
 
 	if editor.scrubbing {
-		set := editor_active_thumbs()
 		clip_index, source_time := timeline_at(&editor.timeline, editor.scrub_time)
 		if clip_index >= 0 && !editor_scrub_exact_current(source_time) {
 			editor.scrub_exact = false
-			frame_ib, frame_source, frame_at, frame_ok := decode_take()
-			if frame_ok && frame_source == editor.active_source &&
-			   frame_source >= 0 && frame_source < len(editor.timeline.sources) {
-				source := &editor.timeline.sources[frame_source]
-				if scrub_frame_index(frame_at, f64(source.fps)) ==
-				   scrub_frame_index(source_time, f64(source.fps)) {
-					bui.BK_node_set_imbuf(editor.scrub_image, frame_ib)
+			if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
+				if frame_ib, frame_at, ok := decode_take_source(editor.active_source); ok {
+					editor.scrub_ib = frame_ib
+					editor.scrub_serial += 1
+					decode_display(frame_ib)
+					if !editor.scrub_shown {
+						editor_show_scrub()
+					}
+					if editor.scrub_frame != nil {
+						bui.BK_node_invalidate(editor.scrub_frame)
+					}
 					editor.scrub_exact = true
-					editor.scrub_exact_source = frame_source
+					editor.scrub_exact_source = editor.active_source
 					editor.scrub_exact_time = frame_at
-					editor.last_thumb = -1
 				}
 			}
-		}
-		if set != nil && thumbs_ready(set) && editor.last_thumb < 0 && !editor.scrub_exact {
-			editor_refresh_thumb(source_time)
 		}
 		bui.BK_custom_request_frame(node, 16)
 	}
@@ -1885,9 +2024,11 @@ editor_unload :: proc() {
 	editor.did_fit = false
 	editor.last_thumb = -1
 	editor.scrub_exact = false
+	editor.scrub_ib = nil
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 	}
+	decode_display(nil)
 	decode_invalidate(-1)
 	editor_show_video()
 	editor_update_play_button()
@@ -1895,21 +2036,120 @@ editor_unload :: proc() {
 	editor_invalidate_timeline()
 }
 
+timeline_grip_press :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {
+	rect: [4]c.int
+	bui.BK_node_rect(node, &rect[0])
+	editor.grip_dragging = true
+	editor.grip_press_y = f32(rect[1]) + e.y
+	editor.grip_start_height = editor.timeline_height
+	editor.grip_max_height = editor.timeline_height
+	if editor.preview_frame != nil {
+		bui.BK_node_rect(editor.preview_frame, &rect[0])
+		spare := f64(rect[3] - PREVIEW_MIN_HEIGHT)
+		if spare > 0 {
+			editor.grip_max_height += spare
+		}
+	}
+}
+
+timeline_grip_motion :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {
+	rect: [4]c.int
+	bui.BK_node_rect(node, &rect[0])
+	y := f32(rect[1]) + e.y
+	height := editor.grip_start_height - f64(y - editor.grip_press_y)
+	if editor.timeline_node == nil {
+		return
+	}
+	height = clamp(height, f64(TIMELINE_MIN_HEIGHT), max(editor.grip_max_height, f64(TIMELINE_MIN_HEIGHT)))
+	if height != editor.timeline_height {
+		editor.timeline_height = height
+		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", height)
+	}
+	bui.BK_node_invalidate(node)
+}
+
+timeline_grip_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent) -> c.int {
+	context = runtime.default_context()
+	switch e.type {
+	case bui.BK_CUSTOM_PRESS:
+		if e.button != 1 {
+			return 0
+		}
+		timeline_grip_press(node, e)
+		bui.BK_node_invalidate(node)
+		return 1
+	case bui.BK_CUSTOM_MOTION:
+		if editor.grip_dragging {
+			timeline_grip_motion(node, e)
+			return 1
+		}
+	case bui.BK_CUSTOM_RELEASE:
+		if editor.grip_dragging {
+			editor.grip_dragging = false
+			bui.BK_node_invalidate(node)
+			return 1
+		}
+	}
+	return 0
+}
+
+timeline_grip_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
+	context = runtime.default_context()
+	rect: [4]c.int
+	bui.BK_node_rect(node, &rect[0])
+	w := f32(rect[2])
+	h := f32(rect[3])
+	if w <= 0 || h <= 0 {
+		return
+	}
+	pill_w := min(w * 0.15, 48)
+	pill_h := min(h * 0.35, 4)
+	color := theme_rgba("text", editor.grip_dragging ? 0.8 : 0.32)
+	bui.BUI_raster_round_rect(
+		r,
+		f32(rect[0]) + (w - pill_w) * 0.5,
+		f32(rect[1]) + (h - pill_h) * 0.5,
+		pill_w,
+		pill_h,
+		pill_h * 0.5,
+		&color[0],
+	)
+}
+
+editor_build_grip :: proc() -> ^bui.BKNode {
+	grip := bui.node("custom")
+	bui.BK_geom_set(grip, "reqheight", TIMELINE_GRIP_HEIGHT)
+	timeline_grip_class = bui.BKCustomClass {
+		event     = timeline_grip_event,
+		draw      = timeline_grip_draw,
+		natural_w = 0,
+		natural_h = TIMELINE_GRIP_HEIGHT,
+	}
+	_ = bui.BK_custom_set(grip, &timeline_grip_class, nil)
+	bui.BK_custom_set_cursor(grip, bui.BK_CURSOR_NS)
+	return grip
+}
+
 editor_init :: proc() {
+	editor.timeline_height = TIMELINE_DEFAULT_HEIGHT
 	timeline_class = bui.BKCustomClass {
 		event     = timeline_event,
 		frame     = timeline_frame,
 		draw      = timeline_draw,
 		natural_w = 0,
-		natural_h = 120,
+		natural_h = TIMELINE_DEFAULT_HEIGHT,
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
 		bui.BK_node_set_image_source(editor.scrub_image, nil, bui.BK_FIT_CONTAIN)
 	}
+	if editor.scrub_frame != nil {
+		bui.BK_geom_set_manager(editor.scrub_frame, bui.BK_GEOM_NONE)
+	}
 	if editor.timeline_node != nil {
 		_ = bui.BK_custom_set(editor.timeline_node, &timeline_class, nil)
 		bui.BK_custom_set_cursor(editor.timeline_node, bui.BK_CURSOR_EW)
+		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", TIMELINE_DEFAULT_HEIGHT)
 	}
 	editor.last_thumb = -1
 	editor_update_play_button()

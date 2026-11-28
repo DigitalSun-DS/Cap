@@ -21,16 +21,18 @@ comparison.
 
 Rust runs `apps/desktop-gpui/examples/scrub-benchmark` at its fixed 1248x702
 preview and measures request-to-rendered-frame. Odin runs
-`--scrub-benchmark` at 640x360 and measures request-to-decoded-frame; it does
-**not** include UI composition. The comparison therefore favors Odin on pixel
-work and favors Rust on what is actually measured.
+`--scrub-benchmark` at the 1280x720 preview cap and measures
+request-to-decoded-frame; it does **not** include UI composition. The editor
+itself decodes at the drawn preview box width (about 742 px in the default
+1180x760 window), so the benchmark is the worst case. The comparison therefore
+favors Odin on pixel work and favors Rust on what is actually measured.
 
 | Path | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
-| Media Foundation + D3D11 (default) | 4.7–4.8 ms | 5.3–7.6 ms | 26–119 ms (median ~53) |
-| FFmpeg `image2pipe` (fallback) | 9.7–9.9 ms | 13.0–13.8 ms | 105–157 ms |
+| Media Foundation + D3D11 (default) | 15.3–15.7 ms | 16.6–20.9 ms | 26–86 ms (median ~53) |
+| FFmpeg `image2pipe` (fallback) | 27.8–28.5 ms | 32.6–35.3 ms | 125–157 ms |
 | Rust | 11.2 ms | 20.9 ms | 40–88 ms (median 49 ms) |
-| Work per frame | 640x360 RGB32/NV12, no compositor | 1248x702 RGBA, editor render |
+| Work per frame | 1280x720 RGB32/NV12, no compositor | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
 The Odin benchmark issues 156 requests over a warmup and five regions. With
@@ -38,24 +40,50 @@ Media Foundation it creates one reader and performs six seeks; all 150 drag
 steps reuse that reader. The FFmpeg fallback restarts its process six times, once
 per region.
 
-The MF seek range includes the first far seek after warmup at ~119 ms, where the
+The MF seek range includes the first far seek after warmup at ~86 ms, where the
 DXVA decoder initializes; subsequent regions measured 26–72 ms. The five-region
-median is about 53 ms, close to Rust's 49 ms, while the drag is about twice as
-fast as Rust's rendered-frame measurement. Treat the first cold seek separately
-from steady-state scrubbing.
+median is about 53 ms, close to Rust's 49 ms, while the drag is within a few
+milliseconds of Rust's rendered-frame measurement. Treat the first cold seek
+separately from steady-state scrubbing.
 
-A later 300-step run (60 one-frame steps over five regions, 306 requests) after
-the hardware-only readback change measured 3.4 ms median and 4.8 ms p95 drag,
-with zero missed frames, one restart and six seeks. The first cold seek was
-119.5 ms; region seeks were 35–100 ms.
+An earlier run at the older 640x360 scrub width measured 3.4 ms median and
+4.8 ms p95 drag (306 requests, zero misses). Raising the scrub frame to the
+preview cap costs about 2x per frame for 4x the pixels because the readback and
+PPM conversion dominate; it is still under the 60 Hz request interval while the
+editor holds the previous frame. Scrub frames are now sized to the drawn preview
+box, so the common window decodes narrower than the benchmark. `CAP_PREVIEW_WIDTH`
+overrides the 1280x720 cap for measurement.
+
+### Drag preview cadence
+
+The scrub preview used to demand that a decoded frame's frame number match the
+current pointer target exactly. When a seek took longer than one pointer step,
+every in-flight frame was superseded before it could be shown, so the preview
+froze until the drag stopped. The MF worker now delivers superseded decodes too,
+and the editor displays the newest decoded frame even if the pointer has moved
+on. Measured in the real window with the GPU raster and a synthetic sweep over
+the 32 s fixture:
+
+| Drag | Pointer steps | Decodes shown | Preview updates | UI render per frame |
+|---|---:|---:|---:|---:|
+| Medium (8-frame steps) | 200 over 3.1 s | 164 | ~53/s | 0.9 ms |
+| Fast seek-bound (36-frame steps) | 60 over 0.93 s | 14 | ~15/s | 0.9 ms |
+
+The fast row is decode-bound: each 1 s GOP seek plus 36-frame preroll costs
+about 66 ms. The exact-frame overlay is a custom node drawn through a streaming
+texture (`BUI_raster_image` with `stream` set), so a drag frame updates one
+texture in place instead of adding a 1280x720 entry to the 2048x2048 image atlas
+(which reset every few frames) and does not trigger a whole-window relayout via
+`BK_node_set_imbuf`. The filmstrip is only the drag-start placeholder; exact
+frames are never alternated with it on the same node.
 
 ### Media Foundation reader
 
 The default backend is one warm `IMFSourceReader` per source:
 
 - a D3D11 device and `IMFDXGIDeviceManager` enable DXVA hardware decode;
-- output is `MFVideoFormat_RGB32` at 640xH, scaled and converted by the video
-  processor;
+- output is `MFVideoFormat_RGB32` at the requested preview width, up to
+  1280x720, scaled and converted by the video processor;
 - each sample must be a DXGI surface; readback uses a cached staging texture
   plus `Map`. A non-DXGI sample is treated as unsupported: MF logs once, stays
   disabled for that path and the source moves to the FFmpeg stream. There is no
@@ -90,27 +118,30 @@ File matrix on the `sync-fixture.mp4` control:
 | H.264 4:4:4 (`scrub-444`, `matrix/h264-444`) | one-line fallback at read; FFmpeg decodes |
 | H.264 4:2:2 (`matrix/h264-422`) | one-line fallback at read; FFmpeg decodes |
 | HEVC `hvc1`, 8-bit and 10-bit (`matrix/hevc8/10-hvc1`) | `RGB32 output type rejected: 0xc00d5212`; FFmpeg decodes |
-| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; FFmpeg decodes at 640x1138 |
-| Anamorphic (`matrix/anamorphic`, SAR 4:3) | MF plays at 640x320 |
-| Intel UHD 630 (`CAP_MF_ADAPTER=0`) | worst RMSE 3.60 %, PSNR 28.9 dB |
-| NVIDIA RTX 2060 (`CAP_MF_ADAPTER=1`) | worst RMSE 1.25 %, PSNR 38.1 dB |
+| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; FFmpeg decodes at 405x720 in the preview box |
+| Anamorphic (`matrix/anamorphic`, SAR 4:3) | MF plays at 1080x540 |
+| Intel UHD 630 (`CAP_MF_ADAPTER=0`) | worst RMSE 2.24 %, PSNR 33.1 dB at 1280x720 |
+| NVIDIA RTX 2060 (`CAP_MF_ADAPTER=1`) | worst RMSE 1.39 %, PSNR 37.1 dB at 1280x720 |
 | Invalid adapter index | logs unavailable and falls back to the primary adapter |
 
 Both adapters stay under the 6 % allowance; the discrete GPU is closer to
-FFmpeg's software scaler. The hardware video processor's ~3.5 % RMSE on Intel is
-a chroma-upsampling difference: fine for scrubbing but not pixel-identical to
-the JPEG filmstrip. The remaining matrix gaps are HEVC with the Windows HEVC
-extension installed, RDP/VM DXVA, and a true second-output machine; the
-extension is absent on this machine and installing it is a system change. The
-rotated-file test also exposed a memory-ownership bug: two MF error paths
-returned string literals that callers freed, corrupting the heap after the
+FFmpeg's software scaler. The hardware video processor's 1.4–2.2 % RMSE at
+1280x720 is a chroma-upsampling difference: fine for scrubbing but not
+pixel-identical to the JPEG filmstrip. The remaining matrix gaps are HEVC with
+the Windows HEVC extension installed, RDP/VM DXVA, and a true second-output
+machine; the extension is absent on this machine and installing it is a system
+change. The rotated-file test also exposed a memory-ownership bug: two MF error
+paths returned string literals that callers freed, corrupting the heap after the
 one-line fallback. All MF error strings are allocator-owned now.
 
 ### FFmpeg fallback
 
 The fallback is one persistent FFmpeg process per source. It seeks with `-ss` to
-the requested frame, applies `fps=<rate>,scale=640:-2`, and writes concatenated
-MJPEG frames to stdout. The worker prefetches eight frames and caches up to 48;
+the requested frame, applies
+`fps=<rate>,scale=<width>:720:force_original_aspect_ratio=decrease`, and writes
+concatenated MJPEG frames to stdout. Using a fixed 720-high box keeps rotated
+and portrait sources at the player's 720 px cap instead of a 1280-wide portrait
+frame. The worker prefetches eight frames and caches up to 48;
 requests within 24 frames reuse the stream, and backward or farther jumps restart
 it. The `fps` filter emits frames on its own timebase, so sequential labels equal
 frame numbers; at 60 fps the first JPEG at 16.2 s was byte-identical to the old

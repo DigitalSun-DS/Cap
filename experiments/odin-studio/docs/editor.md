@@ -40,7 +40,9 @@ implemented, so output offsets are a plain running sum.
 ## Editing
 
 - **Seek / scrub**: click or drag inside the track. During a drag the preview
-  uses the source filmstrip; release commits one exact `player_show` seek.
+  holds the paused player frame, then shows exact decoded frames at the drawn
+  preview size; release commits one exact `player_show` seek after the player
+  presents the final position.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range; there is no gap and later clips move because output
   offsets are derived. The minimum source span is 0.1 s (Rust also has a
@@ -67,6 +69,13 @@ implemented, so output offsets are a plain running sum.
   cadence the player selects the nearest available frame and drops the rest.
 
 ## Preview and playback
+
+The player fills the space between the header and the timeline card. Drag the
+grip pill above the timeline to change the split: the timeline keeps an explicit
+height (100 px floor) and the preview takes the rest, down to a 160 px video
+floor. The video lane keeps its 38 px height inside the timeline; extra timeline
+height does not stretch the clip bar. The split survives window resizes; the
+preview grows or shrinks with the window while the timeline keeps its height.
 
 Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
@@ -109,35 +118,44 @@ The preview measured 59.9 fps with zero dropped frames over 60 s on the
 1080p60 fixture (frame intervals 16.7/17.2/20.9 ms p50/p95/p99, A/V lag ~8 ms).
 The GPU renderer is required; BUI's CPU raster is not used for playback.
 
-Scrubbing combines `thumbs.odin`'s JPEG filmstrip with a worker-owned
-exact-frame decoder:
+Scrubbing uses a worker-owned exact-frame decoder; the JPEG filmstrip stays for
+trim previews and the timeline, not for the scrub overlay:
 
-1. the filmstrip is generated per source in the background and gives immediate
-   feedback on a native image node;
+1. the filmstrip is generated per source in the background for trim drags and
+   as the first coarse frame when a drag starts;
 2. `decode.odin` keeps one warm Media Foundation source reader per source by
-   default. A D3D11 device manager enables DXVA, the reader outputs RGB32 at
-   640xH, and each DXGI surface is copied through a staging texture and decoded
-   into a `BKImBuf` **on the worker**. The UI borrows the result with
-   `BK_node_set_imbuf` (no image-path reload, no UI-thread decode and no blank
-   frame between thumbnails). If MF or DXVA is unavailable, a decoded sample is
-   not DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that source uses one
-   FFmpeg `image2pipe` session instead. The MF disable is per file, so a
-   different file retries the hardware path;
-3. requests are latest-wins and stale decodes are freed. The MF reader keeps a
-   one-sample look-ahead, converts only the requested frame, caches up to 48
-   frames by source and frame number, and decodes forward for requests within 20
-   frames instead of seeking. The FFmpeg fallback prefetches eight frames,
-   caches the same 48, and reuses its stream within 24 frames; only a backward
-   or far jump restarts it;
-4. on release the video is shown again and one exact `player_show` seek runs.
-   While the overlay is visible the player node is hidden, so a scrub cannot
-   show a small stale player frame at the top-left behind the overlay. Exact
-   frames use `BK_FIT_CONTAIN` in the preview box; previously the first exact
-   frame before the filmstrip was ready used BUI's default fill.
+   default. A D3D11 device manager enables DXVA, the reader outputs RGB32 at the
+   drawn preview size (capped at 1280x720), and each DXGI surface is copied
+   through a staging texture and decoded into a `BKImBuf` **on the worker**. If
+   MF or DXVA is unavailable, a decoded sample is not DXGI-backed, or
+   `CAP_SCRUB_DECODER=ffmpeg` is set, that source uses one FFmpeg `image2pipe`
+   session instead. The MF disable is per file, so a different file retries the
+   hardware path;
+3. requests are latest-wins. The MF reader keeps a one-sample look-ahead,
+   converts only the requested frame, caches up to 48 frames by source and frame
+   number, and decodes forward for requests within 20 frames instead of seeking.
+   A decode that was superseded while in flight is still delivered: the UI now
+   shows the newest decoded frame even when the pointer has moved past it, so a
+   fast seek-heavy drag keeps updating instead of freezing until it stops. The
+   FFmpeg fallback prefetches eight frames, caches the same 48, and reuses its
+   stream within 24 frames; only a backward or far jump restarts it;
+4. the exact-frame overlay is a custom node that draws the borrowed `BKImBuf`
+   through a streaming texture (`BUI_raster_image` with `stream` set). It never
+   touches the shared image atlas and never calls `BK_node_set_imbuf`, so a drag
+   frame causes no whole-window relayout and no atlas reset. The decoded frame on
+   screen is pinned in the decode cache so eviction cannot free it. The filmstrip
+   image node stays underneath as the drag-start placeholder but is never
+   alternated with exact frames on the same node (that swap was the flicker);
+5. on release the overlay holds the last exact frame until the player presents
+   the seeked frame (250 ms bound), so the pre-drag player frame cannot flash
+   before the final position. While the overlay is visible the player node is
+   hidden, so a scrub cannot show a small stale player frame at the top-left
+   behind the overlay.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws
-nothing until the decode lands. Borrowed imbufs avoid that path entirely.
+nothing until the decode lands. `CAP_PREVIEW_WIDTH` overrides the 1280x720
+preview decode cap.
 
 Preview audio is separate from the player's video path. `preview_audio.odin`
 opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and runs one

@@ -55,25 +55,32 @@ Preview video is a custom BUI node (`player.odin`) with its own MF/DXVA reader
 on a worker thread. It queues four decoded frames, advances a QPC clock at clip
 speed, and corrects that clock toward the audio device position. A seek
 repositions the reader and drains to the requested frame off the render thread.
-The editor also keeps a JPEG filmstrip at 1–4 thumbs/second and a worker-owned
-exact-frame decoder for scrubbing. During a drag the editor:
+The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
+a worker-owned exact-frame decoder for scrubbing. During a drag the editor:
 
 1. pauses playback and remembers whether it was playing;
-2. hides the player and shows an image node fitted to the preview;
-3. sets the nearest thumbnail as the image source (BUI decodes and caches it on
-   worker threads);
-4. asks the decoder for the exact source frame; the newest request wins. The
+2. shows the nearest filmstrip thumb and asks the decoder for the exact source
+   frame at the drawn preview size (up to 1280x720); the newest request wins. The
    default backend is a warm Media Foundation source reader with DXVA hardware
    decode and a D3D11 staging readback; a bounded cache makes nearby revisits
    immediate. If MF or DXVA is unavailable, a persistent FFmpeg `image2pipe`
    session decodes forward instead;
-5. swaps in the exact frame when it lands;
-6. updates the playhead/labels immediately;
-7. on release, performs one exact `player_show` seek, shows the player again and
+3. draws each decoded frame as soon as it lands, even if the pointer has already
+   moved past it: the newest frame is always shown, so a fast drag updates at the
+   decode rate instead of freezing until the pointer stops. The exact frame is a
+   custom node drawn through a streaming texture, not the shared image atlas, so
+   it causes no whole-window relayout and no atlas reset per frame. The filmstrip
+   stays underneath as the drag-start placeholder; exact frames are never
+   alternated with thumbnails on the same node. The displayed imbuf is pinned in
+   the cache so eviction cannot free it;
+4. updates the playhead/labels immediately;
+5. on release holds the last exact frame until one exact `player_show` seek
+   presents the final position (250 ms bound), then shows the player again and
    resumes if it was playing.
 
-If thumbnails are not ready, the fallback is a throttled `player_show` seek
-every 150 ms. A one-second GOP keeps the final exact seek short.
+Trimming keeps the filmstrip fallback: a generated strip shows 1–4 thumbs per
+second, and if no strip is ready the trim preview uses a throttled `player_show`
+seek every 100 ms. A one-second GOP keeps the final exact seek short.
 
 Preview audio is the master clock: `preview_audio.odin` keeps a miniaudio
 playback device and streams FFmpeg `s16le` PCM for the active clip into a small
@@ -143,10 +150,11 @@ openable during the transition, and a Cap writer is the next persistence step.
 
 - The recorder already avoids the two biggest avoidable costs: full-frame
   readback for small areas (crop) and software encoding (hardware H.264).
-- Scrubbing deliberately does not seek the preview at pointer rate. The
-  filmstrip hides keyframe decode latency, the exact-frame worker replaces it as
-  soon as a decoded frame is available, and one exact seek is committed on
-  release.
+- Scrubbing deliberately does not seek the preview at pointer rate. The paused
+  player frame hides keyframe decode latency, the exact-frame worker replaces it
+  with the next decoded frame, and one exact seek is committed on release. The
+  overlay holds the last exact frame until that seek presents, so a stale player
+  frame is never flashed.
 - Preview playback decodes on a worker, queues four frames and presents through
   BUI's GPU raster. A 60 s 1080p60 run measured 59.9 fps with zero dropped
   frames and ~8 ms A/V lag; decode p95 was 6.9 ms at the 1280x720 preview size.
@@ -154,18 +162,21 @@ openable during the transition, and a Cap writer is the next persistence step.
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11
   device plus `IMFDXGIDeviceManager` enables DXVA; the reader outputs RGB32 at
-  640xH and the worker reads each DXGI surface through a cached staging texture.
+  the drawn preview width (up to 1280x720) and the worker reads each DXGI surface
+  through a cached staging texture.
   A one-sample look-ahead keeps the next frame decoded, and only the requested
   frame is converted to PPM/`BKImBuf`; up to 48 frames are cached by source and
   frame. Requests within 20 frames of the reader position decode forward,
   otherwise `SetCurrentPosition` seeks to the keyframe before the target. On the
-  1080p60 fixture, release builds measure a 4.7 ms drag median and 5.3–7.6 ms
-  p95, with 26–119 ms region seeks (first-far-seek setup included; see
-  `performance.md`). If MF or DXVA is unavailable, the worker falls back to one
-  persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame prefetch, 24-frame
-  catch-up, 48-frame cache), which measures about 10 ms/13 ms drag and
-  105–157 ms seeks. A request and a ready condition variable wake the worker and
-  waiter directly, so a cached frame is ready in well under a millisecond.
+  1080p60 fixture, release builds measure a 15.7 ms drag median and 20.9 ms
+  p95 at the 1280x720 cap, with 26–86 ms region seeks (first-far-seek setup
+  included; see `performance.md`); the editor decodes at the drawn box, about
+  742 px wide in the default window. If MF or DXVA is unavailable, the worker
+  falls back to one persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame
+  prefetch, 24-frame catch-up, 48-frame cache), which measures about 28 ms/33 ms
+  drag and 125–157 ms seeks. A request and a ready condition variable wake the
+  worker and waiter directly, so a cached frame is ready in well under a
+  millisecond.
   Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
   two clocks are reconciled every 500 ms rather than sample-locked.
 

@@ -184,6 +184,7 @@ foreign bui_kit {
 	BK_imbuf_load :: proc "c" (path: cstring, max_w, max_h: c.int) -> ^BKImBuf ---
 	BK_imbuf_free :: proc "c" (ib: ^BKImBuf) ---
 	BK_imbuf_size :: proc "c" (ib: ^BKImBuf, w, h: ^c.int) -> c.int ---
+	BK_imbuf_pixels :: proc "c" (ib: ^BKImBuf, frame: c.int) -> [^]u32 ---
 	BK_file_dialog :: proc "c" (
 		title: cstring,
 		mode: c.int,

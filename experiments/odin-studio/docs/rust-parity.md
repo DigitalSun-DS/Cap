@@ -61,11 +61,11 @@ camera.
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock | Works for multi-clip and paused seek; no GPU texture import or multi-track compositor yet |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap | 59.9 fps and zero dropped frames over 60 s; 59.5 fps across a source-changing cut with a 101 ms max interval; p99 interval 20.9 ms; A/V lag ~8 ms ahead; decode p95 6.9 ms at 720p vs Rust 3.0 ms at 1080p |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous cuts gapless | Separate tracks audible; source-changing cuts prebuffer with a measured 152 ms gap |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | JPEG filmstrip plus a warm MF/DXVA source reader with a D3D11 staging readback, one-sample look-ahead, 48-frame cache, latest-wins; FFmpeg `image2pipe` fallback | Drag median 4.7 ms, p95 5.3–7.6 ms decode-ready on 1080p60; region seeks 26–119 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | Warm MF/DXVA source reader at the drawn preview size (≤1280×720) with a D3D11 staging readback, one-sample look-ahead, 48-frame cache, latest-wins, exact-frame overlay; FFmpeg `image2pipe` fallback | Drag median 15.7 ms, p95 20.9 ms decode-ready on 1080p60 at the 1280×720 cap; region seeks 26–86 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
-| Timeline thumbnails | None (clip boxes + waveforms) | Scrub preview thumbnails; no timeline filmstrip | Parity or better for preview |
+| Timeline thumbnails | None (clip boxes + waveforms) | Exact-frame scrub preview (no thumbnails in the overlay); no timeline filmstrip | Parity or better for preview |
 | Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker; hardware H.264 + AAC with silence fill for sources without audio; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; cancelling leaves a partial file |
 | Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save; atomic Cap project write | No migrations; Cap writer is display-only and never updates the opened project |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
@@ -81,22 +81,26 @@ to the requested frame; the UI never decodes on the render thread.
 The Odin editor therefore:
 
 1. extracts a low-resolution JPEG filmstrip once per clip in a background
-   FFmpeg process (`thumbs.odin`; 1–4 thumbs/s, capped at 600 frames);
-2. hides the video node and shows a native BUI `image` node with `fit=contain`
-   while the playhead is dragged, switching its source to the nearest
-   thumbnail;
+   FFmpeg process (`thumbs.odin`; 1–4 thumbs/s, capped at 600 frames) for trim
+   previews;
+2. shows the nearest filmstrip thumb as the drag starts, under a separate
+   exact-frame overlay;
 3. asks `decode.odin` for the exact frame at the scrub position. The default
    backend is one warm Media Foundation source reader per source with a D3D11
-   device manager (DXVA), RGB32 output at 640xH, staged DXGI readback, a
-   one-sample look-ahead and up to 48 cached frames. The UI borrows the requested
-   result with `BK_node_set_imbuf`. If MF or DXVA is unavailable, a sample is not
-   DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one FFmpeg
-   `image2pipe` session with an eight-frame prefetch and a 24-frame catch-up.
-   Requests are latest-wins and stale decodes are dropped;
-4. replaces the filmstrip with the exact frame as soon as it lands, then commits
-   one exact `player_show` seek on release;
-5. falls back to a 150 ms throttled `player_show` if the filmstrip is not ready
-   or failed.
+   device manager (DXVA), RGB32 output at the drawn preview size (up to
+   1280x720), staged DXGI readback, a one-sample look-ahead and up to 48 cached
+   frames. If MF or DXVA is unavailable, a sample is not DXGI-backed, or
+   `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one FFmpeg `image2pipe`
+   session with an eight-frame prefetch and a 24-frame catch-up. Requests are
+   latest-wins; an MF decode superseded while in flight is still delivered;
+4. draws each exact frame as soon as it lands with a streaming-texture custom
+   node (no shared atlas entry and no whole-window relayout per frame), showing
+   the newest frame even when the pointer has moved past it. The filmstrip is
+   never alternated with exact frames on the same node (that swap was the 480 px
+   flicker), and the displayed imbuf is pinned in the cache; on release it holds
+   that frame until one exact `player_show` seek presents;
+5. uses a 100 ms throttled `player_show` only for trim previews when no
+   filmstrip is ready.
 
 This still lacks Rust's keyframe-indexed reader pool and presentation gate, but
 the warm MF reader matches Rust's seek median: requests hit the 48-frame cache,

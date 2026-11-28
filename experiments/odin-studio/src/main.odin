@@ -232,71 +232,86 @@ build_capture :: proc() -> ^bui.BKNode {
 }
 
 build_preview :: proc() -> ^bui.BKNode {
-	p, body := panel("Preview")
-	if body != nil {
-		frame := bui.node("frame")
-		bui.set_num(frame, "padding", 0)
-		bui.BK_geom_set_manager(frame, bui.BK_GEOM_PACK)
-		bui.BK_geom_set(frame, "reqwidth", 720)
-		bui.BK_geom_set(frame, "reqheight", 240)
-		bui.BK_geom_set(frame, "fill", 1)
-		bui.BK_geom_set(frame, "expand", 1)
+	area := bui.node("frame")
+	bui.set_str(area, "text", "Preview")
+	bui.set_num(area, "padding", 8)
+	bui.set_num(area, "fill", 1)
 
-		preview := bui.node("video")
-		bui.add(frame, preview)
-		bui.BK_geom_set_manager(preview, bui.BK_GEOM_PACK)
-		bui.BK_geom_set(preview, "reqwidth", 720)
-		bui.BK_geom_set(preview, "reqheight", 240)
-		bui.BK_geom_set(preview, "fill", 1)
-		bui.BK_geom_set(preview, "expand", 1)
-		editor.preview = preview
+	body := bui.node("column")
+	bui.set_num(body, "spacing", 6)
+	bui.add(area, body)
+	bui.BK_geom_set_manager(body, bui.BK_GEOM_PACK)
+	bui.BK_geom_set(body, "fill", 3)
+	bui.BK_geom_set(body, "expand", 1)
 
-		player_node := bui.node("custom")
-		bui.add(frame, player_node)
-		bui.BK_geom_set_manager(player_node, bui.BK_GEOM_PLACE)
-		bui.BK_geom_set(player_node, "relwidth", 1)
-		bui.BK_geom_set(player_node, "relheight", 1)
-		player_attach(player_node)
+	frame := bui.node("frame")
+	bui.set_num(frame, "padding", 0)
+	bui.set_num(frame, "fill", 1)
+	bui.BK_geom_set_manager(frame, bui.BK_GEOM_PACK)
+	bui.BK_geom_set(frame, "reqwidth", 720)
+	bui.BK_geom_set(frame, "reqheight", PREVIEW_MIN_HEIGHT)
 
-		overlay := bui.node("image")
-		bui.add(frame, overlay)
-		bui.BK_geom_set_manager(overlay, bui.BK_GEOM_PLACE)
-		bui.BK_geom_set(overlay, "relwidth", 1)
-		bui.BK_geom_set(overlay, "relheight", 1)
-		editor.scrub_image = overlay
-		editor.preview_frame = frame
+	preview := bui.node("video")
+	bui.add(frame, preview)
+	bui.BK_geom_set_manager(preview, bui.BK_GEOM_PACK)
+	bui.BK_geom_set(preview, "reqwidth", 720)
+	bui.BK_geom_set(preview, "reqheight", PREVIEW_MIN_HEIGHT)
+	bui.BK_geom_set(preview, "fill", 3)
+	bui.BK_geom_set(preview, "expand", 1)
+	editor.preview = preview
 
-		bui.add(body, frame)
+	player_node := bui.node("custom")
+	bui.add(frame, player_node)
+	bui.BK_geom_set_manager(player_node, bui.BK_GEOM_PLACE)
+	bui.BK_geom_set(player_node, "relwidth", 1)
+	bui.BK_geom_set(player_node, "relheight", 1)
+	player_attach(player_node)
 
-		transport := bui.node("row")
-		bui.set_num(transport, "spacing", 8)
+	overlay := bui.node("image")
+	bui.add(frame, overlay)
+	bui.BK_geom_set_manager(overlay, bui.BK_GEOM_PLACE)
+	bui.BK_geom_set(overlay, "relwidth", 1)
+	bui.BK_geom_set(overlay, "relheight", 1)
+	editor.scrub_image = overlay
 
-		editor.play_button = button("Play")
-		bui.set_num(editor.play_button, "weight", 0)
-		bui.add(transport, editor.play_button)
+	scrub_node := bui.node("custom")
+	bui.add(frame, scrub_node)
+	bui.BK_geom_set_manager(scrub_node, bui.BK_GEOM_PLACE)
+	bui.BK_geom_set(scrub_node, "relwidth", 1)
+	bui.BK_geom_set(scrub_node, "relheight", 1)
+	editor_attach_scrub_frame(scrub_node)
+	editor.preview_frame = frame
 
-		editor.time_label = label("00:00")
-		bui.set_num(editor.time_label, "weight", 0)
-		bui.add(transport, editor.time_label)
+	bui.add(body, frame)
 
-		editor.length_label = label("/ 00:00")
-		bui.set_num(editor.length_label, "weight", 0)
-		bui.add(transport, editor.length_label)
+	transport := bui.node("row")
+	bui.set_num(transport, "spacing", 8)
 
-		spacer := label("")
-		bui.set_num(spacer, "weight", 1)
-		bui.add(transport, spacer)
+	editor.play_button = button("Play")
+	bui.set_num(editor.play_button, "weight", 0)
+	bui.add(transport, editor.play_button)
 
-		app.open_button = button("Open…")
-		bui.set_num(app.open_button, "weight", 0)
-		bui.add(transport, app.open_button)
+	editor.time_label = label("00:00")
+	bui.set_num(editor.time_label, "weight", 0)
+	bui.add(transport, editor.time_label)
 
-		editor.fit_button = button("Fit")
-		bui.set_num(editor.fit_button, "weight", 0)
-		bui.add(transport, editor.fit_button)
-		bui.add(body, transport)
-	}
-	return p
+	editor.length_label = label("/ 00:00")
+	bui.set_num(editor.length_label, "weight", 0)
+	bui.add(transport, editor.length_label)
+
+	spacer := label("")
+	bui.set_num(spacer, "weight", 1)
+	bui.add(transport, spacer)
+
+	app.open_button = button("Open…")
+	bui.set_num(app.open_button, "weight", 0)
+	bui.add(transport, app.open_button)
+
+	editor.fit_button = button("Fit")
+	bui.set_num(editor.fit_button, "weight", 0)
+	bui.add(transport, editor.fit_button)
+	bui.add(body, transport)
+	return area
 }
 
 build_editor :: proc() -> ^bui.BKNode {
@@ -404,9 +419,10 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.add(body, left)
 
 	right := bui.node("column")
-	bui.set_num(right, "spacing", 8)
+	bui.set_num(right, "spacing", 0)
 	bui.set_num(right, "weight", 66)
 	bui.add(right, build_preview())
+	bui.add(right, editor_build_grip())
 	bui.add(right, build_editor())
 	bui.add(body, right)
 	bui.add(root, body)
@@ -1905,6 +1921,46 @@ main :: proc() {
 			time.sleep(10 * time.Millisecond)
 		}
 		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
+
+		if editor.timeline_draw_w > 0 {
+			w := f32(editor.timeline_draw_w)
+			steps := 60
+			accepted := 0
+			last_exact := f64(-1)
+			started := time.now()
+			editor_begin_scrub(w * 0.1)
+			for step in 0 ..< steps {
+				editor_scrub_to(w * (0.1 + 0.8 * f32(step) / f32(steps - 1)))
+				for _ in 0 ..< 12 {
+					timeline_frame(nil, editor.timeline_node)
+					if editor.scrub_exact && editor.scrub_exact_time != last_exact {
+						accepted += 1
+						last_exact = editor.scrub_exact_time
+						break
+					}
+					time.sleep(2 * time.Millisecond)
+				}
+			}
+			elapsed := time.duration_milliseconds(time.since(started))
+			stats := decode_stats()
+			fmt.println(
+				"verify drag accepted", accepted, "of", steps,
+				"ms", elapsed,
+				"restarts", stats.restarts,
+				"requests", stats.requests,
+				"backend", stats.backend,
+			)
+			scrub_path := filepath.join([]string{work_dir(), "scrub-shot.png"}) or_else "scrub-shot.png"
+			render_shot(1180, 760, strings.clone_to_cstring(scrub_path, context.temp_allocator))
+			editor_end_scrub()
+			for _ in 0 ..< 100 {
+				timeline_frame(nil, editor.timeline_node)
+				if !editor.scrub_release {
+					break
+				}
+				time.sleep(5 * time.Millisecond)
+			}
+		}
 		export_job_shutdown()
 		editor_unload()
 		decode_stop()
