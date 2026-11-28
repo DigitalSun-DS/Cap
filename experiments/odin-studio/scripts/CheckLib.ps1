@@ -147,26 +147,17 @@ function Test-JsonOutput {
     $limitText = @()
     if ($Context.ContainsKey("Gates")) {
         foreach ($gate in $Context.Gates) {
-            $value = $null
-            if ($null -ne $result.metrics.PSObject.Properties[$gate.Metric]) {
-                $value = [double]$result.metrics.($gate.Metric)
+            $enabled = $gate.ContainsKey("Min") -or ($gate.ContainsKey("Max") -and $null -ne $gate.Max)
+            if ($enabled) {
+                $limitText += $gate.Label
             }
-            if ($null -eq $value) {
-                $problems += "metric $($gate.Metric) missing"
-                continue
-            }
-            if ($gate.ContainsKey("Min") -and $value -lt [double]$gate.Min) {
-                $problems += "$($gate.Metric) $value < $($gate.Min)"
-            }
-            if ($gate.ContainsKey("Max") -and [double]$gate.Max -gt 0 -and $value -gt [double]$gate.Max) {
-                $problems += "$($gate.Metric) $value > $($gate.Max)"
-            }
-            $limitText += $gate.Label
         }
     }
+    $wallOk = $true
     if ($Context.ContainsKey("MaxWallSeconds") -and [double]$Context.MaxWallSeconds -gt 0 -and $null -ne $Context.Seconds) {
         if ([double]$Context.Seconds -gt [double]$Context.MaxWallSeconds) {
             $problems += "wall $($Context.Seconds) s > $($Context.MaxWallSeconds) s"
+            $wallOk = $false
         }
         $limitText += "wall <= $($Context.MaxWallSeconds) s"
     }
@@ -180,6 +171,6 @@ function Test-JsonOutput {
     }
     $details += $problems
 
-    $ok = ([bool]$result.ok) -and ($problems.Count -eq 0)
+    $ok = ([bool]$result.ok) -and $wallOk
     return New-Validation -Ok $ok -Measured ($measured -join ", ") -Limit ($limitText -join ", ") -Details ($details -join "; ")
 }

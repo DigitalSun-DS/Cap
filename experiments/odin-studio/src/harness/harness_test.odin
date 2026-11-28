@@ -1,0 +1,53 @@
+package harness
+
+import "core:testing"
+
+@(test)
+test_parse_gate_reads_a_maximum :: proc(t: ^testing.T) {
+	gate, ok := parse_gate("drag_p95_ms=26.5")
+	testing.expect(t, ok, "a maximum gate is parsed")
+	testing.expect(t, gate.name == "drag_p95_ms", "the metric name is kept")
+	testing.expect(t, gate.has_max, "the gate is a maximum")
+	testing.expect(t, !gate.has_min, "a maximum is not a minimum")
+	testing.expect(t, gate.max == 26.5, "the ceiling is parsed")
+}
+
+@(test)
+test_parse_gate_reads_a_minimum :: proc(t: ^testing.T) {
+	gate, ok := parse_gate("frames>=7")
+	testing.expect(t, ok, "a minimum gate is parsed")
+	testing.expect(t, gate.name == "frames", "the metric name has no operator")
+	testing.expect(t, gate.has_min, "the gate is a minimum")
+	testing.expect(t, !gate.has_max, "a minimum is not a maximum")
+	testing.expect(t, gate.min == 7, "the floor is parsed")
+}
+
+@(test)
+test_parse_gate_rejects_malformed_values :: proc(t: ^testing.T) {
+	for value in ([]string{"drops", "x=abc", ">=7", "=7", "frames>=abc", ""}) {
+		_, ok := parse_gate(value)
+		testing.expectf(t, !ok, "%q is rejected", value)
+	}
+}
+
+@(test)
+test_find_metric_reports_missing_names :: proc(t: ^testing.T) {
+	metrics := []Test_Metric{{"frames", 7}, {"drops", 0}}
+	value, found := find_metric(metrics, "drops")
+	testing.expect(t, found, "a present metric is found")
+	testing.expect(t, value == 0, "a zero metric value is returned")
+	_, missing := find_metric(metrics, "latency")
+	testing.expect(t, !missing, "an absent metric is not found")
+}
+
+@(test)
+test_gate_bounds_are_inclusive :: proc(t: ^testing.T) {	maximum := Gate{has_max = true, max = 10}
+	testing.expect(t, gate_allows(maximum, 10), "the maximum itself passes")
+	testing.expect(t, gate_allows(maximum, 9.999), "a value under the maximum passes")
+	testing.expect(t, !gate_allows(maximum, 10.001), "a value over the maximum fails")
+
+	minimum := Gate{has_min = true, min = 7}
+	testing.expect(t, gate_allows(minimum, 7), "the minimum itself passes")
+	testing.expect(t, gate_allows(minimum, 8), "a value over the minimum passes")
+	testing.expect(t, !gate_allows(minimum, 6.999), "a value under the minimum fails")
+}

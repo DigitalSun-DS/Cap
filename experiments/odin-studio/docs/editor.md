@@ -54,9 +54,11 @@ implemented, so output offsets are a plain running sum.
   and closes the gap (ripple delete). The last remaining clip cannot be deleted,
   matching Rust's guard.
 - **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
-  Snapshots contain the clip list only, capped at 64 entries. Playhead and
+  Snapshots contain the clip list only, capped at 64 entries, and live in
+  `src/history` (`Stack`), which clears redo on a new edit. Playhead and
   selection are not restored; they are clamped to the new timeline. A trim drag
-  pushes one snapshot at pointer-down and drops it if nothing changed.
+  pushes one snapshot at pointer-down and drops it if nothing changed. The
+  headless `edit` runner uses the same stack.
 - **Project shortcuts**: `Ctrl+S` saves, `Ctrl+E` opens the export dialog and
   `Ctrl+O` opens a recording. The same actions are on the buttons. BUI's global
   bindings only fire when no widget has focus, so the timeline also handles the
@@ -441,7 +443,7 @@ clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
 boundaries at tier 0. `--test <name>` runs one
 registered case in the app binary; `--list-tests --json` is the
 machine-readable registry (flag, tier, scope, package, JSON contract and
-argument template), and `cap-studio-headless.exe` runs the tier 0-1 subset
+media source kind), and `cap-studio-headless.exe` runs the tier 0-1 subset
 without BUI. `--project-test` probes a real MP4, saves and reloads a project.
 `--edit-test` runs a trim, split, delete, undo and redo sequence plus a project
 round trip without opening a window.

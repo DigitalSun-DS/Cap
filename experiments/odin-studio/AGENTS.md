@@ -51,25 +51,35 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   view math, hit testing, trim deltas, trim sessions, audio run boundaries, the
   cut transition and speed presets live in `src/editor_state`; add new pure
   editor logic there, not in `editor.odin`.
-- Use the lowest sufficient tier: tier 0 package tests, tier 1 software/process
-  work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or `src/lib`), tier 2
-  window/GPU/audio. Reserve tier 2 for player, decoder, capture and audio
-  changes.
-- `scripts/check.ps1` schedules, times out and gates on named metrics.
-  Assertions belong in the test, not in PowerShell. Use `-Only <name>` to run
-  one case and `-DebugBuild` for fast correctness runs. The runner's own
-  helpers are covered by `scripts/check-selftest.ps1`, which runs as part of a
-  full tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
+- Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
+  `-all-packages` run by default; `-Only <package>` for isolation), tier 1
+  software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
+  `src/lib`), tier 2 window/GPU/audio. Reserve tier 2 for player, decoder,
+  capture and audio changes.
+- `scripts/check.ps1` schedules and times out. Assertions belong in the test:
+  pass `--gate metric=max` (or `metric>=min`) and let the binary fail itself.
+  Tier 2 defaults to Release because the player, seek, A/V and rate cases are
+  real-time; `-Perf` enables the playback acceptance bars and passes the
+  thresholds from `scripts/thresholds.psd1`. `-DebugBuild` is for functional
+  cases that do not need real-time pacing (smoke, decode, decode compare,
+  export, edit). Tier 2 needs an unlocked desktop; `check.ps1` reports a
+  `desktop: locked` failure and does not run the GPU cases. Use `-Only <name>`
+  to run one case. The runner's own helpers
+  are covered by `scripts/check-selftest.ps1`, which runs as part of a full
+  tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
 - A new case is one row in `src/harness/harness.odin` (flag, tier, scope,
-  `json`, args) plus a runner in the matching runner table: the `headless`
-  package table for tier 1, `src/runners.odin` for the app binary. Scope is
-  `package` (tier 0, `odin test <package>`), `headless` (tier 1) or `app` (tier 2).
-  `--list-tests --json` is the machine-readable inventory; `check.ps1` derives
-  the tier 0 package list from it and builds `cap-studio-list.exe` on demand,
-  so do not add a second hard-coded name list.
+  `json`, `source`, summary) plus a runner in the matching runner table: the
+  `headless` package table for tier 1, the UI table in `src/ui_tests.odin` or
+  `src/runners.odin` for the app binary. `source` selects the media argument
+  (`file`, `compare_file`, `cap_project`, `file_or_project`, `none`). Scope is
+  `package` (tier 0, `odin test <package>`), `headless` (tier 1) or `app`
+  (tier 2). `--list-tests --json` is the machine-readable inventory; `check.ps1`
+  derives the `-Only` package list from it and builds `cap-studio-list.exe` on
+  demand. The default tier 0 run uses `tools/test-all`; its `PACKAGES` list is
+  compared with the registry by a `@(test)`, so add a new pure package to both.
 - Wait on state, never a settle sleep. Await a ready condition, a decoded frame
   or a deadline loop that pumps the window. A new `time.sleep` in a test path
   must be a measured interval, not a settling window.

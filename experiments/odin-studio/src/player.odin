@@ -12,10 +12,9 @@ import "base:runtime"
 import "bui"
 import "mf"
 import "model"
+import "preview_policy"
 
 PLAYER_SLOTS :: 5
-PLAYER_WIDTH :: 1280
-PLAYER_MAX_HEIGHT :: 720
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
 
 playback_config := model.DEFAULT_PLAYBACK_CONFIG
@@ -286,20 +285,6 @@ player_shutdown :: proc() {
 	player.presenting = -1
 }
 
-preview_width_for :: proc(src_w, src_h: int) -> int {
-	width := PLAYER_WIDTH
-	if preview_width_cap > 0 {
-		width = preview_width_cap
-	}
-	if src_w > 0 && src_h > 0 {
-		height := width * src_h / src_w
-		if height > PLAYER_MAX_HEIGHT {
-			width = src_w * PLAYER_MAX_HEIGHT / src_h
-		}
-	}
-	return max(width &~ 1, 2)
-}
-
 player_clear_locked :: proc() {
 	for i in 0 ..< player.q_len {
 		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
@@ -412,7 +397,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	if path_changed {
 		cut_timing_mark("player.request_open target=%.3f", source_time)
 		player_request_open_locked(path, source_time, speed)
-		player.out_w = preview_width_for(src_w, src_h)
+		player.out_w = preview_policy.width_for(src_w, src_h, preview_width_cap)
 	} else if !player.source_open {
 		player.request_target = source_time
 		player.request_speed = speed
@@ -422,7 +407,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 		} else if !player.request_open {
 			cut_timing_mark("player.request_open_repeat target=%.3f", source_time)
 			player_request_open_locked(path, source_time, speed)
-			player.out_w = preview_width_for(src_w, src_h)
+			player.out_w = preview_policy.width_for(src_w, src_h, preview_width_cap)
 		}
 	} else {
 		cut_timing_mark("player.request_seek target=%.3f", source_time)
@@ -471,7 +456,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	path_changed := player.target_path != path
 	if path_changed {
 		player_request_open_locked(path, source_time, 1)
-		player.out_w = preview_width_for(src_w, src_h)
+		player.out_w = preview_policy.width_for(src_w, src_h, preview_width_cap)
 	} else if !player.source_open {
 		player.request_target = source_time
 		if player.opening {
@@ -479,7 +464,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 			player.seek_pending = true
 		} else if !player.request_open {
 			player_request_open_locked(path, source_time, 1)
-			player.out_w = preview_width_for(src_w, src_h)
+			player.out_w = preview_policy.width_for(src_w, src_h, preview_width_cap)
 		}
 	} else if player.presented_stale ||
 	   abs(source_time - player.presented_pts) > max(player.frame_duration, 0.002) {
@@ -725,7 +710,7 @@ player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
 	if !player_stage_enabled || path == "" || player.stage_thread == nil {
 		return
 	}
-	width := preview_width_for(src_w, src_h)
+	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
 	sync.lock(&player.mutex)
 	if player.staged_ready && player.staged_path == path &&
 	   abs(player.staged_target - target) < 0.05 {
@@ -783,7 +768,7 @@ player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: 
 		delete(player.request_switch_path)
 	}
 	player.request_switch_path = strings.clone(path)
-	player.request_switch_width = preview_width_for(src_w, src_h)
+	player.request_switch_width = preview_policy.width_for(src_w, src_h, preview_width_cap)
 	player.request_switch = true
 	player.request_open = false
 	player.request_seek = false
@@ -1071,13 +1056,19 @@ player_update :: proc() {
 			editor.audio_pending_start = false
 		}
 		if editor.audio_pending_start {
-			elapsed := time.since(editor.play_started)
-			ready := player.presented_valid &&
-				abs(player.presented_pts - player.paused_target) < 0.15 &&
-				(preview_audio_buffered_seconds() >= PREVIEW_AUDIO_PREBUFFER || preview_audio_eof())
-			if (ready && elapsed > 50 * time.Millisecond) ||
-			   elapsed > 500 * time.Millisecond {
-				if preview_audio_start_at(editor.playhead) || elapsed > 500 * time.Millisecond {
+			elapsed := time.duration_seconds(time.since(editor.play_started))
+			ready := preview_policy.audio_start_due(
+				player.presented_valid,
+				player.presented_pts,
+				player.paused_target,
+				preview_audio_buffered_seconds(),
+				elapsed,
+				preview_audio_eof(),
+				preview_policy.AUDIO_START,
+			)
+			if ready {
+				if preview_audio_start_at(editor.playhead) ||
+				   elapsed > preview_policy.AUDIO_START.max_wait {
 					editor.audio_pending_start = false
 				}
 			}
@@ -1228,7 +1219,7 @@ player_worker :: proc(t: ^thread.Thread) {
 			mf.close(&p.reader)
 			cut_timing_span("player.close", close_start)
 			if width <= 0 {
-				width = PLAYER_WIDTH
+				width = preview_policy.PREVIEW_WIDTH
 			}
 			open_start := time.tick_now()
 			opened, open_err := mf.open(&p.reader, path, u32(width))

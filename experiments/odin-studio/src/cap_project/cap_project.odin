@@ -8,7 +8,6 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 import "core:unicode/utf8"
 
 import "../export"

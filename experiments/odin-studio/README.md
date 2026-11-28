@@ -40,15 +40,21 @@ change the Rust desktop app; it adds a parallel implementation under
   default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests` prints the registry with
-  tier/scope/needs/summary; `--list-tests --json` prints it as JSON with `scope`
-  and `package` on every row, and `--test <name>` runs one case. Tier 0 rows
-  run as
+  tier/scope/needs/source/summary; `--list-tests --json` prints it as JSON with
+  `scope`, `package` and `source` on every row, and `--test <name>` runs one
+  case. The registry's `source` kind selects the media argument
+  (`--open <fixture>`, `--open <compare fixture>`, `--open <cap project>`, the
+  selected project, or none) and all numeric defaults live in `src/testargs`, so
+  a new case is one row plus its runner. `--gate name=max` and
+  `--gate name>=min` assert named metrics inside the test binary; `--perf`
+  enables the playback acceptance bars. Tier 0 rows run as
   `odin test <package>`, tier 1 rows in `tools/headless` and tier 2 rows in the
   app binary. Pure suites also run as packages: `odin test src/model`,
   `odin test src/editor_state`, `odin test src/options`, `odin test src/cli`,
-  `odin test src/ffmpeg` and `odin test src/export` need no build, window, GPU
-  or FFmpeg. Headless modes include `--smoke`, `--shot`, `--record-test`,
-  `--list-sources`, `--record-window`, `--record-window-region`,
+  `odin test src/ffmpeg`, `odin test src/export`, `odin test src/audio_graph`,
+  `odin test src/capture_options` and `odin test src/preview_policy` need no
+  build, window, GPU or FFmpeg. Headless modes include `--smoke`, `--shot`,
+  `--record-test`, `--list-sources`, `--record-window`, `--record-window-region`,
   `--record-area`, `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`,
   `--project-test`, `--cap-project-test`,
   `--cap-write-test`, `--edit-test`, `--export-test`, `--decode-test`,
@@ -227,43 +233,59 @@ a hang, not to compare frame rates.
 ### One-command checks
 
 `scripts/check.ps1` drives every check from `--list-tests --json`; the registry in
-`src/harness/harness.odin` is the single source of names, tiers, scopes and
-argument templates, so a new JSON-emitting case is one registry row plus its
-runner. Tier 0 is the pure package suites (no binary, no GPU, no FFmpeg); the
-script derives the package list from the registry's tier 0 `package` fields,
-building a small `cap-studio-list.exe` from `tools/headless` on first use instead
-of carrying a hard-coded list. Tier 1 builds the headless binary (no BUI, no
-MSVC) and runs the software checks: export, project, Cap write, thumbnails, Cap
-import and edit. Tier 2 builds the release app and runs the hardware suite
-serially: smoke, decode, decode compare, scrub MF, scrub FFmpeg
-(`CAP_SCRUB_DECODER=ffmpeg`), player, player seek, A/V sync and export.
-Tier 0/1 default to Debug and the tiny fixture; tier 2 defaults to Release and
-the 1080p60 fixture. Every child has a timeout and its own `CAP_TEST_DIR` /
-`CAP_SETTINGS_PATH`; only the started PID tree is killed, so two agents can run
-concurrently in different worktrees. Logs and `summary.txt` are written under
-`.build/checks/<timestamp>/`. Every converted test prints one JSON result line;
-the harness gates on named metrics and exits nonzero on failure. Thresholds and
-the machine/thermal caveat live in `scripts/thresholds.psd1`.
+`src/harness/harness.odin` is the single source of names, tiers, scopes, source
+kinds and argument defaults, so a new JSON-emitting case is one registry row
+plus its runner. Tier 0 is the pure package suites (no binary, no GPU, no
+FFmpeg); a normal run builds one `tools/test-all` binary and runs every suite
+with `-all-packages` (about a second), while `-Only <package>` runs one package
+for isolation. The script still builds a small `cap-studio-list.exe` from
+`tools/headless` on first use to read the registry; the default aggregate lives
+in `tools/test-all`, whose package list a test compares with the registry. Tier 1 builds the headless binary (no BUI, no MSVC) and runs
+the software checks: export, project, Cap write, thumbnails, Cap import and
+edit. Tier 2 builds the app and runs the hardware suite serially: smoke, decode,
+decode compare, scrub MF, scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player,
+player seek, A/V sync and export. Tier 0/1 default to Debug; tier 2 defaults to
+Release because the player, seek, A/V and rate cases are real-time. Correctness
+holds in every run; `-Perf` additionally enables the playback acceptance bars
+and the numeric thresholds from `scripts/thresholds.psd1`. Use `-DebugBuild`
+for quick functional runs of the non-real-time cases (smoke, decode, decode
+compare, export, project, edit). Tier 2 needs an unlocked interactive desktop;
+the runner reports `desktop: locked` and skips the GPU cases instead of
+attributing the failure to the app. Every child has
+a timeout and its own `CAP_TEST_DIR` / `CAP_SETTINGS_PATH`; only the started PID
+tree is killed, so two agents can run concurrently in different worktrees. Logs
+and `summary.txt` are written under `.build/checks/<timestamp>/`. Every
+converted test prints one JSON result line; gates are passed to the test binary
+as `--gate name=max` / `--gate name>=min`, so the assertion lives in the test
+and the script only reports the measured value. The machine/thermal caveat
+lives in `scripts/thresholds.psd1`.
 `scripts/check-selftest.ps1` tests the runner itself — Windows argument quoting,
-JSON result parsing, metric gates and suite-summary parsing — and runs as part
-of a full tier 0 pass.
+JSON result parsing and suite-summary parsing — and runs as part of a full
+tier 0 pass.
 
 ```powershell
-# pure package suites only: fast enough for every edit (~4 s)
+# pure package suites only: one build, all suites (~3 s with the runner overhead)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 0
 
-# one package suite
+# the same aggregate explicitly, or one package suite
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only packages
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only export-unit
 
-# one app case, debug build, no other checks
+# one functional app case in Debug (real-time cases need Release)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only decode -DebugBuild
 
-# packages + software checks, no BUI and no window (~7 s)
+# one app case with the Release build and its metric gates
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
+
+# packages + software checks, no BUI and no window (~8 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -Headless
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
 
-# the full hardware suite (Release)
+# the full hardware suite in Release without the performance bars
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
+
+# the full hardware suite with the acceptance bars and numeric gates
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Perf
 
 # use a different fixture
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Fixture .\.build\sync-fixture-65.mp4
@@ -318,21 +340,28 @@ scripts/fixtures.ps1   deterministic fixture generator and verifier
 scripts/check.ps1      tiered test runner, registry-driven, metric gates
 scripts/check-selftest.ps1  runner tests: quoting, JSON parsing, gates, summaries
 src/main.odin          app shell, source picker, recording actions
+src/ui_tests.odin      app-scope UI test table (smoke, shot, player, A/V, rate)
 src/editor.odin        preview, timeline, playback, scrub coordination
-src/harness/           registry-driven test tiers, JSON results, --list-tests [--json]
+src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
+src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
 src/editor_state/      view math, hit testing, trim session, cut transitions, @(test)
 src/options/           CAP_* environment parsing and defaults, @(test)
 src/cli/               shared argument parsing and defaults, @(test)
-src/history/           undo/redo snapshots over timeline clips, @(test)
+src/history/           undo/redo stack over timeline clips, @(test)
 src/ffmpeg/            FFmpeg tool paths and encoder args, no win32, @(test)
 src/export/            FFmpeg timeline renderer (separate package)
+src/audio_graph/       preview filter/mix graph strings, @(test)
+src/preview_policy/    preview sizing, scrub and audio-start policy, @(test)
+src/capture_options/   fps/quality presets to capture options, @(test)
 src/cap_project/       Cap recording-meta/project-config import and write, @(test)
 src/settings/          device settings persistence, @(test)
 src/thumbs/            background JPEG filmstrip for trim previews
 src/headless/          tier 1 runners shared by the app and the headless exe
 src/export_job.odin    background export worker and UI polling
 src/decode.odin        worker-owned exact frame decode and scrub cache
+src/capture_test.odin  encode, mic, mux and record app runners
+src/rate_test.odin     speed-preset app runner and timer
 src/mf/decode.odin     warm Media Foundation/DXVA reader and staged RGB readback
 src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio
 src/area_select.odin   full-screen layered area selector
@@ -346,6 +375,7 @@ docs/editor.md         timeline model, project file, export graph
 docs/capture.md        display/window/area/cursor/encoder design
 docs/rust-parity.md    comparison with the Rust Studio
 tools/headless/        tier 0-1 entry point, no BUI or win32
+tools/test-all/        one -all-packages build of every pure suite
 vendor/bui             BUI, pinned v0.5.1
 ```
 

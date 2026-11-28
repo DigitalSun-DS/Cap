@@ -37,33 +37,106 @@ test_snapshot_round_trips_names_and_ranges :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_push_caps_the_stack_and_drops_the_oldest :: proc(t: ^testing.T) {
-	stack: [dynamic]Snapshot
-	defer clear_all(&stack)
+test_stack_caps_and_drops_the_oldest :: proc(t: ^testing.T) {
+	stack := stack_init(3)
+	defer stack_clear(&stack)
 
 	for index in 0 ..< 5 {
 		timeline: model.Timeline
 		source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, false)
 		_ = model.timeline_add_clip(&timeline, source, 0, f64(index + 1), 1)
-		push(&stack, take(&timeline), 3)
+		stack_push(&stack, take(&timeline))
 		model.timeline_clear(&timeline)
 	}
 
-	testing.expect(t, len(stack) == 3, "the stack is capped")
-	testing.expect(t, stack[0].clips[0].source_out == 3, "the oldest snapshot is dropped")
-	testing.expect(t, stack[2].clips[0].source_out == 5, "the newest snapshot is kept")
+	testing.expect(t, len(stack.items) == 3, "the stack is capped")
+	testing.expect(t, stack.items[0].clips[0].source_out == 3, "the oldest snapshot is dropped")
+	testing.expect(t, stack.items[2].clips[0].source_out == 5, "the newest snapshot is kept")
 }
 
 @(test)
-test_clear_all_frees_every_snapshot :: proc(t: ^testing.T) {
-	stack: [dynamic]Snapshot
+test_stack_clear_frees_every_snapshot :: proc(t: ^testing.T) {
+	stack := stack_init(8)
 
 	timeline := make_timeline()
 	defer model.timeline_clear(&timeline)
-	push(&stack, take(&timeline))
-	apply(&stack[0], &timeline)
+	stack_push(&stack, take(&timeline))
 
-	clear_all(&stack)
-	testing.expect(t, len(stack) == 0, "the stack is empty")
-	testing.expect(t, stack == nil, "the backing store is released")
+	stack_clear(&stack)
+	testing.expect(t, len(stack.items) == 0, "the stack is empty")
+	testing.expect(t, stack.items == nil, "the backing store is released")
+	testing.expect(t, stack.limit == 8, "the cap survives a clear")
+}
+
+@(test)
+test_undo_and_redo_round_trip :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	_ = model.timeline_delete(&timeline, 1)
+	testing.expect(t, len(timeline.clips) == 1, "the edit removes a clip")
+
+	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo returns true")
+	testing.expect(t, len(timeline.clips) == 2, "undo restores the clip")
+	testing.expect(t, len(undo_s.items) == 0, "undo consumes the snapshot")
+	testing.expect(t, len(redo_s.items) == 1, "undo records the current state")
+
+	testing.expect(t, redo(&undo_s, &redo_s, &timeline), "redo returns true")
+	testing.expect(t, len(timeline.clips) == 1, "redo reapplies the edit")
+	testing.expect(t, len(redo_s.items) == 0, "redo consumes the snapshot")
+	testing.expect(t, len(undo_s.items) == 1, "redo restores an undo entry")
+}
+
+@(test)
+test_record_clears_the_redo_stack :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	_ = model.timeline_delete(&timeline, 1)
+	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
+	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
+
+	record(&undo_s, &redo_s, &timeline)
+	testing.expect(t, len(redo_s.items) == 0, "a new edit clears the redo history")
+}
+
+@(test)
+test_undo_and_redo_report_an_empty_stack :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	testing.expect(t, !undo(&undo_s, &redo_s, &timeline), "undo on an empty stack fails")
+	testing.expect(t, !redo(&undo_s, &redo_s, &timeline), "redo on an empty stack fails")
+	testing.expect(t, len(timeline.clips) == 2, "a failed step leaves the timeline alone")
+}
+
+@(test)
+test_stack_drop_discards_the_newest_snapshot :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	testing.expect(t, len(undo_s.items) == 1, "the snapshot is recorded")
+	stack_drop(&undo_s)
+	testing.expect(t, len(undo_s.items) == 0, "the snapshot is dropped")
+	stack_drop(&undo_s)
+	testing.expect(t, len(undo_s.items) == 0, "dropping an empty stack is a no-op")
 }

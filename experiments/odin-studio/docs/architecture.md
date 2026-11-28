@@ -170,7 +170,12 @@ struct. `main` then configures each service once (`ffmpeg.configure`,
 reading environment variables at call sites. A value therefore has one parse
 site, one default and one test surface (`odin test src/options`); changing a
 `CAP_*` variable takes effect on the next start. `src/cli` holds the shared
-command-line parsing used by the app and `tools/headless`.
+command-line parsing used by the app and `tools/headless`; `src/testargs` holds
+the defaults and the `--gate` list so the harness and the CLI share one type.
+Gate assertions run inside the test binary: `check.ps1` passes
+`--gate metric=max` (or `metric>=min`) and reports the measured value, and the
+registry's `source` kind supplies the media argument instead of a per-case
+argument template.
 
 ## Test architecture
 
@@ -179,23 +184,33 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `check.ps1 -Tier 0` (`odin test <package>` from the registry) | timeline, project JSON, playback selection, editor view math, hit testing and trim/cut sessions, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~7 s total, no app binary (includes the registry build and the runner self-test) |
-| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~1 s build + ~5 s, no BUI/MSVC |
-| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio | serial, GPU-bound |
+| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing and trim/cut sessions, preview sizing/scrub/audio-start policy, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
+| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
+| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio | serial, GPU-bound; needs an unlocked desktop, Release by default, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild` for functional cases |
 
 `src/model`, `src/editor_state`, `src/options`, `src/cli`, `src/history`,
-`src/ffmpeg`, `src/export`, `src/cap_project`, `src/settings`, `src/harness`,
-`src/thumbs`, `src/headless`, `src/recorder/queue` and `src/recorder/wav` are
-real packages with `@(test)` suites where the code is pure. `export` imports
-`ffmpeg` and `model` only, so it never links BUI, DXGI, Media Foundation or
-miniaudio, and it takes `model.Timeline_Source`/`Timeline_Clip` directly instead
-of mirroring them. Packages are imported with qualified names; the former
-`src/*_shim.odin` alias files were removed. `tools/headless` is a second `main`
-package over `harness`/`headless` that links no BUI, no win32 and no `src/lib`,
-so tier 1 runs on a clean checkout with only Odin and FFmpeg. Odin has no
-incremental compilation, so these boundaries are also build boundaries: package
-tests and the headless build never pay the full app link; the shipped app still
-links everything reachable from `src/main.odin`.
+`src/ffmpeg`, `src/export`, `src/audio_graph`, `src/preview_policy`,
+`src/capture_options`, `src/cap_project`, `src/settings`, `src/harness`,
+`src/testargs`, `src/thumbs`, `src/headless`, `src/recorder/queue` and
+`src/recorder/wav` are real packages with `@(test)` suites where the code is
+pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
+Media Foundation or miniaudio, and it takes `model.Timeline_Source`/
+`Timeline_Clip` directly instead of mirroring them. `preview_policy` owns the
+preview width, scrub rate/frame key/cache victim and audio-start decision;
+`audio_graph` owns the preview filter/mix strings shared with `export`'s atempo
+chain; `capture_options` maps the fps/quality dropdowns to recorder options.
+Packages are imported with qualified names; the former `src/*_shim.odin` alias
+files were removed. `tools/headless` is a second `main` package over
+`harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
+runs on a clean checkout with only Odin and FFmpeg. `tools/test-all` imports
+every pure package and `check.ps1` runs it with `-all-packages`, so tier 0 pays
+one build and one process instead of one per package. Odin has no incremental
+compilation, so these boundaries are also build boundaries: package tests and
+the headless build never pay the full app link; the shipped app still links
+everything reachable from `src/main.odin`. The aggregate runs every pure suite
+in one process with a shared `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`; suites use
+distinct filenames, and `-Only <package>` restores per-package isolation when a
+collision is suspected.
 
 Every converted headless test prints one JSON line:
 
@@ -203,15 +218,15 @@ Every converted headless test prints one JSON line:
 {"test":"scrub","tier":2,"ok":true,"seconds":...,"metrics":{"drag_p95_ms":...},"detail":""}
 ```
 
-and exits nonzero on failure. `scripts/check.ps1` schedules tests, applies
-timeouts and gates on named metrics; assertions belong in the test. The registry
-in `src/harness/harness.odin` drives `--list-tests`, `--test` and the harness
-check list, including the argument template for each case, so the inventory is
-not duplicated in prose or in the PowerShell script. `--list-tests --json` emits
-`tier`, `scope`, `package`, `needs`, `summary` and the argument template for
-every row; `scope`/`package` are the tier boundary (package, `tools/headless` or
-app binary). Entry points, tier contents and the `check.ps1` schedule are in
-[`../README.md`](../README.md).
+and exits nonzero on failure. `scripts/check.ps1` schedules tests and applies
+timeouts; the test binary applies the `--gate` assertions and is authoritative
+for pass/fail. The registry in `src/harness/harness.odin` drives
+`--list-tests`, `--test`, the tier-0 package inventory and the media `source`
+kind for each case, so the inventory and its arguments are not duplicated in
+prose or in the PowerShell script. `--list-tests --json` emits `tier`, `scope`,
+`package`, `needs`, `summary` and `source` for every row; `scope`/`package` are
+the tier boundary (package, `tools/headless` or app binary). Entry points, tier
+contents and the `check.ps1` schedule are in [`../README.md`](../README.md).
 
 Fixtures come from `scripts/fixtures.ps1` and are described by
 `scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
@@ -232,11 +247,14 @@ two runs (or two agents) can share a machine.
   window capture and resize scaling; multi-monitor edge cases still need work.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
-- `src/editor.odin` mixes UI and playback effects with editable session state;
-  the decisions now live in the pure packages: `model` owns the timeline,
-  `history` owns undo stacks, and `editor_state` owns selection, trim sessions,
-  run boundaries and the cut transition. `editor.odin` applies the state and
-  keeps the BUI node/draw layer.
+- `src/editor.odin`, `src/player.odin`, `src/decode.odin` and
+  `src/preview_audio.odin` still mix UI or hardware effects with policy. The
+  pure decisions live in `model` (timeline, playback selection and clock),
+  `history` (undo stack), `editor_state` (view, trim, cut), `preview_policy`
+  (sizing, scrub rate/key/victim, audio start), `audio_graph` and
+  `capture_options`; `main` applies them and keeps the BUI wiring. The next
+  seams are the player queue/staging bookkeeping and the scrub session
+  lifecycle.
 - Preview/export parity still needs the real-media export check; the graph math
   now consumes `model.Timeline` directly, so the old mirrored types cannot drift.
 - GPL/AGPL applies to the whole linked app.

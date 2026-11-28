@@ -5,21 +5,17 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:time"
 import "base:runtime"
 
 import win32 "core:sys/windows"
 
-import stbi "vendor:stb/image"
-
 import "bui"
+import "capture_options"
 import "cli"
-import "export"
 import "ffmpeg"
 import "harness"
 import "headless"
 import "mf"
-import "model"
 import "options"
 import "recorder"
 import "settings"
@@ -61,11 +57,6 @@ App :: struct {
 
 app: App
 scratch: [512]u8
-rate_test_active: bool
-rate_test_started: bool
-rate_test_video: ^bui.BKVideo
-rate_test_start: time.Time
-rate_test_samples: int
 headless_playback: bool
 
 quality_items := [3]cstring{"1080p", "1440p", "4K"}
@@ -525,6 +516,28 @@ focus_main_window :: proc() {
 	}
 }
 
+expose_test_window :: proc() {
+	if app.win == nil {
+		return
+	}
+	handle := bui.BK_window_handle(app.win)
+	if handle == nil {
+		return
+	}
+	hwnd := win32.HWND(handle)
+	_ = win32.ShowWindow(hwnd, win32.SW_RESTORE)
+	_ = win32.SetWindowPos(
+		hwnd,
+		win32.HWND_TOPMOST,
+		0,
+		0,
+		0,
+		0,
+		win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_SHOWWINDOW,
+	)
+	_ = win32.SetForegroundWindow(hwnd)
+}
+
 update_area_label :: proc() {
 	if app.area_label == nil {
 		return
@@ -790,40 +803,31 @@ toggle_recording :: proc() {
 			return
 		}
 
-		fps := 30
+		fps_preset := 0
 		if app.fps != nil {
-			switch int(bui.get_num(app.fps, "value")) {
-			case 1:
-				fps = 60
-			case 2:
-				fps = 120
-			}
+			fps_preset = int(bui.get_num(app.fps, "value"))
 		}
-		max_height := 1080
+		quality_preset := 0
 		if app.quality != nil {
-			switch int(bui.get_num(app.quality, "value")) {
-			case 1:
-				max_height = 1440
-			case 2:
-				max_height = 2160
-			}
+			quality_preset = int(bui.get_num(app.quality, "value"))
 		}
 		mic := app.mic_toggle == nil || bui.get_num(app.mic_toggle, "value") != 0
 		system_audio := app.system_audio_toggle != nil && bui.get_num(app.system_audio_toggle, "value") != 0
+		capture := capture_options.from_ui(fps_preset, quality_preset, mic, system_audio)
 		title := recorder.source_title(source)
 		defer delete(title)
 
 		record_options := recorder.Start_Options {
-			fps              = fps,
+			fps              = capture.fps,
 			source           = source,
-			mic              = mic,
-			system_audio     = system_audio,
-			max_height       = max_height,
+			mic              = capture.mic,
+			system_audio     = capture.system_audio,
+			max_height       = capture.max_height,
 			mic_device       = settings.app_settings.mic_device,
 			system_device    = settings.app_settings.system_device,
 			encoder_stall_ms = record_stall_ms,
 		}
-		path, err := recorder.session_start(record_options)
+		_, err := recorder.session_start(record_options)
 		if err != "" {
 			set_status("Record failed: %s", err)
 			update_clock()
@@ -1101,49 +1105,6 @@ on_focus :: proc "c" (_: rawptr, win: ^bui.BKWindow, active: c.int) {
 	}
 }
 
-rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
-	if !rate_test_active {
-		return false
-	}
-	elapsed := time.since(rate_test_start)
-	video_time := player_presented_time()
-	if player_has_frame() {
-		rate_test_started = true
-	}
-	if elapsed >= time.Duration(rate_test_samples + 1) * 500 * time.Millisecond {
-		rate_test_samples += 1
-		fmt.println(
-			"rate-test t",
-			f64(elapsed) / f64(time.Second),
-			"video",
-			video_time,
-			"playhead",
-			editor.playhead,
-			"frame",
-			player_has_frame(),
-		)
-	}
-	if (rate_test_started && !editor.playing) || elapsed >= 5 * time.Second {
-		rate_test_active = false
-		editor_pause()
-		harness.test_metric("samples", f64(rate_test_samples))
-		harness.test_metric("video_s", video_time)
-		harness.test_metric("playhead_s", editor.playhead)
-		harness.test_metric("speed", model.clip_speed(editor.timeline.clips[0]))
-		if !rate_test_started || !player_has_frame() {
-			_ = harness.test_fail("playback did not present a frame")
-		}
-		fmt.println("rate-test done")
-		harness.test_end()
-		bui.BK_window_quit()
-		return true
-	}
-	if win != nil {
-		bui.BK_window_timer(win, 100)
-	}
-	return true
-}
-
 shutdown_editor_services :: proc() {
 	export_job_shutdown()
 	editor_unload()
@@ -1161,231 +1122,6 @@ shutdown_app_window :: proc() {
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)
 }
-
-render_shot :: proc(width, height: c.int, path: cstring) {
-	raster := bui.BUI_raster_create(width, height)
-	if raster == nil {
-		fmt.eprintln("raster create failed")
-		return
-	}
-	bui.BK_render(app.ctx, raster, width, height, 1)
-
-	w := int(bui.BUI_raster_width(raster))
-	h := int(bui.BUI_raster_height(raster))
-	src := bui.BUI_raster_pixels(raster)
-	out := make([]u8, w * h * 4)
-	defer delete(out)
-
-	bg: [4]f32
-	bui.BK_theme_color("region_bg", &bg[0])
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			p := src[y * w + x]
-			a := u32((p >> 24) & 0xff)
-			if a == 0 {
-				a = 255
-			}
-			r := u32((p >> 16) & 0xff)
-			g := u32((p >> 8) & 0xff)
-			b := u32(p & 0xff)
-			inv := 255 - a
-			i := (y * w + x) * 4
-			out[i + 0] = u8(min(r + u32(bg[0] * 255) * inv / 255, 255))
-			out[i + 1] = u8(min(g + u32(bg[1] * 255) * inv / 255, 255))
-			out[i + 2] = u8(min(b + u32(bg[2] * 255) * inv / 255, 255))
-			out[i + 3] = 255
-		}
-	}
-
-	ok := stbi.write_png(path, c.int(w), c.int(h), 4, raw_data(out), c.int(w * 4))
-	bui.BUI_raster_free(raster)
-	fmt.println("shot", string(path), "ok", ok)
-}
-
-run_encode_test :: proc() {
-	path := harness.test_path("encode-test.mp4")
-	defer delete(path)
-	width, height, fps := 640, 360, 30
-	enc, err := recorder.encoder_start(path, width, height, width, height, fps)
-	if err != "" {
-		fmt.eprintln(err)
-		return
-	}
-
-	frame := make([]u8, width * height * 4)
-	defer delete(frame)
-	for f in 0 ..< 90 {
-		for y in 0 ..< height {
-			for x in 0 ..< width {
-				i := (y * width + x) * 4
-				frame[i + 0] = u8((x + f * 3) % 256)
-				frame[i + 1] = u8(y % 256)
-				frame[i + 2] = u8((f * 2) % 256)
-				frame[i + 3] = 255
-			}
-		}
-		if !recorder.encoder_write(&enc, frame) {
-			fmt.eprintln("encode-test: write failed")
-			recorder.encoder_abort(&enc)
-			return
-		}
-	}
-
-	ok, finish_err := recorder.encoder_finish(&enc)
-	if ok {
-		fmt.println("encode-test ok:", path)
-	} else {
-		fmt.eprintln("encode-test failed:", finish_err)
-	}
-}
-
-run_mic_test :: proc() {
-	m: recorder.Mic
-	if err := recorder.mic_start(&m, settings.app_settings.mic_device); err != "" {
-		fmt.eprintln("mic-test:", err)
-		return
-	}
-	time.sleep(3 * time.Second)
-	recorder.mic_stop(&m)
-	samples := recorder.mic_samples(&m)
-	wav_path := harness.test_path("mic-test.wav")
-	defer delete(wav_path)
-	werr := recorder.write_wav(wav_path, samples)
-	fmt.printf("mic-test: %d samples, wav=%v\n", len(samples), werr)
-	recorder.mic_free(&m)
-}
-
-run_mux_test :: proc() {
-	video := harness.test_path("encode-test.mp4")
-	defer delete(video)
-	audio := harness.test_path("mic-test.wav")
-	defer delete(audio)
-	output := harness.test_path("mux-test.mp4")
-	defer delete(output)
-	ok, err := recorder.mux_audio(video, audio, output)
-	fmt.println("mux-test", ok, err)
-}
-
-run_record_test :: proc(start: recorder.Start_Options, seconds: int) {
-	started_path, err := recorder.session_start(start)
-	if err != "" {
-		fmt.eprintln("record-test:", err)
-		return
-	}
-	time.sleep(time.Duration(seconds) * time.Second)
-	path, stop_err := recorder.session_stop()
-	fmt.println("record-test started:", started_path)
-	fmt.println("record-test encoder:", recorder.session_encoder_name())
-	w, h := recorder.session_size()
-	fmt.println("record-test size:", w, h)
-	stats := recorder.session_stats()
-	fmt.println(
-		"record-test frames captured",
-		stats.captured_frames,
-		"encoded",
-		stats.encoded_frames,
-		"drops",
-		stats.queue_drops,
-		"micStartMs",
-		stats.mic_start_ms,
-		"systemStartMs",
-		stats.system_start_ms,
-	)
-	note := recorder.session_note()
-	if note != "" {
-		fmt.println("record-test note:", note)
-	}
-	if stop_err != "" {
-		fmt.eprintln("record-test stop:", stop_err)
-		return
-	}
-	fmt.println("record-test output:", path)
-}
-
-list_audio_devices :: proc() {
-	playback := audio_devices_list(.Playback)
-	defer audio_devices_free(playback)
-	fmt.println("playback:")
-	for device in playback {
-		fmt.println(device.is_default ? " *" : "  ", device.name)
-	}
-
-	capture := audio_devices_list(.Capture)
-	defer audio_devices_free(capture)
-	fmt.println("capture:")
-	for device in capture {
-		fmt.println(device.is_default ? " *" : "  ", device.name)
-	}
-}
-
-list_sources :: proc() {
-	displays := recorder.list_displays()
-	defer recorder.free_displays(displays)
-	fmt.println("displays:")
-	for display in displays {
-		fmt.println(" ", display.index, display.name)
-	}
-
-	windows := recorder.list_windows()
-	defer recorder.free_windows(windows)
-	fmt.println("windows:")
-	for window in windows {
-		fmt.println(
-			" ",
-			rawptr(window.hwnd),
-			window.rect.w,
-			"x",
-			window.rect.h,
-			window.title,
-		)
-	}
-}
-
-find_window :: proc(title: string) -> win32.HWND {
-	windows := recorder.list_windows()
-	defer recorder.free_windows(windows)
-	needle := strings.to_lower(title)
-	for window in windows {
-		haystack := strings.to_lower(window.title)
-		if strings.contains(haystack, needle) {
-			return window.hwnd
-		}
-	}
-	return nil
-}
-
-run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
-	harness.test_begin("rate", .Hardware)
-	if path == "" {
-		harness.test_abort("needs --open <video>")
-		return
-	}
-	if !player_wait_gpu(win, 5000) {
-		harness.test_abort("GPU renderer did not become ready")
-		return
-	}
-	editor_load(path)
-	if !player_wait_media(win, 5000) {
-		harness.test_abort("could not load the video")
-		return
-	}
-	editor.selected = 0
-	editor_set_speed(speed_preset_index(speed))
-	clip := editor.timeline.clips[0]
-	fmt.println("rate-test speed", model.clip_speed(clip), "duration", editor_duration())
-	editor_play_from(0)
-	fmt.println("rate-test start video", player_presented_time(), "playhead", editor.playhead)
-
-	rate_test_active = true
-	rate_test_started = false
-	rate_test_video = editor.video
-	rate_test_start = time.now()
-	rate_test_samples = 0
-	bui.BK_window_timer(win, 100)
-	bui.BK_window_run()
-}
-
-record_stall_ms: int
 
 main :: proc() {
 	defer harness.test_finish_process()
@@ -1405,6 +1141,9 @@ main :: proc() {
 	defer audio_shutdown()
 
 	parsed := cli.parse(os.args)
+	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
+		os.exit(2)
+	}
 	ui_test_name := ""
 
 	switch parsed.command {
@@ -1496,77 +1235,15 @@ main :: proc() {
 	// `BK_context_new` leaves the new context on the default (light) theme.
 	bui.BK_set_theme("dark")
 
-	if ui_test_name == "shot" {
-		harness.test_begin("shot", .Hardware)
-		if parsed.args.open_project != "" {
-			editor_open_project(parsed.args.open_project)
-		} else if parsed.args.open_path != "" {
-			editor_load(parsed.args.open_path)
-		}
-		shot_path := harness.test_path("shot.png")
-		defer delete(shot_path)
-		deadline := time.now()
-		for !player_has_frame() && time.duration_seconds(time.since(deadline)) < 2 {
-			player_update()
-			time.sleep(10 * time.Millisecond)
-		}
-		render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
-
-		if editor.timeline_draw_w > 0 {
-			w := f32(editor.timeline_draw_w)
-			steps := 60
-			accepted := 0
-			last_exact := f64(-1)
-			started := time.now()
-			editor_begin_scrub(w * 0.1)
-			for step in 0 ..< steps {
-				editor_scrub_to(w * (0.1 + 0.8 * f32(step) / f32(steps - 1)))
-				for _ in 0 ..< 12 {
-					timeline_frame(nil, editor.timeline_node)
-					if editor.scrub_exact && editor.scrub_exact_time != last_exact {
-						accepted += 1
-						last_exact = editor.scrub_exact_time
-						break
-					}
-					time.sleep(2 * time.Millisecond)
-				}
-			}
-			elapsed := time.duration_milliseconds(time.since(started))
-			stats := decode_stats()
-			harness.test_metric("drag_accepted", f64(accepted))
-			harness.test_metric("drag_steps", f64(steps))
-			harness.test_metric("drag_ms", elapsed)
-			harness.test_metric("restarts", f64(stats.restarts))
-			harness.test_metric("requests", f64(stats.requests))
-			harness.test_require(accepted > 0, "the scrub drag produced no exact frames")
-			fmt.println(
-				"verify drag accepted", accepted, "of", steps,
-				"ms", elapsed,
-				"restarts", stats.restarts,
-				"requests", stats.requests,
-				"backend", stats.backend,
-			)
-			scrub_path := harness.test_path("scrub-shot.png")
-			defer delete(scrub_path)
-			render_shot(1180, 760, strings.clone_to_cstring(scrub_path, context.temp_allocator))
-			editor_end_scrub()
-			for _ in 0 ..< 100 {
-				timeline_frame(nil, editor.timeline_node)
-				if !editor.scrub_release {
-					break
-				}
-				time.sleep(5 * time.Millisecond)
-			}
-		}
-		harness.test_end()
-		shutdown_editor_services()
-		bui.BK_context_free(app.ctx)
-		bui.BK_node_free(app.root)
+	switch run_ui_test(ui_test_name, &parsed.args, nil) {
+	case .Done:
+		shutdown_app_window()
 		return
+	case .Needs_Window, .Not_Found:
 	}
 
 	if bui.BK_window_supported() == 0 {
-		if ui_test_name == "smoke" || ui_test_name == "shot" {
+		if ui_test_needs_window(ui_test_name) {
 			harness.test_begin(ui_test_name, .Hardware)
 			harness.test_abort("BUI has no native window host on this platform")
 		}
@@ -1588,39 +1265,15 @@ main :: proc() {
 	bui.BK_window_show(app.win)
 	bui.BK_window_set_gpu(app.win, 1)
 	diag_subclass_window(app.win)
-
-	if ui_test_name == "smoke" {
-		harness.test_begin("smoke", .Hardware)
-		bui.BK_window_render_now(app.win)
-		harness.test_metric("gpu", f64(bui.BK_window_gpu(app.win)))
-		fmt.println("smoke ok: native window created and rendered")
-		harness.test_end()
-		shutdown_app_window()
-		return
+	if ui_test_name != "" {
+		expose_test_window()
 	}
 
-	if ui_test_name == "rate" {
-		run_video_rate_test(app.win, parsed.args.open_path, parsed.args.rate_speed)
+	switch run_ui_test(ui_test_name, &parsed.args, app.win) {
+	case .Done:
 		shutdown_app_window()
 		return
-	}
-
-	if ui_test_name == "av-sync" {
-		run_video_sync_test(app.win, parsed.args.open_path, parsed.args.open_project, parsed.args.av_sync_seconds)
-		shutdown_app_window()
-		return
-	}
-
-	if ui_test_name == "player" {
-		run_player_test(app.win, parsed.args.open_path, parsed.args.open_project, parsed.args.player_seconds)
-		shutdown_app_window()
-		return
-	}
-
-	if ui_test_name == "player-seek" {
-		run_player_seek_test(app.win, parsed.args.open_path, parsed.args.open_project, parsed.args.player_seek)
-		shutdown_app_window()
-		return
+	case .Needs_Window, .Not_Found:
 	}
 
 	bui.BK_window_timer(app.win, 1000)

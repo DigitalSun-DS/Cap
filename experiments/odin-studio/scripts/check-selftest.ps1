@@ -42,19 +42,24 @@ Expect-True "no json line is rejected" ($null -eq (Find-JsonResult "plain output
 Expect-True "a malformed json line stops the scan" ($null -eq (Find-JsonResult ("`n" + '{"test":' + "`n" + '{"test":"ok","ok":true}')))
 
 $pass = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" }) }
-Expect-True "a passing gate is accepted" $pass.Ok
+Expect-True "a passing result is accepted" $pass.Ok
 Expect-Equal "the measured text reports the metric" $pass.Measured "frames=7"
 Expect-Equal "the gate label is reported" $pass.Limit ">= 7 frames"
 
 $low = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Min = 8; Label = ">= 8 frames" }) }
-Expect-True "a failing minimum is rejected" (-not $low.Ok)
+Expect-True "a gate is not enforced by the script" $low.Ok
+Expect-Equal "the gate label is still reported" $low.Limit ">= 8 frames"
 
 $high = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Max = 6; Label = "<= 6 frames" }) }
-Expect-True "a failing maximum is rejected" (-not $high.Ok)
+Expect-True "a maximum gate is not enforced by the script" $high.Ok
 
 $missing = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "drops"; Max = 0; Label = "drops <= 0" }) }
-Expect-True "a missing gated metric is rejected" (-not $missing.Ok)
-Expect-True "the missing metric is named" ($missing.Details -like "*drops missing*")
+Expect-True "the script accepts metrics the binary did not gate" $missing.Ok
+Expect-Equal "a zero maximum is a real ceiling" $missing.Limit "drops <= 0"
+
+$off = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "seek"; Max = $null; Label = "seek <= 0 ms" }) }
+Expect-True "a null maximum is not enforced by the script" $off.Ok
+Expect-Equal "a null maximum is not reported as a limit" $off.Limit "report only"
 
 $report = Test-JsonOutput -Out $noisy -Err "" -Context @{}
 Expect-True "a report-only case passes" $report.Ok

@@ -44,6 +44,9 @@ main :: proc() {
 	headless.configure({bits_per_pixel = opts.export_bpp})
 
 	parsed := cli.parse(os.args)
+	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
+		os.exit(2)
+	}
 	switch parsed.command {
 	case .List_Tests:
 		if !validate_registry() {

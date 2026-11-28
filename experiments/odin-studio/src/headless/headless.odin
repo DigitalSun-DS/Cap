@@ -130,40 +130,6 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_end()
 }
 
-edit_push :: proc(stack: ^[dynamic]history.Snapshot, timeline: ^model.Timeline) {
-	history.push(stack, history.take(timeline))
-}
-
-edit_undo :: proc(
-	timeline: ^model.Timeline,
-	undo, redo: ^[dynamic]history.Snapshot,
-) -> bool {
-	if len(undo) == 0 {
-		return false
-	}
-	history.push(redo, history.take(timeline))
-	last := len(undo) - 1
-	history.apply(&undo[last], timeline)
-	history.free(&undo[last])
-	pop(undo)
-	return true
-}
-
-edit_redo :: proc(
-	timeline: ^model.Timeline,
-	undo, redo: ^[dynamic]history.Snapshot,
-) -> bool {
-	if len(redo) == 0 {
-		return false
-	}
-	history.push(undo, history.take(timeline))
-	last := len(redo) - 1
-	history.apply(&redo[last], timeline)
-	history.free(&redo[last])
-	pop(redo)
-	return true
-}
-
 run_edit :: proc(path: string) {
 	harness.test_begin("edit", .Software)
 	if path == "" {
@@ -183,16 +149,16 @@ run_edit :: proc(path: string) {
 
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	undo: [dynamic]history.Snapshot
-	redo: [dynamic]history.Snapshot
-	defer history.clear_all(&undo)
-	defer history.clear_all(&redo)
+	undo := history.stack_init()
+	redo := history.stack_init()
+	defer history.stack_clear(&undo)
+	defer history.stack_clear(&redo)
 
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
 	full := min(duration, 3.0)
 	_ = model.timeline_add_clip(&timeline, source, 0, full, 1)
 
-	edit_push(&undo, &timeline)
+	history.record(&undo, &redo, &timeline)
 	if !harness.test_require(model.timeline_trim_end(&timeline, 0, full * 0.8), "trim the clip") {
 		harness.test_end()
 		return
@@ -203,7 +169,7 @@ run_edit :: proc(path: string) {
 		return
 	}
 
-	edit_push(&undo, &timeline)
+	history.record(&undo, &redo, &timeline)
 	split_at := trimmed * 0.5
 	new_index, split_ok := model.timeline_split(&timeline, split_at)
 	if !harness.test_require(split_ok && new_index == 1, "split at the playhead") {
@@ -219,20 +185,20 @@ run_edit :: proc(path: string) {
 		"the split preserves the duration",
 	)
 
-	edit_push(&undo, &timeline)
+	history.record(&undo, &redo, &timeline)
 	if !harness.test_require(model.timeline_delete(&timeline, 1), "delete the selected clip") {
 		harness.test_end()
 		return
 	}
 	_ = harness.test_require(len(timeline.clips) == 1, "the delete removes the clip")
 
-	if !harness.test_require(edit_undo(&timeline, &undo, &redo), "undo the delete") {
+	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the delete") {
 		harness.test_end()
 		return
 	}
 	_ = harness.test_require(len(timeline.clips) == 2, "undo restores the deleted clip")
 
-	if !harness.test_require(edit_undo(&timeline, &undo, &redo), "undo the split") {
+	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the split") {
 		harness.test_end()
 		return
 	}
@@ -242,7 +208,7 @@ run_edit :: proc(path: string) {
 		"undo restores the trimmed duration",
 	)
 
-	if !harness.test_require(edit_redo(&timeline, &undo, &redo), "redo the split") {
+	if !harness.test_require(history.redo(&undo, &redo, &timeline), "redo the split") {
 		harness.test_end()
 		return
 	}
@@ -277,8 +243,8 @@ run_edit :: proc(path: string) {
 
 	harness.test_metric("clips", f64(len(timeline.clips)))
 	harness.test_metric("duration_s", model.timeline_duration(&timeline))
-	harness.test_metric("undo_depth", f64(len(undo)))
-	harness.test_metric("redo_depth", f64(len(redo)))
+	harness.test_metric("undo_depth", f64(len(undo.items)))
+	harness.test_metric("redo_depth", f64(len(redo.items)))
 	harness.test_end()
 }
 

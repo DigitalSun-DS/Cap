@@ -4,6 +4,11 @@
 `src/harness` and `src/headless` that links no BUI, no win32 and no `src/lib`, so
 it builds and runs on a clean checkout with only Odin and FFmpeg.
 
+`test-all/` imports every pure package so `odin test tools/test-all
+-all-packages` runs every `@(test)` suite in one build. `scripts/check.ps1`
+uses it for the default tier 0 pass; use `-Only <package>` when you need one
+suite in isolation.
+
 Build it from `experiments/odin-studio`:
 
 ```powershell

@@ -17,6 +17,7 @@ import "editor_state"
 import "export"
 import "history"
 import "model"
+import "preview_policy"
 import "thumbs"
 
 Drag_Mode :: enum {
@@ -32,8 +33,6 @@ Media :: struct {
 	loaded:         bool,
 	failed:         bool,
 }
-
-Editor_Snapshot :: history.Snapshot
 
 Editor :: struct {
 	timeline:       model.Timeline,
@@ -107,8 +106,8 @@ Editor :: struct {
 	last_video_seek: time.Time,
 	last_audio_restart: time.Time,
 	last_thumb:     int,
-	undo:           [dynamic]Editor_Snapshot,
-	redo:           [dynamic]Editor_Snapshot,
+	undo:           history.Stack,
+	redo:           history.Stack,
 }
 
 editor: Editor
@@ -117,7 +116,6 @@ timeline_class: bui.BKCustomClass
 timeline_grip_class: bui.BKCustomClass
 scrub_class: bui.BKCustomClass
 
-MAX_UNDO :: history.MAX_SNAPSHOTS
 EDITOR_AUDIO_STARVE_SECONDS :: 0.15
 TIMELINE_MIN_HEIGHT :: 100
 TIMELINE_DEFAULT_HEIGHT :: 120
@@ -529,7 +527,7 @@ editor_refresh_thumb :: proc(at: f64) {
 }
 
 editor_scrub_width :: proc(src_w, src_h: int) -> int {
-	width := preview_width_for(src_w, src_h)
+	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
 	if editor.preview_frame != nil && src_w > 0 && src_h > 0 {
 		rect: [4]c.int
 		bui.BK_node_rect(editor.preview_frame, &rect[0])
@@ -1084,31 +1082,14 @@ editor_zoom_center :: proc(factor: f64) {
 	editor_zoom(timeline_node_width() * 0.5, factor)
 }
 
-editor_snapshot_take :: proc() -> Editor_Snapshot {
-	return history.take(&editor.timeline)
-}
-
-editor_snapshot_free :: proc(snapshot: ^Editor_Snapshot) {
-	history.free(snapshot)
-}
-
-editor_snapshot_apply :: proc(snapshot: ^Editor_Snapshot) {
-	history.apply(snapshot, &editor.timeline)
+editor_history_clamp :: proc() {
 	editor.selected = clamp(editor.selected, -1, len(editor.timeline.clips) - 1)
 	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
 	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 }
 
-editor_stack_push :: proc(stack: ^[dynamic]Editor_Snapshot, snapshot: Editor_Snapshot) {
-	history.push(stack, snapshot)
-}
-
 editor_push_undo :: proc() {
-	editor_stack_push(&editor.undo, editor_snapshot_take())
-	for &snapshot in editor.redo {
-		editor_snapshot_free(&snapshot)
-	}
-	clear(&editor.redo)
+	history.record(&editor.undo, &editor.redo, &editor.timeline)
 }
 
 editor_commit_edit :: proc() {
@@ -1146,8 +1127,7 @@ editor_split_at_playhead :: proc() {
 	editor_push_undo()
 	new_index, ok := model.timeline_split(&editor.timeline, editor.playhead)
 	if !ok {
-		editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
-		pop(&editor.undo)
+		history.stack_drop(&editor.undo)
 		set_status("Split needs the playhead inside a clip")
 		return
 	}
@@ -1174,8 +1154,7 @@ editor_delete_selected :: proc() {
 	}
 	editor_push_undo()
 	if !model.timeline_delete(&editor.timeline, editor.selected) {
-		editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
-		pop(&editor.undo)
+		history.stack_drop(&editor.undo)
 		return
 	}
 	editor.active_clip = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
@@ -1188,18 +1167,18 @@ editor_delete_selected :: proc() {
 }
 
 editor_undo :: proc() {
-	if len(editor.undo) == 0 {
+	if len(editor.undo.items) == 0 {
 		set_status("Nothing to undo")
 		return
 	}
 	if editor.playing {
 		editor_pause()
 	}
-	editor_stack_push(&editor.redo, editor_snapshot_take())
-	remove_last := len(editor.undo) - 1
-	editor_snapshot_apply(&editor.undo[remove_last])
-	editor_snapshot_free(&editor.undo[remove_last])
-	pop(&editor.undo)
+	if !history.undo(&editor.undo, &editor.redo, &editor.timeline) {
+		set_status("Nothing to undo")
+		return
+	}
+	editor_history_clamp()
 	editor.dirty = true
 	editor.last_edit = time.now()
 	editor_show_time(editor.playhead, true)
@@ -1208,18 +1187,18 @@ editor_undo :: proc() {
 }
 
 editor_redo :: proc() {
-	if len(editor.redo) == 0 {
+	if len(editor.redo.items) == 0 {
 		set_status("Nothing to redo")
 		return
 	}
 	if editor.playing {
 		editor_pause()
 	}
-	editor_stack_push(&editor.undo, editor_snapshot_take())
-	remove_last := len(editor.redo) - 1
-	editor_snapshot_apply(&editor.redo[remove_last])
-	editor_snapshot_free(&editor.redo[remove_last])
-	pop(&editor.redo)
+	if !history.redo(&editor.undo, &editor.redo, &editor.timeline) {
+		set_status("Nothing to redo")
+		return
+	}
+	editor_history_clamp()
 	editor.dirty = true
 	editor.last_edit = time.now()
 	editor_show_time(editor.playhead, true)
@@ -1282,10 +1261,7 @@ editor_end_trim :: proc() {
 	case .None:
 		return
 	case .Cancel:
-		if len(editor.undo) > 0 {
-			editor_snapshot_free(&editor.undo[len(editor.undo) - 1])
-			pop(&editor.undo)
-		}
+		history.stack_drop(&editor.undo)
 		editor_show_video()
 	case .Commit:
 		editor_show_video()
@@ -1951,8 +1927,8 @@ editor_unload :: proc() {
 	delete(editor.media)
 	editor.media = nil
 
-	history.clear_all(&editor.undo)
-	history.clear_all(&editor.redo)
+	history.stack_clear(&editor.undo)
+	history.stack_clear(&editor.redo)
 
 	model.timeline_clear(&editor.timeline)
 	if editor.project_path != "" {
@@ -2097,6 +2073,8 @@ editor_build_grip :: proc() -> ^bui.BKNode {
 }
 
 editor_init :: proc() {
+	editor.undo = history.stack_init()
+	editor.redo = history.stack_init()
 	editor.timeline_height = TIMELINE_DEFAULT_HEIGHT
 	timeline_class = bui.BKCustomClass {
 		event     = timeline_event,

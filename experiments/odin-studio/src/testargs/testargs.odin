@@ -1,0 +1,54 @@
+package testargs
+
+MAX_GATES :: 16
+
+Args :: struct {
+	name:                 string,
+	perf:                 bool,
+	open_path:            string,
+	open_project:         string,
+	keep_project:         bool,
+	player_seconds:       f64,
+	player_seek:          f64,
+	av_sync_seconds:      f64,
+	rate_speed:           f64,
+	bench_steps:          int,
+	bench_step_frames:    int,
+	record_seconds:       int,
+	record_fps:           int,
+	record_mic:           bool,
+	record_system_audio:  bool,
+	record_display:       int,
+	record_window:        string,
+	record_window_region: bool,
+	record_area:          [4]int,
+	has_record_area:      bool,
+	gates:                [MAX_GATES]string,
+	gate_count:           int,
+}
+
+defaults :: proc() -> Args {
+	return {
+		player_seconds    = 10,
+		player_seek       = 5,
+		av_sync_seconds   = 6,
+		rate_speed        = 2,
+		bench_steps       = 30,
+		bench_step_frames = 4,
+		record_seconds    = 1,
+		record_fps        = 30,
+		record_mic        = true,
+	}
+}
+
+add_gate :: proc(args: ^Args, gate: string) {
+	if args.gate_count >= len(args.gates) {
+		return
+	}
+	args.gates[args.gate_count] = gate
+	args.gate_count += 1
+}
+
+gates :: proc(args: ^Args) -> []string {
+	return args.gates[:args.gate_count]
+}

@@ -3,6 +3,7 @@ package cli
 import "core:strconv"
 
 import "../harness"
+import "../testargs"
 
 Command :: enum u8 {
 	Ui,
@@ -18,23 +19,13 @@ Result :: struct {
 	command: Command,
 	json:    bool,
 	setting: string,
-	args:    harness.Test_Args,
+	args:    testargs.Args,
 }
 
 parse :: proc(argv: []string) -> Result {
 	result := Result {
 		command = .Ui,
-		args = harness.Test_Args {
-			player_seconds    = 10,
-			player_seek       = 5,
-			av_sync_seconds   = 6,
-			rate_speed        = 2,
-			bench_steps       = 30,
-			bench_step_frames = 4,
-			record_seconds    = 1,
-			record_fps        = 30,
-			record_mic        = true,
-		},
+		args = testargs.defaults(),
 	}
 
 	for index := 1; index < len(argv); index += 1 {
@@ -48,6 +39,8 @@ parse :: proc(argv: []string) -> Result {
 			}
 		case "--json":
 			result.json = true
+		case "--perf":
+			result.args.perf = true
 		case "--open":
 			if index + 1 < len(argv) {
 				index += 1
@@ -135,6 +128,11 @@ parse :: proc(argv: []string) -> Result {
 			if index + 1 < len(argv) {
 				index += 1
 				result.args.bench_step_frames = max(int_value(argv[index], 4), 1)
+			}
+		case "--gate":
+			if index + 1 < len(argv) {
+				index += 1
+				testargs.add_gate(&result.args, argv[index])
 			}
 		case "--test":
 			if index + 1 < len(argv) {

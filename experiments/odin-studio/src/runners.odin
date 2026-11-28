@@ -7,27 +7,24 @@ import "harness"
 import "headless"
 import "recorder"
 import "settings"
+import "testargs"
 
-ui_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
-	return .Open_Ui
-}
-
-encode_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+encode_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_encode_test()
 	return .Done
 }
 
-mic_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+mic_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_mic_test()
 	return .Done
 }
 
-mux_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+mux_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_mux_test()
 	return .Done
 }
 
-record_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+record_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	source := recorder.Source{kind = .Display, display_index = args.record_display}
 	if args.has_record_area {
 		source = recorder.source_from_area(
@@ -61,43 +58,43 @@ record_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
 	return .Done
 }
 
-decode_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+decode_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	decode_test(args.open_path)
 	return .Done
 }
 
-decode_compare_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+decode_compare_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	decode_compare_test(args.open_path)
 	return .Done
 }
 
-scrub_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_scrub_benchmark(args.open_path, args.bench_steps, args.bench_step_frames)
 	return .Done
 }
 
-audio_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	preview_audio_test(args.open_path)
 	preview_audio_shutdown()
 	return .Done
 }
 
-system_audio_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+system_audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	recorder.system_audio_test(settings.app_settings.system_device)
 	return .Done
 }
 
-scale_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+scale_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	recorder.scale_test()
 	return .Done
 }
 
-list_sources_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+list_sources_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	list_sources()
 	return .Done
 }
 
-list_audio_devices_runner :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+list_audio_devices_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	list_audio_devices()
 	return .Done
 }
@@ -107,15 +104,9 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"mic", mic_runner},
 	{"mux", mux_runner},
 	{"record", record_runner},
-	{"smoke", ui_runner},
-	{"shot", ui_runner},
 	{"decode", decode_runner},
 	{"decode-compare", decode_compare_runner},
 	{"scrub", scrub_runner},
-	{"player", ui_runner},
-	{"player-seek", ui_runner},
-	{"av-sync", ui_runner},
-	{"rate", ui_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},
 	{"scale", scale_runner},
@@ -123,7 +114,10 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"list-audio-devices", list_audio_devices_runner},
 }
 
-dispatch_test :: proc(args: ^harness.Test_Args) -> harness.Runner_Result {
+dispatch_test :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	if ui_test_exists(args.name) {
+		return .Open_Ui
+	}
 	for entry in headless.runners() {
 		if entry.name == args.name {
 			return entry.run(args)
@@ -166,7 +160,7 @@ validate_registry :: proc() -> bool {
 				ok = false
 			}
 		case .App:
-			if !has_runner(APP_RUNNERS[:], spec.name) {
+			if !ui_test_exists(spec.name) && !has_runner(APP_RUNNERS[:], spec.name) {
 				fmt.eprintf("registry: %s is scope app but has no app runner\n", spec.name)
 				ok = false
 			}
@@ -175,6 +169,12 @@ validate_registry :: proc() -> bool {
 	for entry in APP_RUNNERS {
 		if _, known := harness.test_spec_by_name(entry.name); !known {
 			fmt.eprintf("registry: app runner %s has no registry row\n", entry.name)
+			ok = false
+		}
+	}
+	for entry in UI_RUNNERS {
+		if _, known := harness.test_spec_by_name(entry.name); !known {
+			fmt.eprintf("registry: ui runner %s has no registry row\n", entry.name)
 			ok = false
 		}
 	}

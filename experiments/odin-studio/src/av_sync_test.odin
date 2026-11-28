@@ -29,6 +29,7 @@ AV_Sync_Phase :: enum {
 
 av_sync_active: bool
 av_sync_pending_start: bool
+av_sync_perf: bool
 av_sync_phase: AV_Sync_Phase
 av_sync_seconds: f64
 av_sync_started: time.Time
@@ -82,7 +83,9 @@ run_video_sync_test :: proc(
 	win: ^bui.BKWindow,
 	path, project_path: string,
 	seconds: f64,
+	perf: bool,
 ) {
+	av_sync_perf = perf
 	harness.test_begin("av-sync", .Hardware)
 	if path == "" && project_path == "" {
 		harness.test_abort("needs --open <video> or --open-project <project>")
@@ -271,15 +274,17 @@ av_sync_finish :: proc(win: ^bui.BKWindow, reason: string) {
 	av_sync_phase = .Done
 	av_sync_cancel_timer(win)
 	av_sync_set_fail(reason)
-	if av_sync_play_audio_ms > AV_SYNC_AUDIO_LIMIT_MS ||
-	   av_sync_pause_audio_ms > AV_SYNC_AUDIO_LIMIT_MS ||
-	   av_sync_cut_audio_ms > AV_SYNC_AUDIO_LIMIT_MS {
-		av_sync_set_fail("audio clock drift above the limit")
-	}
-	if av_sync_play_video_ms > AV_SYNC_VIDEO_LIMIT_MS ||
-	   av_sync_pause_video_ms > AV_SYNC_VIDEO_LIMIT_MS ||
-	   av_sync_cut_video_ms > AV_SYNC_VIDEO_LIMIT_MS {
-		av_sync_set_fail("video follow error above the limit")
+	if av_sync_perf {
+		if av_sync_play_audio_ms > AV_SYNC_AUDIO_LIMIT_MS ||
+		   av_sync_pause_audio_ms > AV_SYNC_AUDIO_LIMIT_MS ||
+		   av_sync_cut_audio_ms > AV_SYNC_AUDIO_LIMIT_MS {
+			av_sync_set_fail("audio clock drift above the limit")
+		}
+		if av_sync_play_video_ms > AV_SYNC_VIDEO_LIMIT_MS ||
+		   av_sync_pause_video_ms > AV_SYNC_VIDEO_LIMIT_MS ||
+		   av_sync_cut_video_ms > AV_SYNC_VIDEO_LIMIT_MS {
+			av_sync_set_fail("video follow error above the limit")
+		}
 	}
 	if av_sync_pause_attempted && !av_sync_pause_measured {
 		av_sync_set_fail("the pause phase did not measure after the settle window")

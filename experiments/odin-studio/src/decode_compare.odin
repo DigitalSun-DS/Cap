@@ -8,6 +8,7 @@ import "export"
 import "ffmpeg"
 import "harness"
 import "mf"
+import "preview_policy"
 
 DECODE_COMPARE_MAX_RMSE :: 0.06
 DECODE_COMPARE_FRACTIONS := [5]f64{0.0, 0.05, 0.25, 0.5, 0.9}
@@ -94,7 +95,7 @@ decode_compare_test :: proc(path: string) {
 	defer mf.thread_shutdown()
 
 	_, src_w, src_h, _, _, _ := export.probe_media(path)
-	compare_w := preview_width_for(src_w, src_h)
+	compare_w := preview_policy.width_for(src_w, src_h, preview_width_cap)
 
 	reader: mf.Reader
 	opened, open_err := mf.open(&reader, path, u32(compare_w))

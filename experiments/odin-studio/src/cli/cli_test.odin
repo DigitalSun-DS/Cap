@@ -38,6 +38,20 @@ test_test_flag_wins_over_the_ui :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_gates_are_collected_in_order :: proc(t: ^testing.T) {
+	result := parse_args("--test", "scrub", "--gate", "drag_p95_ms=26", "--gate", "frames>=7")
+	testing.expect(t, result.args.gate_count == 2, "both gates are collected")
+	testing.expect(t, result.args.gates[0] == "drag_p95_ms=26", "the first gate survives")
+	testing.expect(t, result.args.gates[1] == "frames>=7", "the second gate survives")
+}
+
+@(test)
+test_perf_flag_enables_the_acceptance_bar :: proc(t: ^testing.T) {
+	result := parse_args("--test", "player", "--perf")
+	testing.expect(t, result.args.perf, "the performance bar is opt-in")
+}
+
+@(test)
 test_listing_wins_over_a_case_flag :: proc(t: ^testing.T) {
 	result := parse_args("--decode-test", "--list-tests", "--json")
 	testing.expect(t, result.command == .List_Tests, "listing wins")

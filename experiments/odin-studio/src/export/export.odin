@@ -9,6 +9,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
+import "../audio_graph"
 import "../ffmpeg"
 import "../model"
 
@@ -483,21 +484,19 @@ write_filter_graph :: proc(
 
 @(private="package")
 write_atempo :: proc(builder: ^strings.Builder, speed: f64) {
-	if !is_finite(speed) || speed <= 0 || abs(speed - 1) <= 1e-9 {
-		return
-	}
-	// FFmpeg's atempo only accepts factors in 0.5..2.0, so chained factors cover other speeds.
-	remaining := speed
-	for remaining > 2 {
-		strings.write_string(builder, ",atempo=2")
-		remaining /= 2
-	}
-	for remaining < 0.5 {
-		strings.write_string(builder, ",atempo=0.5")
-		remaining /= 0.5
-	}
-	if abs(remaining - 1) > 1e-9 {
-		fmt.sbprintf(builder, ",atempo=%.6f", remaining)
+	factors: [64]f64
+	count := audio_graph.atempo_factors(speed, factors[:])
+	for factor, index in factors[:count] {
+		switch {
+		case index == count - 1:
+			fmt.sbprintf(builder, ",atempo=%.6f", factor)
+		case factor == 2:
+			strings.write_string(builder, ",atempo=2")
+		case factor == 0.5:
+			strings.write_string(builder, ",atempo=0.5")
+		case:
+			fmt.sbprintf(builder, ",atempo=%.6f", factor)
+		}
 	}
 }
 

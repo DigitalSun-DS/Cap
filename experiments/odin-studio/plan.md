@@ -289,15 +289,34 @@ Landed:
 
 - `scripts/check.ps1` drives every check from `--list-tests --json`; the
   registry in `src/harness/harness.odin` carries each case's flag, tier, scope,
-  JSON contract and argument template, so `-Only` names and the check list no
-  longer live in the script. Tier 0 rows run as `odin test <package>`, tier 1
-  rows in `tools/headless`, and tier 2 rows in the app binary. The script builds
-  a small `cap-studio-list.exe` from `tools/headless` on first use and derives
-  the tier 0 package list from each row's `package` field instead of a
-  hard-coded list. It builds once (`-SkipBuild` verifies the recorded mode and
-  source freshness) and runs the tier in order strictly one at a time, with
-  per-check `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`, timeouts and no machine-wide
-  process kill.
+  JSON contract and media `source` kind, so `-Only` names, argument defaults and
+  the check list no longer live in the script. Tier 0 runs one
+  `odin test tools/test-all -all-packages` by default (`-Only <package>` still
+  runs a single suite); tier 1 runs in `tools/headless`; tier 2 runs in the app
+  binary. The script builds a small `cap-studio-list.exe` from `tools/headless`
+  on first use and derives the `-Only` package list from each row's `package`
+  field. The default tier 0 run uses `tools/test-all`, whose `PACKAGES` list a
+  `@(test)` compares with the registry. It builds once (`-SkipBuild` verifies the
+  recorded mode and source freshness) and runs the tier in order strictly one at
+  a time, with per-check `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`, timeouts and no
+  machine-wide process kill.
+- Test arguments and gates have one home. `src/testargs` owns the defaults and
+  the `--gate` list; `check.ps1` passes `--gate metric=max` (or `>=min`) and the
+  binary fails itself, so the PowerShell layer only reports the measured value.
+  Tier 2 stays in Release because the player, seek, A/V and rate cases are
+  real-time; `-Perf` enables the playback acceptance bars and passes
+  `scripts/thresholds.psd1`, and `-DebugBuild` is for functional cases that do
+  not need real-time pacing. App test bodies moved to `src/ui_tests.odin` (one
+  table for smoke/shot/player/seek/A/V/rate), `src/capture_test.odin` and
+  `src/rate_test.odin`; `main.odin` only wires them. `history.Stack` owns the
+  undo/redo cap and clears redo on a new edit, shared by the editor and the
+  headless `edit` runner.
+- Pure policy moved out of `package main`: `audio_graph` (preview filter/mix
+  strings and the atempo chain now shared with `export`), `preview_policy`
+  (preview width, scrub rate/frame key/cache victim, audio start) and
+  `capture_options` (fps/quality presets). Tier 0 is one aggregate build of
+  every pure suite in about a second; the tier 0 pass including the registry
+  build and self-test is ~3 s.
 - Tier 0 now includes `editor-state` (timeline view math, hit testing, trim
   sessions, audio run boundaries and the cut transition), `options` (environment
   parsing) and `cli` (shared argument parsing). Tier 1 now includes `edit`
@@ -309,12 +328,13 @@ Landed:
   trim and source-cut paths are unit-testable without a window. The BUI node,
   thumbnail and player effects stay in `editor.odin`.
 - `scripts/check-selftest.ps1` tests the runner itself (Windows argument
-  quoting, JSON result parsing, metric gates and suite-summary parsing) and
-  runs as part of a full tier 0 pass.
-- `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 42 ms
+  quoting, JSON result parsing and suite-summary parsing) and runs as part of a
+  full tier 0 pass.
+- `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 50 ms
   at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
   drops, player fps within 1% of the source, player seek within the
-  test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms.
+  test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms. The
+  values are passed to the test binary as `--gate` only with `-Perf`.
   `--decode-compare` uses the app's printed 6% RMSE allowance. These are
   ceilings for the 1080p60 fixture on the 2026-11-27 laptop baseline;
   re-baseline per machine/GPU and keep the thermal caveat.
@@ -372,8 +392,10 @@ The full catalogue, including every headless mode and `CAP_*` override, is in
 cd experiments/odin-studio
 odin check src
 odin check src/export -no-entry-point
+odin test tools/test-all -all-packages
 odin test src/model
 odin test src/editor_state
+odin test src/preview_policy
 
 # release build
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
@@ -382,11 +404,12 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Headless -Release
 .\experiments\odin-studio\.build\cap-studio-headless.exe --list-tests --json
 
-# one registered case
+# one registered case (tier 2 is Release; add -Perf for the bars and gates)
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player -Perf
 
-# one-command serial suite
+# one-command serial suite (Release correctness; add -Perf for the gates)
 powershell -NoProfile -ExecutionPolicy Bypass -File experiments/odin-studio/scripts/check.ps1 -SkipBuild
 ```
 

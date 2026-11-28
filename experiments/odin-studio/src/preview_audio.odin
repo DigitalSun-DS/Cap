@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:math"
 import "core:mem"
 import "core:os/os2"
 import "core:strings"
@@ -13,21 +12,17 @@ import "base:runtime"
 
 import ma "vendor:miniaudio"
 
+import "audio_graph"
 import "ffmpeg"
+import "preview_policy"
 import "settings"
 
-PREVIEW_AUDIO_RATE :: 48000
+PREVIEW_AUDIO_RATE :: audio_graph.RATE
 PREVIEW_AUDIO_CHANNELS :: 2
 PREVIEW_AUDIO_RING_FRAMES :: 96000
-PREVIEW_AUDIO_PREBUFFER :: 0.25
+PREVIEW_AUDIO_PREBUFFER :: preview_policy.AUDIO_START.prebuffer
 
-Preview_Audio_Track :: struct {
-	path:  string,
-	start: f64,
-	span:  f64,
-	delay: f64,
-	gain:  f32,
-}
+Preview_Audio_Track :: audio_graph.Track
 
 Preview_Audio_Session :: struct {
 	ring:           []i16,
@@ -171,79 +166,6 @@ preview_audio_refresh_device :: proc() {
 	}
 }
 
-preview_audio_filter :: proc(speed: f64) -> string {
-	if math.is_nan(speed) || math.is_inf(speed) || speed <= 0 {
-		return ""
-	}
-	builder := strings.builder_make()
-	remaining := speed
-	first := true
-	write_step :: proc(builder: ^strings.Builder, first: ^bool, value: f64) {
-		if value <= 0 {
-			return
-		}
-		if !first^ {
-			strings.write_byte(builder, ',')
-		}
-		fmt.sbprintf(builder, "atempo=%.6f", value)
-		first^ = false
-	}
-	for remaining < 0.5 {
-		write_step(&builder, &first, 0.5)
-		remaining /= 0.5
-	}
-	for remaining > 2.0 {
-		write_step(&builder, &first, 2.0)
-		remaining /= 2.0
-	}
-	if abs(remaining - 1.0) > 0.0001 {
-		write_step(&builder, &first, remaining)
-	}
-	return strings.to_string(builder)
-}
-
-preview_audio_graph :: proc(
-	tracks: []Preview_Audio_Track,
-	indices: []int,
-	tempo: string,
-	output_span: f64,
-) -> string {
-	builder := strings.builder_make()
-	for input_index, track_index in indices {
-		track := tracks[track_index]
-		fmt.sbprintf(
-			&builder,
-			"[%d:a]aformat=sample_fmts=fltp:sample_rates=%d:channel_layouts=stereo",
-			input_index,
-			PREVIEW_AUDIO_RATE,
-		)
-		if tempo != "" {
-			strings.write_byte(&builder, ',')
-			strings.write_string(&builder, tempo)
-		}
-		if track.gain > 0 && abs(f64(track.gain) - 1) > 0.0001 {
-			fmt.sbprintf(&builder, ",volume=%.6f", track.gain)
-		}
-		if track.delay > 0.0005 {
-			delay_ms := max(int(math.round(track.delay * 1000)), 1)
-			fmt.sbprintf(&builder, ",adelay=%d|%d", delay_ms, delay_ms)
-		}
-		if len(indices) > 1 {
-			fmt.sbprintf(&builder, "[a%d];", input_index)
-		}
-	}
-	if len(indices) > 1 {
-		for input_index in 0 ..< len(indices) {
-			fmt.sbprintf(&builder, "[a%d]", input_index)
-		}
-		fmt.sbprintf(&builder, "amix=inputs=%d:duration=longest:dropout_transition=0:normalize=0,", len(indices))
-		fmt.sbprintf(&builder, "apad=whole_dur=%.6f,atrim=0:%.6f[mix]", output_span, output_span)
-	} else {
-		fmt.sbprintf(&builder, ",apad=whole_dur=%.6f,atrim=0:%.6f[mix]", output_span, output_span)
-	}
-	return strings.to_string(builder)
-}
-
 preview_audio_worker :: proc(t: ^thread.Thread) {
 	context = runtime.default_context()
 	session := cast(^Preview_Audio_Session)t.data
@@ -292,11 +214,11 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 		append(&args, "-ss", start, "-t", span, "-i", track.path)
 	}
 
-	tempo := preview_audio_filter(speed)
+	tempo := audio_graph.filter(speed)
 	defer if tempo != "" {
 		delete(tempo)
 	}
-	graph := preview_audio_graph(tracks, valid[:valid_count], tempo, output_span)
+	graph := audio_graph.graph(tracks, valid[:valid_count], tempo, output_span)
 	defer delete(graph)
 
 	channels := fmt.aprintf("%d", PREVIEW_AUDIO_CHANNELS)

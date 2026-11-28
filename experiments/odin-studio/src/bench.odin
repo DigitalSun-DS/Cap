@@ -1,12 +1,12 @@
 package main
 
 import "core:fmt"
-import "core:math"
 import "core:slice"
 import "core:time"
 
 import "export"
 import "harness"
+import "preview_policy"
 
 BENCH_REGION_FRACTIONS := [5]f64{0.02, 0.17, 0.5, 0.83, 0.98}
 
@@ -69,7 +69,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 
 	decode_start()
 	defer decode_stop()
-	out_w := preview_width_for(int(width), int(height))
+	out_w := preview_policy.width_for(int(width), int(height), preview_width_cap)
 	if _, warm := bench_wait_frame(path, 0, fps_f, last_frame, out_w); !warm {
 		harness.test_abort("the first frame did not decode")
 		return

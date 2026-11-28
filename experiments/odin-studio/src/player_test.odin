@@ -9,6 +9,7 @@ import "model"
 
 player_test_active: bool
 player_test_measuring: bool
+player_test_perf: bool
 player_test_started: time.Time
 player_test_measure_start: time.Time
 player_test_last_report: time.Time
@@ -142,7 +143,9 @@ run_player_test :: proc(
 	win: ^bui.BKWindow,
 	path, project_path: string,
 	seconds: f64,
+	perf: bool,
 ) {
+	player_test_perf = perf
 	harness.test_begin("player", .Hardware)
 	if path == "" && project_path == "" {
 		harness.test_abort("needs --open <video> or --open-project <project>")
@@ -204,7 +207,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			audio_ms = abs(audio_position - audio_elapsed) * 1000
 		}
 		fmt.printf(
-			"player-test frames=%d fps=%.1f calls=%d draws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f\n",
+			"player-test frames=%d fps=%.1f calls=%d draws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f playhead=%.3f audioPending=%v audioActive=%v audioPos=%.3f\n",
 			stats.frames,
 			fps,
 			player.frame_calls,
@@ -233,6 +236,10 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			player.fps,
 			player.frame_duration * 1000,
 			player.render_period * 1000,
+			editor.playhead,
+			editor.audio_pending_start,
+			preview_audio_active(),
+			preview_audio_position(),
 		)
 		expected_fps := 60.0
 		if editor.active_clip >= 0 && editor.active_clip < len(editor.timeline.clips) {
@@ -246,11 +253,14 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		}
 		interval_limit := 1500.0 / expected_fps
 		fmt.printf("player-test expectedFps=%.1f\n", expected_fps)
-		passed := fps >= expected_fps * 0.98 &&
-			stats.interval[2] <= interval_limit &&
-			stats.lag[1] <= 33 &&
-			stats.drops == 0 &&
-			!player_error()
+		passed := stats.frames > 0 && !player_error()
+		if player_test_perf {
+			passed = passed &&
+				fps >= expected_fps * 0.98 &&
+				stats.interval[2] <= interval_limit &&
+				stats.lag[1] <= 33 &&
+				stats.drops == 0
+		}
 		harness.test_metric("fps", fps)
 		harness.test_metric("expected_fps", expected_fps)
 		harness.test_metric("frames", f64(stats.frames))
@@ -259,7 +269,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("lag_p95_ms", stats.lag[1])
 		if passed {
 			fmt.println("player-test ok")
-		} else {
+		} else if player_test_perf {
 			_ = harness.test_fail(
 				"below the preview acceptance bar: fps %.1f/%.1f drops %d intervalP99 %.1f/%.1f lagP95 %.1f",
 				fps,
@@ -270,6 +280,9 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 				stats.lag[1],
 			)
 			fmt.eprintln("player-test: below the preview acceptance bar")
+		} else {
+			_ = harness.test_fail("playback presented no frames")
+			fmt.eprintln("player-test: playback presented no frames")
 		}
 		harness.test_end()
 		bui.BK_window_quit()

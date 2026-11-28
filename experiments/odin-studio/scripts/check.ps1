@@ -12,6 +12,7 @@ param(
     [string]$Tier = "all",
     [switch]$DebugBuild,
     [switch]$ReleaseBuild,
+    [switch]$Perf,
     [switch]$Headless,
     [string]$Only = ""
 )
@@ -66,9 +67,9 @@ if ($DebugBuild -and $ReleaseBuild) {
 }
 $script:buildMode = "Debug"
 if ($script:tierIndex -ge 2) { $script:buildMode = "Release" }
-if ($ReleaseBuild) { $script:buildMode = "Release" }
+if ($ReleaseBuild -or $Perf) { $script:buildMode = "Release" }
 if ($DebugBuild) { $script:buildMode = "Debug" }
-$script:buildModeForced = [bool]($DebugBuild -or $ReleaseBuild)
+$script:buildModeForced = [bool]($DebugBuild -or $ReleaseBuild -or $Perf)
 $script:perfInformational = ($script:buildMode -eq "Debug") -or ($script:tierIndex -le 1)
 
 $script:onlyNames = @()
@@ -319,10 +320,15 @@ function Invoke-ProcessWithTimeout {
     }
 }
 
+function Test-DesktopLocked {
+    return $null -ne (Get-Process LogonUI, LockApp -ErrorAction SilentlyContinue)
+}
+
 function Invoke-PackageCheck {
     param(
         [string]$Name,
-        [string]$Package
+        [string]$Package,
+        [switch]$AllPackages
     )
     $odin = Resolve-Odin
     if ($odin -eq "") {
@@ -342,7 +348,11 @@ function Invoke-PackageCheck {
         CAP_TEST_DIR      = $packageDir
         CAP_SETTINGS_PATH = (Join-Path $packageDir "settings.json")
     }
-    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("test", $packagePath) -WorkingDirectory $workDir -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $environment
+    $testArguments = @("test", $packagePath)
+    if ($AllPackages) {
+        $testArguments += "-all-packages"
+    }
+    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments $testArguments -WorkingDirectory $workDir -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $environment
     if ($run.TimedOut) {
         Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $modelTimeout)
         return
@@ -550,7 +560,12 @@ function Write-Summary {
     } else {
         $lines += "Build mode: $($script:buildMode)"
     }
-    if ($script:perfInformational) {
+    if ($Perf) {
+        $lines += "Perf gates: enforced in the test binary (acceptance bars + thresholds)"
+    } else {
+        $lines += "Perf gates: off (pass -Perf to enforce the acceptance bars and thresholds)"
+    }
+    if ($script:perfInformational -and $Perf) {
         $lines += "Perf gates: informational only, not authoritative ($($script:thresholds.DebugPerfCaveat))"
     }
     $lines += "Fixture: $script:fixturePath"
@@ -691,6 +706,7 @@ if ($packageListError -ne "") {
     Write-Host "check.ps1: $packageListError" -ForegroundColor Red
     exit 1
 }
+$script:packageChecks["packages"] = "tools/test-all"
 $appOnlyNames = @($script:onlyNames | Where-Object { -not $script:packageChecks.Contains($_) })
 if ($script:useOnly) {
     $script:modelOnly = ($appOnlyNames.Count -eq 0)
@@ -759,18 +775,24 @@ if ($preflightErrors.Count -gt 0) {
 try {
     if ($script:useOnly) {
         foreach ($packageName in $script:onlyNames) {
-            if ($script:packageChecks.Contains($packageName)) {
+            if ($packageName -eq "packages") {
+                Invoke-PackageCheck -Name "packages" -Package "tools/test-all" -AllPackages
+            } elseif ($script:packageChecks.Contains($packageName)) {
                 Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
             }
         }
     } else {
-        foreach ($packageName in $script:packageChecks.Keys) {
-            Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
-        }
+        Invoke-PackageCheck -Name "packages" -Package "tools/test-all" -AllPackages
     }
 
     if (-not $script:useOnly -and $canRun) {
         Invoke-SelfCheck
+    }
+
+    if ($canRun -and -not $script:modelOnly -and $script:tierIndex -ge 2 -and (Test-DesktopLocked)) {
+        Add-Result -Check "desktop" -Status "FAIL" -Measured "locked" -Limit "-" -Seconds $null -Details "the desktop is locked; unlock it and rerun the tier 2 checks"
+        Write-Host "check.ps1: the desktop is locked; unlock it before tier 2" -ForegroundColor Red
+        $canRun = $false
     }
 
     if ($canRun -and -not $script:modelOnly) {
@@ -872,29 +894,15 @@ try {
             $sourceArguments = @("--open-project", $script:capProjectPath)
         }
 
-        $tokens = @{
-            "{fixture}"            = @($script:fixturePath)
-            "{compare_fixture}"    = @($script:compareFixturePath)
-            "{cap_project}"        = @($script:capProjectPath)
-            "{open_source}"        = $sourceArguments
-            "{player_seconds}"     = @($playerSecondsText)
-            "{av_sync_seconds}"    = @($avSyncSecondsText)
-            "{seek_seconds}"       = @("5")
-            "{bench_steps}"        = @("$benchSteps")
-            "{bench_step_frames}"  = @("$benchStepFrames")
-        }
-        $expandArguments = {
-            param([object[]]$Template)
-            $result = @()
-            foreach ($piece in $Template) {
-                $key = [string]$piece
-                if ($tokens.ContainsKey($key)) {
-                    $result += @($tokens[$key])
-                } else {
-                    $result += $key
-                }
+        $sourceArgumentsFor = {
+            param([string]$Source)
+            switch ($Source) {
+                "file" { return @("--open", $script:fixturePath) }
+                "compare_file" { return @("--open", $script:compareFixturePath) }
+                "cap_project" { return @("--open", $script:capProjectPath) }
+                "file_or_project" { return $sourceArguments }
+                default { return @() }
             }
-            return $result
         }
 
         $variants = @{
@@ -903,10 +911,14 @@ try {
                 @{ Name = "scrub-ffmpeg"; Environment = @{ CAP_SCRUB_DECODER = "ffmpeg" } }
             )
         }
+        $seekGateValue = $null
+        if ($seekGate -gt 0) {
+            $seekGateValue = $seekGate
+        }
         $gates = @{
             "decode"        = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" })
-            "scrub-mf"      = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" })
-            "scrub-ffmpeg"  = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" })
+            "scrub-mf"      = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGateValue; Label = "seek <= $seekGate ms" })
+            "scrub-ffmpeg"  = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGateValue; Label = "seek <= $seekGate ms" })
             "player"        = @(@{ Metric = "drops"; Max = $playerMaxDrops; Label = "drops <= $playerMaxDrops" })
             "player-seek"   = @(@{ Metric = "delta_ms"; Max = ($seekTolerance * 1000); Label = "delta <= $($seekTolerance * 1000) ms" })
             "av-sync"       = @(@{ Metric = "play_audio_ms"; Max = $avAudioLimit; Label = "audio <= $avAudioLimit ms" }, @{ Metric = "play_video_ms"; Max = $avVideoLimit; Label = "video <= $avVideoLimit ms" })
@@ -931,7 +943,22 @@ try {
             if ($spec.name -eq "shot") { continue }
             if ($spec.name -eq "cap-project" -and $script:capProjectPath -eq "") { continue }
 
-            $baseArguments = & $expandArguments ([object[]]$spec.args)
+            $baseArguments = @("--test", [string]$spec.name)
+            if ($Perf) {
+                $baseArguments += "--perf"
+            }
+            $baseArguments += @(& $sourceArgumentsFor ([string]$spec.source))
+            switch ([string]$spec.name) {
+                "scrub" {
+                    $baseArguments += @("--bench-steps", "$benchSteps", "--bench-step-frames", "$benchStepFrames")
+                }
+                "player" {
+                    $baseArguments += @("--player-seconds", $playerSecondsText)
+                }
+                "av-sync" {
+                    $baseArguments += @("--av-sync-seconds", $avSyncSecondsText)
+                }
+            }
             $names = @($spec.name)
             if ($variants.ContainsKey($spec.name)) {
                 $names = @($variants[$spec.name] | ForEach-Object { $_.Name })
@@ -953,14 +980,25 @@ try {
                 $timeout = 300.0
                 if ($timeouts.ContainsKey($name)) { $timeout = [double]$timeouts[$name] }
 
+                $checkArguments = @($baseArguments)
                 $context = @{}
-                if ($gates.ContainsKey($name)) { $context["Gates"] = $gates[$name] }
+                if ($Perf -and $gates.ContainsKey($name)) {
+                    $context["Gates"] = $gates[$name]
+                    foreach ($gate in $gates[$name]) {
+                        if ($gate.ContainsKey("Max") -and $null -ne $gate.Max) {
+                            $checkArguments += @("--gate", ("{0}={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Max))))
+                        }
+                        if ($gate.ContainsKey("Min")) {
+                            $checkArguments += @("--gate", ("{0}>={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Min))))
+                        }
+                    }
+                }
                 if ($name -eq "export") { $context["MaxWallSeconds"] = $exportMaxWall }
 
                 $checks += [pscustomobject]@{
                     Name        = $name
                     Label       = $name
-                    Arguments   = $baseArguments
+                    Arguments   = $checkArguments
                     Timeout     = $timeout
                     Environment = $checkEnvironment
                     Validator   = "Test-JsonOutput"
@@ -987,6 +1025,9 @@ try {
                 exit 1
             }
             $checks = @($checks | Where-Object { $script:onlyNames -contains $_.Name })
+            if ($checks.Count -eq 0) {
+                Add-Result -Check "harness" -Status "FAIL" -Measured "no checks" -Limit "-" -Seconds $null -Details ("no scheduled checks for {0} at tier {1}" -f ($script:onlyNames -join ", "), $script:tierIndex)
+            }
         }
 
         if (-not $script:useOnly) {

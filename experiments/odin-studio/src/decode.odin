@@ -15,6 +15,7 @@ import "export"
 import "ffmpeg"
 import "harness"
 import "mf"
+import "preview_policy"
 
 SCRUB_CACHE_LIMIT :: 48
 SCRUB_PREFETCH_FRAMES :: 8
@@ -27,7 +28,7 @@ Decode_Backend :: enum {
 }
 
 Decode_Cache_Entry :: struct {
-	key:  string,
+	key:  preview_policy.Key,
 	ib:   ^bui.BKImBuf,
 	used: int,
 }
@@ -72,7 +73,8 @@ Decode_Service :: struct {
 	request_gen:    u64,
 	request_source: int,
 	has_request:    bool,
-	last_key:       string,
+	last_key:       preview_policy.Key,
+	has_last_key:   bool,
 	ready_ib:       ^bui.BKImBuf,
 	ready_time:     f64,
 	ready_source:   int,
@@ -87,11 +89,7 @@ Decode_Service :: struct {
 decode: Decode_Service
 
 decode_path_hash :: proc(path: string) -> u64 {
-	hash := u64(0xcbf29ce484222325)
-	for byte in path {
-		hash = (hash ~ u64(byte)) * 0x100000001b3
-	}
-	return hash
+	return preview_policy.path_hash(path)
 }
 
 decode_mf_disabled_for :: proc(path: string) -> bool {
@@ -104,26 +102,15 @@ decode_disable_mf :: proc(path: string) {
 }
 
 scrub_rate :: proc(fps: f64) -> f64 {
-	if math.is_nan(fps) || math.is_inf(fps) || fps < 1 || fps > 240 {
-		return 30
-	}
-	return fps
+	return preview_policy.rate(fps)
 }
 
 scrub_frame_index :: proc(at: f64, fps: f64) -> int {
-	if math.is_nan(at) || math.is_inf(at) || at <= 0 {
-		return 0
-	}
-	return int(at * scrub_rate(fps))
-}
-
-decode_key :: proc(source: int, frame: int) -> string {
-	return fmt.aprintf("%d:%d", source, frame)
+	return preview_policy.frame_index(at, fps)
 }
 
 decode_cache_find :: proc(source: int, frame: int) -> ^bui.BKImBuf {
-	key := decode_key(source, frame)
-	defer delete(key)
+	key := preview_policy.Key{source = source, frame = frame}
 	for &entry in decode.cache {
 		if entry.key == key {
 			entry.used = decode.clock
@@ -135,10 +122,9 @@ decode_cache_find :: proc(source: int, frame: int) -> ^bui.BKImBuf {
 }
 
 decode_cache_add :: proc(source: int, frame: int, ib: ^bui.BKImBuf) {
-	key := decode_key(source, frame)
+	key := preview_policy.Key{source = source, frame = frame}
 	for &entry in decode.cache {
 		if entry.key == key {
-			delete(key)
 			bui.BK_imbuf_free(ib)
 			return
 		}
@@ -148,18 +134,17 @@ decode_cache_add :: proc(source: int, frame: int, ib: ^bui.BKImBuf) {
 	if len(decode.cache) <= SCRUB_CACHE_LIMIT {
 		return
 	}
-	oldest := -1
-	for entry, index in decode.cache {
-		if entry.ib == decode.front || entry.ib == decode.ready_ib || entry.ib == decode.displayed {
-			continue
-		}
-		if oldest < 0 || entry.used < decode.cache[oldest].used {
-			oldest = index
-		}
+	count := min(len(decode.cache), SCRUB_CACHE_LIMIT + 1)
+	used: [SCRUB_CACHE_LIMIT + 1]u64
+	pinned: [SCRUB_CACHE_LIMIT + 1]bool
+	for entry, index in decode.cache[:count] {
+		used[index] = u64(entry.used)
+		pinned[index] =
+			entry.ib == decode.front || entry.ib == decode.ready_ib || entry.ib == decode.displayed
 	}
+	oldest := preview_policy.cache_victim(used[:count], pinned[:count])
 	if oldest >= 0 {
 		bui.BK_imbuf_free(decode.cache[oldest].ib)
-		delete(decode.cache[oldest].key)
 		ordered_remove(&decode.cache, oldest)
 	}
 }
@@ -181,16 +166,24 @@ decode_session_can_serve :: proc(
 	out_w: int,
 	frame: int,
 ) -> bool {
-	if !session.active || session.killed {
-		return false
-	}
-	if session.path != path || session.source != source || session.rate != rate || session.out_w != out_w {
-		return false
-	}
-	if session.backend == .MF {
-		return true
-	}
-	return frame >= session.next_frame && frame <= session.next_frame + SCRUB_CATCHUP_FRAMES
+	return preview_policy.session_serves(
+		preview_policy.Session_State {
+			active = session.active,
+			killed = session.killed,
+			hardware = session.backend == .MF,
+			path = session.path,
+			source = session.source,
+			rate = session.rate,
+			out_w = session.out_w,
+			next_frame = session.next_frame,
+			catchup_frames = SCRUB_CATCHUP_FRAMES,
+		},
+		path,
+		source,
+		rate,
+		out_w,
+		frame,
+	)
 }
 
 decode_session_stop_locked :: proc(service: ^Decode_Service) {
@@ -256,7 +249,7 @@ decode_session_start_ffmpeg :: proc(
 		"fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease",
 		rate_text,
 		out_w,
-		PLAYER_MAX_HEIGHT,
+		preview_policy.PREVIEW_MAX_HEIGHT,
 	)
 	defer delete(filter)
 	args := []string{
@@ -778,9 +771,9 @@ decode_stop :: proc() {
 		delete(decode.request_path)
 		decode.request_path = ""
 	}
-	if decode.last_key != "" {
-		delete(decode.last_key)
-		decode.last_key = ""
+	if decode.has_last_key {
+		decode.last_key = {}
+		decode.has_last_key = false
 	}
 	decode_clear_cache()
 	decode.ready_ib = nil
@@ -795,7 +788,6 @@ decode_stop :: proc() {
 decode_clear_cache :: proc() {
 	for &entry in decode.cache {
 		bui.BK_imbuf_free(entry.ib)
-		delete(entry.key)
 	}
 	delete(decode.cache)
 	decode.cache = nil
@@ -812,12 +804,11 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64, out_w: int)
 		}
 	}
 	frame := scrub_frame_index(at, fps)
-	key := decode_key(source, frame)
+	key := preview_policy.Key{source = source, frame = frame}
 
 	sync.lock(&decode.mutex)
-	if decode.last_key != "" && decode.last_key == key {
+	if decode.has_last_key && decode.last_key == key {
 		sync.unlock(&decode.mutex)
-		delete(key)
 		return
 	}
 	cached := decode_cache_find(source, frame) != nil
@@ -827,8 +818,8 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64, out_w: int)
 			decode_session_stop_locked(&decode)
 		}
 	}
-	previous := decode.last_key
 	decode.last_key = key
+	decode.has_last_key = true
 	if decode.request_path != "" {
 		delete(decode.request_path)
 	}
@@ -843,9 +834,6 @@ decode_request :: proc(source: int, path: string, at: f64, fps: f64, out_w: int)
 	decode.has_request = true
 	sync.cond_signal(&decode.request_cond)
 	sync.unlock(&decode.mutex)
-	if previous != "" {
-		delete(previous)
-	}
 }
 
 decode_take :: proc() -> (ib: ^bui.BKImBuf, source: int, at: f64, ok: bool) {
@@ -919,20 +907,16 @@ decode_invalidate :: proc(source: int) {
 			delete(decode.request_path)
 			decode.request_path = ""
 		}
-		if decode.last_key != "" {
-			delete(decode.last_key)
-			decode.last_key = ""
+		if decode.has_last_key {
+			decode.last_key = {}
+			decode.has_last_key = false
 		}
 		return
 	}
 	for index := len(decode.cache) - 1; index >= 0; index -= 1 {
 		entry := decode.cache[index]
-		prefix := fmt.aprintf("%d:", source)
-		matches := len(entry.key) >= len(prefix) && entry.key[:len(prefix)] == prefix
-		delete(prefix)
-		if matches && entry.ib != decode.front && entry.ib != decode.displayed {
+		if entry.key.source == source && entry.ib != decode.front && entry.ib != decode.displayed {
 			bui.BK_imbuf_free(entry.ib)
-			delete(entry.key)
 			ordered_remove(&decode.cache, index)
 		}
 	}
@@ -947,7 +931,7 @@ decode_test :: proc(path: string) {
 	decode_start()
 	defer decode_stop()
 	_, src_w, src_h, _, _, _ := export.probe_media(path)
-	width := preview_width_for(src_w, src_h)
+	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
 	times := [7]f64{0.0, 0.1, 0.2, 0.3, 0.4, 10.0, 0.2}
 	frames := 0
 	for at in times {
