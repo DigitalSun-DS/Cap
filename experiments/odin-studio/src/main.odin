@@ -15,6 +15,7 @@ import stbi "vendor:stb/image"
 
 import "bui"
 import "export"
+import "headless"
 import "recorder"
 
 App :: struct {
@@ -1136,14 +1137,6 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 	return true
 }
 
-work_dir :: proc() -> string {
-	dir := filepath.dir(os.args[0])
-	if dir == "" {
-		return "."
-	}
-	return dir
-}
-
 shutdown_editor_services :: proc() {
 	export_job_shutdown()
 	editor_unload()
@@ -1264,207 +1257,6 @@ run_mux_test :: proc() {
 	defer delete(output)
 	ok, err := recorder.mux_audio(video, audio, output)
 	fmt.println("mux-test", ok, err)
-}
-
-run_project_test :: proc(path: string, keep := false) {
-	test_begin("project", .Software)
-	if path == "" {
-		test_abort("pass --open <video>")
-		return
-	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
-	if probe_err != "" {
-		test_abort("probe: %s", probe_err)
-		delete(probe_err)
-		return
-	}
-	timeline: Timeline
-	defer timeline_clear(&timeline)
-	source := timeline_add_source(
-		&timeline,
-		path,
-		duration,
-		f64(width),
-		f64(height),
-		fps,
-		has_audio,
-	)
-	mid := clamp(duration * 0.5, 0, max(duration - MIN_CLIP_SECONDS, 0))
-	_ = timeline_add_clip(&timeline, source, 0, mid, 1)
-	if duration > mid + MIN_CLIP_SECONDS {
-		_ = timeline_add_clip(&timeline, source, mid, duration, 1)
-	}
-
-	project_path := test_path("project-test.capodin.json")
-	defer delete(project_path)
-	if !keep {
-		defer os.remove(project_path)
-	}
-	ok, err := project_save(project_path, &timeline, "project-test")
-	if !ok {
-		test_abort("save: %s", err)
-		return
-	}
-	loaded, name, loaded_ok, load_err := project_load(project_path)
-	defer timeline_clear(&loaded)
-	defer delete(name)
-	if !loaded_ok {
-		test_abort("load: %s", load_err)
-		return
-	}
-	test_metric("sources", f64(len(loaded.sources)))
-	test_metric("clips", f64(len(loaded.clips)))
-	test_metric("duration_s", timeline_duration(&loaded))
-	fmt.println(
-		"project-test ok",
-		name,
-		"sources",
-		len(loaded.sources),
-		"clips",
-		len(loaded.clips),
-		"duration",
-		timeline_duration(&loaded),
-	)
-	if keep {
-		fmt.println("project-test file:", project_path)
-	}
-	test_end()
-}
-
-run_export_test :: proc(path: string) {
-	test_begin("export", .Software)
-	if path == "" {
-		test_abort("pass --open <video>")
-		return
-	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
-	if probe_err != "" {
-		test_abort("probe: %s", probe_err)
-		delete(probe_err)
-		return
-	}
-	if duration <= MIN_CLIP_SECONDS * 2 {
-		test_abort("clip is too short")
-		return
-	}
-	timeline: Timeline
-	defer timeline_clear(&timeline)
-	source := timeline_add_source(
-		&timeline,
-		path,
-		duration,
-		f64(width),
-		f64(height),
-		fps,
-		has_audio,
-	)
-	mid := duration * 0.5
-	_ = timeline_add_clip(&timeline, source, 0, mid, 1)
-	_ = timeline_add_clip(&timeline, source, mid, duration, 1)
-
-	run_export_job(&timeline)
-}
-
-run_export_project_test :: proc(path: string) {
-	test_begin("export", .Software)
-	timeline, name, loaded, load_err := project_load(path)
-	if !loaded {
-		test_abort("project: %s", load_err)
-		return
-	}
-	defer timeline_clear(&timeline)
-	delete(name)
-	run_export_job(&timeline)
-}
-
-run_export_job :: proc(timeline: ^Timeline) {
-	output := test_path("export-test.mp4")
-	defer delete(output)
-	started, start_err := export_job_start(timeline, output)
-	if !started {
-		test_abort("start: %s", start_err)
-		return
-	}
-
-	job_ok := false
-	job_output := ""
-	job_message := ""
-	for _ in 0 ..< 2400 {
-		finished, ok, produced, message := export_job_poll()
-		if finished {
-			job_ok = ok
-			job_output = produced
-			job_message = message
-			break
-		}
-		time.sleep(50 * time.Millisecond)
-	}
-	if job_output == "" {
-		export_job_shutdown()
-		test_abort("timed out")
-		return
-	}
-	defer delete(job_output)
-	defer delete(job_message)
-	if !job_ok {
-		test_abort("failed: %s", job_message)
-		return
-	}
-
-	out_duration, out_width, out_height, out_fps, out_audio, out_err := export.probe_media(job_output)
-	if out_err != "" {
-		test_abort("output probe: %s", out_err)
-		delete(out_err)
-		return
-	}
-	test_metric("duration_s", out_duration)
-	test_metric("width", f64(out_width))
-	test_metric("height", f64(out_height))
-	test_metric("fps", f64(out_fps))
-	test_metric("audio", out_audio ? 1 : 0)
-	fmt.println(
-		"export-test ok",
-		job_output,
-		"duration",
-		out_duration,
-		"size",
-		out_width,
-		out_height,
-		"fps",
-		out_fps,
-		"audio",
-		out_audio,
-	)
-	test_end()
-}
-
-run_thumbs_test :: proc(path: string) {
-	test_begin("thumbs", .Software)
-	if path == "" {
-		test_abort("needs --open <video>")
-		return
-	}
-	set: Thumb_Set
-	thumbs_start(&set, path, 2.0)
-	if !thumbs_wait(&set, 20 * time.Second) {
-		thumbs_stop(&set)
-		test_abort("timed out waiting for the filmstrip")
-		return
-	}
-	ready := thumbs_ready(&set)
-	test_metric("count", f64(set.count))
-	test_metric("fps", set.fps)
-	fmt.println("thumbs ready", ready, "count", set.count, "failed", set.failed, "fps", set.fps)
-	buf: [512]u8
-	thumb, index := thumbs_path_at(&set, 0.5, buf[:])
-	fmt.println("thumb", string(thumb), "index", index)
-	if !test_require(ready, "the filmstrip did not produce a thumbnail") {
-		thumbs_stop(&set)
-		test_end()
-		return
-	}
-	thumbs_stop(&set)
-	test_end()
 }
 
 run_record_test :: proc(options: recorder.Start_Options, seconds: int) {
@@ -1600,129 +1392,36 @@ main :: proc() {
 	audio_devices_install()
 	defer audio_shutdown()
 
-	smoke := false
-	shot := false
-	encode_test := false
-	mic_test := false
-	mux_test := false
-	record_test := false
-	thumbs_test := false
-	timeline_test_flag := false
-	project_test := false
-	cap_project_test_flag := false
-	cap_write_test_flag := false
-	export_test := false
-	decode_test_flag := false
-	decode_compare_flag := false
-	scrub_benchmark := false
-	scrub_benchmark_steps := 30
-	scrub_benchmark_step_frames := 4
-	audio_test := false
-	system_audio_test_flag := false
-	scale_test_flag := false
-	rate_test := false
-	av_sync_test := false
-	av_sync_seconds := 6.0
-	player_test := false
-	player_seconds := 10.0
-	player_seek_test := false
-	player_seek_seconds := 5.0
-	keep_project := false
-	list_sources_flag := false
-	list_audio_devices_flag := false
 	list_tests_flag := false
 	json_output := false
+	area_test := false
+	test_name := ""
+
 	for arg in os.args {
-		if arg == "--smoke" {
-			smoke = true
-		}
-		if arg == "--shot" {
-			shot = true
-		}
-		if arg == "--encode-test" {
-			encode_test = true
-		}
-		if arg == "--mic-test" {
-			mic_test = true
-		}
-		if arg == "--mux-test" {
-			mux_test = true
-		}
-		if arg == "--record-test" {
-			record_test = true
-		}
-		if arg == "--thumbs-test" {
-			thumbs_test = true
-		}
-		if arg == "--timeline-test" {
-			timeline_test_flag = true
-		}
-		if arg == "--project-test" {
-			project_test = true
-		}
-		if arg == "--cap-project-test" {
-			cap_project_test_flag = true
-		}
-		if arg == "--cap-write-test" {
-			cap_write_test_flag = true
-		}
-		if arg == "--export-test" {
-			export_test = true
-		}
-		if arg == "--decode-test" {
-			decode_test_flag = true
-		}
-		if arg == "--decode-compare" {
-			decode_compare_flag = true
-		}
-		if arg == "--scrub-benchmark" {
-			scrub_benchmark = true
-		}
-		if arg == "--audio-test" {
-			audio_test = true
-		}
-		if arg == "--system-audio-test" {
-			system_audio_test_flag = true
-		}
-		if arg == "--scale-test" {
-			scale_test_flag = true
-		}
-		if arg == "--rate-test" {
-			rate_test = true
-		}
-		if arg == "--av-sync-test" {
-			av_sync_test = true
-		}
-		if arg == "--player-test" {
-			player_test = true
-		}
-		if arg == "--player-seek-test" {
-			player_seek_test = true
-		}
-		if arg == "--keep-project" {
-			keep_project = true
-		}
-		if arg == "--list-sources" {
-			list_sources_flag = true
-		}
 		if arg == "--list-tests" {
 			list_tests_flag = true
 		}
 		if arg == "--json" {
 			json_output = true
 		}
-		if arg == "--list-audio-devices" {
-			list_audio_devices_flag = true
-		}
 		if arg == "--area-test" {
-			rect, ok := select_area()
-			if ok {
-				fmt.println("AREA", rect.x, rect.y, rect.w, rect.h)
-			} else {
-				fmt.println("CANCELLED")
-			}
-			return
+			area_test = true
 		}
+		for spec in test_specs() {
+			if spec.flag != "" && arg == spec.flag {
+				test_name = spec.name
+			}
+		}
+	}
+
+	if area_test {
+		rect, ok := select_area()
+		if ok {
+			fmt.println("AREA", rect.x, rect.y, rect.w, rect.h)
+		} else {
+			fmt.println("CANCELLED")
+		}
+		return
 	}
 
 	if list_tests_flag {
@@ -1736,13 +1435,18 @@ main :: proc() {
 
 	open_path := ""
 	open_project_path := ""
-	test_name := ""
 	record_source := recorder.Source {kind = .Display, display_index = 0}
 	record_seconds := 1
 	record_fps := 30
 	record_mic := true
 	record_system_audio := false
 	rate_test_speed := 2.0
+	keep_project := false
+	scrub_benchmark_steps := 30
+	scrub_benchmark_step_frames := 4
+	av_sync_seconds := 6.0
+	player_seconds := 10.0
+	player_seek_seconds := 5.0
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--open" && i + 1 < len(os.args) {
 			open_path = os.args[i + 1]
@@ -1844,31 +1548,26 @@ main :: proc() {
 		}
 	}
 
-	headless_playback = player_test || player_seek_test || av_sync_test || rate_test
-
 	if test_name != "" {
 		switch test_name {
-		case "timeline":
-			timeline_test()
-			return
 		case "project":
-			run_project_test(open_path, keep_project)
+			headless.run_project(open_path, keep_project)
 			return
 		case "cap-project":
-			cap_project_test(open_path)
+			headless.run_cap_project(open_path)
 			return
 		case "cap-write":
-			cap_project_write_test(open_path)
+			headless.run_cap_write(open_path)
 			return
 		case "export":
 			if open_project_path != "" {
-				run_export_project_test(open_project_path)
+				headless.run_export_project(open_project_path)
 			} else {
-				run_export_test(open_path)
+				headless.run_export(open_path)
 			}
 			return
 		case "thumbs":
-			run_thumbs_test(open_path)
+			headless.run_thumbs(open_path)
 			return
 		case "encode":
 			run_encode_test()
@@ -1892,10 +1591,6 @@ main :: proc() {
 				record_seconds,
 			)
 			return
-		case "smoke":
-			smoke = true
-		case "shot":
-			shot = true
 		case "decode":
 			decode_test(open_path)
 			return
@@ -1905,14 +1600,6 @@ main :: proc() {
 		case "scrub":
 			run_scrub_benchmark(open_path, scrub_benchmark_steps, scrub_benchmark_step_frames)
 			return
-		case "player":
-			player_test = true
-		case "player-seek":
-			player_seek_test = true
-		case "av-sync":
-			av_sync_test = true
-		case "rate":
-			rate_test = true
 		case "audio":
 			preview_audio_test(open_path)
 			preview_audio_shutdown()
@@ -1929,121 +1616,18 @@ main :: proc() {
 		case "list-audio-devices":
 			list_audio_devices()
 			return
+		case "smoke", "shot", "player", "player-seek", "av-sync", "rate":
+			headless_playback = test_name != "smoke" && test_name != "shot"
+			break
 		case:
 			spec, known := test_spec_by_name(test_name)
 			if known {
-				fmt.eprintf("--test %s: no in-process runner (use %s)\n", test_name, spec.flag)
+				fmt.eprintf("--test %s: no in-process runner (needed: %s)\n", test_name, spec.needs)
 			} else {
 				fmt.eprintf("--test %s: unknown test name\n", test_name)
 			}
 			os.exit(2)
 		}
-		headless_playback = player_test || player_seek_test || av_sync_test || rate_test
-	}
-
-	if list_audio_devices_flag {
-		list_audio_devices()
-		return
-	}
-
-	if thumbs_test {
-		run_thumbs_test(open_path)
-		return
-	}
-
-	if timeline_test_flag {
-		timeline_test()
-		return
-	}
-
-	if project_test {
-		run_project_test(open_path, keep_project)
-		return
-	}
-
-	if cap_project_test_flag {
-		cap_project_test(open_path)
-		return
-	}
-
-	if cap_write_test_flag {
-		cap_project_write_test(open_path)
-		return
-	}
-
-	if export_test {
-		if open_project_path != "" {
-			run_export_project_test(open_project_path)
-		} else {
-			run_export_test(open_path)
-		}
-		return
-	}
-
-	if decode_test_flag {
-		decode_test(open_path)
-		return
-	}
-
-	if decode_compare_flag {
-		decode_compare_test(open_path)
-		return
-	}
-
-	if scrub_benchmark {
-		run_scrub_benchmark(open_path, scrub_benchmark_steps, scrub_benchmark_step_frames)
-		return
-	}
-
-	if audio_test {
-		preview_audio_test(open_path)
-		preview_audio_shutdown()
-		return
-	}
-
-	if system_audio_test_flag {
-		recorder.system_audio_test(app_settings.system_device)
-		return
-	}
-
-	if scale_test_flag {
-		recorder.scale_test()
-		return
-	}
-
-	if list_sources_flag {
-		list_sources()
-		return
-	}
-
-	if record_test {
-		run_record_test(
-			{
-				fps = record_fps,
-				source = record_source,
-				mic = record_mic,
-				system_audio = record_system_audio,
-				mic_device = app_settings.mic_device,
-				system_device = app_settings.system_device,
-			},
-			record_seconds,
-		)
-		return
-	}
-
-	if mux_test {
-		run_mux_test()
-		return
-	}
-
-	if mic_test {
-		run_mic_test()
-		return
-	}
-
-	if encode_test {
-		run_encode_test()
-		return
 	}
 
 	app.dark = true
@@ -2086,7 +1670,7 @@ main :: proc() {
 	// `BK_context_new` leaves the new context on the default (light) theme.
 	bui.BK_set_theme("dark")
 
-	if shot {
+	if test_name == "shot" {
 		test_begin("shot", .Hardware)
 		if open_project_path != "" {
 			editor_open_project(open_project_path)
@@ -2156,8 +1740,8 @@ main :: proc() {
 	}
 
 	if bui.BK_window_supported() == 0 {
-		if smoke || shot {
-			test_begin(smoke ? "smoke" : "shot", .Hardware)
+		if test_name == "smoke" || test_name == "shot" {
+			test_begin(test_name, .Hardware)
 			test_abort("BUI has no native window host on this platform")
 		}
 		fmt.println("BUI has no native window host on this platform")
@@ -2179,7 +1763,7 @@ main :: proc() {
 	bui.BK_window_set_gpu(app.win, 1)
 	diag_subclass_window(app.win)
 
-	if smoke {
+	if test_name == "smoke" {
 		test_begin("smoke", .Hardware)
 		bui.BK_window_render_now(app.win)
 		test_metric("gpu", f64(bui.BK_window_gpu(app.win)))
@@ -2189,25 +1773,25 @@ main :: proc() {
 		return
 	}
 
-	if rate_test {
+	if test_name == "rate" {
 		run_video_rate_test(app.win, open_path, rate_test_speed)
 		shutdown_app_window()
 		return
 	}
 
-	if av_sync_test {
+	if test_name == "av-sync" {
 		run_video_sync_test(app.win, open_path, open_project_path, av_sync_seconds)
 		shutdown_app_window()
 		return
 	}
 
-	if player_test {
+	if test_name == "player" {
 		run_player_test(app.win, open_path, open_project_path, player_seconds)
 		shutdown_app_window()
 		return
 	}
 
-	if player_seek_test {
+	if test_name == "player-seek" {
 		run_player_seek_test(app.win, open_path, open_project_path, player_seek_seconds)
 		shutdown_app_window()
 		return

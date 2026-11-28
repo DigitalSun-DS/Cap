@@ -81,7 +81,7 @@ to the requested frame; the UI never decodes on the render thread.
 The Odin editor therefore:
 
 1. extracts a low-resolution JPEG filmstrip once per clip in a background
-   FFmpeg process (`thumbs.odin`; 1–4 thumbs/s, capped at 600 frames) for trim
+   FFmpeg process (the `thumbs` package; 1–4 thumbs/s, capped at 600 frames) for trim
    previews;
 2. shows the nearest filmstrip thumb as the drag starts, under a separate
    exact-frame overlay;
@@ -174,5 +174,5 @@ Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
 Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
 `src/recorder/source.odin`, `src/recorder/session.odin`,
 `src/recorder/encoder.odin`, `src/area_select.odin`, `src/model/timeline.odin`,
-`src/cap_project.odin`, `src/editor.odin`, `src/export/export.odin`,
-`src/export_job.odin`, `src/thumbs.odin`.
+`src/cap_project/cap_project.odin`, `src/editor.odin`, `src/export/export.odin`,
+`src/export_job.odin`, `src/thumbs/thumbs.odin`.

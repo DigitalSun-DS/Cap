@@ -60,30 +60,8 @@ export_worker :: proc(t: ^thread.Thread) {
 		return
 	}
 
-	sources := make([]export.Source, len(job.timeline.sources))
-	clips := make([]export.Clip, len(job.timeline.clips))
-	defer delete(sources)
-	defer delete(clips)
-
-	for source, index in job.timeline.sources {
-		sources[index] = export.Source {
-			path      = source.path,
-			duration  = source.duration,
-			width     = source.width,
-			height    = source.height,
-			fps       = source.fps,
-			has_audio = source.has_audio,
-		}
-	}
-	for clip, index in job.timeline.clips {
-		clips[index] = export.Clip {
-			source     = clip.source,
-			source_in  = clip.source_in,
-			source_out = clip.source_out,
-			speed      = clip_speed(clip),
-		}
-	}
-
+	sources := job.timeline.sources[:]
+	clips := job.timeline.clips[:]
 	ok, err := export.render_controlled(sources, clips, job.output, &job.control)
 	sync.lock(&job.mutex)
 	job.ok = b32(ok)

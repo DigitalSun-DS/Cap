@@ -1,4 +1,4 @@
-package main
+package settings
 
 import "core:encoding/json"
 import "core:fmt"
@@ -26,7 +26,11 @@ settings_path :: proc() -> string {
 			return path
 		}
 	}
-	if path := filepath.join([]string{work_dir(), "cap-studio-settings.json"}) or_else ""; path != "" {
+	exe_dir := filepath.dir(os.args[0])
+	if exe_dir == "" {
+		exe_dir = "."
+	}
+	if path := filepath.join([]string{exe_dir, "cap-studio-settings.json"}) or_else ""; path != "" {
 		return path
 	}
 	return strings.clone("cap-studio-settings.json")

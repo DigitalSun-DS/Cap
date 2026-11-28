@@ -427,14 +427,18 @@ deliberate first export slice. Partially written files remain if FFmpeg fails.
 ## Headless checks
 
 ```powershell
-odin test src/model   # timeline, project JSON, playback selection
-odin test src/ffmpeg  # tool names and encoder arguments
-odin test src/export  # filter graph, atempo, output duration, rate parsing
+odin test src/model        # timeline, project JSON, playback selection
+odin test src/ffmpeg       # tool names and encoder arguments
+odin test src/export       # filter graph, atempo, output duration, rate parsing
+odin test src/cap_project  # Cap import/write, path remap, non-destructive write
+odin test src/settings     # settings persistence
+odin test src/history      # undo/redo snapshots
+odin test src/recorder/queue # bounded capture queue
+odin test src/recorder/wav   # WAV writer
 .\.build\cap-studio.exe --list-tests --json
-.\.build\cap-studio.exe --test timeline
+.\.build\cap-studio-headless.exe --test export --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --test project --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --test export --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
@@ -455,11 +459,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only ex
 relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/export` pins the filter graph for normal,
 speed and missing-audio clips plus the `atempo` chains and rate parsing, with no
-FFmpeg or GPU. `--test <name>` runs one registered case in the app binary;
-`--list-tests --json` is the machine-readable registry. `--timeline-test`
-exercises the same model through the app binary, with split, trim, delete,
-mapping and JSON round-trip on a synthetic source. `--project-test` probes a real
-MP4, saves and reloads a project.
+FFmpeg or GPU. `src/cap_project`, `src/settings` and `src/history` cover the
+format, persistence and undo/redo boundaries at tier 0. `--test <name>` runs one
+registered case in the app binary; `--list-tests --json` is the
+machine-readable registry (flag, tier, JSON contract and argument template), and
+`cap-studio-headless.exe` runs the tier 0-1 subset without BUI. `--project-test`
+probes a real MP4, saves and reloads a project.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
 writes and inspects a temporary Cap project,

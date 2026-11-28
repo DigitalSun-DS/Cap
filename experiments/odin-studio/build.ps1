@@ -4,7 +4,8 @@ param(
     [switch]$BuildOnly,
     [switch]$NoRun,
     [switch]$Release,
-    [switch]$OdinOnly
+    [switch]$OdinOnly,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,7 +14,9 @@ $studio = $PSScriptRoot
 $bui = Join-Path $studio "vendor/bui"
 $build = Join-Path $studio ".build/bui"
 $libDir = Join-Path $studio "src/lib"
-$exe = Join-Path $studio ".build/cap-studio.exe"
+$outDir = $env:CAP_BUILD_DIR
+if (-not $outDir) { $outDir = Join-Path $studio ".build" }
+$exe = Join-Path $outDir "cap-studio.exe"
 $patch = Join-Path $studio "patches/bui-video-rate.patch"
 
 $buiCommit = "unknown"
@@ -31,7 +34,13 @@ if (Test-Path $patch) {
 }
 $cacheKey = "$buiCommit-$patchKey"
 $cacheRoot = $env:CAP_BUI_LIB_DIR
-if (-not $cacheRoot) { $cacheRoot = Join-Path $studio ".build/lib-cache" }
+if (-not $cacheRoot) {
+    if ($env:LOCALAPPDATA) {
+        $cacheRoot = Join-Path $env:LOCALAPPDATA "CapOdin/bui-lib-cache"
+    } else {
+        $cacheRoot = Join-Path $studio ".build/lib-cache"
+    }
+}
 $cacheDir = Join-Path $cacheRoot $cacheKey
 $libNames = @("bui_kit.lib", "bui_core.lib", "bui_gpu.lib")
 
@@ -59,6 +68,30 @@ function Save-BuiLibCache {
 $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
 if (-not $odin) { $odin = "C:\development\tools\odin\odin.exe" }
 if (-not (Test-Path $odin)) { throw "Odin not found. Set PATH or install it at C:\development\tools\odin." }
+
+if ($Headless) {
+    $headlessExe = Join-Path $outDir "cap-studio-headless.exe"
+    $headlessArgs = @("build", "tools/headless", "-out:$headlessExe")
+    if ($Release) {
+        $headlessArgs += "-o:speed"
+    } else {
+        $headlessArgs += "-debug"
+    }
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    Push-Location $studio
+    try {
+        & $odin @headlessArgs
+        if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
+    }
+    finally {
+        Pop-Location
+    }
+    Write-Host "headless: $headlessExe"
+    $headlessMode = "Debug"
+    if ($Release) { $headlessMode = "Release" }
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value $headlessMode -Encoding ASCII
+    exit 0
+}
 
 if (-not $OdinOnly) {
     $cmake = "C:\Program Files\CMake\bin\cmake.exe"
@@ -138,8 +171,10 @@ $linkFlags = "-extra-linker-flags:user32.lib gdi32.lib imm32.lib libcpmt.lib /LI
 $mode = "run"
 if ($NoRun) { $mode = "build" }
 $odinArgs = @($mode, "src", "-out:$exe", $linkFlags)
+$buildMode = "Debug"
 if ($Release) {
     $odinArgs += "-o:speed"
+    $buildMode = "Release"
 } else {
     $odinArgs += "-debug"
 }
@@ -152,3 +187,12 @@ try {
 finally {
     Pop-Location
 }
+
+if (-not $NoRun) { return }
+
+New-Item -ItemType Directory -Force $outDir | Out-Null
+Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
+$hashLines = Get-ChildItem -Recurse -File -Filter *.odin (Join-Path $studio "src") |
+    Sort-Object FullName |
+    ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII

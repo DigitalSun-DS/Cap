@@ -1,4 +1,4 @@
-package recorder
+package wav
 
 import "core:os"
 
@@ -20,12 +20,7 @@ put_u32 :: proc(buf: []u8, offset: int, value: u32) {
 	buf[offset + 3] = u8((value >> 24) & 0xff)
 }
 
-write_wav :: proc(
-	path: string,
-	samples: []i16,
-	channels: u16 = AUDIO_CHANNELS,
-	sample_rate: u32 = AUDIO_SAMPLE_RATE,
-) -> os.Error {
+write_wav :: proc(path: string, samples: []i16, channels: u16, sample_rate: u32) -> os.Error {
 	data_size := len(samples) * 2
 	buf := make([]u8, 44 + data_size)
 	defer delete(buf)

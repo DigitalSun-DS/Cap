@@ -31,7 +31,6 @@
     ModelTimeoutSeconds = 120
     BuildTimeoutSeconds = 900
     SmokeTimeoutSeconds = 60
-    TimelineTimeoutSeconds = 60
     DecodeTimeoutSeconds = 120
     DecodeCompareTimeoutSeconds = 180
     ScrubTimeoutSeconds = 300

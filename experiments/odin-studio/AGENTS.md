@@ -49,14 +49,19 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `package main`. Keep pure packages free of win32, BUI and process imports.
   Use the app-binary harness for integration and hardware behavior.
 - Use the lowest sufficient tier: tier 0 package tests, tier 1 software/process
-  work, tier 2 window/GPU/audio. Reserve tier 2 for player, decoder, capture and
-  audio changes.
+  work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or `src/lib`), tier 2
+  window/GPU/audio. Reserve tier 2 for player, decoder, capture and audio
+  changes.
 - `scripts/check.ps1` schedules, times out and gates on named metrics.
   Assertions belong in the test, not in PowerShell. Use `-Only <name>` to run
   one case and `-DebugBuild` for fast correctness runs.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
+- A new case is one row in `src/harness/harness.odin` (flag, tier, `json` and
+  the argument template) plus its runner. `--list-tests --json` is the
+  machine-readable inventory and `check.ps1` builds its schedule from it; do not
+  add a second hard-coded name list.
 - Wait on state, never a settle sleep. Await a ready condition, a decoded frame
   or a deadline loop that pumps the window. A new `time.sleep` in a test path
   must be a measured interval, not a settling window.
@@ -72,12 +77,15 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `cap-studio` before starting another, and never let a windowed run block the
   session. Headless setters must return immediately.
 - Parallel agents are expected. Correctness tests, unit tests and builds may
-  run concurrently; each test writes under `CAP_TEST_DIR` and reads
-  `CAP_SETTINGS_PATH`, so set both when two runs share a machine. Only
-  performance measurements are serialized: never run two benchmarks, or a
-  benchmark and another GPU-heavy run, at the same time.
-- `-SkipBuild` is unverified. Use it only after confirming the binary matches
-  the last successful build.
+  run concurrently; each test writes under `CAP_TEST_DIR`, reads
+  `CAP_SETTINGS_PATH`, and `CAP_BUILD_DIR` moves the build output out of the
+  shared `.build` default. Set all three when two runs share a machine. The
+  harness kills only the PID it started. Only performance measurements are
+  serialized: never run two benchmarks, or a benchmark and another GPU-heavy
+  run, at the same time.
+- `-SkipBuild` verifies the recorded build mode and that no `src` file is newer
+  than the binary; it fails instead of silently reusing a stale exe. Use
+  `build.ps1 -Headless` for the tier 0-1 binary; it needs no BUI or MSVC.
 - For a playback milestone, include a project with a source-changing cut. The
   default single-fixture run never crosses a source boundary.
 

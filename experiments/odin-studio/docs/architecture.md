@@ -88,17 +88,16 @@ ring buffer. It starts at the mapped source time, applies the clip speed with an
 `atempo` chain, and stops on pause. Two session slots share the one device.
 Contiguous same-source cuts keep consuming one slot. About 2.5 s before a
 source-changing run ends, the editor fills the inactive slot and stages the next
-MF reader; at the boundary the callback is flipped to the new ring (0.01 ms, no
-device stop) and the player worker swaps readers plus the predecoded first
-frame (~8 ms). The player corrects its smooth clock toward the device position
+MF reader; at the boundary the callback is flipped to the new ring without
+stopping the device and the player worker swaps readers plus the predecoded
+first frame. The player corrects its smooth clock toward the device position
 and snaps only on large jumps (above 150 ms; normal audio callback quantization
 is filtered).
 
-`--av-sync-test` covers play, pause/resume and that cut: on the 1080p60 fixture,
-play stayed within 7.3 ms audio clock and 13.3 ms video follow, pause measured
-5.2/13.3 ms, the cut measured 5.8 ms audio / 10.0 ms video, and both limits are
-50 ms. The cut gap is reported from a 25 ms probe tick, so 41–55 ms is the
-measurement floor; `CAP_CUT_TIMING=1` shows the swap at 0.0 ms.
+`--av-sync-test` covers play, pause/resume and that cut. It asserts that the
+audio-clock and video-follow errors stay within the 50 ms limits;
+`CAP_CUT_TIMING=1` prints the timestamped swap. Frozen numbers are in
+[`performance.md`](performance.md).
 
 Edits are trims, split and ripple delete; undo/redo stores up to 64 clip-list
 snapshots. A trim drag records one snapshot at pointer-down and drops it if the
@@ -153,6 +152,9 @@ openable during the transition, and a Cap writer is the next persistence step.
 
 ## Performance notes
 
+Frozen measurements live in [`performance.md`](performance.md); this section
+describes behaviour, caps and the design trade-offs behind them.
+
 - The recorder already avoids the two biggest avoidable costs: full-frame
   readback for small areas (crop) and software encoding (hardware H.264).
 - Scrubbing deliberately does not seek the preview at pointer rate. The paused
@@ -161,8 +163,8 @@ openable during the transition, and a Cap writer is the next persistence step.
   overlay holds the last exact frame until that seek presents, so a stale player
   frame is never flashed.
 - Preview playback decodes on a worker, queues four frames and presents through
-  BUI's GPU raster. A 60 s 1080p60 run measured 59.9 fps with zero dropped
-  frames and ~8 ms A/V lag; decode p95 was 6.9 ms at the 1280x720 preview size.
+  BUI's GPU raster from the audio-mastered clock. Measured cadence and A/V sync
+  are in [`performance.md`](performance.md).
 - Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11
@@ -172,18 +174,16 @@ openable during the transition, and a Cap writer is the next persistence step.
   A one-sample look-ahead keeps the next frame decoded, and only the requested
   frame is converted to PPM/`BKImBuf`; up to 48 frames are cached by source and
   frame. Requests within 20 frames of the reader position decode forward,
-  otherwise `SetCurrentPosition` seeks to the keyframe before the target. On the
-  1080p60 fixture, release builds measure a 15.7 ms drag median and 20.9 ms
-  p95 at the 1280x720 cap, with 26–86 ms region seeks (first-far-seek setup
-  included; see `performance.md`); the editor decodes at the drawn box, about
-  742 px wide in the default window. If MF or DXVA is unavailable, the worker
-  falls back to one persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame
-  prefetch, 24-frame catch-up, 48-frame cache), which measures about 28 ms/33 ms
-  drag and 125–157 ms seeks. A request and a ready condition variable wake the
-  worker and waiter directly, so a cached frame is ready in well under a
-  millisecond.
+  otherwise `SetCurrentPosition` seeks to the keyframe before the target. The
+  editor decodes at the drawn preview box, so the common window decodes narrower
+  than the 1280x720 cap. If MF or DXVA is unavailable, the worker falls back to
+  one persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame prefetch,
+  24-frame catch-up, 48-frame cache). A request and a ready condition variable
+  wake the worker and waiter directly, so a cached frame is ready immediately.
+  Drag, region-seek and fallback numbers are in
+  [`performance.md`](performance.md).
   Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
-  two clocks are reconciled every 500 ms rather than sample-locked.
+  two clocks are reconciled periodically rather than sample-locked.
 
 ## Test architecture
 
@@ -192,29 +192,36 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `odin test src/model`, `src/ffmpeg`, `src/export` | timeline, project JSON, playback selection, encoder args, export graph | ~0.6 s each, no binary |
-| 1 | `check.ps1 -Tier 1` | model + `--timeline-test` + `--export-test` | build + ~10 s |
-| 2 | `check.ps1 -Tier 2` | window, DXVA decode, playback, audio | serial, GPU-bound |
+| 0 | `check.ps1 -Tier 0` (`odin test` per package) | timeline, project JSON, playback selection, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~4 s total, no binary |
+| 1 | `check.ps1 -Tier 1 -Headless` | packages + export, project, Cap write, thumbnails, Cap import against real media | ~1 s build + ~5 s, no BUI/MSVC |
+| 2 | `check.ps1` | window, DXVA decode, playback, audio | serial, GPU-bound |
 
-`src/model`, `src/ffmpeg` and `src/export` are real packages. `src/export`
-imports `ffmpeg` and `model` only; it no longer imports `recorder`, so its tests
-do not link BUI, DXGI, Media Foundation or miniaudio. The app imports the model
-through the aliases in `src/model_shim.odin`, so the editor and export call sites
-keep unqualified names while the package compiles and tests alone. Odin has no
-incremental compilation, so this boundary is also the build boundary: package
-tests and package checks never pay the full app link; the shipped app still
-links everything reachable from `src/main.odin`.
+`src/model`, `src/history`, `src/ffmpeg`, `src/export`, `src/cap_project`,
+`src/settings`, `src/harness`, `src/thumbs`, `src/headless`,
+`src/recorder/queue` and `src/recorder/wav` are real packages with `@(test)`
+suites where the code is pure. `export` imports `ffmpeg` and `model` only, so it
+never links BUI, DXGI, Media Foundation or miniaudio, and it takes
+`model.Timeline_Source`/`Timeline_Clip` directly instead of mirroring them. The
+app imports packages through the `src/*_shim.odin` aliases, so the editor and
+export call sites keep unqualified names while each package compiles and tests
+alone. `tools/headless` is a second `main` package over `harness`/`headless`
+that links no BUI, no win32 and no `src/lib`, so tier 1 runs on a clean checkout
+with only Odin and FFmpeg. Odin has no incremental compilation, so these
+boundaries are also build boundaries: package tests and the headless build never
+pay the full app link; the shipped app still links everything reachable from
+`src/main.odin`.
 
 Every converted headless test prints one JSON line:
 
 ```
-{"test":"scrub","tier":2,"ok":true,"seconds":6.1,"metrics":{"drag_p95_ms":16.3,...},"detail":""}
+{"test":"scrub","tier":2,"ok":true,"seconds":...,"metrics":{"drag_p95_ms":...},"detail":""}
 ```
 
 and exits nonzero on failure. `scripts/check.ps1` schedules tests, applies
 timeouts and gates on named metrics; assertions belong in the test. The registry
-in `src/test_harness.odin` drives `--list-tests`, so the test inventory is not
-duplicated in prose.
+in `src/harness/harness.odin` drives `--list-tests`, `--test` and the harness
+check list, including the argument template for each case, so the inventory is
+not duplicated in prose or in the PowerShell script.
 
 Fixtures come from `scripts/fixtures.ps1` and are described by
 `scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
@@ -236,10 +243,10 @@ two runs (or two agents) can share a machine.
   window capture and resize scaling; multi-monitor edge cases still need work.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
-- `src/cap_project.odin` and `src/settings.odin` still live in `package main`,
-  so they have no `odin test` package suite; their checks are integration-only.
-  Moving them into packages is the next test-boundary win.
-- `export.Source`/`export.Clip` still mirror the model types. The export graph
-  tests pin the graph math, but preview/export parity still needs the real-media
-  export check until the plan is built from `model.Timeline`.
+- `src/editor.odin` still mixes the editable session state (selection, drag,
+  prepared run, undo stacks over BUI node handles) with the BUI node/draw layer;
+  its pure pieces now live in `model` and `history`, and the remaining split is
+  view vs state.
+- Preview/export parity still needs the real-media export check; the graph math
+  now consumes `model.Timeline` directly, so the old mirrored types cannot drift.
 - GPL/AGPL applies to the whole linked app.

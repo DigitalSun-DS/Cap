@@ -4,11 +4,13 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 
+import "../model"
+
 expect_rate :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 	testing.expectf(t, abs(actual - expected) < 1e-6, "%s: got %v, want %v", label, actual, expected)
 }
 
-test_graph :: proc(clips: []Clip, sources: []Source) -> string {
+test_graph :: proc(clips: []model.Timeline_Clip, sources: []model.Timeline_Source) -> string {
 	builder: strings.Builder
 	strings.builder_init(&builder)
 	write_filter_graph(&builder, clips, sources, 1920, 1080)
@@ -17,8 +19,8 @@ test_graph :: proc(clips: []Clip, sources: []Source) -> string {
 
 @(test)
 test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
-	sources := []Source{{has_audio = true}, {has_audio = false}, {has_audio = true}}
-	clips := []Clip{
+	sources := []model.Timeline_Source{{has_audio = true}, {has_audio = false}, {has_audio = true}}
+	clips := []model.Timeline_Clip{
 		{source = 0, source_in = 1, source_out = 3, speed = 1},
 		{source = 1, source_in = 0, source_out = 2, speed = 2},
 		{source = 2, source_in = 0.5, source_out = 4.5, speed = 0.5},
@@ -36,8 +38,8 @@ test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
 
 @(test)
 test_filter_graph_guards_invalid_speed :: proc(t: ^testing.T) {
-	sources := []Source{{has_audio = true}}
-	clips := []Clip{{source = 0, source_in = 0, source_out = 2, speed = 0}}
+	sources := []model.Timeline_Source{{has_audio = true}}
+	clips := []model.Timeline_Clip{{source = 0, source_in = 0, source_out = 2, speed = 0}}
 	graph := test_graph(clips, sources)
 	defer delete(graph)
 
@@ -70,7 +72,7 @@ test_atempo_chains_out_of_range_speeds :: proc(t: ^testing.T) {
 
 @(test)
 test_clips_output_duration_sums_speed :: proc(t: ^testing.T) {
-	clips := []Clip{
+	clips := []model.Timeline_Clip{
 		{source_in = 0, source_out = 2, speed = 1},
 		{source_in = 0, source_out = 4, speed = 2},
 		{source_in = 0, source_out = 1, speed = 0.5},

@@ -1,4 +1,4 @@
-package recorder
+package queue
 
 import "core:sync"
 
@@ -109,6 +109,11 @@ frame_queue_release :: proc(q: ^Frame_Queue, slot: int) {
 	sync.lock(&q.lock)
 	defer sync.unlock(&q.lock)
 
+	for i in 0 ..< q.free_count {
+		if q.free[i] == slot {
+			return
+		}
+	}
 	if q.free_count < CAPTURE_QUEUE_BUFFERS {
 		q.free[q.free_count] = slot
 		q.free_count += 1

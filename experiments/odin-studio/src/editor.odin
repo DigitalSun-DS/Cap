@@ -13,6 +13,7 @@ import win32 "core:sys/windows"
 
 import "bui"
 import "export"
+import "history"
 
 Drag_Mode :: enum {
 	None,
@@ -30,9 +31,7 @@ Media :: struct {
 	failed:         bool,
 }
 
-Editor_Snapshot :: struct {
-	clips: []Timeline_Clip,
-}
+Editor_Snapshot :: history.Snapshot
 
 Editor :: struct {
 	timeline:       Timeline,
@@ -124,7 +123,7 @@ timeline_class: bui.BKCustomClass
 timeline_grip_class: bui.BKCustomClass
 scrub_class: bui.BKCustomClass
 
-MAX_UNDO :: 64
+MAX_UNDO :: history.MAX_SNAPSHOTS
 EDITOR_AUDIO_STARVE_SECONDS :: 0.15
 EDITOR_CUT_PREPARE_LEAD :: 2.5
 TIMELINE_MIN_HEIGHT :: 100
@@ -1173,49 +1172,22 @@ editor_zoom_center :: proc(factor: f64) {
 }
 
 editor_snapshot_take :: proc() -> Editor_Snapshot {
-	snapshot := Editor_Snapshot {
-		clips = make([]Timeline_Clip, len(editor.timeline.clips)),
-	}
-	for clip, i in editor.timeline.clips {
-		snapshot.clips[i] = clip
-		snapshot.clips[i].name = strings.clone(clip.name)
-	}
-	return snapshot
+	return history.take(&editor.timeline)
 }
 
 editor_snapshot_free :: proc(snapshot: ^Editor_Snapshot) {
-	for clip in snapshot.clips {
-		delete(clip.name)
-	}
-	delete(snapshot.clips)
-	snapshot^ = {}
+	history.free(snapshot)
 }
 
 editor_snapshot_apply :: proc(snapshot: ^Editor_Snapshot) {
-	for clip in editor.timeline.clips {
-		delete(clip.name)
-	}
-	delete(editor.timeline.clips)
-	editor.timeline.clips = nil
-	for clip in snapshot.clips {
-		append(&editor.timeline.clips, clip)
-	}
-	delete(snapshot.clips)
-	snapshot.clips = nil
+	history.apply(snapshot, &editor.timeline)
 	editor.selected = clamp(editor.selected, -1, len(editor.timeline.clips) - 1)
 	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
 	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 }
 
 editor_stack_push :: proc(stack: ^[dynamic]Editor_Snapshot, snapshot: Editor_Snapshot) {
-	if len(stack) >= MAX_UNDO {
-		editor_snapshot_free(&stack[0])
-		for i in 0 ..< len(stack) - 1 {
-			stack[i] = stack[i + 1]
-		}
-		pop(stack)
-	}
-	append(stack, snapshot)
+	history.push(stack, snapshot)
 }
 
 editor_push_undo :: proc() {
@@ -2105,16 +2077,8 @@ editor_unload :: proc() {
 	delete(editor.media)
 	editor.media = nil
 
-	for &snapshot in editor.undo {
-		editor_snapshot_free(&snapshot)
-	}
-	for &snapshot in editor.redo {
-		editor_snapshot_free(&snapshot)
-	}
-	delete(editor.undo)
-	delete(editor.redo)
-	editor.undo = nil
-	editor.redo = nil
+	history.clear_all(&editor.undo)
+	history.clear_all(&editor.redo)
 
 	timeline_clear(&editor.timeline)
 	if editor.project_path != "" {

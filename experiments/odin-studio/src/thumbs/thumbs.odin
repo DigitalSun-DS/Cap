@@ -1,4 +1,4 @@
-package main
+package thumbs
 
 import "core:fmt"
 import "core:os"
@@ -10,7 +10,7 @@ import "core:time"
 
 import "base:runtime"
 
-import "ffmpeg"
+import "../ffmpeg"
 
 THUMB_WIDTH :: 480
 

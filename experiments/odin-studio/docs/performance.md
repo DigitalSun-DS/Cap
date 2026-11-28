@@ -1,8 +1,9 @@
 # Performance probes
 
-These are initial relative measurements, not a benchmark suite. They compare
-the current Odin Studio pipeline with the Rust editor on one machine and one
-fixture. Treat the numbers as a starting point for profiling, not as a language
+This file is the only place frozen scrub, player and export measurements live;
+other docs link here and describe behaviour instead. These are initial relative
+measurements, not a benchmark suite. They compare the current Odin Studio
+pipeline with the Rust editor on one machine and one fixture. Treat the numbers as a starting point for profiling, not as a language
 comparison.
 
 ## Environment and fixture
@@ -46,13 +47,14 @@ median is about 53 ms, close to Rust's 49 ms, while the drag is within a few
 milliseconds of Rust's rendered-frame measurement. Treat the first cold seek
 separately from steady-state scrubbing.
 
-An earlier run at the older 640x360 scrub width measured 3.4 ms median and
-4.8 ms p95 drag (306 requests, zero misses). Raising the scrub frame to the
-preview cap costs about 2x per frame for 4x the pixels because the readback and
-PPM conversion dominate; it is still under the 60 Hz request interval while the
-editor holds the previous frame. Scrub frames are now sized to the drawn preview
-box, so the common window decodes narrower than the benchmark. `CAP_PREVIEW_WIDTH`
-overrides the 1280x720 cap for measurement.
+Historical: an earlier run at the older 640x360 scrub width measured 3.4 ms
+median and 4.8 ms p95 drag (306 requests, zero misses); that path is superseded
+by the 1280x720 preview cap above. Raising the scrub frame to the preview cap
+costs more per frame because the readback and PPM conversion dominate, but it is
+still under the 60 Hz request interval while the editor holds the previous
+frame. Scrub frames are now sized to the drawn preview box, so the common window
+decodes narrower than the benchmark. `CAP_PREVIEW_WIDTH` overrides the 1280x720
+cap for measurement.
 
 ### Drag preview cadence
 
@@ -156,7 +158,9 @@ frame numbers; at 60 fps the first JPEG at 16.2 s was byte-identical to the old
 disk batch's `f-972.jpg`. Session starts seek 1 ms before the requested frame so
 a request exactly on the final frame's PTS is not rounded past it.
 
-Earlier stages remain for context:
+Historical stages remain for context; they were measured on earlier
+implementations and scrub widths, so they are not comparable with the current
+table above:
 
 | Stage | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
@@ -178,8 +182,8 @@ from comparable preroll plus a keyframe-indexed pool.
 
 A separate probe showed a persistent in-process libav* decoder can reach 36–77 ms
 region seeks with byte-identical output (`ffmpeg-warm-baseline.md`). It was not
-adopted because MF+D3D is faster on drags, needs no extra C shim, and its ~3.5 %
-chroma difference is acceptable for scrubbing.
+adopted because MF+D3D is faster on drags, needs no extra C shim, and its
+measured 1.4–2.2 % chroma difference is acceptable for scrubbing.
 
 ## Preview playback
 
@@ -223,8 +227,9 @@ maximum frame interval: after the source changed, `player_follow` compared the
 new clip's target against the previous clip's stale presented timestamp and
 requested a seek on every UI frame, which discarded the worker's freshly decoded
 frames. The first fix prebuffered audio off the UI thread but still reopened the
-MF reader at the boundary: the first new frame landed 88–172 ms after it and the
-cut gap measured 152 ms.
+MF reader at the boundary. Historical: on that removed reopen path the first new
+frame landed 88–172 ms after the boundary and the cut gap measured 152 ms
+(~150 ms); the staged swap below replaced it.
 
 The current path prepares both sides about 2.5 s before the boundary. The editor
 fills the inactive audio session slot (`preview_audio_prepare`) and asks a
@@ -232,9 +237,10 @@ dedicated staging thread to open, seek and decode one frame from the next source
 (`player_stage`). At the cut `preview_audio_activate_pending` flips the audio
 callback to the prebuffered ring while the device keeps running (0.01 ms),
 `player_switch` hands the staged reader and frame to the player worker (~8 ms),
-and the A/V clock continues on the new source. Measured on the two 5 s clip
-project: 59.8 fps, zero drops, 33.0 ms maximum frame interval, 21.2 ms p99, and
-5.8–9.9 ms cut audio error. The 30 fps no-audio cut measured 29.8 fps, zero
+and the A/V clock continues on the new source. A separate 12 s run on the two
+5 s clip project (a separate run from the row above) measured 59.8 fps,
+zero drops, 33.0 ms maximum frame interval, 21.2 ms p99, and 5.8–9.9 ms cut audio
+error. The 30 fps no-audio cut measured 29.8 fps, zero
 drops and a 66.8 ms maximum interval (two 33 ms frames).
 
 The first working slice exposed a session-slot bug: `pending` defaulted to 0
@@ -257,7 +263,7 @@ regression in `--player-seek-test` seeks to 5 s, then replays from 0 for 1.5 s:
 it measured 90 frames / 0 follow seeks at 60 fps; the same run before the fix
 produced no new frames and hundreds of seeks.
 
-The Rust editor still decodes more efficiently: its 1080p reference reports a
+The Rust editor still decodes more efficiently: its reference project reports a
 3.03 ms p95 at 3024x1964, while this path measures 6.9 ms p95 at 1280x720. MF
 decodes on the GPU, but the current reader copies each DXGI surface to a
 staging texture and packs ARGB on the CPU. Removing that readback (NV12 texture

@@ -10,22 +10,7 @@ import "core:sync"
 import "core:time"
 
 import "../ffmpeg"
-
-Source :: struct {
-	path:      string,
-	duration:  f64,
-	width:     int,
-	height:    int,
-	fps:       int,
-	has_audio: bool,
-}
-
-Clip :: struct {
-	source:     int,
-	source_in:  f64,
-	source_out: f64,
-	speed:      f64,
-}
+import "../model"
 
 @(private="package")
 error_tail_limit :: 500
@@ -68,13 +53,13 @@ control_cancelled :: proc(control: ^Render_Control) -> bool {
 	return control.cancel
 }
 
-render :: proc(sources: []Source, clips: []Clip, output: string) -> (ok: bool, err: string) {
+render :: proc(sources: []model.Timeline_Source, clips: []model.Timeline_Clip, output: string) -> (ok: bool, err: string) {
 	return render_controlled(sources, clips, output, nil)
 }
 
 render_controlled :: proc(
-	sources: []Source,
-	clips: []Clip,
+	sources: []model.Timeline_Source,
+	clips: []model.Timeline_Clip,
 	output: string,
 	control: ^Render_Control,
 ) -> (
@@ -100,9 +85,6 @@ render_controlled :: proc(
 				len(sources),
 			)
 		}
-		if !is_finite(clip.speed) || clip.speed <= 0 {
-			return false, fmt.aprintf("clip %d has an invalid speed", index)
-		}
 		if !is_finite(clip.source_in) || !is_finite(clip.source_out) {
 			return false, fmt.aprintf("clip %d has a non-finite trim range", index)
 		}
@@ -121,7 +103,7 @@ render_controlled :: proc(
 		used[clip.source] = true
 	}
 
-	resolved := make([]Source, len(sources))
+	resolved := make([]model.Timeline_Source, len(sources))
 	copy(resolved, sources)
 	defer delete(resolved)
 
@@ -426,15 +408,15 @@ probe_media :: proc(
 @(private="package")
 write_filter_graph :: proc(
 	builder: ^strings.Builder,
-	clips: []Clip,
-	sources: []Source,
+	clips: []model.Timeline_Clip,
+	sources: []model.Timeline_Source,
 	width, height: int,
 ) {
 	for clip, index in clips {
 		if index > 0 {
 			strings.write_byte(builder, ';')
 		}
-		speed := clip.speed
+		speed := model.clip_speed(clip)
 		if !is_finite(speed) || speed <= 0 {
 			speed = 1
 		}
@@ -647,10 +629,10 @@ is_finite :: proc(value: f64) -> bool {
 }
 
 @(private="package")
-clips_output_duration :: proc(clips: []Clip) -> f64 {
+clips_output_duration :: proc(clips: []model.Timeline_Clip) -> f64 {
 	total := 0.0
 	for clip in clips {
-		total += (clip.source_out - clip.source_in) / clip.speed
+		total += (clip.source_out - clip.source_in) / model.clip_speed(clip)
 	}
 	return total
 }

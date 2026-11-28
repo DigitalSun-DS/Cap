@@ -30,9 +30,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
   project directory. A finished recording loads automatically. A Cap project
   opens without being written back; Save still prompts for a new
-  `.capodin.json`. Source-changing cuts reopen the player and prebuffer audio
-  with a measured ~150 ms gap; preview follows the audio clock through play,
-  pause and those cuts.
+  `.capodin.json`. Source-changing cuts stage the next reader and prebuffer the
+  next audio session ahead of the boundary, so a prepared cut reopens neither
+  side; preview follows the audio clock through play, pause and those cuts.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
   forces an encoder; `CAP_EXPORT_BPP` (for example `0.12`) targets a
@@ -46,7 +46,7 @@ change the Rust desktop app; it adds a parallel implementation under
   or FFmpeg. Headless modes include `--smoke`, `--shot`, `--record-test`,
   `--list-sources`, `--record-window`, `--record-window-region`,
   `--record-area`, `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`,
-  `--timeline-test`, `--project-test`, `--cap-project-test`,
+  `--project-test`, `--cap-project-test`,
   `--cap-write-test`, `--export-test`, `--decode-test`, `--decode-compare`,
   `--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
   `--list-audio-devices`, `--system-audio-test`, `--scale-test`, `--rate-test`,
@@ -66,30 +66,28 @@ same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
 mixes embedded source audio with Cap microphone and system tracks; contiguous
-same-source cuts are gapless, and a source-changing cut swaps in a second
-prebuffered session plus a staged MF reader with ~6–10 ms cut audio error and a
-~8 ms reader switch. Preview video is a custom BUI node (`src/player.odin`):
+same-source cuts are gapless, and a prepared source-changing cut swaps in a
+second prebuffered session plus a staged MF reader at the boundary without a
+reader reopen. Preview video is a custom BUI node (`src/player.odin`):
 MF/DXVA sequential decode at up to 1280x720, four decode-ahead frames, and a
-smooth audio-mastered clock. On the 1080p60 fixture it holds 59.9 fps with zero
-dropped frames over 60 s; frame intervals are 16.7/17.2/20.9 ms
-p50/p95/p99 and video stays within ~10 ms of the audio clock. The two-source cut
-holds 59.8 fps with a 33 ms max interval and zero drops. It requires BUI's
-GPU renderer; the CPU raster is not used for 1080p60 playback. Decode p95 is
-6.9 ms at 720p versus Rust's 3.0 ms at 1080p because the current MF path stages
-DXGI to CPU; NV12 texture import is the next step. Sources that MF rejects
+smooth audio-mastered clock that corrects toward the audio device position. It
+requires BUI's GPU renderer; the CPU raster is not used for 1080p60 playback.
+The current MF path stages each DXGI surface through the CPU, so decode costs
+more than Rust's; NV12 texture import is the next step. Sources that MF rejects
 (4:4:4, 4:2:2, rotated, or HEVC without the OS extension) have no preview
 player. `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
 device and logs the chosen adapter; `CAP_PLAYER_STAGE=0` disables the second
 staged reader for diagnosis. Output/mic/system devices are enumerated and
 persisted in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
-reader per source with DXVA decode and a D3D11 staging readback, so release
-builds measure a 3.4–4.7 ms drag median and bounded 26–120 ms region seeks on
-1080p60. A non-DXGI sample or a missing DXVA device is treated as unsupported,
+reader per source with DXVA decode at the drawn preview size (up to 1280x720)
+and a D3D11 staging readback; region seeks are bounded by GOP preroll and DXVA
+setup. A non-DXGI sample or a missing DXVA device is treated as unsupported,
 logged once per file, and that source uses one persistent FFmpeg `image2pipe`
 session; a different file retries the hardware path.
-`CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Export fills
-missing source audio with silence; transitions,
+`CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Frozen scrub, player and
+export measurements live in [`docs/performance.md`](docs/performance.md). Export
+fills missing source audio with silence; transitions,
 overlays and camera are not implemented; WGC window capture needs Windows 10
 1903+; audio buffers are capped at 10 minutes; system audio records the selected
 output or the default. Window capture errors
@@ -112,9 +110,14 @@ Requirements:
 
 ```powershell
 # pure package tests: no build, window, GPU or FFmpeg
-odin test src/model   # timeline, project JSON, playback selection
-odin test src/ffmpeg  # tool names and encoder arguments
-odin test src/export  # filter graph, atempo, output duration, rate parsing
+odin test src/model        # timeline math, project JSON, playback selection
+odin test src/ffmpeg       # tool names and encoder arguments
+odin test src/export       # filter graph, atempo, output duration, rate parsing
+odin test src/cap_project  # Cap import/write, path remap, non-destructive write
+odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
+odin test src/history      # undo/redo snapshots
+odin test src/recorder/queue # bounded capture queue eviction and release
+odin test src/recorder/wav   # WAV header and sample count
 
 # fast type check while editing one package
 odin check src/model -no-entry-point
@@ -131,11 +134,16 @@ powershell -NoProfile -File build.ps1 -Release -NoRun
 # rebuild only the Odin package after the BUI libs exist (fast inner loop)
 powershell -NoProfile -File build.ps1 -Release -NoRun -OdinOnly
 
+# tier 0-1 binary: no BUI, no MSVC, no src/lib (CI/clean-checkout lane)
+powershell -NoProfile -File build.ps1 -Headless -Release
+
 # one build, one case
 .\.build\cap-studio.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
+.\.build\cap-studio-headless.exe --list-tests
+.\.build\cap-studio-headless.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
 
-# force a fresh BUI build (bypasses the lib cache)
-powershell -NoProfile -File build.ps1 -Rebuild
+# isolate a build from another agent (default is .build)
+$env:CAP_BUILD_DIR = ".build\agent-a"
 
 # deterministic fixtures
 powershell -NoProfile -File scripts\fixtures.ps1
@@ -152,7 +160,6 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --record-test --record-fps 120 --no-mic --record-seconds 2
 .\.build\cap-studio.exe --area-test
 .\.build\cap-studio.exe --thumbs-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --timeline-test
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
@@ -199,31 +206,34 @@ a hang, not to compare frame rates.
 
 ### One-command checks
 
-`scripts/check.ps1` runs the check tiers in order: tier 0 is the three pure
-package suites (`odin test src/model`, `src/ffmpeg`, `src/export`; no binary, no
-GPU, no FFmpeg), tier 1 adds the software checks, and tier 2 builds the
-experiment once in Release and runs the hardware suite serially: smoke, timeline,
-decode, decode compare, scrub MF, scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`),
-player, player seek, A/V sync and export. Tier 0/1 default to a Debug build and
-the tiny fixture; tier 2 defaults to Release and the 1080p60 fixture. Every
-child has a timeout, stale `cap-studio.exe` processes are killed, and logs plus
-`summary.txt` are written under `.build/checks/<timestamp>/`. Every converted
-test prints one JSON result line that the harness parses and gates on named
-metrics; the script exits nonzero on a functional or threshold failure.
-Thresholds and the machine/thermal caveat live in `scripts/thresholds.psd1`.
-Run it from this directory (relative paths resolve here):
+`scripts/check.ps1` drives every check from `--list-tests --json`; the registry in
+`src/harness/harness.odin` is the single source of names, tiers and argument
+templates, so a new JSON-emitting case is one registry row plus its runner.
+Tier 0 is the pure package suites (no binary, no GPU, no FFmpeg). Tier 1 builds
+the headless binary (no BUI, no MSVC) and runs the software checks: export,
+project, Cap write, thumbnails and Cap import. Tier 2 builds the release app and
+runs the hardware suite serially: smoke, decode, decode compare, scrub MF, scrub
+FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player, player seek, A/V sync and export.
+Tier 0/1 default to Debug and the tiny fixture; tier 2 defaults to Release and
+the 1080p60 fixture. Every child has a timeout and its own `CAP_TEST_DIR` /
+`CAP_SETTINGS_PATH`; only the started PID tree is killed, so two agents can run
+concurrently in different worktrees. Logs and `summary.txt` are written under
+`.build/checks/<timestamp>/`. Every converted test prints one JSON result line;
+the harness gates on named metrics and exits nonzero on failure. Thresholds and
+the machine/thermal caveat live in `scripts/thresholds.psd1`.
 
 ```powershell
-# pure package tests only: fast enough for every edit (~1.5 s)
+# pure package suites only: fast enough for every edit (~4 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 0
 
 # one package suite
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only export-unit
 
 # one app case, debug build, no other checks
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only timeline -DebugBuild
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only decode -DebugBuild
 
-# model + timeline + export, no window or GPU (debug build by default)
+# packages + software checks, no BUI and no window (~7 s)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -Headless
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
 
 # the full hardware suite (Release)
@@ -232,7 +242,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 # use a different fixture
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Fixture .\.build\sync-fixture-65.mp4
 
-# reuse the existing binary and shorten the playback probes
+# reuse a verified binary and shorten the playback probes
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild -PlayerSeconds 5 -AvSyncSeconds 5
 
 # Cap-project playback (player, seek and A/V checks)
@@ -256,10 +266,12 @@ developer's real device settings.
 The MF scrub and decode-compare checks require DXVA; a silent fallback to
 FFmpeg fails the MF run. The A/V check needs a source with audio. Decode and
 scrub checks always use `-Fixture`; `-CapProject` feeds the player/seek/A/V
-checks, while export uses `-OpenProject` or `-Fixture`. `-SkipBuild` reuses
-`.build/cap-studio.exe` without verifying that it is a Release build. The
-harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the checks; the
-FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
+checks and the Cap import check, while export uses `-OpenProject` or
+`-Fixture`. `-SkipBuild` verifies the recorded build mode and that no `src`
+file is newer than the binary; it fails instead of silently testing a stale
+exe. The harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the
+checks; the FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
+Set `CAP_BUILD_DIR` to build into a per-agent directory instead of `.build`.
 
 BUI is a submodule pinned to tag `v0.5.1`. The vendored copy carries a playback
 patch: `BK_video_set_rate` drops source frames when the frame rate asked for is
@@ -275,31 +287,36 @@ from that cache instead of rebuilding the BUI kit; `-Rebuild` bypasses it.
 ## Layout
 
 ```
-build.ps1              CMake + odin driver
+build.ps1              CMake + odin driver; -Headless builds the tier 0-1 exe
 scripts/fixtures.ps1   deterministic fixture generator and verifier
-scripts/check.ps1      tiered test runner and metric gates
+scripts/check.ps1      tiered test runner, registry-driven, metric gates
 src/main.odin          app shell, source picker, recording actions
-src/model/             pure timeline/project/playback math, @(test) suites
-src/ffmpeg/            FFmpeg tool paths and encoder args, no win32, @(test)
-src/model_shim.odin    aliases so app call sites stay unqualified
-src/test_harness.odin  test tiers, JSON results, --list-tests [--json], CAP_TEST_DIR
-src/timeline_smoke.odin app-level timeline/project check
 src/editor.odin        preview, timeline, playback, scrub coordination
-src/cap_project.odin   Cap recording-meta/project-config import and write
+src/harness/           test tiers, JSON results, --list-tests [--json], CAP_TEST_DIR
+src/model/             pure timeline/project/playback math, @(test) suites
+src/history/           undo/redo snapshots over timeline clips, @(test)
+src/ffmpeg/            FFmpeg tool paths and encoder args, no win32, @(test)
 src/export/            FFmpeg timeline renderer (separate package)
+src/cap_project/       Cap recording-meta/project-config import and write, @(test)
+src/settings/          device settings persistence, @(test)
+src/thumbs/            background JPEG filmstrip for trim previews
+src/headless/          tier 1 runners shared by the app and the headless exe
+src/*_shim.odin        aliases so app call sites stay unqualified
 src/export_job.odin    background export worker and UI polling
-src/thumbs.odin        background JPEG filmstrip for trim previews
 src/decode.odin        worker-owned exact frame decode and scrub cache
 src/mf/decode.odin     warm Media Foundation/DXVA reader and staged RGB readback
 src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
+src/recorder/queue/    bounded CFR capture queue, @(test)
+src/recorder/wav/      WAV writer, @(test)
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 docs/bui-api-notes.md  source-grounded C API reference
 docs/architecture.md   scope, engine plan, project format
 docs/editor.md         timeline model, project file, export graph
 docs/capture.md        display/window/area/cursor/encoder design
 docs/rust-parity.md    comparison with the Rust Studio
+tools/headless/        tier 0-1 entry point, no BUI or win32
 tools/wgc_probe/       isolated WGC proof and frame capture
 tools/area_probe/      isolated area-overlay proof
 tools/                 capture and microphone probes

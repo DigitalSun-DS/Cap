@@ -12,6 +12,7 @@ param(
     [string]$Tier = "all",
     [switch]$DebugBuild,
     [switch]$ReleaseBuild,
+    [switch]$Headless,
     [string]$Only = ""
 )
 
@@ -19,7 +20,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $studio = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $studio ".build\cap-studio.exe"
+$outDir = $env:CAP_BUILD_DIR
+if (-not $outDir) { $outDir = Join-Path $studio ".build" }
+if ($Headless) {
+    $exe = Join-Path $outDir "cap-studio-headless.exe"
+    $modeFile = Join-Path $outDir "cap-studio-headless.mode"
+    $buildInfoPath = ""
+} else {
+    $exe = Join-Path $outDir "cap-studio.exe"
+    $modeFile = Join-Path $outDir "cap-studio.mode"
+    $buildInfoPath = Join-Path $outDir "cap-studio.buildinfo"
+}
 $buildScript = Join-Path $studio "build.ps1"
 $fixturesScript = Join-Path $studio "scripts/fixtures.ps1"
 $thresholdsPath = Join-Path $PSScriptRoot "thresholds.psd1"
@@ -41,6 +52,13 @@ $script:tierIndex = 2
 if ($Tier -ne "all") {
     $script:tierIndex = [int]$Tier
 }
+if ($Headless) {
+    if ($Tier -eq "2") {
+        Write-Host "check.ps1: -Headless cannot run tier 2; use the app binary" -ForegroundColor Red
+        exit 1
+    }
+    $script:tierIndex = 1
+}
 
 if ($DebugBuild -and $ReleaseBuild) {
     Write-Host "check.ps1: use only one of -DebugBuild and -ReleaseBuild" -ForegroundColor Red
@@ -59,22 +77,16 @@ $packageChecks = [ordered]@{
     "model"       = "src/model"
     "ffmpeg"      = "src/ffmpeg"
     "export-unit" = "src/export"
+    "cap-project-unit" = "src/cap_project"
+    "settings"    = "src/settings"
+    "history"     = "src/history"
+    "queue"       = "src/recorder/queue"
+    "wav"         = "src/recorder/wav"
 }
 if ($script:useOnly) {
-    $knownNames = @("model", "ffmpeg", "export-unit", "smoke", "timeline", "decode", "decode-compare", "scrub-mf", "scrub-ffmpeg", "player", "player-seek", "av-sync", "export")
-    foreach ($piece in ($Only -split ",")) {
-        $name = $piece.Trim().ToLowerInvariant()
-        if ($name -eq "") { continue }
-        if ($knownNames -notcontains $name) {
-            Write-Host "check.ps1: unknown -Only name '$name'; known names: $($knownNames -join ', ')" -ForegroundColor Red
-            exit 1
-        }
-        if ($script:onlyNames -notcontains $name) {
-            $script:onlyNames += $name
-        }
-    }
+    $script:onlyNames = @($Only -split "," | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" })
     if ($script:onlyNames.Count -eq 0) {
-        Write-Host "check.ps1: -Only needs at least one name; known names: $($knownNames -join ', ')" -ForegroundColor Red
+        Write-Host "check.ps1: -Only needs at least one name" -ForegroundColor Red
         exit 1
     }
 }
@@ -152,20 +164,6 @@ function Resolve-UserPath {
         return [IO.Path]::GetFullPath($Path)
     }
     return [IO.Path]::GetFullPath([IO.Path]::Combine($Base, $Path))
-}
-
-function Stop-CapStudioProcesses {
-    $processes = Get-Process -Name "cap-studio" -ErrorAction SilentlyContinue
-    foreach ($process in $processes) {
-        & $taskkill /PID $process.Id /T /F 2>$null | Out-Null
-    }
-    $remaining = Get-Process -Name "cap-studio" -ErrorAction SilentlyContinue
-    foreach ($process in $remaining) {
-        try {
-            $process.Kill()
-        } catch {
-        }
-    }
 }
 
 function Read-LogText {
@@ -370,10 +368,9 @@ function Invoke-ProcessWithTimeout {
                     } catch {
                     }
                     [void]$process.WaitForExit(5000)
-                    Stop-CapStudioProcesses
                 } else {
                     try {
-                        $process.WaitForExit()
+                        [void]$process.WaitForExit(5000)
                         $process.Refresh()
                         $exitCode = $process.ExitCode
                     } catch {
@@ -531,49 +528,45 @@ function Invoke-CapCheck {
         }
     }
     $checkEnvironment["CAP_TEST_DIR"] = (Join-Path $script:runDir $Name)
+    $checkEnvironment["CAP_SETTINGS_PATH"] = (Join-Path $script:runDir "$Name/settings.json")
 
-    Stop-CapStudioProcesses
-    try {
-        $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $Arguments -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $checkEnvironment
-        if ($run.TimedOut) {
-            Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $TimeoutSeconds)
-            return
-        }
-        if (-not $run.Started) {
-            Add-Result -Check $Name -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
-            return
-        }
-        if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
-            $exitText = "exit code unavailable"
-            if ($null -ne $run.ExitCode) {
-                $exitText = "exit code $($run.ExitCode)"
-            }
-            Add-Result -Check $Name -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $run.Seconds -Details "see ${Name}.out.log and ${Name}.err.log"
-            return
-        }
-
-        $outText = Read-LogText $stdoutPath
-        $errText = Read-LogText $stderrPath
-        $Context["Seconds"] = $run.Seconds
-        $validation = $null
-        try {
-            $validation = & $Validator $outText $errText $Context
-        } catch {
-            Add-Result -Check $Name -Status "FAIL" -Measured "parse error" -Limit "-" -Seconds $run.Seconds -Details $_.Exception.Message
-            return
-        }
-        if ($null -eq $validation) {
-            Add-Result -Check $Name -Status "FAIL" -Measured "no validation" -Limit "-" -Seconds $run.Seconds -Details "validator returned no result"
-            return
-        }
-        if (-not $validation.Ok) {
-            Add-Result -Check $Name -Status "FAIL" -Measured $validation.Measured -Limit $validation.Limit -Seconds $run.Seconds -Details $validation.Details
-            return
-        }
-        Add-Result -Check $Name -Status "PASS" -Measured $validation.Measured -Limit $validation.Limit -Seconds $run.Seconds -Details $validation.Details
-    } finally {
-        Stop-CapStudioProcesses
+    $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $Arguments -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $checkEnvironment
+    if ($run.TimedOut) {
+        Add-Result -Check $Name -Status "FAIL" -Measured "timeout" -Limit "-" -Seconds $run.Seconds -Details ("timed out after {0:0} s" -f $TimeoutSeconds)
+        return
     }
+    if (-not $run.Started) {
+        Add-Result -Check $Name -Status "FAIL" -Measured "not started" -Limit "-" -Seconds $run.Seconds -Details $run.Error
+        return
+    }
+    if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+        $exitText = "exit code unavailable"
+        if ($null -ne $run.ExitCode) {
+            $exitText = "exit code $($run.ExitCode)"
+        }
+        Add-Result -Check $Name -Status "FAIL" -Measured $exitText -Limit "-" -Seconds $run.Seconds -Details "see ${Name}.out.log and ${Name}.err.log"
+        return
+    }
+
+    $outText = Read-LogText $stdoutPath
+    $errText = Read-LogText $stderrPath
+    $Context["Seconds"] = $run.Seconds
+    $validation = $null
+    try {
+        $validation = & $Validator $outText $errText $Context
+    } catch {
+        Add-Result -Check $Name -Status "FAIL" -Measured "parse error" -Limit "-" -Seconds $run.Seconds -Details $_.Exception.Message
+        return
+    }
+    if ($null -eq $validation) {
+        Add-Result -Check $Name -Status "FAIL" -Measured "no validation" -Limit "-" -Seconds $run.Seconds -Details "validator returned no result"
+        return
+    }
+    if (-not $validation.Ok) {
+        Add-Result -Check $Name -Status "FAIL" -Measured $validation.Measured -Limit $validation.Limit -Seconds $run.Seconds -Details $validation.Details
+        return
+    }
+    Add-Result -Check $Name -Status "PASS" -Measured $validation.Measured -Limit $validation.Limit -Seconds $run.Seconds -Details $validation.Details
 }
 
 function Format-Cell {
@@ -725,7 +718,6 @@ try {
     $modelTimeout = [double](Get-ThresholdValue $thresholds "ModelTimeoutSeconds")
     $buildTimeout = [double](Get-ThresholdValue $thresholds "BuildTimeoutSeconds")
     $smokeTimeout = [double](Get-ThresholdValue $thresholds "SmokeTimeoutSeconds")
-    $timelineTimeout = [double](Get-ThresholdValue $thresholds "TimelineTimeoutSeconds")
     $decodeTimeout = [double](Get-ThresholdValue $thresholds "DecodeTimeoutSeconds")
     $decodeCompareTimeout = [double](Get-ThresholdValue $thresholds "DecodeCompareTimeoutSeconds")
     $scrubTimeout = [double](Get-ThresholdValue $thresholds "ScrubTimeoutSeconds")
@@ -740,7 +732,7 @@ try {
     if ($avAudioLimit -le 0 -or $avVideoLimit -le 0) { throw "A/V sync limits must be positive" }
     if ($seekGate -lt 0 -or $exportMaxWall -lt 0) { throw "optional gates must be zero or greater" }
     if ($benchSteps -lt 1 -or $benchStepFrames -lt 1) { throw "benchmark steps must be at least one" }
-    $timeouts = @($modelTimeout, $buildTimeout, $smokeTimeout, $timelineTimeout, $decodeTimeout, $decodeCompareTimeout, $scrubTimeout, $playerTimeoutBase, $avSyncTimeoutBase, $playerSeekTimeout, $exportTimeout)
+    $timeouts = @($modelTimeout, $buildTimeout, $smokeTimeout, $decodeTimeout, $decodeCompareTimeout, $scrubTimeout, $playerTimeoutBase, $avSyncTimeoutBase, $playerSeekTimeout, $exportTimeout)
     foreach ($timeout in $timeouts) {
         if ($timeout -le 0) { throw "all harness timeouts must be positive" }
     }
@@ -850,10 +842,41 @@ try {
     if ($canRun -and -not $script:modelOnly) {
         if ($script:skipBuild) {
             $exeItem = Get-Item -LiteralPath $exe
-            Write-Host "Skipping build; using existing .build/cap-studio.exe ($($script:buildMode) mode not verified)."
-            Add-Result -Check "build" -Status "SKIP" -Measured ("existing, {0:yyyy-MM-dd HH:mm}" -f $exeItem.LastWriteTime) -Limit "-" -Seconds $null -Details "build mode not verified (-SkipBuild); requested $($script:buildMode); run without -SkipBuild for a $($script:buildMode) build"
+            $recordedMode = ""
+            if (Test-Path -LiteralPath $modeFile) {
+                $recordedMode = (Get-Content -LiteralPath $modeFile -Raw).Trim()
+            }
+            $stale = @()
+            if ($recordedMode -ne $script:buildMode) {
+                $stale += "recorded mode '$recordedMode' does not match the requested $($script:buildMode)"
+            }
+            $expectedHashes = @()
+            if ($buildInfoPath -ne "" -and (Test-Path -LiteralPath $buildInfoPath)) {
+                $expectedHashes = @(Get-Content -LiteralPath $buildInfoPath)
+            }
+            $currentHashes = @(
+                Get-ChildItem -Recurse -File -Filter *.odin -Path (Join-Path $studio "src") |
+                    Sort-Object FullName |
+                    ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+            )
+            if ($buildInfoPath -ne "") {
+                if (($expectedHashes -join ",") -ne ($currentHashes -join ",")) {
+                    $stale += "the source tree differs from the last build"
+                }
+            }            $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path (Join-Path $studio "src") |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+            if ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $exeItem.LastWriteTime) {
+                $stale += "$($newestSource.Name) is newer than the binary"
+            }
+            if ($stale.Count -gt 0) {
+                Add-Result -Check "build" -Status "FAIL" -Measured "stale binary" -Limit "-" -Seconds $null -Details (($stale -join "; ") + "; rebuild without -SkipBuild")
+                $canRun = $false
+            } else {
+                Write-Host "Skipping build; reusing a verified $recordedMode binary."
+                Add-Result -Check "build" -Status "SKIP" -Measured ("verified $recordedMode, {0:yyyy-MM-dd HH:mm}" -f $exeItem.LastWriteTime) -Limit "-" -Seconds $null -Details "reused by -SkipBuild"
+            }
         } else {
-            Stop-CapStudioProcesses
             if ($script:buildMode -eq "Release") {
                 Write-Host "Building Release (build.ps1 -Release -NoRun) ..."
             } else {
@@ -862,6 +885,9 @@ try {
             $buildOut = Join-Path $script:runDir "build.out.log"
             $buildErr = Join-Path $script:runDir "build.err.log"
             $buildArguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $buildScript)
+            if ($Headless) {
+                $buildArguments += "-Headless"
+            }
             if ($script:buildMode -eq "Release") {
                 $buildArguments += "-Release"
             }
@@ -894,66 +920,168 @@ try {
     if ($canRun -and -not $script:modelOnly) {
         $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
         $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
+
+        $registryOutput = & $exe --list-tests --json
+        if ($LASTEXITCODE -ne 0 -or $null -eq $registryOutput) {
+            throw "could not read --list-tests --json from $exe"
+        }
+        $registry = ConvertFrom-Json -InputObject ([string]::Join("", @($registryOutput)))
+
         if ($script:skipBenchmarks) {
             Write-Host "Skipping the two scrub benchmarks (-SkipBenchmarks)."
         }
-        $defaultEnvironment = @{ CAP_SCRUB_DECODER = $null; CAP_EXPORT_BPP = $null }
-        $ffmpegEnvironment = @{ CAP_SCRUB_DECODER = "ffmpeg"; CAP_EXPORT_BPP = $null }
-        $exportEnvironment = @{ CAP_SCRUB_DECODER = $null; CAP_EXPORT_BPP = $exportBppValue }
 
-        $playerSourceArguments = @("--open", $script:fixturePath)
+        $sourceArguments = @("--open", $script:fixturePath)
         if ($script:openProjectPath -ne "") {
-            $playerSourceArguments = @("--open-project", $script:openProjectPath)
+            $sourceArguments = @("--open-project", $script:openProjectPath)
         } elseif ($script:capProjectPath -ne "") {
-            $playerSourceArguments = @("--open-project", $script:capProjectPath)
-        }
-        $exportSourceArguments = @("--open", $script:fixturePath)
-        if ($script:openProjectPath -ne "") {
-            $exportSourceArguments = @("--open-project", $script:openProjectPath)
+            $sourceArguments = @("--open-project", $script:capProjectPath)
         }
 
-        $scrubArguments = @("--scrub-benchmark", "--open", $script:fixturePath, "--bench-steps", "$benchSteps", "--bench-step-frames", "$benchStepFrames")
-        $playerArguments = @("--player-test") + $playerSourceArguments + @("--player-seconds", $playerSecondsText)
-        $playerSeekArguments = @("--player-seek-test") + $playerSourceArguments + @("--player-seek", "5")
-        $avSyncArguments = @("--av-sync-test") + $playerSourceArguments + @("--av-sync-seconds", $avSyncSecondsText)
-        $exportArguments = @("--export-test") + $exportSourceArguments
+        $tokens = @{
+            "{fixture}"            = @($script:fixturePath)
+            "{compare_fixture}"    = @($script:compareFixturePath)
+            "{cap_project}"        = @($script:capProjectPath)
+            "{open_source}"        = $sourceArguments
+            "{player_seconds}"     = @($playerSecondsText)
+            "{av_sync_seconds}"    = @($avSyncSecondsText)
+            "{seek_seconds}"       = @("5")
+            "{bench_steps}"        = @("$benchSteps")
+            "{bench_step_frames}"  = @("$benchStepFrames")
+        }
+        $expandArguments = {
+            param([object[]]$Template)
+            $result = @()
+            foreach ($piece in $Template) {
+                $key = [string]$piece
+                if ($tokens.ContainsKey($key)) {
+                    $result += @($tokens[$key])
+                } else {
+                    $result += $key
+                }
+            }
+            return $result
+        }
 
-        $checks = @(
-            @{ Name = "smoke"; Label = "smoke"; Tier = 2; Arguments = @("--smoke"); Timeout = $smokeTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
-            @{ Name = "timeline"; Label = "timeline"; Tier = 1; Arguments = @("--timeline-test"); Timeout = $timelineTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
-            @{ Name = "decode"; Label = "decode-test"; Tier = 2; Arguments = @("--decode-test", "--open", $script:fixturePath); Timeout = $decodeTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" }) } },
-            @{ Name = "decode-compare"; Label = "decode-compare"; Tier = 2; Arguments = @("--decode-compare", "--open", $script:compareFixturePath); Timeout = $decodeCompareTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{} },
-            @{ Name = "scrub-mf"; Label = "scrub MF"; Tier = 2; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" }) } },
-            @{ Name = "scrub-ffmpeg"; Label = "scrub FFmpeg"; Tier = 2; Arguments = $scrubArguments; Timeout = $scrubTimeout; Environment = $ffmpegEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" }) } },
-            @{ Name = "player"; Label = "player-test"; Tier = 2; Arguments = $playerArguments; Timeout = ($playerTimeoutBase + $PlayerSeconds); Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "drops"; Max = $playerMaxDrops; Label = "drops <= $playerMaxDrops" }) } },
-            @{ Name = "player-seek"; Label = "player-seek-test"; Tier = 2; Arguments = $playerSeekArguments; Timeout = $playerSeekTimeout; Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "delta_ms"; Max = ($seekTolerance * 1000); Label = "delta <= $($seekTolerance * 1000) ms" }) } },
-            @{ Name = "av-sync"; Label = "av-sync-test"; Tier = 2; Arguments = $avSyncArguments; Timeout = ($avSyncTimeoutBase + $AvSyncSeconds); Environment = $defaultEnvironment; Validator = "Test-JsonOutput"; Context = @{ Gates = @(@{ Metric = "play_audio_ms"; Max = $avAudioLimit; Label = "audio <= $avAudioLimit ms" }, @{ Metric = "play_video_ms"; Max = $avVideoLimit; Label = "video <= $avVideoLimit ms" }) } },
-            @{ Name = "export"; Label = "export-test"; Tier = 1; Arguments = $exportArguments; Timeout = $exportTimeout; Environment = $exportEnvironment; Validator = "Test-JsonOutput"; Context = @{ MaxWallSeconds = $exportMaxWall } }
-        )
+        $variants = @{
+            "scrub" = @(
+                @{ Name = "scrub-mf"; Environment = @{} },
+                @{ Name = "scrub-ffmpeg"; Environment = @{ CAP_SCRUB_DECODER = "ffmpeg" } }
+            )
+        }
+        $gates = @{
+            "decode"        = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" })
+            "scrub-mf"      = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" })
+            "scrub-ffmpeg"  = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGate; Label = "seek <= $seekGate ms" })
+            "player"        = @(@{ Metric = "drops"; Max = $playerMaxDrops; Label = "drops <= $playerMaxDrops" })
+            "player-seek"   = @(@{ Metric = "delta_ms"; Max = ($seekTolerance * 1000); Label = "delta <= $($seekTolerance * 1000) ms" })
+            "av-sync"       = @(@{ Metric = "play_audio_ms"; Max = $avAudioLimit; Label = "audio <= $avAudioLimit ms" }, @{ Metric = "play_video_ms"; Max = $avVideoLimit; Label = "video <= $avVideoLimit ms" })
+        }
+        $timeouts = @{
+            "smoke"         = $smokeTimeout
+            "decode"        = $decodeTimeout
+            "decode-compare"= $decodeCompareTimeout
+            "scrub-mf"      = $scrubTimeout
+            "scrub-ffmpeg"  = $scrubTimeout
+            "player"        = ($playerTimeoutBase + $PlayerSeconds)
+            "player-seek"   = $playerSeekTimeout
+            "av-sync"       = ($avSyncTimeoutBase + $AvSyncSeconds)
+            "export"        = $exportTimeout
+        }
+        $preferredOrder = @("smoke", "decode", "decode-compare", "scrub-mf", "scrub-ffmpeg", "player", "player-seek", "av-sync", "export")
 
+        $checks = @()
+        foreach ($spec in $registry) {
+            if (-not [bool]$spec.json) { continue }
+            if ([int]$spec.tier -lt 1 -or [int]$spec.tier -gt $script:tierIndex) { continue }
+            if ($spec.name -eq "shot") { continue }
+            if ($spec.name -eq "cap-project" -and $script:capProjectPath -eq "") { continue }
+
+            $baseArguments = & $expandArguments ([object[]]$spec.args)
+            $names = @($spec.name)
+            if ($variants.ContainsKey($spec.name)) {
+                $names = @($variants[$spec.name] | ForEach-Object { $_.Name })
+            }
+
+            for ($variantIndex = 0; $variantIndex -lt $names.Count; $variantIndex += 1) {
+                $name = $names[$variantIndex]
+                $checkEnvironment = @{ CAP_SCRUB_DECODER = $null; CAP_EXPORT_BPP = $null }
+                if ($variants.ContainsKey($spec.name)) {
+                    $variantEnvironment = $variants[$spec.name][$variantIndex].Environment
+                    foreach ($key in $variantEnvironment.Keys) {
+                        $checkEnvironment[$key] = $variantEnvironment[$key]
+                    }
+                }
+                if ($name -eq "export" -and $null -ne $exportBppValue) {
+                    $checkEnvironment["CAP_EXPORT_BPP"] = $exportBppValue
+                }
+
+                $timeout = 300.0
+                if ($timeouts.ContainsKey($name)) { $timeout = [double]$timeouts[$name] }
+
+                $context = @{}
+                if ($gates.ContainsKey($name)) { $context["Gates"] = $gates[$name] }
+                if ($name -eq "export") { $context["MaxWallSeconds"] = $exportMaxWall }
+
+                $checks += [pscustomobject]@{
+                    Name        = $name
+                    Label       = $name
+                    Arguments   = $baseArguments
+                    Timeout     = $timeout
+                    Environment = $checkEnvironment
+                    Validator   = "Test-JsonOutput"
+                    Context     = $context
+                }
+            }
+        }
+
+        $knownNames = @($packageChecks.Keys)
+        $knownNames += @($registry | Where-Object { [bool]$_.json -and $_.name -ne "shot" } | ForEach-Object { $_.name })
+        $knownNames += @("scrub-mf", "scrub-ffmpeg")
+        $knownNames = @($knownNames | Select-Object -Unique)
         if ($script:useOnly) {
+            foreach ($name in $script:onlyNames) {
+                if ($knownNames -notcontains $name) {
+                    Add-Result -Check "harness" -Status "FAIL" -Measured "unknown check" -Limit "-" -Seconds $null -Details "unknown -Only name '$name'; known names: $($knownNames -join ', ')"
+                    Write-Host "check.ps1: unknown -Only name '$name'; known names: $($knownNames -join ', ')" -ForegroundColor Red
+                    exit 1
+                }
+            }
+            if ($script:onlyNames -contains "cap-project" -and $script:capProjectPath -eq "") {
+                Add-Result -Check "harness" -Status "FAIL" -Measured "missing -CapProject" -Limit "-" -Seconds $null -Details "-Only cap-project needs -CapProject <dir>"
+                Write-Host "check.ps1: -Only cap-project needs -CapProject <dir>" -ForegroundColor Red
+                exit 1
+            }
             $checks = @($checks | Where-Object { $script:onlyNames -contains $_.Name })
-        } else {
-            $tierIndex = $script:tierIndex
-            $checks = @($checks | Where-Object { $_.Tier -le $tierIndex })
         }
+
+        if (-not $script:useOnly) {
+            if ($script:skipBenchmarks) {
+                $checks = @($checks | Where-Object { $_.Name -ne "scrub-mf" -and $_.Name -ne "scrub-ffmpeg" })
+            }
+        }
+
+        $ordered = @()
+        foreach ($name in $preferredOrder) {
+            $ordered += @($checks | Where-Object { $_.Name -eq $name })
+        }
+        $ordered += @($checks | Where-Object { $preferredOrder -notcontains $_.Name })
+        $checks = $ordered
 
         $total = $checks.Count
         $index = 1
         foreach ($check in $checks) {
-            if ($script:skipBenchmarks -and ($check.Name -eq "scrub-mf" -or $check.Name -eq "scrub-ffmpeg")) {
-                Write-Host ("[{0}/{1}] {2}" -f $index, $total, $check.Label)
-                Add-Result -Check $check.Name -Status "SKIP" -Measured "skipped" -Limit "-" -Seconds $null -Details "skipped by -SkipBenchmarks"
-            } else {
-                Invoke-CapCheck -Name $check.Name -Label $check.Label -Arguments $check.Arguments -TimeoutSeconds $check.Timeout -Environment $check.Environment -Validator $check.Validator -Context $check.Context -Index $index -Total $total
-            }
+            Invoke-CapCheck -Name $check.Name -Label $check.Label -Arguments $check.Arguments -TimeoutSeconds $check.Timeout -Environment $check.Environment -Validator $check.Validator -Context $check.Context -Index $index -Total $total
             $index += 1
         }
     }
 } catch {
-    Add-Result -Check "harness" -Status "FAIL" -Measured "exception" -Limit "-" -Seconds $null -Details $_.Exception.Message
+    $failureDetail = $_.Exception.Message
+    if ($null -ne $_.InvocationInfo) {
+        $failureDetail = "$failureDetail (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
+    }
+    Add-Result -Check "harness" -Status "FAIL" -Measured "exception" -Limit "-" -Seconds $null -Details $failureDetail
 } finally {
-    Stop-CapStudioProcesses
     try {
         Write-Summary -RunDirectory $script:runDir
     } catch {

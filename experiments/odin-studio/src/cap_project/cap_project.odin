@@ -1,4 +1,4 @@
-package main
+package cap_project
 
 import "core:encoding/json"
 import "core:fmt"
@@ -11,8 +11,9 @@ import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 
-import "export"
-import "ffmpeg"
+import "../export"
+import "../ffmpeg"
+import "../model"
 
 CAP_META_FILE :: "recording-meta.json"
 CAP_CONFIG_FILE :: "project-config.json"
@@ -71,7 +72,7 @@ Cap_Project_Config :: struct {
 }
 
 Cap_Importer :: struct {
-	timeline:     Timeline,
+	timeline:     model.Timeline,
 	root:         string,
 	segments:     []Cap_Segment,
 	source_of:    []int,
@@ -233,7 +234,7 @@ cap_import_audio :: proc(
 	display_start: f64,
 	volume_db: f32,
 	muted: bool,
-) -> Timeline_Audio_Track {
+) -> model.Timeline_Audio_Track {
 	audio, has_audio := meta.?
 	if !has_audio || audio.path == "" {
 		return {}
@@ -254,7 +255,7 @@ cap_import_audio :: proc(
 	}
 }
 
-cap_audio_replace :: proc(target: ^Timeline_Audio_Track, track: Timeline_Audio_Track) {
+cap_audio_replace :: proc(target: ^model.Timeline_Audio_Track, track: model.Timeline_Audio_Track) {
 	if target.path != "" {
 		delete(target.path)
 	}
@@ -286,7 +287,7 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 	if display.fps > 0 {
 		fps = int(display.fps + 0.5)
 	}
-	source = timeline_add_source(
+	source = model.timeline_add_source(
 		&importer.timeline,
 		resolved,
 		duration,
@@ -324,7 +325,7 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 	return source, ""
 }
 
-cap_project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: bool, err: string) {
+cap_project_load :: proc(path: string) -> (timeline: model.Timeline, name: string, ok: bool, err: string) {
 	root, root_ok := cap_project_root(path)
 	if !root_ok {
 		return {}, "", false, fmt.tprintf("not a Cap project: %s", path)
@@ -386,14 +387,14 @@ cap_project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok:
 		for _, segment_index in segments {
 			source, source_err := cap_importer_source(&importer, segment_index)
 			if source_err != "" {
-				timeline_clear(&importer.timeline)
+				model.timeline_clear(&importer.timeline)
 				return {}, "", false, source_err
 			}
 			duration := importer.timeline.sources[source].duration
 			if duration <= 0 {
 				continue
 			}
-			_ = timeline_add_clip(&importer.timeline, source, 0, duration, 1)
+			_ = model.timeline_add_clip(&importer.timeline, source, 0, duration, 1)
 		}
 	} else {
 		for clip in config.timeline.segments {
@@ -402,10 +403,10 @@ cap_project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok:
 			}
 			source, source_err := cap_importer_source(&importer, clip.recordingSegment)
 			if source_err != "" {
-				timeline_clear(&importer.timeline)
+				model.timeline_clear(&importer.timeline)
 				return {}, "", false, source_err
 			}
-			_ = timeline_add_clip(
+			_ = model.timeline_add_clip(
 				&importer.timeline,
 				source,
 				clip.start,
@@ -417,12 +418,12 @@ cap_project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok:
 	}
 
 	if len(importer.timeline.clips) == 0 {
-		timeline_clear(&importer.timeline)
+		model.timeline_clear(&importer.timeline)
 		return {}, "", false, "the Cap project has no usable clips"
 	}
-	timeline_clamp(&importer.timeline)
-	if timeline_duration(&importer.timeline) <= 0 {
-		timeline_clear(&importer.timeline)
+	model.timeline_clamp(&importer.timeline)
+	if model.timeline_duration(&importer.timeline) <= 0 {
+		model.timeline_clear(&importer.timeline)
 		return {}, "", false, "the Cap project has no usable clips"
 	}
 
@@ -520,7 +521,7 @@ cap_write_json :: proc(path: string, value: any) -> (ok: bool, err: string) {
 	return true, ""
 }
 
-cap_project_write :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
+cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string) -> (ok: bool, err: string) {
 	display_name := cap_project_sanitize_name(name)
 	defer delete(display_name)
 	if strings.trim_space(name) == "" {
@@ -609,7 +610,7 @@ cap_project_write :: proc(path: string, timeline: ^Timeline, name: string) -> (o
 	for clip, clip_index in timeline.clips {
 		config_segments[clip_index] = Cap_Writer_Timeline_Segment {
 			recordingSegment = segment_of[clip.source],
-			timescale = clip_speed(clip),
+			timescale = model.clip_speed(clip),
 			start = clip.source_in,
 			end = clip.source_out,
 			name = clip.name,
@@ -694,292 +695,3 @@ cap_project_write :: proc(path: string, timeline: ^Timeline, name: string) -> (o
 	return true, ""
 }
 
-cap_project_test :: proc(path: string) {
-	if path == "" {
-		fmt.eprintln("cap-project-test: pass --open <project-dir>")
-		return
-	}
-	timeline, name, ok, err := cap_project_load(path)
-	defer timeline_clear(&timeline)
-	defer delete(name)
-	if !ok {
-		fmt.eprintln("cap-project-test:", err)
-		return
-	}
-	fmt.println(
-		"cap-project-test ok",
-		name,
-		"sources",
-		len(timeline.sources),
-		"clips",
-		len(timeline.clips),
-		"duration",
-		timeline_duration(&timeline),
-	)
-	for source in timeline.sources {
-		fmt.println(
-			"cap-project-test source",
-			source.path,
-			"mic-path",
-			source.mic.path,
-			"mic-start",
-			source.mic.start,
-			"mic-duration",
-			source.mic.duration,
-			"mic-gain",
-			source.mic.gain,
-			"system-path",
-			source.system.path,
-			"system-start",
-			source.system.start,
-			"system-duration",
-			source.system.duration,
-			"system-gain",
-			source.system.gain,
-		)
-	}
-}
-
-cap_project_write_test :: proc(source_path: string) {
-	if source_path == "" {
-		fmt.eprintln("cap-write-test: pass --open <video>")
-		return
-	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(source_path)
-	if probe_err != "" {
-		fmt.eprintln("cap-write-test probe:", probe_err)
-		delete(probe_err)
-		return
-	}
-	if duration <= 2.0 * MIN_CLIP_SECONDS + 1e-9 {
-		fmt.eprintln("cap-write-test: the source must be longer than 0.2s")
-		return
-	}
-
-	timeline: Timeline
-	defer timeline_clear(&timeline)
-	unused_path := test_path("cap-write-unused.mp4")
-	defer delete(unused_path)
-	_ = timeline_add_source(
-		&timeline,
-		unused_path,
-		duration,
-		f64(width),
-		f64(height),
-		fps,
-		false,
-	)
-	source := timeline_add_source(
-		&timeline,
-		source_path,
-		duration,
-		f64(width),
-		f64(height),
-		fps,
-		has_audio,
-	)
-	first_out := min(1.0, duration)
-	second_in := 2.0
-	if duration <= second_in + MIN_CLIP_SECONDS {
-		second_in = duration * 0.5
-		first_out = second_in
-	}
-	second_out := min(3.0, duration)
-	_ = timeline_add_clip(&timeline, source, 0, first_out, 1)
-	_ = timeline_add_clip(&timeline, source, second_in, second_out, 1, "tail")
-
-	root := test_path(fmt.tprintf("cap-write-%d", time.time_to_unix_nano(time.now())))
-	defer delete(root)
-	if root == "" {
-		fmt.eprintln("cap-write-test: could not resolve the fixture path")
-		return
-	}
-	defer os2.remove_all(root)
-	if remove_err := os2.remove_all(root); remove_err != nil {
-		fmt.eprintln("cap-write-test remove:", remove_err)
-		return
-	}
-
-	write_ok, write_err := cap_project_write(root, &timeline, "cap-write-test")
-	if !write_ok {
-		fmt.eprintln("cap-write-test write:", write_err)
-		return
-	}
-	fmt.println("cap-write-test wrote", root)
-
-	meta_path := filepath.join([]string{root, CAP_META_FILE}, context.temp_allocator) or_else ""
-	meta_data, meta_read := os.read_entire_file(meta_path, context.temp_allocator)
-	if !meta_read {
-		fmt.eprintln("cap-write-test: could not read", CAP_META_FILE)
-		return
-	}
-	config_path := filepath.join([]string{root, CAP_CONFIG_FILE}, context.temp_allocator) or_else ""
-	config_data, config_read := os.read_entire_file(config_path, context.temp_allocator)
-	if !config_read {
-		fmt.eprintln("cap-write-test: could not read", CAP_CONFIG_FILE)
-		return
-	}
-
-	meta: Cap_Writer_Recording_Meta
-	if unmarshal_err := json.unmarshal(meta_data, &meta, json.DEFAULT_SPECIFICATION, context.temp_allocator); unmarshal_err != nil {
-		fmt.eprintln("cap-write-test recording-meta.json:", unmarshal_err)
-		return
-	}
-	config: Cap_Writer_Project_Config
-	if unmarshal_err := json.unmarshal(config_data, &config, json.DEFAULT_SPECIFICATION, context.temp_allocator); unmarshal_err != nil {
-		fmt.eprintln("cap-write-test project-config.json:", unmarshal_err)
-		return
-	}
-
-	fmt.println(CAP_META_FILE)
-	fmt.println(string(meta_data))
-	fmt.println(CAP_CONFIG_FILE)
-	fmt.println(string(config_data))
-
-	meta_ok := len(meta.segments) == 1 && meta.pretty_name == "cap-write-test"
-	remap_ok := len(config.timeline.segments) == 2 &&
-		config.timeline.segments[0].recordingSegment == 0 &&
-		config.timeline.segments[1].recordingSegment == 0
-	zoom_ok := len(config.timeline.zoomSegments) == 0
-	ranges_ok := len(config.timeline.segments) == 2 &&
-		abs(config.timeline.segments[0].timescale - 1) < 1e-9 &&
-		abs(config.timeline.segments[0].start) < 1e-9 &&
-		abs(config.timeline.segments[0].end - first_out) < 1e-9 &&
-		abs(config.timeline.segments[1].timescale - 1) < 1e-9 &&
-		abs(config.timeline.segments[1].start - second_in) < 1e-9 &&
-		abs(config.timeline.segments[1].end - second_out) < 1e-9
-	clips_ok := len(config.clips) == 1 &&
-		config.clips[0].index == 0 &&
-		config.clips[0].offsetsAutoCalculated &&
-		config.clips[0].offsets.camera == 0 &&
-		config.clips[0].offsets.mic == 0 &&
-		config.clips[0].offsets.system_audio == 0
-	names_ok := len(config.timeline.segments) == 2 &&
-		config.timeline.segments[0].name == "" &&
-		config.timeline.segments[1].name == "tail"
-
-	media_relative := false
-	media_readable := false
-	mic_present := false
-	mic_path_ok := !has_audio
-	media_path := ""
-	if len(meta.segments) == 1 {
-		display := meta.segments[0].display
-		media_path = display.path
-		media_relative = !filepath.is_abs(display.path) &&
-			strings.has_prefix(display.path, "content/segments/segment-0/") &&
-			abs(display.start_time) < 1e-9
-		resolved, found := cap_resolve_media(root, display.path)
-		media_readable = found && os.is_file(resolved)
-		if mic, has_mic := meta.segments[0].mic.?; has_mic {
-			mic_present = true
-			mic_path_ok = mic.path == display.path && abs(mic.start_time) < 1e-9
-		}
-	}
-	mic_ok := mic_present == has_audio && mic_path_ok
-
-	loaded, name, load_ok, load_err := cap_project_load(root)
-	defer timeline_clear(&loaded)
-	defer delete(name)
-	if !load_ok {
-		fmt.eprintln("cap-write-test reload:", load_err)
-		return
-	}
-	loaded_ranges_ok := len(loaded.clips) == 2 &&
-		abs(loaded.clips[0].source_in) < 1e-9 &&
-		abs(loaded.clips[0].source_out - first_out) < 1e-9 &&
-		abs(loaded.clips[1].source_in - second_in) < 1e-9 &&
-		abs(loaded.clips[1].source_out - second_out) < 1e-9 &&
-		loaded.clips[0].name == "" &&
-		loaded.clips[1].name == "tail"
-	fmt.println(
-		"cap-write-test reload",
-		"name",
-		name,
-		"sources",
-		len(loaded.sources),
-		"clips",
-		len(loaded.clips),
-		"duration",
-		timeline_duration(&loaded),
-		"ranges",
-		loaded_ranges_ok,
-		"remap",
-		remap_ok,
-		"zoom",
-		zoom_ok,
-		"relative",
-		media_relative,
-		"readable",
-		media_readable,
-		"mic",
-		mic_present,
-	)
-
-	written_media := filepath.join(
-		[]string{root, "content", "segments", "segment-0", "display.mp4"},
-		context.temp_allocator,
-	) or_else ""
-	media_duration, media_width, media_height, media_fps, media_audio, media_err := export.probe_media(written_media)
-	media_probe_ok := media_err == ""
-	if !media_probe_ok {
-		fmt.eprintln("cap-write-test ffprobe:", media_err)
-		delete(media_err)
-	} else {
-		fmt.println(
-			"cap-write-test media",
-			media_path,
-			"duration",
-			media_duration,
-			"size",
-			media_width,
-			media_height,
-			"fps",
-			media_fps,
-			"audio",
-			media_audio,
-		)
-	}
-
-	passed := meta_ok &&
-		remap_ok &&
-		zoom_ok &&
-		ranges_ok &&
-		clips_ok &&
-		names_ok &&
-		media_relative &&
-		media_readable &&
-		mic_ok &&
-		loaded_ranges_ok &&
-		media_probe_ok &&
-		media_duration > 0
-	if passed {
-		fmt.println("cap-write-test ok")
-	} else {
-		fmt.eprintln(
-			"cap-write-test failed",
-			"meta",
-			meta_ok,
-			"remap",
-			remap_ok,
-			"zoom",
-			zoom_ok,
-			"ranges",
-			ranges_ok,
-			"clips",
-			clips_ok,
-			"names",
-			names_ok,
-			"relative",
-			media_relative,
-			"readable",
-			media_readable,
-			"mic",
-			mic_ok,
-			"loaded-ranges",
-			loaded_ranges_ok,
-			"media-probe",
-			media_probe_ok,
-		)
-	}
-}
