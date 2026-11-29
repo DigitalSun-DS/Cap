@@ -39,46 +39,12 @@ change the Rust desktop app; it adds a parallel implementation under
   bits-per-pixel bitrate like Rust's quality presets instead of the CQ/CRF
   default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
-  exit code 1 on failure. `--list-tests` prints the registry with
-  tier/scope/window/desktop/mode/needs/source/summary; `--list-tests --json` adds
-  `scope`, `package`, `source`, `window`, `desktop`, `preferred`, `realtime`,
-  resolved `timeout`, `args`, raw `gates`, structured `gate_list` and
-  `perf_gate_list`, `wall`, `variant_of` and `variant_env` on every row, and
-  `--test <name>` runs one case. The registry's `source` kind selects the media argument
-  (`--open <fixture>`, `--open <compare fixture>`, `--open <cap project>`, the
-  selected project, a cut project, or none) and numeric defaults live in
-  `src/testargs` and `src/harness/thresholds.odin`, so
-  a new case is one row plus its runner. Per-case scheduling data lives in the
-  same registry: `timeout`, extra `args`, always-on `gates`, `perf_gates`, an
-  optional `wall` budget and `desktop`/`window` needs; the binary resolves the
-  `{Threshold}` placeholders from `src/harness/thresholds.odin`, and
-  `scripts/check.ps1` passes always gates to every run and `perf_gates` only
-  with `-Perf`. `--all-tiers` makes the tier 0-1 list binary
-  emit every tier. A `variant_of` row runs the base case with `variant_env`, so
-  the two scrub backends are data, not script branches. `--gate name=max` and
-  `--gate name>=min` assert named metrics inside the test binary. Tier 0 rows
-  run as `odin test <package>`, tier 1 rows in `tools/headless` and tier 2 rows
-  in the app binary; the scheduler matches the row scope to the binary. Pure
-  suites also run as packages: `odin test src/model`,
-  `odin test src/editor_state`, `odin test src/scene`,
-  `odin test src/player_state`, `odin test src/options`, `odin test src/cli`,
-  `odin test src/ffmpeg`, `odin test src/export`, `odin test src/audio_graph`,
-  `odin test src/capture_options`, `odin test src/preview_policy`,
-  `odin test src/recorder/audio_align` and `odin test src/recorder/pacing` need
-  no build, window, GPU or FFmpeg. Headless modes include `--smoke`, `--shot`,
-  `--commands-test`, `--record-test`, `--list-sources`, `--record-window`,
-  `--record-window-region`,
-  `--record-area`, `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`,
-  `--project-test`, `--cap-project-test`,
-  `--cap-write-test`, `--edit-test`, `--export-test`, `--decode-test`,
-  `--decode-compare`, `--audio-test`, `--av-sync-test`, `--player-test`,
-  `--player-seek-test`, `--list-audio-devices`, `--system-audio-test`,
-  `--scale-test`, `--rate-test`, `--scrub-benchmark`, `--encode-test`,
-  `--mic-test`, `--mux-test`, and `scripts/check.ps1`. `--shot` and
-  `--commands-test` render and edit without a window: `shot` drags the scrub
-  overlay offscreen and writes PNGs, and `commands` drives the editor buttons'
-  own handlers (split, delete, undo, speed, trim, save and reopen) and writes a
-  PNG. Unknown arguments exit 2 instead of opening the UI.
+  exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
+  `--run-suite` and `--all-tiers` are the machine interface. Windowless app
+  cases (`--shot`, `--commands-test`) render and edit without a window; unknown
+  arguments exit 2 instead of opening the UI. Tiers, gates and the registry are
+  specified in [`docs/testing.md`](docs/testing.md); the mode catalogue is under
+  Build.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
@@ -257,43 +223,15 @@ a hang, not to compare frame rates.
 
 ### One-command checks
 
-`scripts/check.ps1` drives every check from `--list-tests --json`; the registry in
-`src/harness/harness.odin` is the single source of names, tiers, scopes, source
-kinds and argument defaults, so a new JSON-emitting case is one registry row
-plus its runner. Tier 0 is the pure package suites (no binary, no GPU, no
-FFmpeg); a normal run builds one `tools/test-all` binary and runs every suite
-with `-all-packages` (about a second), while `-Only <package>` runs one package
-for isolation. The script still builds a small `cap-studio-list.exe` from
-`tools/headless` on first use to read the registry; the default aggregate lives
-in `tools/test-all`, whose imports and `SUITE_PATH` constants a test compares
-with the registry. Tier 1 builds the headless binary (no BUI, no MSVC) and runs
-the software checks: export, export-cut, project, Cap write, thumbnails, Cap
-import and edit. Tier 2 builds the app and runs the hardware suite serially:
-smoke, decode, decode compare, scrub MF, scrub FFmpeg
-(`CAP_SCRUB_DECODER=ffmpeg`), player, player-cut, player seek, A/V sync and
-av-sync-cut. Tier 0/1 default to Debug; tier 2 defaults to Release
-because the player, seek, A/V and rate cases are real-time. A `-Only`
-selection of functional app cases (commands, encode, mux, scale, list-sources,
-decode, decode-compare, shot, smoke) builds Debug automatically, while a
-selection that includes a real-time case builds Release; `-Perf`/`-ReleaseBuild`
-force Release and `-DebugBuild` forces Debug. Always-on `gates` (coarse drop,
-frame-rate, A/V and drag budgets) apply to every run; `-Perf` adds the tighter
-`perf_gates` and the playback acceptance bars from
-`src/harness/thresholds.odin`. Tier 2 needs an unlocked interactive desktop;
-the runner reports a `desktop: locked` failure for those rows instead of
-attributing it to the app, and still runs the windowless rows. Every child has
-a timeout and its own `CAP_TEST_DIR` / `CAP_SETTINGS_PATH`; only the started PID
-tree is killed, so two agents can run concurrently in different worktrees. Logs
-and `summary.txt` are written under `.build/checks/<timestamp>/`. Every
-converted test prints one JSON result line; always gates are passed to the test
-binary as `--gate name=max` / `--gate name>=min`, and `-Perf` adds `perf_gates`.
-The assertion lives in the test and the script only reports the measured value. The numeric baseline lives in
-`src/harness/thresholds.odin`; the machine/thermal caveat is a `check.ps1`
-constant.
-`scripts/check-selftest.ps1` tests the runner itself — Windows argument quoting,
-JSON result parsing and suite-summary parsing — and runs as part of a full
-tier 0 pass. The tier 0-1 lane runs locally with only Odin and FFmpeg; the
-hardware tier stays on the local desktop/GPU/audio machine.
+`scripts/check.ps1` is a launcher: it selects the build, runs the tier 0
+packages and the runner self-test, verifies fixtures and `-SkipBuild`
+staleness, then hands the scheduled rows to the binary's `--run-suite`, which
+lives in `src/suite`. The tiers, registry rows, gate contract, isolation
+variables, the `--run-suite` contract and build-mode selection are specified in
+[`docs/testing.md`](docs/testing.md); this section only lists the commands.
+Every child has a timeout and its own `CAP_TEST_DIR` / `CAP_SETTINGS_PATH`,
+logs and `summary.txt` land under `.build/checks/<timestamp>/`, and
+`-Only <name>` runs one case.
 
 ```powershell
 # fast agent gate: packages + software + windowless app rows (~15 s)
@@ -338,15 +276,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -OpenPro
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBenchmarks
 ```
 
-Fixtures are reproducible: `scripts/fixtures.ps1` generates
-`.build/fixtures/` (a 2 s tiny clip, a 30 s 1080p60 sync pair, a `bars` clip for
-the decoder comparison, `cut-project.capodin.json` and the fast
+Fixtures are reproducible: `scripts/fixtures.ps1` generates `.build/fixtures/`
+(a 2 s tiny clip, a 30 s 1080p60 sync pair, a `bars` clip for the decoder
+comparison, `cut-project.capodin.json` and the fast
 `cut-tiny-project.capodin.json`) and refreshes `scripts/fixtures.manifest.json`;
-`-Verify` checks them without writing. `check.ps1` verifies required fixture
-sizes and SHA-256 hashes against the committed manifest before a run. The
-harness generates missing default fixtures once. Set `CAP_TEST_DIR` and
-`CAP_SETTINGS_PATH` to isolate concurrent runs from each other and from the
-developer's real device settings.
+`-Verify` checks them without writing.
 
 The MF scrub and decode-compare checks require DXVA; a silent fallback to
 FFmpeg fails the MF run. The A/V check needs a source with audio. Decode and
@@ -376,8 +310,8 @@ refuses a stale stamp instead of linking mismatched libs.
 ```
 build.ps1              CMake + odin driver; -Headless builds the tier 0-1 exe
 scripts/fixtures.ps1   deterministic fixture generator and verifier
-scripts/check.ps1      tiered test runner, registry-driven, metric gates
-scripts/check-selftest.ps1  runner tests: quoting, JSON parsing, gates, summaries
+scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-suite
+scripts/check-selftest.ps1  launcher helpers: quoting, build modes, staleness, summaries
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
 src/main.odin          app shell, source picker, recording actions
 src/ui_tests.odin      app-scope UI test table (smoke, shot, player, A/V, rate)
@@ -400,6 +334,7 @@ src/cap_project/       Cap recording-meta/project-config import and write, @(tes
 src/settings/          device settings persistence, @(test)
 src/thumbs/            background JPEG filmstrip for trim previews
 src/headless/          tier 1 runners shared by the app and the headless exe
+src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/export_job.odin    background export worker and UI polling
 src/decode.odin        worker-owned exact frame decode and scrub cache
 src/capture_test.odin  encode, mic, mux and record app runners
@@ -412,6 +347,7 @@ src/recorder/queue/    bounded CFR capture queue, @(test)
 src/recorder/wav/      WAV writer, @(test)
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 docs/bui-api-notes.md  source-grounded C API reference
+docs/testing.md        tiers, registry, gates, isolation, build modes, fixtures
 docs/architecture.md   design rationale, project format, test tiers
 docs/editor.md         timeline model, project file, export graph
 docs/capture.md        display/window/area/cursor/encoder design

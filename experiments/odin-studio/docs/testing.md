@@ -1,0 +1,252 @@
+# Testing and the agent loop
+
+This file is the single home for the test architecture: tiers, the registry, the
+gate contract, isolation, build modes and fixtures. `README.md` lists features
+and commands, `plan.md` holds milestones, `docs/architecture.md` holds design
+rationale. Do not restate the mechanics below in those files.
+
+Goal: an agent validates the cheapest thing that can fail. Odin has no
+incremental compilation, so package boundaries are not a build-time
+optimisation: the whole app type-checks in ~1 s and links in ~1.5 s. The
+boundaries exist so logic can live in a package with `@(test)` and so a lane can
+run without BUI, MSVC, a GPU or a window.
+
+## Tiers
+
+| Tier | Entry point | Runs in | Cost | Needs |
+|---|---|---|---|---|
+| 0 | `odin test tools/test-all -all-packages` | one process, all pure suites | ~2 s | Odin |
+| 0 | `check.ps1 -Tier 0` | registry build, tier 0, runner self-test | ~3 s | Odin |
+| 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~8 s | Odin, FFmpeg |
+| 2 | `check.ps1` | `cap-studio.exe` | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
+
+- Tier 0 packages are real packages with `@(test)` procs beside the code. They
+  import no `bui`, no `core:sys/windows`, no win32 bindings and no child
+  process, so they run on any machine. `src/suite` is the one exception: it
+  imports `os2` to spawn rows, and its tests cover only selection, argument
+  construction and result parsing.
+- Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
+  `thumbs`, `model`, `scene`); `build.ps1 -Headless` links no `src/lib`.
+- Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
+  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`) run with a
+  locked desktop; rows marked `desktop` need an unlocked interactive desktop.
+- `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
+  for the exact selection) in about 15 s. Use it before a windowed run.
+- A pure suite is also runnable alone: `odin test src/model`. Use that only to
+  isolate a suspected cross-suite collision; the aggregate is one build and one
+  process.
+
+## Correctness scale versus measurement scale
+
+A default run answers "did this change break anything". A `-Perf` run answers
+"how fast is it". Regressions should fail in the default run; the numbers that
+are only meaningful at acceptance size belong to `-Perf`.
+
+Registry rows therefore come in two scales:
+
+- The default row uses a small fixture and a short run so the whole suite stays
+  cheap (a 3 s cut project, a 3 s playback window). Its `gates` are coarse
+  correctness bounds, and they apply on every run.
+- The measurement row is a `variant_of` row: same runner, longer `args`, and
+  `perf_gates` carrying the acceptance ceilings. `check.ps1 -Perf` selects it in
+  place of the default row; a plain run never schedules it.
+
+Do not make a correctness check depend on a 30 s 1080p export or a 12 s
+playback. If a bound is only reachable at acceptance size, it is a `perf_gate`.
+
+Thresholds (frame budgets, latency ceilings, timeouts that scale with a run
+length) live in `src/harness/thresholds.odin` and are referenced as
+`{Name}` placeholders in the registry. `src/testargs` owns the numeric defaults
+and the `--gate` list. A registry test asserts every placeholder resolves, so a
+typo fails at `odin test src/harness` instead of at run time.
+
+## The registry
+
+`src/harness/harness.odin` is the machine-readable inventory. A case is three
+things:
+
+1. A `TEST_SPECS` row: `name`, `flag`, `tier`, `scope`, `package_path`,
+   `needs`, `summary`, `json`, `source`.
+2. A `TEST_CONFIGS` row when it needs scheduling data: `window`, `desktop`,
+   `preferred`, `realtime`, `timeout`, `args`, `gates`, `perf_gates`, `wall`,
+   `variant_of`, `variant_env`.
+3. A runner in the table for its scope: `tools/test-all` for a pure suite,
+   `src/headless/runners.odin` for tier 1, `src/ui_tests.odin` or
+   `src/runners.odin` for tier 2, or a `variant_of` row reusing a base runner.
+
+`scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
+matches each row to the binary it built. `source` selects the media argument:
+`none`, `file`, `compare_file`, `cap_project`, `file_or_project`,
+`cut_project`, `tiny_cut_project`, `tiny_file`. The two cut sources are the
+source-changing regression for `player-cut`, `av-sync-cut` and `export-cut`; a
+single-fixture run never crosses a source boundary. `tiny_file` is the 2 s
+320x180 clip, so a correctness export does not pay for a 30 s 1080p encode.
+
+`variant_of` re-runs another row's runner with `variant_env`
+(`CAP_SCRUB_DECODER=ffmpeg` for the fallback scrub) or with the measurement
+scale. It is data, not a branch in `check.ps1`. A measurement row reports under
+its base case name, so `-Only player -Perf` still selects it and the summary
+stays comparable between runs.
+
+`--list-tests --json` is the contract between the registry and the PowerShell
+launcher; `src/suite` reads the same tables directly: tier, scope, package,
+needs, summary, source, resolved `args`/`timeout`/`wall`, raw `gates`,
+structured `gate_list`/`perf_gate_list`, `variant_of`, `variant_env`.
+`--all-tiers` makes the tier 0-1 binary list tier 2 as well. `--test <name>`
+runs one case.
+
+Registry tests keep the tables honest: every config names a spec, every app and
+headless spec has a config and a runner, names and flags are unique, variants
+match their base tier and scope, and `tools/test-all` imports every registered
+suite. `validate_registry` fails the binary if a runner and a row disagree.
+
+## Gates
+
+The test binary is authoritative. It prints one JSON line per case:
+
+```
+{"test":"player","tier":2,"ok":true,"seconds":...,"metrics":{"fps":59.8},"detail":""}
+```
+
+and exits nonzero on failure. `--run-suite` schedules, times out and reports; it
+does not decide pass/fail.
+
+- `--gate name=max` fails above the value, `--gate name>=min` fails below it.
+- A gate naming a metric the case did not emit fails as `gate name missing`, so a
+  renamed metric or a dropped print is a failure, not a silent pass.
+- Registry `gates` apply to every run; `perf_gates` only with `-Perf`.
+- `?` prefixes an optional gate (`?max_seek_ms={ScrubSeekGateMs}`) that is
+  omitted while its threshold is zero.
+- Thresholds are resolved in `src/harness`, so neither the suite nor the
+  PowerShell launcher duplicates a number.
+
+## Adding a case
+
+1. Put the decision in a package with `@(test)` if it can be pure; otherwise use
+   the lowest tier that can exercise it.
+2. Add the `TEST_SPECS` row and, if needed, the `TEST_CONFIGS` row.
+3. Add the runner (or a `variant_of` row) in the matching table.
+4. If it is a pure suite, import the package in `tools/test-all` and add its
+   `SUITE_PATH`.
+5. Add the export ceiling to `src/harness/thresholds.odin` only if it is a
+   number, not a boolean.
+6. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
+   then regenerate with `scripts/fixtures.ps1`.
+
+A new case edits no scheduler: `src/suite` and `check.ps1` both read the
+registry, and a `variant_of` row reuses its base runner.
+
+## Isolation and parallel agents
+
+Every scheduled case gets its own directory and settings file:
+
+- `CAP_TEST_DIR` — artifacts (exports, PNGs, WAVs, projects). Use it, never a
+  bare relative path, and give each suite a unique filename.
+- `CAP_SETTINGS_PATH` — device settings, so a test never writes the developer's
+  `%APPDATA%\CapOdin\settings.json`.
+- `CAP_BUILD_DIR` — build output, so two agents do not share `.build`.
+
+`--run-suite` kills only the PID tree it started, so two agents can run tier 0/1
+concurrently in different worktrees. Serialize tier 2 builds and every
+benchmark: never run two GPU-heavy or timed cases at once. Concurrent builds
+assume a stable source tree; give each agent its own worktree while another is
+editing.
+
+Tier 0 suites run in parallel in one process. Do not mutate a package global in
+a test and do not give two suites the same output filename. `-Only <package>`
+restores per-package isolation when a collision is suspected.
+
+## Builds and staleness
+
+- `build.ps1 -NoRun` builds the app; `-Release` selects `-o:speed`;
+  `-OdinOnly` rebuilds only Odin against an existing `src/lib`.
+- `build.ps1 -Headless` builds `cap-studio-headless.exe` with no BUI, MSVC or
+  `src/lib`.
+- `build.ps1 -PrintKey` prints the BUI library key the next build would record.
+- `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes) and
+  `cap-studio.buildkey` next to the binary.
+- `check.ps1 -SkipBuild` fails instead of reusing a stale binary: it compares the
+  recorded mode, the BUI key and the source hashes. The recorded mode must match
+  the mode the current selection would build. A skipped build passes its state to
+  `--run-suite`, so `summary.txt` still records whether the binary was built this
+  run or verified by `-SkipBuild`.
+- `-Only` picks the mode for you: a selection containing a `realtime` row builds
+  Release, a functional selection builds Debug. `-Perf` and `-ReleaseBuild`
+  force Release, `-DebugBuild` forces Debug. Debug builds are not performance
+  evidence.
+
+## Fixtures
+
+`scripts/fixtures.ps1` generates `.build/fixtures/` and refreshes
+`scripts/fixtures.manifest.json`. Do not hand-edit either. `check.ps1` verifies
+the required sizes and SHA-256 hashes before a run and fails with a regenerate
+hint; `-Verify` also probes the media. The sync pair is Main profile without
+B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
+frequency content for the MF-vs-FFmpeg comparison.
+
+## Reading a failure
+
+`--run-suite` writes `summary.txt` plus `<case>.out.log` / `<case>.err.log`
+under the suite directory (`.build/checks/<timestamp>/` when `check.ps1` picks
+it). The summary carries the measured value and the limit for every row.
+`smoke` is the GPU check: `gpu`, `gpu_wait_ms` and `frames` show whether BUI's
+D3D11 raster attached, and `-Perf` gates `gpu>=1`. A windowed playback row that
+reports few frame callbacks presented nothing because its window was throttled,
+not because decode failed; check `calls` before blaming the decoder.
+`CAP_DIAG=1` truncates the app logs and writes per-stage lines under
+`%APPDATA%\CapOdin`; use it to find a hang, never to compare frame rates.
+
+## The suite runner (`--run-suite`)
+
+`src/suite` owns the scheduling loop: row selection, argument construction,
+one child per row, the per-row timeout, result parsing and the report. Both
+binaries expose it and re-spawn `os.args[0]` for each row, so the app binary
+runs headless and app rows and the headless binary runs headless rows only.
+
+```powershell
+cap-studio.exe --run-suite --suite-tier 1 --only project,export `
+    --fixture .build/fixtures/tiny-320x180-30.mp4 --suite-out .build/checks/manual
+```
+
+| Flag | Meaning |
+|---|---|
+| `--suite-tier 0\|1\|2` | highest tier to schedule (default 2); tier 0 has no binary rows |
+| `--only a,b` | case-insensitive check names; a perf row is named after its base |
+| `--fixture <path>` | `file` source and the directory for the derived fixtures |
+| `--open-project <path>` | `file_or_project` and `cut_project` source |
+| `--cap-project <path>` | `cap_project` source and the `cap-project` row |
+| `--perf` | select `perf_scale` rows and pass `--perf` plus the perf gates |
+| `--skip-benchmarks` | drop the base `scrub` rows unless `--only` names one |
+| `--desktop-locked` | report `desktop` rows as failures without spawning them |
+| `--suite-out <dir>` | run directory for logs and `summary.txt` |
+| `--suite-json` | print the result as one JSON object instead of the table |
+| `--export-bpp <value>` | `CAP_EXPORT_BPP` for the export rows |
+| `--player-seconds`, `--av-sync-seconds` | threshold placeholders for the perf rows |
+
+Selection reproduces the registry data, not per-case branches: a `variant_of`
+row is appended to its base (for example `scrub-ffmpeg`), and a `perf_scale`
+row replaces its base when `--perf` is set, inheriting the base `desktop` and
+`preferred` flags. `preferred` rows run first. Each row gets `--test <name>`,
+the source argument from its `source` kind, its resolved `args`, and one
+`--gate name=max` / `--gate name>=min` per always gate plus its perf gates
+under `--perf`. The child receives its own `CAP_TEST_DIR` and
+`CAP_SETTINGS_PATH`, inherits the parent environment minus the per-variant
+variables it does not set, and is killed by PID tree on timeout.
+
+A row the current binary cannot run is an error, not a silent skip: the
+headless binary refuses app rows and unknown `--only` names exit nonzero. The
+console prints the `CHECK/RESULT/SEC/MEASURED/LIMIT` table, the details, the
+log names and `Overall: PASS|FAIL`; `summary.txt` carries the same report with
+the resolved fixture, project and gate mode.
+
+The PowerShell layer keeps only what cannot move: parameter parsing,
+`CAP_BUILD_DIR`/exe and fixture path resolution, build-mode selection from
+`--list-tests --json`, the tier 0 package runs, the runner self-test, fixture
+generation and hash verification, desktop-lock detection, build invocation and
+the `-SkipBuild` mode/BUI-key/source-hash check. It then calls `--run-suite`
+and passes its exit code through.
+
+`scripts/check-selftest.ps1` tests the remaining helpers (argument quoting,
+build-mode selection, staleness messages and the tier 0 summary parse). It
+runs as part of a full tier 0 pass; run it directly after editing
+`scripts/CheckLib.ps1`.

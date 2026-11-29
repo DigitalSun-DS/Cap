@@ -71,49 +71,22 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   both run with a locked desktop. Reserve the window/GPU/audio cases for player,
   decoder, capture and audio changes. `scripts/quick.ps1` runs tier 0-1 plus the
   windowless app rows in one command.
-- `scripts/check.ps1` schedules and times out. Assertions belong in the test:
-  pass `--gate metric=max` (or `metric>=min`) and let the binary fail itself.
-  `gates` are applied to every run; `perf_gates` only with `-Perf`. A full tier-2
-  run builds Release because the player, seek, A/V and rate cases
-  are real-time; `-Perf` enables the playback acceptance bars and passes the
-  thresholds from `src/harness/thresholds.odin`. `-Only` picks Debug for a
-  functional selection (commands, encode, mux, scale, list-sources, decode,
-  decode-compare, shot, smoke) and Release when any selected case is real-time;
-  `-DebugBuild` forces Debug and `-Perf`/`-ReleaseBuild` force Release. Tier 2
-  rows marked `desktop` need an unlocked desktop; `check.ps1` reports a
-  `desktop: locked` failure for them instead of attributing it to the app, and
-  windowless rows still run. Use `-Only <name>` to run one case. The runner's
-  own helpers are covered by `scripts/check-selftest.ps1`, which runs as part of
-  a full tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
+- `--run-suite` (`src/suite`) schedules and times out; assertions belong in the
+  test: pass `--gate metric=max` (or `metric>=min`) and let the binary fail
+  itself. `gates` apply to every run and `perf_gates` only with `-Perf`.
+  Build-mode selection, `desktop` rows, thresholds and the runner contract are in
+  [`docs/testing.md`](testing.md); run `scripts/check-selftest.ps1` after editing
+  `scripts/CheckLib.ps1` or `scripts/check.ps1`.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
-- A new case is one row in `src/harness/harness.odin` (flag, tier, scope,
-  `json`, `source`, summary) plus a runner in the matching runner table: the
-  `headless` package table for tier 1, the UI table in `src/ui_tests.odin` or
-  `src/runners.odin` for the app binary. Scheduling data that only the runner
-  needs goes in `TEST_CONFIGS` in the same file (`window`, `desktop`,
-  `preferred`, `realtime`, `timeout`, `args`, `gates`, `wall`, `variant_of`,
-  `variant_env`); `realtime` marks the cases that need the Release build. Use
-  `{ThresholdName}` placeholders resolved by the registry binary from
-  `src/harness/thresholds.odin` and a `?metric=` gate for a threshold that may be
-  zero. A `variant_of` row re-runs its base case with `variant_env` (the scrub
-  backends are the example), so do not add per-case branches to `check.ps1`.
-  `source` selects the media argument (`file`, `compare_file`, `cap_project`,
-  `file_or_project`, `cut_project`, `tiny_cut_project`, `none`). The two cut
-  sources are the source-changing regression: `player-cut`, `av-sync-cut` and
-  `export-cut` use them by default. Scope is `package` (tier 0, `odin test
-  <package>`), `headless` (tier 1) or `app` (tier 2); `check.ps1` matches the
-  row scope to the binary it built. Mark `desktop` only for a case that needs
-  an unlocked desktop; windowless app cases still run when the desktop is
-  locked. `--list-tests --json` is the machine-readable inventory and emits
-  resolved `args`, `timeout`, `wall` and structured `gate_list`/`perf_gate_list`; `--all-tiers`
-  makes the tier 0-1 list binary emit every tier. `check.ps1` derives the `-Only`
-  package list from it, builds `cap-studio-list.exe` on demand, and reads the
-  same rows before the app build to choose Debug or Release. The default tier 0
-  run uses `tools/test-all`; its imports and each package's `SUITE_PATH` are
-  compared with the registry by a `@(test)`, so a missing import is a compile
-  error and a missing registry row fails the suite.
+- A new case is one `TEST_SPECS` row, an optional `TEST_CONFIGS` row and a
+  runner in the matching table. `variant_of` reuses a base runner with an
+  environment or a measurement-scale row, so do not add per-case branches to
+  `src/suite` or `check.ps1`. Keep a default row at correctness scale (short
+  media, short run); acceptance-length runs and their `perf_gates` go on the
+  `variant_of` row. Field semantics, `source` kinds and the registry tests are in
+  [`docs/testing.md`](testing.md).
 - Wait on state, never a settle sleep. Await a ready condition, a decoded frame
   or a deadline loop that pumps the window. A new `time.sleep` in a test path
   must be a measured interval, not a settling window.

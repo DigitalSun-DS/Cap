@@ -2,8 +2,9 @@
 
 Status: local-only Odin + BUI experiment in `experiments/odin-studio`. The Rust
 app and the rest of the repository are untouched. [`README.md`](README.md) owns
-what works today, the build/command catalogue and user-facing limits; this file
-is the milestone and handoff record. Design rationale is in `docs/`.
+what works today, the build/command catalogue and user-facing limits;
+[`docs/testing.md`](docs/testing.md) owns the test loop; this file is the
+milestone and handoff record. Design rationale is in `docs/`.
 
 ## Where we are
 
@@ -285,151 +286,13 @@ tracks, and plays the same mix.
 
 ### 7. Regression and performance automation
 
-Landed:
-
-- `scripts/check.ps1` drives every check from `--list-tests --json`; the
-  registry in `src/harness/harness.odin` carries each case's flag, tier, scope,
-  JSON contract and media `source` kind, so `-Only` names, argument defaults and
-  the check list no longer live in the script. Tier 0 runs one
-  `odin test tools/test-all -all-packages` by default (`-Only <package>` still
-  runs a single suite); tier 1 runs in `tools/headless`; tier 2 runs in the app
-  binary. The script builds a small `cap-studio-list.exe` from `tools/headless`
-  on first use and derives the `-Only` package list from each row's `package`
-  field. The default tier 0 run uses `tools/test-all`, whose imported
-  `SUITE_PATH` constants a `@(test)` compares with the registry. It builds once (`-SkipBuild` verifies the
-  recorded mode and source freshness) and runs the tier in order strictly one at
-  a time, with per-check `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`, timeouts and no
-  machine-wide process kill.
-- Test arguments and gates have one home. `src/testargs` owns the defaults and
-  the `--gate` list; `check.ps1` passes always-on `gates` as `--gate metric=max`
-  (or `>=min`), adds `perf_gates` with `-Perf`, and the binary fails itself, so
-  the PowerShell layer only reports the measured value.
-  Tier 2 stays in Release because the player, seek, A/V and rate cases are
-  real-time; `-Perf` enables the playback acceptance bars and passes
-  `src/harness/thresholds.odin`, and a functional `-Only` selection builds Debug
-  automatically (`-DebugBuild` forces it). App test bodies moved to
-  `src/ui_tests.odin` (one
-  table for smoke/shot/player/seek/A/V/rate), `src/capture_test.odin` and
-  `src/rate_test.odin`; `main.odin` only wires them. `history.Stack` owns the
-  undo/redo cap and clears redo on a new edit, shared by the editor and the
-  headless `edit` runner.
-- Pure policy moved out of `package main`: `audio_graph` (preview filter/mix
-  strings and the atempo chain now shared with `export`), `preview_policy`
-  (preview width, scrub rate/frame key/cache victim, audio start) and
-  `capture_options` (fps/quality presets). Tier 0 is one aggregate build of
-  every pure suite in about a second; the tier 0 pass including the registry
-  build and self-test is ~3 s.
-- Tier 0 now includes `editor-state` (timeline view math, hit testing, trim
-  sessions, audio run boundaries and the cut transition), `options` (environment
-  parsing) and `cli` (shared argument parsing). Tier 1 now includes `edit`
-  (`--edit-test`): a trim, split, delete, undo and redo sequence plus a project
-  round trip without a window.
-- `editor.odin` now applies, rather than implements, the interaction state:
-  `editor_state` owns the trim session (begin, update, commit/cancel), the audio
-  run boundary, the next-run prepare candidate and the cut transition, so the
-  trim and source-cut paths are unit-testable without a window. The BUI node,
-  thumbnail and player effects stay in `editor.odin`.
-- `scripts/check-selftest.ps1` tests the runner itself (Windows argument
-  quoting, JSON result parsing and suite-summary parsing) and runs as part of a
-  full tier 0 pass.
-- Scheduling data now lives in the registry. `TEST_CONFIGS` in
-  `src/harness/harness.odin` carries each case's `window`/`desktop` needs,
-  `preferred` order, timeout, extra args, metric gates, optional wall budget and
-  variant environment; the binary expands its `{Threshold}` placeholders from
-  `src/harness/thresholds.odin` and emits the resolved args, timeout, wall and a
-  structured `gate_list` (plus `perf_gate_list`); `check.ps1` matches each row's scope to the binary it was
-  rebuilt against, and runs the `variant_of` rows (the two scrub backends) with
-  their environment. The old `$variants`, `$gates`, `$timeouts`,
-  `$preferredOrder` and per-case `switch` are gone, so adding a case is one
-  spec row, one optional config row and its runner. A locked desktop now fails
-  only the rows marked `desktop`, not the whole tier: `--test shot`, `commands`,
-  `decode`, `decode-compare`, `encode`, `mux`, `scale` and `list-sources` still
-  run on a locked or RDP machine.
-- `--shot` is scheduled and gated (`drag_accepted >= 30`), and
-  `--commands-test` is a new windowless editor case: it opens a fixture or
-  project, drives `editor_split_at_playhead`, `editor_delete_selected`,
-  `editor_undo`, `editor_set_speed`, the trim begin/drag/end session and
-  `editor_save_project`, reopens the saved file and writes a PNG. That covers
-  the editor command wiring that `--edit-test` bypasses by calling `model`
-  directly, and runs without a window.
-- Every app case now prints the JSON contract; `encode`, `mic`, `mux`, `record`,
-  `scale`, `list-sources`, `audio` and `system-audio` moved from ad-hoc prints to
-  `harness` results with metrics. `mux` is self-contained (it generates its WAV)
-  because each scheduled check gets its own `CAP_TEST_DIR`.
-- The audio-master playhead policy moved out of the BUI frame callback into
-  `editor_state.playhead_step` (advance, stop-audio, follow-audio with restart,
-  follow-wall, hold) with 12 table tests over the drain margins, pending start,
-  starvation restart and wall-clock fallback. `editor.odin` now applies the
-  returned action.
-- `recorder/audio_align` (lead frames, pad/trim, mic/system mix, start ms) and
-  `recorder/pacing` (CFR frame counts, encoder tick grid) are pure packages with
-  tests; the WASAPI file and the capture worker call them.
-- Build correctness: `build.ps1` keys `src/lib` to the BUI commit plus patch
-  every time (a submodule bump no longer reuses stale libs), builds CMake under
-  `.build/bui/<key>`, copies libs atomically, serializes the build/copy with a
-  cache lock, and writes build info for the headless binary too.
-  `check.ps1 -SkipBuild` verifies the headless source hashes and compares the
-  recorded BUI key via `build.ps1 -PrintKey`. Unknown CLI arguments exit 2
-  instead of opening the UI, and the two pure suites that leaked (Cap import and
-  settings) now report no leaks, so the default tier-0 loop is quiet.
-- Project, Cap-project and settings JSON now write through
-  `os2.write_entire_file` (non-inheritable handles) instead of
-  `core:os.write_entire_file`. The old handles were inherited by a concurrently
-  spawned thumbnail FFmpeg child, which made the atomic save rename fail with
-  `Permission_Denied` (reproduced as a ~30 % save failure in the new `commands`
-  case).
-- `src/harness/thresholds.odin` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 50 ms
-  at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
-  drops, player fps within 1% of the source, player seek within the
-  test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms. The
-  values are passed to the test binary as `--gate` only with `-Perf`.
-  `--decode-compare` uses the app's printed 6% RMSE allowance. These are
-  ceilings for the 1080p60 fixture on the 2026-11-27 laptop baseline;
-  re-baseline per machine/GPU and keep the thermal caveat.
-- Region seek and export wall are recorded but not gated by default: the first
-  MF seek includes DXVA initialization, and `--export-test` prints no wall time.
-  `ScrubSeekGateMs` and `ExportMaxWallSeconds` opt in.
-- First end-to-end run passes the whole scheduled suite. A `-OpenProject` run on
-  the two-source cut project also passes, including the cut checks and export. The
-  first run exposed a harness bug:
-  PowerShell 5.1's `Start-Process -PassThru` reported no exit code, so every
-  check was marked failed. The runner now uses `Diagnostics.Process` with
-  asynchronous stream capture and reads `ExitCode` after `WaitForExit()`.
-- The double-buffer cut path was verified with `-OpenProject` on the two-source
-  cut: every scheduled check passes, including the staged reader and second audio
-  session.
-  The cut project is the regression for that path; the default single-fixture
-  run never crosses a source boundary. Numbers are in
-  [`docs/performance.md`](docs/performance.md).
-- `check.ps1 -Only` now chooses the build mode from the registry: a functional
-  selection (commands, decode, encode, mux, scale, list-sources, shot, smoke)
-  builds Debug, while any selected `realtime` row (scrub, player, seek, A/V,
-  rate, record) builds Release. `-Perf`/`-ReleaseBuild` force Release and
-  `-DebugBuild` forces Debug. `commands` dropped from ~12 s to ~5 s total.
-- `scripts/thresholds.psd1` is gone. `src/harness/thresholds.odin` owns the
-  baseline numbers, `--list-tests --json` emits resolved `args`/`timeout`/`wall`
-  plus structured `gate_list`/`perf_gate_list`, and `check.ps1` only schedules
-  and reports. Always-on `gates` apply to every run; `perf_gates` apply with
-  `-Perf`. `--all-tiers` lets the registry binary see tier 2 before the app is
-  built.
-- The scrub session lives in `editor_state`, the player queue and staging
-  matches in `player_state`, and preview-audio slot/activation/position in
-  `preview_audio_state`, all with tier-0 tests. `src/scene.frame_at` is the
-  output-time frame plan consumed by preview and `scene.segments` is the shared
-  clip-range projection consumed by export; a parity test samples both at segment
-  boundaries and midpoints.
-- The default suite now includes source-cut coverage: `av-sync-cut` (1080p cut
-  project), `player-cut` (fast tiny cut project) and `export-cut` (tier 1). The
-  always-on gates catch coarse drop/frame-rate/A/V/drag regressions without
-  `-Perf`. A full `check.ps1 -SkipBuild -SkipBenchmarks` run passes on
-  2026-11-28 across all tier 0-2 rows; `-Perf` player and av-sync-cut pass. The
-  scrub p95 perf bar is thermal-sensitive (27.0 ms, then 22.1 ms on an immediate
-  rerun); the always-gated non-Perf default is stable.
-- Test-infrastructure hardening: `tools/test-all` references each suite's
-  `SUITE_PATH` so a missing import is a compile error; `check.ps1` verifies
-  required fixture sizes/hashes against the manifest; `-OdinOnly` refuses a
-  stale `src/lib` via `.bui-key`; `scripts/quick.ps1` is the fast tier 0-1 plus
-  windowless-app gate.
+Landed: the tiered loop specified in [`docs/testing.md`](testing.md). The
+registry is the only case inventory; gates are asserted inside the test binary;
+tier 0 runs every pure suite in one build; tier 1 runs the software cases with
+no BUI or MSVC; tier 2 is the hardware suite. `scripts/quick.ps1` is the fast
+gate, `scripts/check-selftest.ps1` covers the runner, `-SkipBuild` refuses a
+stale binary, and `-Only` picks Debug or Release from the registry. The change
+history is in git; the open work is below.
 
 Remaining:
 
@@ -446,6 +309,54 @@ Remaining:
 - Document the local-only scope, known limits and Cap writer behavior.
 - Keep `docs/architecture.md`, `editor.md`, `capture.md`, `rust-parity.md` and
   `performance.md` current with each milestone.
+
+### 9. Device ports and a testable playback engine
+
+Why: the pure seams stop at data. The code that owns threads, lifetimes and
+handoff still talks to Media Foundation, miniaudio and BUI directly, so the
+highest-risk code can only be exercised by a real-time tier-2 run on a GPU
+machine. State-machine tests cannot catch the class of bug already seen here:
+MF error strings owned by the caller, a capture queue that dropped 896/897
+frames, an inherited handle breaking an atomic save.
+
+Design:
+
+- `src/decoder` owns the port: `Reader {open, info, seek, next, at, close}` plus
+  `Frame` (payload ARGB / RGB24 / JPEG, `bytes`, size, pts, duration) and the
+  backend choice (`pick(force_ffmpeg, mf_disabled)`). Two read shapes are
+  required, not one: the player reads sequentially from a warm reader, while the
+  scrub path asks for an arbitrary frame by time, which MF serves in place and
+  FFmpeg can only serve by restarting the pipe. Implementations: `mf`
+  (hardware), `decoder_ffmpeg` (the image2pipe session now inline in
+  `decode.odin`) and `fake` (scripted frames for tests). A handle must own its
+  implementation on the heap because `player.odin` moves a staged reader into the
+  active one by value. `decode.odin` and `player.odin` consume the port;
+  `Decode_Backend` and the two inline session starts go away, and the player
+  gains the FFmpeg fallback the scrub path already has.
+- `src/audio_device` owns the equivalent port for miniaudio: enumerate, open,
+  start, stop, position, write. `preview_audio` and the recorder consume it.
+- `src/playback_engine` owns the player's slots, queue, staging, clock and
+  worker threads against those ports and a `Clock`; no `bui`, no `mf`.
+  `player.odin` keeps the node draw and wiring.
+
+Done when: a tier-0 test drives the engine through the fake decoder and a
+driven clock and asserts frame order, seek forwarding, drain and the staged
+source-changing cut with no window, GPU or audio device; `--test decode`,
+`--test player`, `--test player-cut` and `--test av-sync` still pass on the
+hardware machine; the 4:4:4 / rotated / HEVC sources that MF rejects get the
+FFmpeg preview fallback.
+
+The player half needs a working GPU raster to validate, and the laptop has one:
+`smoke` reports `gpu=1` after ~0.2 s and `player` presents 144 frames at 59.4 fps
+with zero drops. `smoke` previously sampled `BK_window_gpu` before BUI's
+asynchronous device attach and reported 0 on every machine; it now polls with a
+deadline and writes `gpu`, `gpu_wait_ms` and `frames`, with a `gpu>=1` perf gate
+so a silent CPU fallback fails instead of hiding. Re-run `--test smoke`,
+`--test decode`, `--test player`, `--test player-cut` and `--test av-sync` after
+the port work. One open observation: a windowed row that loses the draw loop
+(a throttled or occluded window) presents nothing and only shows up as low
+frame callbacks, so keep windowed rows serialized and check `calls`/`frames`
+when a playback row fails.
 
 ## Risks / open questions
 
@@ -503,6 +414,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File experiments/odin-studio/scri
 ## References
 
 - `README.md` — features, build, headless checks, user-facing limits.
+- `docs/testing.md` — tiers, registry, gates, isolation, build modes, fixtures.
 - `docs/architecture.md` — capture/editor/export architecture and design
   rationale.
 - `docs/editor.md` — timeline, project, export, tests.

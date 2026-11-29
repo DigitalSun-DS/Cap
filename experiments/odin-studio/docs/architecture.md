@@ -192,14 +192,15 @@ argument template.
 
 ## Test architecture
 
-The test surface is layered so an agent can validate the cheapest thing that
-can fail, instead of linking the whole app for every change.
+The loop, the registry contract, gates, isolation and build modes live in
+[`testing.md`](testing.md). This section keeps only the structural decision:
+which code can run where.
 
-| Tier | Entry point | Scope | Cost |
-|---|---|---|---|
-| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing, trim/scrub sessions, frame plan and export segments, player queue and staging, preview sizing/scrub/audio-start policy, preview audio slots/position, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
-| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, export-cut, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
-| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback and source-cut playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, Debug for a functional `-Only` selection, always-on correctness gates plus `-Perf` acceptance bars, `-DebugBuild`/`-ReleaseBuild` to force the mode |
+| Tier | Runs in | Needs |
+|---|---|---|
+| 0 | one `tools/test-all` process over every pure package | Odin |
+| 1 | `cap-studio-headless.exe` over the software and process cases | Odin, FFmpeg |
+| 2 | `cap-studio.exe` over window, DXVA, audio and editor wiring | BUI build, GPU; a window for some rows |
 
 `src/model`, `src/editor_state`, `src/scene`, `src/player_state`, `src/options`,
 `src/cli`, `src/history`, `src/ffmpeg`, `src/export`, `src/audio_graph`,
@@ -224,48 +225,24 @@ every pure package, collects each package's `SUITE_PATH`, and `check.ps1` runs
 it with `-all-packages`, so tier 0 pays one build and one process instead of one
 per package. The imports are compile-time sentinels: a missing import or a
 missing registry row fails the suite instead of silently skipping tests. Odin has
-no incremental compilation, so these boundaries are also build boundaries:
-package tests and the headless build never pay the full app link; the shipped app
-still links everything reachable from `src/main.odin`. The aggregate runs every
-pure suite in one process with a shared `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`;
-suites use distinct filenames, do not mutate package globals, and
-`-Only <package>` restores per-package isolation when a collision is suspected.
+no incremental compilation, so at this size a package boundary does not save
+build time; its value is that the package can host `@(test)`, cannot reach BUI
+or win32, and that the headless lane links no `src/lib`.
 
-Every converted headless test prints one JSON line:
+The result contract, the `--gate` assertions and the registry fields are
+specified in [`testing.md`](testing.md) and enforced by
+`src/harness/harness_test.odin` and `thresholds_test.odin`. The design point
+that belongs here: the scheduler is `src/suite`, a package over
+`harness`/`testargs`, and it holds no per-case knowledge, so adding a case edits
+no scheduling code. `check.ps1` keeps only the build, fixture, tier 0 and
+staleness work that needs PowerShell.
 
-```
-{"test":"scrub","tier":2,"ok":true,"seconds":...,"metrics":{"drag_p95_ms":...},"detail":""}
-```
-
-and exits nonzero on failure. `scripts/check.ps1` schedules tests and applies
-timeouts; the test binary applies the `--gate` assertions and is authoritative
-for pass/fail. Always-on `gates` are applied to every run; `perf_gates` are
-passed only with `-Perf`. The registry in `src/harness/harness.odin` drives
-`--list-tests`, `--test`, the tier-0 package inventory and the media `source`
-kind for each case, so the inventory and its arguments are not duplicated in
-prose or in the PowerShell script. A second table, `TEST_CONFIGS`, holds only the
-rows that need scheduling data: `window`/`desktop` needs, `preferred` order,
-`realtime`, `timeout`, extra `args`, `gates`/`perf_gates`, an optional `wall`
-budget and `variant_of`/`variant_env`; `realtime` is what makes `check.ps1` build
-Release for that case. `--list-tests --json` emits those fields with resolved
-`args`, `timeout`, `wall`, structured `gate_list` and `perf_gate_list`, plus `tier`, `scope`,
-`package`, `needs`, `summary` and `source` for every row; `--all-tiers` makes the
-tier 0-1 binary list every row. `scope`/`package` are the tier boundary (package,
-`tools/headless` or app binary) and the `{Threshold}` placeholders resolve from
-`src/harness/thresholds.odin`. Entry points, tier contents and the `check.ps1`
-schedule are in [`../README.md`](../README.md).
-
-Fixtures come from `scripts/fixtures.ps1` and are described by
-`scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
-without B-frames to match the capture encoder.
-`bars-1080p60.mp4` is low-frequency content for the MF-vs-FFmpeg comparison,
-because dense test patterns overstate chroma-scaling differences.
-`cut-project.capodin.json` is the 1080p source-cut regression;
-`cut-tiny-project.capodin.json` is the fast 3 s cut used by `player-cut` and
-`export-cut`. `check.ps1` verifies required fixture sizes and SHA-256 hashes
-against the manifest before a run; `fixtures.ps1 -Verify` does the same plus
-media probes. `CAP_TEST_DIR` and `CAP_SETTINGS_PATH` isolate artifacts and device
-settings so two runs (or two agents) can share a machine.
+Fixture content is a design decision: the sync pair is generated as Main
+profile without B-frames to match the capture encoder, `bars-1080p60.mp4` is
+low-frequency so dense test patterns do not overstate the chroma-scaling
+difference, `cut-project.capodin.json` is the 1080p source-cut regression and
+`cut-tiny-project.capodin.json` is the fast 3 s cut. Generation and hash
+verification are described in [`testing.md`](testing.md).
 
 ## Risks
 
@@ -290,7 +267,10 @@ settings so two runs (or two agents) can share a machine.
   (sizing, scrub rate/key/victim, audio start), `preview_audio_state` (slot
   selection, activation and position), `audio_graph`, `capture_options`,
   `recorder/audio_align` and `recorder/pacing`; `main` applies them and keeps the
-  BUI wiring.
+  BUI wiring. The remaining gap is the I/O ports: the decoder, audio device and
+  clock are still concrete, so the worker loops are only reachable at tier 2.
+  Plan item 9 replaces them with `src/decoder`, `src/audio_device` and
+  `src/playback_engine` ports so the loops can run against a fake.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check.
