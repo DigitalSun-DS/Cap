@@ -1044,7 +1044,7 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	diag_mark_ui()
 	diag_subclass_window(win)
 	diag_state_counter += 1
-	if editor.playing || diag_state_counter % 5 == 0 {
+	if editor.transport.playing || diag_state_counter % 5 == 0 {
 		diag_window_state(win)
 	}
 	if player_test_tick(win) {
@@ -1079,7 +1079,7 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 	context = runtime.default_context()
 	diag_mark_ui()
 	diag_subclass_window(win)
-	if editor.playing {
+	if editor.transport.playing {
 		input_pump(win)
 	}
 	if player_test_active {
@@ -1091,7 +1091,7 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 	if rate_test_active {
 		_ = rate_test_tick(nil)
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		bui.BK_window_request_frame(win, 1)
 	}
 	diag_mark_stage(.Idle)
@@ -1099,8 +1099,8 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 
 on_focus :: proc "c" (_: rawptr, win: ^bui.BKWindow, active: c.int) {
 	context = runtime.default_context()
-	diag_log("window focus active=%v playing=%v", active != 0, editor.playing)
-	if active == 0 && editor.playing && !headless_playback {
+	diag_log("window focus active=%v playing=%v", active != 0, editor.transport.playing)
+	if active == 0 && editor.transport.playing && !headless_playback {
 		diag_log("window focus lost; pausing playback")
 		editor_pause()
 	}

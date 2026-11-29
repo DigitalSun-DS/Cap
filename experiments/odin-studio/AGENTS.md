@@ -57,18 +57,21 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   Use the app-binary harness for integration and hardware behavior. Route new
   decisions to the matching package: timeline/project/playback math and
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
-  run boundaries, the cut transition, the prepared-cut handoff and speed presets
-  to `src/editor_state`; output-time frame/layer plans, the output-run audio
-  track mapping and export segments to `src/scene`; player queue selection,
-  draining and stage matching to `src/player_state`; the player open/seek/read
-  pump, skip window, staged cut and clock step to `src/playback_engine`; source-port
-  types, fallback selection and error ownership to `src/media`; the FFmpeg source
-  adapter to `src/media_ffmpeg`; PPM framing and ARGB packing to `src/ppm`; the
-  preview sample ring, zero-fill and starvation to `src/audio_ring`; the preview
-  audio session pump, slot activation and position to `src/preview_audio_engine`;
-  export graph decisions to `src/export`. Do not grow decision logic in the app
-  service files (`editor.odin`, `player.odin`, `decode.odin`,
-  `preview_audio.odin`).
+  run boundaries, the cut transition, the prepared-cut handoff, the playback
+  transport (playing, pending audio start, anchor, restart backoff) and speed
+  presets to `src/editor_state`; output-time frame/layer plans, the output-run
+  audio track mapping and export segments to `src/scene`; player queue
+  selection, draining and stage matching to `src/player_state`; the player
+  open/seek/read pump, skip window, staged cut and clock step to
+  `src/playback_engine`; source-port types, fallback selection and error
+  ownership to `src/media`; the FFmpeg source adapter to `src/media_ffmpeg`;
+  PPM framing and ARGB packing to `src/ppm`; the preview sample ring, zero-fill
+  and starvation to `src/audio_ring`; the preview audio session pump, slot
+  activation and position to `src/preview_audio_engine`; capture session
+  start/stop planning, output size and note precedence to
+  `src/recorder/session_state`; export graph decisions to `src/export`. Do not
+  grow decision logic in the app service files (`editor.odin`, `player.odin`,
+  `decode.odin`, `preview_audio.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
@@ -87,6 +90,9 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
+- A row that needs a device calls `harness.test_skip(reason)` when the device is
+  absent; a skip is not a pass (gates are skipped) and `--deny-skips` turns it
+  into a failure where the hardware is expected.
 - A new case is one `TEST_SPECS` row, an optional `TEST_CONFIGS` row and a
   runner in the matching table. `variant_of` reuses a base runner with an
   environment or a measurement-scale row, so do not add per-case branches to
@@ -169,6 +175,12 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - Player queue order, free slots, presenting slot and drain accounting live in
   `player_state.Queue`; do not index the slot arrays directly. Staging matches go
   through `player_state.stage_matches`.
+- Player, pending audio start, play anchor and restart backoff live in
+  `editor_state.Transport`; do not add another copy on `editor` or read them from
+  `player.odin` directly.
+- The export rows assert content, not only the container: keep `out_luma`,
+  `rmse_src`, the cut `ab_diff` and `audio_db` in the default rows, and keep
+  `tiny-b` visibly different from `tiny` so a source change is observable.
 - Write files with `os2.write_entire_file` (or `core:os.open` with `O_CLOEXEC`).
   `core:os.open` marks the handle inheritable, and `os2.process_start` spawns
   children with `CreateProcessW(inherit_handles = true)`, so a concurrent

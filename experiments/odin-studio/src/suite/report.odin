@@ -18,12 +18,14 @@ Metric :: struct {
 }
 
 Outcome :: struct {
-	tier:    int,
-	ok:      bool,
-	seconds: f64,
-	detail:  string,
-	metrics: [MAX_METRICS]Metric,
-	count:   int,
+	tier:        int,
+	ok:          bool,
+	skipped:     bool,
+	skip_reason: string,
+	seconds:     f64,
+	detail:      string,
+	metrics:     [MAX_METRICS]Metric,
+	count:       int,
 }
 
 Status :: enum {
@@ -88,6 +90,12 @@ parse_outcome :: proc(text: string) -> (Outcome, bool) {
 		}
 		if field, found := object["detail"]; found {
 			outcome.detail = json_text(field)
+		}
+		if field, found := object["skip"]; found {
+			outcome.skipped = json_boolean(field)
+		}
+		if field, found := object["skip_reason"]; found {
+			outcome.skip_reason = json_text(field)
 		}
 		if field, found := object["metrics"]; found {
 			if metrics, is_metrics := field.(json.Object); is_metrics {

@@ -78,7 +78,7 @@ run_player_seek_test :: proc(
 		}
 		stats := player_stats()
 		replay_presented := player_presented_time()
-		replay_ok := editor.playing && stats.frames > 0 && stats.seeks <= 5 &&
+		replay_ok := editor.transport.playing && stats.frames > 0 && stats.seeks <= 5 &&
 			replay_presented < target - 0.5 && !player_error()
 		harness.test_metric("replay_frames", f64(stats.frames))
 		harness.test_metric("replay_seeks", f64(stats.seeks))
@@ -195,7 +195,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			player_test_audio_started = now
 		}
 	}
-	if elapsed >= player_test_seconds || !editor.playing {
+	if elapsed >= player_test_seconds || !editor.transport.playing {
 		player_test_active = false
 		editor_pause()
 		measured := max(time.duration_seconds(time.since(player_test_measure_start)), 0.001)
@@ -238,7 +238,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			player_frame_seconds() * 1000,
 			player_render_period() * 1000,
 			editor.playhead,
-			editor.audio_pending_start,
+			editor.transport.pending_audio_start,
 			preview_audio_active(),
 			preview_audio_position(),
 		)

@@ -12,6 +12,9 @@ import "base:runtime"
 
 import "audio_align"
 import "pacing"
+import "queue"
+import "session_state"
+import "wav"
 
 Start_Options :: struct {
 	fps:              int,
@@ -40,7 +43,7 @@ Session :: struct {
 	mic:             Mic,
 	system_audio:    System_Audio,
 	capture:         Capture,
-	queue:           Frame_Queue,
+	queue:           queue.Frame_Queue,
 	worker:          ^thread.Thread,
 	enc_worker:      ^thread.Thread,
 	stop:            b32,
@@ -94,7 +97,7 @@ encoder_worker :: proc(_: ^thread.Thread) {
 
 	for !sync.atomic_load(&session.encoder_failed) {
 		if !have_frame {
-			if entry, ok := frame_queue_take(q); ok {
+			if entry, ok := queue.frame_queue_take(q); ok {
 				frame_slot = entry.slot
 				frame_index = entry.index
 				have_frame = true
@@ -102,7 +105,7 @@ encoder_worker :: proc(_: ^thread.Thread) {
 		}
 
 		if !have_frame && last_slot < 0 {
-			if frame_queue_finished(q) {
+			if queue.frame_queue_finished(q) {
 				break
 			}
 			time.sleep(1 * time.Millisecond)
@@ -110,9 +113,9 @@ encoder_worker :: proc(_: ^thread.Thread) {
 		}
 
 		target := pacing.frames_for_span(time.tick_since(session.start_tick), session.options.fps)
-		index, claimed := frame_queue_claim(q, target)
+		index, claimed := queue.frame_queue_claim(q, target)
 		if !claimed {
-			if frame_queue_finished(q) {
+			if queue.frame_queue_finished(q) {
 				break
 			}
 			time.sleep(1 * time.Millisecond)
@@ -131,7 +134,7 @@ encoder_worker :: proc(_: ^thread.Thread) {
 		_ = sync.atomic_add(&session.encoded_frames, 1)
 		if use_frame {
 			if last_slot >= 0 {
-				frame_queue_release(q, last_slot)
+				queue.frame_queue_release(q, last_slot)
 			}
 			last_slot = frame_slot
 			have_frame = false
@@ -139,10 +142,10 @@ encoder_worker :: proc(_: ^thread.Thread) {
 	}
 
 	if have_frame {
-		frame_queue_release(q, frame_slot)
+		queue.frame_queue_release(q, frame_slot)
 	}
 	if last_slot >= 0 {
-		frame_queue_release(q, last_slot)
+		queue.frame_queue_release(q, last_slot)
 	}
 }
 
@@ -206,7 +209,7 @@ capture_worker :: proc(_: ^thread.Thread) {
 				time.sleep(1 * time.Millisecond)
 				continue
 			}
-			dropped, queued := frame_queue_push(&session.queue, frame)
+			dropped, queued := queue.frame_queue_push(&session.queue, frame)
 			if dropped {
 				_ = sync.atomic_add(&session.queue_drops, 1)
 			}
@@ -255,27 +258,18 @@ timestamped_name :: proc(prefix: string, ext: string) -> string {
 	)
 }
 
-session_output_size :: proc(src_w, src_h, max_height: int) -> (int, int) {
-	if src_w < 2 || src_h < 2 {
-		return 0, 0
-	}
-	if max_height <= 0 || src_h <= max_height {
-		return src_w & ~int(1), src_h & ~int(1)
-	}
-	out_h := max_height & ~int(1)
-	out_w := (src_w * out_h / src_h) & ~int(1)
-	return max(out_w, 2), max(out_h, 2)
-}
-
 session_start :: proc(options: Start_Options) -> (path: string, err: string) {
-	if session.active {
-		return "", "already recording"
+	plan := session_state.start_plan({
+		fps = options.fps,
+		max_height = options.max_height,
+		active = session.active,
+	})
+	if !plan.ok {
+		return "", plan.err
 	}
 	opts := options
-	opts.fps = clamp(opts.fps, 1, 120)
-	if opts.max_height < 0 {
-		opts.max_height = 0
-	}
+	opts.fps = plan.fps
+	opts.max_height = plan.max_height
 
 	session.options = opts
 	session.note = ""
@@ -322,7 +316,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 
 	src_w := session.capture.width
 	src_h := session.capture.height
-	out_w, out_h := session_output_size(src_w, src_h, opts.max_height)
+	out_w, out_h := session_state.output_size(src_w, src_h, opts.max_height)
 	if out_w < 2 || out_h < 2 {
 		stop_worker()
 		return "", "the capture source has an invalid size"
@@ -349,23 +343,22 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	session.final_path = final_path
 	session.video_path = video_path
 	session.audio_path = audio_path
-	frame_queue_init(&session.queue, src_w * src_h * 4)
+	queue.frame_queue_init(&session.queue, src_w * src_h * 4)
 
 	session.device_tick = time.tick_now()
+	mic_err := ""
 	if opts.mic {
-		if mic_err := mic_start(&session.mic, opts.mic_device, session.device_tick); mic_err != "" {
-			session.note = mic_err
-		}
+		mic_err = mic_start(&session.mic, opts.mic_device, session.device_tick)
 	}
+	system_err := ""
 	if opts.system_audio {
-		if system_err := system_audio_start(
+		system_err = system_audio_start(
 			&session.system_audio,
 			opts.system_device,
 			session.device_tick,
-		); system_err != "" {
-			session.note = system_err
-		}
+		)
 	}
+	session.note = session_state.start_note(mic_err, system_err)
 
 	session.start_tick = time.tick_now()
 	session.started = time.now()
@@ -374,7 +367,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 		stop_worker()
 		mic_free(&session.mic)
 		system_audio_free(&session.system_audio)
-		frame_queue_destroy(&session.queue)
+		queue.frame_queue_destroy(&session.queue)
 		encoder_abort(&session.enc)
 		return "", "could not start the encoder worker"
 	}
@@ -394,13 +387,13 @@ session_stop :: proc() -> (path: string, err: string) {
 		time.tick_diff(session.start_tick, stop_tick),
 		session.options.fps,
 	)
-	_ = frame_queue_finish(&session.queue, final_frames)
+	_ = queue.frame_queue_finish(&session.queue, final_frames)
 	stop_worker()
 	system_audio_stop(&session.system_audio)
 	mic_stop(&session.mic)
 	stop_encoder_worker()
 
-	frame_queue_destroy(&session.queue)
+	queue.frame_queue_destroy(&session.queue)
 	enc_frames := sync.atomic_load(&session.encoded_frames)
 	encoded, enc_err := encoder_finish(&session.enc)
 	if !encoded {
@@ -418,10 +411,11 @@ session_stop :: proc() -> (path: string, err: string) {
 		return "", "no frames were captured"
 	}
 
+	capture_note := ""
 	if session.capture_error[0] != 0 {
 		message := string(cstring(&session.capture_error[0]))
 		if message != "" {
-			session.note = message
+			capture_note = message
 		}
 	}
 
@@ -437,8 +431,6 @@ session_stop :: proc() -> (path: string, err: string) {
 
 	mic_data := mic_samples(&session.mic)
 	system_data := system_audio_samples(&session.system_audio)
-	mic_full := len(mic_data) >= AUDIO_MAX_SAMPLES
-	system_full := len(system_data) >= SYSTEM_AUDIO_MAX_SAMPLES
 
 	mic_aligned := mic_data
 	system_aligned := system_data
@@ -455,10 +447,24 @@ session_stop :: proc() -> (path: string, err: string) {
 		)
 	}
 
+	plan := session_state.stop_plan({
+		fps = session.options.fps,
+		encoded_frames = enc_frames,
+		sample_rate = AUDIO_SAMPLE_RATE,
+		mic_channels = AUDIO_CHANNELS,
+		system_channels = SYSTEM_AUDIO_CHANNELS,
+		mic_samples = len(mic_data),
+		system_samples = len(system_data),
+		mic_limit = AUDIO_MAX_SAMPLES,
+		system_limit = SYSTEM_AUDIO_MAX_SAMPLES,
+		capture_error = capture_note,
+		mic_aligned_samples = len(mic_aligned),
+		system_aligned_samples = len(system_aligned),
+	})
+
 	samples := mic_aligned
-	channels: u16 = AUDIO_CHANNELS
 	mixed: []i16
-	if len(system_aligned) > 1 {
+	if plan.use_system_mix {
 		mixed = audio_align.mix_mic_system(
 			mic_aligned,
 			system_aligned,
@@ -466,22 +472,14 @@ session_stop :: proc() -> (path: string, err: string) {
 			max(system_lead, 0),
 		)
 		samples = mixed
-		channels = SYSTEM_AUDIO_CHANNELS
 	}
-	output_frames := u64(enc_frames) * AUDIO_SAMPLE_RATE / u64(max(session.options.fps, 1))
-	max_samples := int(output_frames) * int(channels)
-	if max_samples > 0 && len(samples) > max_samples {
-		samples = samples[:max_samples]
-	}
-	has_audio := len(samples) > 1
-	if mic_full {
-		session.note = "microphone stopped at the 10-minute buffer limit"
-	}
-	if system_full {
-		session.note = "system audio stopped at the 10-minute buffer limit"
+	samples = samples[:session_state.trimmed_samples(len(samples), plan.max_samples)]
+	has_audio := plan.has_audio
+	if plan.note != "" {
+		session.note = plan.note
 	}
 	if has_audio {
-		if wav_err := write_wav(session.audio_path, samples, channels); wav_err != nil {
+		if wav_err := wav.write_wav(session.audio_path, samples, plan.channels, AUDIO_SAMPLE_RATE); wav_err != nil {
 			session.note = fmt.tprintf("audio: %v", wav_err)
 			has_audio = false
 		}

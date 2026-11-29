@@ -363,6 +363,14 @@ output was valid. CPU and RSS were sampled externally at 100 ms, so the short
 Odin runs are approximate; Rust's longer runs are more stable. The export table
 is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 
+The tier-1 content gates use the tiny fixtures at 320x180 in a debug build:
+`export` measured `out_luma` 0.480, `rmse_src` 0.0062 and `audio_db` -24.1 dB;
+`export-cut` measured `ab_diff` 0.579 across the testsrc2-to-SMPTE-bars change,
+with `rmse_src` 0.0062 again. A same-source control (two testsrc2 frames 1.3 s
+apart) measured `ab_diff` 0.255, so the cut gate is 0.4 and the source gate is
+0.05. The frame comparison opens the source at the output width so both frames
+have the same size.
+
 ## Reproduce
 
 ```powershell

@@ -61,7 +61,9 @@ editor
 `editor_player_target`, `editor_show_time` and `editor_scrub_to` consume
 `scene.frame_at` instead of re-deriving output→source mapping. Export consumes
 `scene.segments`, which derives the same output→source mapping for clip ranges;
-a parity test samples both projections at segment boundaries and midpoints.
+a parity test samples both projections at segment boundaries and midpoints, and
+the tier-1 export rows decode the rendered file and compare it with the source
+frame the same plan names.
 Today a frame has one layer at opacity 1; transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
 consume that plan instead of duplicating the geometry. `scene.audio_at` is the
@@ -234,8 +236,8 @@ which code can run where.
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
 `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
-`src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align` and
-`src/recorder/pacing` are real packages with
+`src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
+`src/recorder/pacing` and `src/recorder/session_state` are real packages with
 `@(test)` suites where the code is pure. `export` imports `audio_graph`, `ffmpeg`,
 `model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
 consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
@@ -311,7 +313,8 @@ verification are described in [`testing.md`](testing.md).
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions live in `model` (timeline, playback selection and clock), `history`
   (undo stack), `editor_state` (view, trim/scrub session, cut transition, the
-  audio-master playhead step and the prepared-cut handoff), `scene` (frame plan,
+  audio-master playhead step, the prepared-cut handoff and the playback
+  transport's pending-start/anchor/restart state), `scene` (frame plan,
   audio track mapping and export segments), `playback_engine` (player pump,
   queue, skip window, staged takeover, selection and audio-start gate),
   `player_state` (queue selection/draining and staging matches),
@@ -319,8 +322,9 @@ verification are described in [`testing.md`](testing.md).
   (session slots, FFmpeg reader pump, activation and position),
   `scrub` (requests, cache, session reuse and session matching),
   `media` (source port and fallback), `audio_ring` (sample ring and starvation),
-  `audio_graph`, `capture_options`, `recorder/audio_align` and
-  `recorder/pacing`; `main` applies them and keeps the BUI wiring. The player's
+  `audio_graph`, `capture_options`, `recorder/audio_align`,
+  `recorder/pacing` and `recorder/session_state`; `main` applies them and keeps
+  the BUI wiring. The player's
   reader, clock, threads and both adapters are behind `media`/`playback_engine`
   and exercised at tier 0/1 with fakes and a real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
@@ -328,8 +332,10 @@ verification are described in [`testing.md`](testing.md).
   scrub cache and session decisions are in `src/scrub` (tier-0 fake suite plus
   `scrub-engine` at tier 1), the playback device is behind `src/audio_sink`, and
   the preview audio pump is in `src/preview_audio_engine` (tier-0 fakes plus
-  `preview-audio-engine` at tier 1). The remaining gap is the capture session,
-  which still needs a tier-2 machine. Plan item 9 tracks it.
+  `preview-audio-engine` at tier 1). The capture session's start/stop decisions
+  are in `src/recorder/session_state` (tier 0); its threads, DXGI/WGC capture,
+  encoder pipe and audio devices still need a tier-2 machine. Plan item 9
+  tracks the remaining adapters.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check.

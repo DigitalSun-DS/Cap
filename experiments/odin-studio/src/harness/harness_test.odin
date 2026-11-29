@@ -1,5 +1,6 @@
 package harness
 
+import "core:strings"
 import "core:testing"
 
 import "../testargs"
@@ -173,6 +174,35 @@ registry_problem_count :: proc(
 ) -> int {
 	problems: [16]Registry_Problem
 	return registry_problems(specs, entries, scopes, extra_names, problems[:])
+}
+
+@(test)
+test_skipped_result_bypasses_gates_and_reports_the_reason :: proc(t: ^testing.T) {
+	result := Test_Result{name = "skip-gates", tier = .Hardware, ok = true, skipped = true}
+	result_detail(&result, "no device")
+	gate_list := [1]Gate{{name = "frames", min = 7, has_min = true}}
+	testing.expect(t, apply_gates(&result, gate_list[:]), "gates are not evaluated on a skip")
+	testing.expect(t, result.ok, "a skip is not a failure")
+
+	builder := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&builder)
+	write_result_json(&result, 0, &builder)
+	text := strings.to_string(builder)
+	testing.expect(t, strings.contains(text, "\"skip\":true"), "the JSON marks the skip")
+	testing.expect(t, strings.contains(text, "\"skip_reason\":\"no device\""), "the JSON carries the reason")
+}
+
+@(test)
+test_gates_fail_a_result_without_the_metric :: proc(t: ^testing.T) {
+	result := Test_Result{name = "gated", tier = .Hardware, ok = true}
+	gate_list := [1]Gate{{name = "frames", min = 7, has_min = true}}
+	testing.expect(t, !apply_gates(&result, gate_list[:]), "a missing metric fails the gate")
+	testing.expect(t, !result.ok, "the failure lands on the result")
+	testing.expect(
+		t,
+		strings.contains(string(result.detail[:result.detail_len]), "gate frames missing"),
+		"the detail names the gate",
+	)
 }
 
 @(test)

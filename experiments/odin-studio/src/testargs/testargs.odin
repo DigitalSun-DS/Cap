@@ -33,6 +33,7 @@ Args :: struct {
 	fixture:              string,
 	skip_benchmarks:      bool,
 	desktop_locked:       bool,
+	deny_skips:           bool,
 	suite_out:            string,
 	suite_build:          string,
 	suite_json:           bool,

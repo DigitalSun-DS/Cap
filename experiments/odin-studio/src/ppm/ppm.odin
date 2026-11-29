@@ -1,5 +1,7 @@
 package ppm
 
+import "core:math"
+
 SUITE_PATH :: "src/ppm"
 
 Ppm_State :: enum {
@@ -119,4 +121,41 @@ pack_argb :: proc(dst: []u32, rgb: []u8) {
 			u32(rgb[base + 1]) << 8 |
 			u32(rgb[base + 2])
 	}
+}
+
+Argb_Mean :: struct {
+	r, g, b, luma: f64,
+}
+
+argb_mean :: proc(pixels: []u32) -> Argb_Mean {
+	if len(pixels) == 0 {
+		return {}
+	}
+	r, g, b: f64
+	for pixel in pixels {
+		r += f64((pixel >> 16) & 0xFF)
+		g += f64((pixel >> 8) & 0xFF)
+		b += f64(pixel & 0xFF)
+	}
+	count := f64(len(pixels)) * 255.0
+	mean := Argb_Mean{r = r / count, g = g / count, b = b / count}
+	mean.luma = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b
+	return mean
+}
+
+argb_rmse :: proc(a, b: []u32) -> f64 {
+	count := min(len(a), len(b))
+	if count == 0 {
+		return 1
+	}
+	sum: f64
+	for index in 0 ..< count {
+		left := a[index]
+		right := b[index]
+		dr := f64(i32((left >> 16) & 0xFF) - i32((right >> 16) & 0xFF))
+		dg := f64(i32((left >> 8) & 0xFF) - i32((right >> 8) & 0xFF))
+		db := f64(i32(left & 0xFF) - i32(right & 0xFF))
+		sum += dr * dr + dg * dg + db * db
+	}
+	return math.sqrt(sum / (f64(count) * 3.0)) / 255.0
 }

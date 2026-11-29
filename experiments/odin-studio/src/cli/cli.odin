@@ -83,6 +83,8 @@ parse :: proc(argv: []string) -> Result {
 			result.args.skip_benchmarks = true
 		case "--desktop-locked":
 			result.args.desktop_locked = true
+		case "--deny-skips":
+			result.args.deny_skips = true
 		case "--suite-out":
 			if index + 1 < len(argv) {
 				index += 1

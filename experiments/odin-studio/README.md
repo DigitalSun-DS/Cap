@@ -335,7 +335,7 @@ src/editor.odin        preview, timeline, playback, scrub coordination
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
-src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, @(test)
+src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, transport, @(test)
 src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
 src/playback_engine/   player pump, staged cut, clock and audio-start decisions, @(test)
@@ -369,6 +369,7 @@ src/preview_audio.odin miniaudio device adapter and app wrappers over preview_au
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
 src/recorder/queue/    bounded CFR capture queue, @(test)
+src/recorder/session_state/ capture start/stop planning, output size and notes, @(test)
 src/recorder/wav/      WAV writer, @(test)
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 docs/bui-api-notes.md  source-grounded C API reference

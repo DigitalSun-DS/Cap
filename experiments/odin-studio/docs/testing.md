@@ -42,7 +42,9 @@ run without BUI, MSVC, a GPU or a window.
   sink for play/prebuffer, prepare/activate, stop/join, position and spawn
   failure. `src/media_ffmpeg` is the
   process adapter over `ppm`; its framing and timing tests run directly, and
-  the tier-1 rows exercise the process path.
+  the tier-1 rows exercise the process path. `src/recorder/session_state` plans
+  a capture session's start and stop (fps clamp, output size, audio trim and
+  channel choice, note precedence) without a device, thread or process.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
@@ -51,12 +53,18 @@ run without BUI, MSVC, a GPU or a window.
   window or GPU), `scrub-engine` (the scrub cache over the same source,
   including an open-fallback and a read-fallback case) and
   `preview-audio-engine` (the preview audio pump and a prepared cut over the
-  real FFmpeg reader with a simulated sink).
+  real FFmpeg reader with a simulated sink). The `export` and `export-cut` rows
+  also decode three frames from the rendered file and from the source frame the
+  scene plan names at the same time: `rmse_src` is the worst difference,
+  `ab_diff` compares the first and last sample so a cut between two sources
+  cannot silently export one of them, `out_luma` catches a black render and
+  `audio_db` catches a silent mix.
 - Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
   `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`, `audio`,
   `mic`, `system-audio`, `list-audio-devices`) run with a locked desktop; rows
-  marked `desktop` need an unlocked interactive desktop (and `audio`, `mic` and
-  `system-audio` still need a real device).
+  marked `desktop` need an unlocked interactive desktop. `audio`, `mic` and
+  `system-audio` still need a real device, and report `SKIP` instead of a
+  failure when the device is missing.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
   for the exact selection) in about 20 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
@@ -135,8 +143,9 @@ The test binary is authoritative. It prints one JSON line per case:
 {"test":"player","tier":2,"ok":true,"seconds":...,"metrics":{"fps":59.8},"detail":""}
 ```
 
-and exits nonzero on failure. `--run-suite` schedules, times out and reports; it
-does not decide pass/fail.
+A skipped row is not a failure and appends `"skip":true,"skip_reason":"..."`.
+The binary exits nonzero on failure. `--run-suite` schedules, times out and
+reports; it does not decide pass/fail.
 
 - `--gate name=max` fails above the value, `--gate name>=min` fails below it.
 - A gate naming a metric the case did not emit fails as `gate name missing`, so a
@@ -146,6 +155,15 @@ does not decide pass/fail.
   omitted while its threshold is zero.
 - Thresholds are resolved in `src/harness`, so neither the suite nor the
   PowerShell launcher duplicates a number.
+
+### Skips
+
+A missing device produces `SKIP`, not `PASS` or `FAIL`: the runner calls
+`test_skip` before any measurement and the suite reports the reason. A skip
+never satisfies a gate (gates are not evaluated, and the row has no metrics),
+and the summary still prints `Overall: PASS` while the row stays visible.
+`--deny-skips` turns every skip into a failure, for a machine that is expected
+to have the hardware.
 
 ## Adding a case
 
@@ -215,7 +233,9 @@ restores per-package isolation when a collision is suspected.
 the required sizes and SHA-256 hashes before a run and fails with a regenerate
 hint; `-Verify` also probes the media. The sync pair is Main profile without
 B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
-frequency content for the MF-vs-FFmpeg comparison.
+frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
+SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
+two visibly different sources and its export can prove the source change.
 
 ## Reading a failure
 
@@ -251,6 +271,7 @@ cap-studio.exe --run-suite --suite-tier 1 --only project,export `
 | `--perf` | select `perf_scale` rows and pass `--perf` plus the perf gates |
 | `--skip-benchmarks` | drop the base `scrub` rows unless `--only` names one |
 | `--desktop-locked` | report `desktop` rows as failures without spawning them |
+| `--deny-skips` | report a skipped row as a failure |
 | `--suite-out <dir>` | run directory for logs and `summary.txt` |
 | `--suite-json` | print the result as one JSON object instead of the table |
 | `--export-bpp <value>` | `CAP_EXPORT_BPP` for the export rows |

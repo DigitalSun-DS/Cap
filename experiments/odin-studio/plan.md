@@ -305,6 +305,14 @@ a build-directory mutex and `-Perf` takes a machine-wide one, so parallel agents
 fail fast instead of racing the exe or contaminating timings (`-LockWait`
 waits). The change history is in git; the open work is below.
 
+The export rows now carry content gates: `export`/`export-cut` decode three
+frames from the rendered file and from the source frame the scene plan names,
+with `rmse_src`, `ab_diff` (cut rows), `out_luma` and `audio_db` asserted inside
+the binary. The tiny cut's second source is SMPTE bars, so a source change is
+visible in the output. Tier-0 rows use the `.Pure` tier name, and a missing
+capture/playback device reports `SKIP` with a reason (`--deny-skips` turns it
+into a failure) instead of a false red.
+
 Remaining:
 
 - Keep the tier-2 hardware suite on a local machine with a desktop, DXVA and an
@@ -487,27 +495,35 @@ ring if begin fails; the disabled set remembers four paths rather than one;
 deadline instead of a blocking read; the tier-1 gates assert
 `presents`/`read_frames`/`total_frames` rather than only frame count.
 
-Remaining (9c, optional): the capture session behind the same source/audio
-ports. The capture queue, pacing, WAV and offset alignment are already pure;
-`capture.odin`, `wgc.odin` and `session.odin` still need DXGI/WGC hardware. If
-recording work resumes, design it as a frame-source port so the session (writer,
-mux, offsets, stop) runs tier 1 with synthetic frames. Until then, treat
-recording changes as tier-2-only and run `record` on a desktop machine.
+Done (9c, decision layer): `src/recorder/session_state` owns the capture
+session's start/stop planning — the already-recording check, the fps clamp,
+output sizing, the encoded-frame/sample trim, the mic/system channel choice,
+the mix gate and the note precedence (capture error, then the two 10-minute
+buffer limits). Twenty tier-0 tests cover it; `session.odin` keeps the threads,
+DXGI/WGC capture, encoder pipe, miniaudio devices, WAV/mux and file handling.
 
-Remaining (9e, optional): the transport's `audio_pending_start` flag still lives
-on the `editor` global and is written from both `editor.odin` and `player.odin`.
-The preview audio engine owns the sessions now, so the next step is one small
-transport struct (playing, pending start, play anchor and restart backoff) in
-`playback_engine` or `editor_state`, with `player.odin` reading it instead of
-editor globals. The current tests do not require it.
+Remaining (9c, optional): the device half behind ports. `capture.odin`,
+`wgc.odin`, `mic.odin`, `system_audio.odin` and the encoder still need DXGI/WGC
+hardware; `session.odin` still reads one package global and polls with 1 ms
+sleeps. If recording work resumes, design the frame source, encoder sink and
+audio sources as ports so the session loop runs tier 1 with synthetic frames.
+Until then, treat recording changes as tier-2-only and run `record` on a
+desktop machine.
+
+Done (9e): the playback transport is `editor_state.Transport` — playing, the
+pending audio start, the play anchor, the start time and the restart backoff.
+`transport_start`, `transport_resume`, `transport_stop`, `transport_audio_began`,
+`transport_elapsed`, `transport_since_restart`, `transport_mark_restart` and
+`transport_pending_overdue` are tier-0 tested with an explicit clock; `editor.odin`
+and `player.odin` read the struct instead of four scattered `editor` fields.
 
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row; `--test decode`, `--test player`,
 `--test player-cut` and `--test av-sync` still pass on the hardware machine;
 the sources MF rejects get the FFmpeg preview fallback. The player fallback, the
 prepared-cut handoff, the preview audio pump, the audio ring, the scrub service,
-the audio sink and the output-run audio mapping meet this; only the optional
-capture session (9c) remains.
+the audio sink, the output-run audio mapping and the transport meet this; only
+the capture session's device adapters (9c) remain.
 
 The player half needs a working GPU raster to validate, and the laptop has one:
 `smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero

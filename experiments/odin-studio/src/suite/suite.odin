@@ -108,7 +108,7 @@ run :: proc(config: Config) -> bool {
 				details  = "the desktop is locked; unlock it and rerun this check",
 			}
 		} else {
-			result = run_row(config.exe, row, paths, out_dir, base_env, args.perf, args.export_bpp)
+			result = run_row(config.exe, row, paths, out_dir, base_env, args.perf, args.export_bpp, args.deny_skips)
 		}
 		if result.status == .Fail {
 			ok = false
@@ -138,6 +138,16 @@ run :: proc(config: Config) -> bool {
 				fmt.printf("FAIL %s: %s\n", result.name, result.details)
 			}
 		}
+		skipped := false
+		for result in results {
+			if result.status == .Skip {
+				if !skipped {
+					fmt.println()
+					skipped = true
+				}
+				fmt.printf("SKIP %s: %s\n", result.name, result.details)
+			}
+		}
 		fmt.println()
 		fmt.printf("Summary: %s\n", summary_path)
 		fmt.printf("Overall: %s\n", ok ? "PASS" : "FAIL")
@@ -153,6 +163,7 @@ run_row :: proc(
 	base_env: []string,
 	perf: bool,
 	export_bpp: f64,
+	deny_skips: bool,
 ) -> Row_Result {
 	result := Row_Result {
 		name  = row.name,
@@ -245,10 +256,9 @@ run_row :: proc(
 		result.details = "the app did not print a JSON result line"
 		return result
 	}
-	result.outcome = outcome
-	result.has_outcome = true
-	result.measured = format_measured(outcome)
-	result.details = outcome.detail
+	if apply_outcome(&result, outcome, deny_skips) {
+		return result
+	}
 
 	wall_ok := true
 	if row.wall > 0 && result.elapsed > row.wall {
@@ -258,6 +268,24 @@ run_row :: proc(
 	}
 	result.status = outcome.ok && wall_ok ? .Pass : .Fail
 	return result
+}
+
+apply_outcome :: proc(result: ^Row_Result, outcome: Outcome, deny_skips: bool) -> bool {
+	result.outcome = outcome
+	result.has_outcome = true
+	if !outcome.skipped {
+		result.measured = format_measured(outcome)
+		result.details = outcome.detail
+		return false
+	}
+	result.status = .Skip
+	result.measured = "skipped"
+	result.details = outcome.skip_reason
+	if deny_skips {
+		result.status = .Fail
+		result.details = fmt.tprintf("skipped: %s (--deny-skips)", outcome.skip_reason)
+	}
+	return true
 }
 
 kill_tree :: proc(pid: int) {

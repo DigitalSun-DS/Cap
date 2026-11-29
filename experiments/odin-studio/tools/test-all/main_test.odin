@@ -25,6 +25,7 @@ import "../../src/preview_policy"
 import "../../src/recorder/audio_align"
 import "../../src/recorder/pacing"
 import "../../src/recorder/queue"
+import "../../src/recorder/session_state"
 import "../../src/recorder/wav"
 import "../../src/scene"
 import "../../src/scrub"
@@ -56,6 +57,7 @@ SUITE_PATHS :: [?]string {
 	audio_align.SUITE_PATH,
 	pacing.SUITE_PATH,
 	queue.SUITE_PATH,
+	session_state.SUITE_PATH,
 	wav.SUITE_PATH,
 	scene.SUITE_PATH,
 	scrub.SUITE_PATH,

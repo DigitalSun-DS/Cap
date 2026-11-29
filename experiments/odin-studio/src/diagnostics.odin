@@ -390,7 +390,7 @@ diag_window_state :: proc(win: ^bui.BKWindow) {
 		rawptr(info.hwndActive),
 		rawptr(info.hwndFocus),
 		rawptr(info.hwndCapture),
-		editor.playing,
+		editor.transport.playing,
 	)
 }
 

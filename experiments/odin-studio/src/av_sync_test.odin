@@ -392,7 +392,7 @@ av_sync_tick :: proc(win: ^bui.BKWindow) -> bool {
 
 	av_sync_report_progress(now)
 
-	if !editor.playing && av_sync_phase != .Pause_Hold {
+	if !editor.transport.playing && av_sync_phase != .Pause_Hold {
 		av_sync_finish(win, "")
 		return true
 	}

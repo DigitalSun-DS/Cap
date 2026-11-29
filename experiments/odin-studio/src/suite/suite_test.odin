@@ -236,6 +236,36 @@ test_parse_outcome_rejects_bad_lines :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_parse_outcome_reads_a_skip :: proc(t: ^testing.T) {
+	text := "{\"test\":\"mic\",\"tier\":2,\"ok\":true,\"seconds\":0.01,\"metrics\":{},\"detail\":\"no microphone capture device is available\",\"skip\":true,\"skip_reason\":\"no microphone capture device is available\"}"
+	outcome, ok := parse_outcome(text)
+	testing.expect(t, ok, "the skipped result line is found")
+	testing.expect(t, outcome.skipped, "the skip flag is parsed")
+	testing.expect(t, outcome.skip_reason == "no microphone capture device is available", "the skip reason is parsed")
+	testing.expect(t, outcome.ok, "a skip is not a failure")
+}
+
+@(test)
+test_apply_outcome_maps_a_skip_to_skip_or_failure :: proc(t: ^testing.T) {
+	outcome := Outcome{ok = true, skipped = true, skip_reason = "no playback device"}
+	result := Row_Result{name = "audio"}
+	testing.expect(t, apply_outcome(&result, outcome, false), "a skipped outcome ends the row")
+	testing.expect(t, result.status == .Skip, "a skip maps to SKIP")
+	testing.expect(t, result.measured == "skipped", "the measurement column says skipped")
+	testing.expect(t, result.details == "no playback device", "the reason is reported")
+	testing.expect(t, result.has_outcome && result.outcome.skipped, "the outcome keeps its skip")
+
+	denied := Row_Result{name = "audio"}
+	testing.expect(t, apply_outcome(&denied, outcome, true), "a denied skip still ends the row")
+	testing.expect(t, denied.status == .Fail, "--deny-skips turns a skip into a failure")
+	testing.expect(t, denied.details == "skipped: no playback device (--deny-skips)", "the failure names the reason and the flag")
+
+	passing := Row_Result{name = "audio"}
+	testing.expect(t, !apply_outcome(&passing, Outcome{ok = true, detail = "all good"}, false), "a normal outcome continues to the gate check")
+	testing.expect(t, passing.measured == "ok", "a normal outcome reports its metrics")
+}
+
+@(test)
 test_format_limit_reports_the_registry_gates :: proc(t: ^testing.T) {
 	row := Row {
 		gates      = []harness.Gate{{name = "frames", min = 7, has_min = true}},

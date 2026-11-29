@@ -12,6 +12,16 @@
                          "command":  "ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:v libx264 -preset veryfast -profile:v main -bf 0 -crf 28 -g 30 -pix_fmt yuv420p -c:a aac -b:a 96k -shortest -movflags +faststart .\\.build\\fixtures\\tiny-320x180-30.mp4"
                      },
                      {
+                         "name":  "tiny-b-320x180-30.mp4",
+                         "bytes":  30893,
+                         "sha256":  "84e92f460a2feed7ab080afd327390204e22b5ba065542f4c6bd9bbd71fedde3",
+                         "duration":  2,
+                         "width":  320,
+                         "height":  180,
+                         "fps":  30,
+                         "command":  "ffmpeg -y -hide_banner -loglevel error -f lavfi -i smptehdbars=size=320x180:rate=30:duration=2 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:v libx264 -preset veryfast -profile:v main -bf 0 -crf 28 -g 30 -pix_fmt yuv420p -c:a aac -b:a 96k -shortest -movflags +faststart .\\.build\\fixtures\\tiny-b-320x180-30.mp4"
+                     },
+                     {
                          "name":  "sync-a-1080p60.mp4",
                          "bytes":  58494716,
                          "sha256":  "9c038958b8bc1de5bd5215e5aaff959cf5c3005440ecd4868a01c298275232d1",
@@ -40,16 +50,6 @@
                          "height":  1080,
                          "fps":  60,
                          "command":  "Copy-Item -LiteralPath .\\.build\\fixtures\\sync-a-1080p60.mp4 -Destination .\\.build\\fixtures\\sync-b-1080p60.mp4 -Force"
-                     },
-                     {
-                         "name":  "tiny-b-320x180-30.mp4",
-                         "bytes":  75754,
-                         "sha256":  "26d0e47fbf652a8a7f1cb6898312c205637efcdaad246ef73f25b6e49f69c742",
-                         "duration":  2,
-                         "width":  320,
-                         "height":  180,
-                         "fps":  30,
-                         "command":  "Copy-Item -LiteralPath .\\.build\\fixtures\\tiny-320x180-30.mp4 -Destination .\\.build\\fixtures\\tiny-b-320x180-30.mp4 -Force"
                      },
                      {
                          "name":  "cut-project.capodin.json",

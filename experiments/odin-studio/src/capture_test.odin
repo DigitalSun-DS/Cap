@@ -9,6 +9,7 @@ import win32 "core:sys/windows"
 
 import "harness"
 import "recorder"
+import "recorder/wav"
 import "settings"
 
 record_stall_ms: int
@@ -79,7 +80,7 @@ run_mic_test :: proc() {
 	wav_path := harness.test_path("mic-test.wav")
 	defer delete(wav_path)
 	defer os.remove(wav_path)
-	werr := recorder.write_wav(wav_path, samples)
+	werr := wav.write_wav(wav_path, samples, recorder.AUDIO_CHANNELS, recorder.AUDIO_SAMPLE_RATE)
 	harness.test_metric("samples", f64(len(samples)))
 	harness.test_metric("wav_bytes", stat_size(wav_path))
 	_ = harness.test_require(len(samples) > 0, "no samples were captured")
@@ -104,7 +105,7 @@ run_mux_test :: proc(video: string) {
 		samples[frame * 2 + 0] = value
 		samples[frame * 2 + 1] = value
 	}
-	if werr := recorder.write_wav(audio, samples, 2, recorder.AUDIO_SAMPLE_RATE); !harness.test_require(werr == nil, "wav write: %v", werr) {
+	if werr := wav.write_wav(audio, samples, 2, recorder.AUDIO_SAMPLE_RATE); !harness.test_require(werr == nil, "wav write: %v", werr) {
 		harness.test_end()
 		return
 	}

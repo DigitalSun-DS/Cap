@@ -109,7 +109,7 @@ select_rows :: proc(options: Select, paths: Paths, args: ^testargs.Args) -> (row
 	specs := harness.test_specs()
 
 	for spec in specs {
-		if !spec.json || spec.scope == .Package || spec.tier == .Model {
+		if !spec.json || spec.scope == .Package || spec.tier == .Pure {
 			continue
 		}
 		config, _ := harness.config_for(spec.name)

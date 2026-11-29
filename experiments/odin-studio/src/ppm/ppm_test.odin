@@ -48,3 +48,48 @@ test_pack_argb_sets_alpha_and_channel_order :: proc(t: ^testing.T) {
 	testing.expect(t, dst[0] == 0xFF102030, "RGB packs into ARGB")
 	testing.expect(t, dst[1] == 0xFFFF0000, "red keeps its channel")
 }
+
+@(test)
+test_argb_mean_reports_channels_and_luma :: proc(t: ^testing.T) {
+	pixels := [4]u32{0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000}
+	mean := argb_mean(pixels[:])
+	testing.expect(t, abs(mean.r - 0.25) < 1e-9, "one white pixel in four has a quarter mean red")
+	testing.expect(t, abs(mean.g - 0.25) < 1e-9, "green matches red")
+	testing.expect(t, abs(mean.b - 0.25) < 1e-9, "blue matches red")
+	testing.expect(t, abs(mean.luma - 0.25) < 1e-9, "a neutral mean has an equal luma")
+}
+
+@(test)
+test_argb_mean_weights_luma_by_channel :: proc(t: ^testing.T) {
+	pixels := [1]u32{0xFF00FF00}
+	mean := argb_mean(pixels[:])
+	testing.expect(t, abs(mean.g - 1) < 1e-9, "pure green is full green")
+	testing.expect(t, abs(mean.luma - 0.7152) < 1e-9, "luma uses the green weight")
+}
+
+@(test)
+test_argb_mean_of_nothing_is_zero :: proc(t: ^testing.T) {
+	mean := argb_mean(nil)
+	testing.expect(t, mean.r == 0 && mean.g == 0 && mean.b == 0 && mean.luma == 0, "no pixels have no mean")
+}
+
+@(test)
+test_argb_rmse_is_zero_for_identical_frames :: proc(t: ^testing.T) {
+	pixels := [3]u32{0xFF102030, 0xFF405060, 0xFF708090}
+	testing.expect(t, argb_rmse(pixels[:], pixels[:]) == 0, "an identical frame has no error")
+}
+
+@(test)
+test_argb_rmse_of_black_and_white_is_one :: proc(t: ^testing.T) {
+	black := [2]u32{0xFF000000, 0xFF000000}
+	white := [2]u32{0xFFFFFFFF, 0xFFFFFFFF}
+	testing.expect(t, abs(argb_rmse(black[:], white[:]) - 1) < 1e-9, "the maximum difference is one")
+}
+
+@(test)
+test_argb_rmse_uses_the_common_pixels :: proc(t: ^testing.T) {
+	black := [2]u32{0xFF000000, 0xFF000000}
+	white := [1]u32{0xFFFFFFFF}
+	testing.expect(t, abs(argb_rmse(black[:], white[:]) - 1) < 1e-9, "only the common pixels count")
+	testing.expect(t, argb_rmse(nil, nil) == 1, "an empty comparison reports the maximum error")
+}

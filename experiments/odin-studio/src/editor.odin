@@ -43,12 +43,9 @@ Editor :: struct {
 	active_source:  int,
 	preview_media:  int,
 	playhead:       f64,
-	playing:        bool,
-	audio_pending_start: bool,
-	play_anchor_output: f64,
+	transport:      editor_state.Transport,
 	audio_run_end:  f64,
 	prepared:       editor_state.Prepared_Run,
-	play_started:   time.Time,
 	waiting_duration: bool,
 	did_fit:        bool,
 	project_path:   string,
@@ -97,7 +94,6 @@ Editor :: struct {
 	last_seek:      time.Time,
 	last_rate_sync: time.Time,
 	last_video_seek: time.Time,
-	last_audio_restart: time.Time,
 	last_thumb:     int,
 	undo:           history.Stack,
 	redo:           history.Stack,
@@ -226,7 +222,7 @@ editor_set_speed :: proc(preset: int) {
 	if abs(model.clip_speed(clip^) - speed) < 0.0001 {
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
@@ -569,7 +565,7 @@ editor_update_play_button :: proc() {
 		return
 	}
 	text: cstring = "Play"
-	if editor.playing {
+	if editor.transport.playing {
 		text = "Pause"
 	}
 	bui.set_str(editor.play_button, "text", text)
@@ -583,14 +579,14 @@ editor_invalidate_timeline :: proc() {
 }
 
 editor_sync_playhead :: proc() {
-	if editor.audio_pending_start {
+	if editor.transport.pending_audio_start {
 		return
 	}
 	if preview_audio_active() {
 		position := preview_audio_position()
 		if position > 0 {
 			lower := 0.0
-			if editor.playing && editor.active_clip >= 0 &&
+			if editor.transport.playing && editor.active_clip >= 0 &&
 			   editor.active_clip < len(editor.timeline.clips) {
 				lower = model.timeline_clip_start(&editor.timeline, editor.active_clip)
 			}
@@ -598,14 +594,14 @@ editor_sync_playhead :: proc() {
 			return
 		}
 	}
-	if editor.playing {
-		elapsed := time.duration_seconds(time.since(editor.play_started))
-		editor.playhead = clamp(editor.play_anchor_output + elapsed, 0, editor_duration())
+	if editor.transport.playing {
+		elapsed := editor_state.transport_elapsed(&editor.transport, time.now())
+		editor.playhead = clamp(editor.transport.play_anchor_output + elapsed, 0, editor_duration())
 	}
 }
 
 editor_player_target :: proc(path: ^string, source_time: ^f64, speed: ^f64) -> bool {
-	if !editor.playing {
+	if !editor.transport.playing {
 		return false
 	}
 	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
@@ -658,7 +654,7 @@ editor_show_time :: proc(
 	editor.playhead = clamp(output, 0, editor_duration())
 	editor.scrub_time = editor.playhead
 
-	if exact && !editor.playing {
+	if exact && !editor.transport.playing {
 		if !editor.scrubbing && !hold_overlay {
 			editor_show_video()
 		}
@@ -711,11 +707,10 @@ editor_begin_scrub :: proc(x: f32) {
 	if len(editor.timeline.clips) == 0 {
 		return
 	}
-	pause := editor_state.scrub_begin(&editor.scrub, editor.playing)
+	pause := editor_state.scrub_begin(&editor.scrub, editor.transport.playing)
 	if pause {
 		editor_sync_playhead()
-		editor.playing = false
-		editor.audio_pending_start = false
+		editor_state.transport_stop(&editor.transport)
 		editor_clear_prepared()
 		preview_audio_stop()
 		player_pause()
@@ -759,7 +754,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 	switch editor_state.scrub_settle(
 		&editor.scrub,
 		time.now(),
-		editor.playing,
+		editor.transport.playing,
 		player_has_frame(),
 		player_presented_time(),
 		fps,
@@ -813,7 +808,7 @@ editor_clear_prepared :: proc() {
 
 editor_prepare_next :: proc() {
 	candidate, ok := editor_state.prepare_candidate(&editor.timeline, editor.playhead, editor.active_clip)
-	if !editor.playing || editor.prepared.valid || !ok {
+	if !editor.transport.playing || editor.prepared.valid || !ok {
 		return
 	}
 	clip := editor.timeline.clips[candidate.clip]
@@ -885,11 +880,8 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor_show_video()
 	editor.active_clip = clip_index
 	editor.playhead = clamp(start, 0, duration)
-	editor.playing = true
 	editor.audio_run_end = 0
-	editor.play_anchor_output = editor.playhead
-	editor.play_started = time.now()
-	editor.last_audio_restart = {}
+	editor_state.transport_start(&editor.transport, editor.playhead, time.now(), false)
 	audio_start := time.tick_now()
 	diag_mark_stage(.Play_From_Audio)
 	audio_ready := editor_preview_audio(editor.playhead, wait_audio, false)
@@ -908,7 +900,7 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 		"editor_play_from player in %.1f ms",
 		time.duration_milliseconds(time.tick_since(player_start)),
 	)
-	editor.audio_pending_start = audio_ready
+	editor.transport.pending_audio_start = audio_ready
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
@@ -922,10 +914,11 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 editor_pause :: proc() {
 	diag_mark_ui()
 	diag_mark_stage(.Pause)
-	diag_log("editor_pause entry playing=%v", editor.playing)
-	editor.audio_pending_start = false
+	playing := editor.transport.playing
+	diag_log("editor_pause entry playing=%v", playing)
+	editor_state.transport_stop(&editor.transport)
 	editor_clear_prepared()
-	if !editor.playing {
+	if !playing {
 		preview_audio_stop()
 		diag_log("editor_pause done (not playing)")
 		return
@@ -936,7 +929,6 @@ editor_pause :: proc() {
 	diag_log("editor_pause stopping audio at %.3f", editor.playhead)
 	preview_audio_stop()
 	diag_log("editor_pause audio stopped")
-	editor.playing = false
 	editor.audio_run_end = 0
 	diag_mark_stage(.Pause_Player)
 	player_pause()
@@ -950,7 +942,7 @@ editor_pause :: proc() {
 editor_toggle_play :: proc() {
 	diag_mark_ui()
 	diag_mark_stage(.Toggle_Play)
-	diag_log("editor_toggle_play playing=%v scrubbing=%v", editor.playing, editor.scrubbing)
+	diag_log("editor_toggle_play playing=%v scrubbing=%v", editor.transport.playing, editor.scrubbing)
 	if len(editor.timeline.clips) == 0 {
 		diag_log("editor_toggle_play: empty timeline")
 		return
@@ -960,7 +952,7 @@ editor_toggle_play :: proc() {
 		editor_end_scrub()
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	} else {
 		editor_play_from(editor.playhead, true)
@@ -1013,8 +1005,7 @@ editor_commit_edit :: proc() {
 		editor.selected = -1
 		editor.active_clip = -1
 		editor.playhead = 0
-		editor.playing = false
-		editor.audio_pending_start = false
+		editor_state.transport_stop(&editor.transport)
 		preview_audio_stop()
 		player_pause()
 		editor_update_play_button()
@@ -1036,7 +1027,7 @@ editor_split_at_playhead :: proc() {
 	if len(editor.timeline.clips) == 0 {
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
@@ -1064,7 +1055,7 @@ editor_delete_selected :: proc() {
 		set_status("Keep at least one clip")
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
@@ -1086,7 +1077,7 @@ editor_undo :: proc() {
 		set_status("Nothing to undo")
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	if !history.undo(&editor.undo, &editor.redo, &editor.timeline) {
@@ -1106,7 +1097,7 @@ editor_redo :: proc() {
 		set_status("Nothing to redo")
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	if !history.redo(&editor.undo, &editor.redo, &editor.timeline) {
@@ -1125,7 +1116,7 @@ editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
 	if index < 0 || index >= len(editor.timeline.clips) {
 		return
 	}
-	if editor.playing {
+	if editor.transport.playing {
 		editor_pause()
 	}
 	width := timeline_node_width()
@@ -1411,8 +1402,7 @@ editor_handoff_stop :: proc(data: rawptr) {
 }
 
 editor_handoff_anchor :: proc(data: rawptr, output: f64) {
-	editor.play_anchor_output = output
-	editor.play_started = time.now()
+	editor_state.transport_resume(&editor.transport, output, time.now())
 }
 
 editor_handoff_switch :: proc(
@@ -1464,8 +1454,7 @@ editor_advance_playing :: proc() {
 	)
 	switch action {
 	case .Finish:
-		editor.playing = false
-		editor.audio_pending_start = false
+		editor_state.transport_stop(&editor.transport)
 		editor.audio_run_end = 0
 		editor_clear_prepared()
 		preview_audio_stop()
@@ -1490,7 +1479,7 @@ editor_advance_playing :: proc() {
 			editor.active_clip = outcome.clip
 			editor.playhead = max(editor.playhead, outcome.start)
 			editor.audio_run_end = outcome.end
-			editor.audio_pending_start = false
+			editor_state.transport_audio_began(&editor.transport)
 			editor.prepared.valid = false
 			cut_timing_mark("editor.switch clip=%d start=%.3f", outcome.clip, outcome.start)
 			editor_update_labels()
@@ -1505,12 +1494,12 @@ editor_advance_playing :: proc() {
 timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	context = runtime.default_context()
 	editor_frame_calls += 1
-	if editor.playing && editor_frame_calls % 60 == 0 {
+	if editor.transport.playing && editor_frame_calls % 60 == 0 {
 		diag_log(
 			"timeline_frame playhead=%.3f active=%d pending=%v audioActive=%v audio=%.3f buffered=%.3f eof=%v",
 			editor.playhead,
 			editor.active_clip,
-			editor.audio_pending_start,
+			editor.transport.pending_audio_start,
 			preview_audio_active(),
 			preview_audio_position(),
 			preview_audio_buffered_seconds(),
@@ -1549,7 +1538,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		return
 	}
 
-	if editor.playing {
+	if editor.transport.playing {
 		if editor.video == nil || editor.active_clip < 0 || editor.active_clip >= len(editor.timeline.clips) {
 			editor_pause()
 			return
@@ -1564,8 +1553,13 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			return
 		}
 		editor_prepare_next()
-		if editor.audio_pending_start && time.since(editor.play_started) > 500*time.Millisecond {
-			editor.audio_pending_start = false
+		now := time.now()
+		if editor_state.transport_pending_overdue(
+			&editor.transport,
+			now,
+			editor_state.PENDING_AUDIO_TIMEOUT,
+		) {
+			editor_state.transport_audio_began(&editor.transport)
 			if preview_audio_start_at(editor.playhead) {
 				editor.playhead = clamp(editor.playhead, clip_start, clip_end)
 			}
@@ -1578,12 +1572,12 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			audio_eof      = preview_audio_eof(),
 			audio_buffered = preview_audio_buffered_seconds(),
 			audio_starved  = preview_audio_starved_seconds(),
-			since_restart  = time.duration_seconds(time.since(editor.last_audio_restart)),
-			pending_start  = editor.audio_pending_start,
+			since_restart  = editor_state.transport_since_restart(&editor.transport, now),
+			pending_start  = editor.transport.pending_audio_start,
 			clip_start     = clip_start,
 			clip_end       = clip_end,
-			play_anchor    = editor.play_anchor_output,
-			elapsed        = time.duration_seconds(time.since(editor.play_started)),
+			play_anchor    = editor.transport.play_anchor_output,
+			elapsed        = editor_state.transport_elapsed(&editor.transport, now),
 			duration       = editor_duration(),
 		})
 		switch step.action {
@@ -1595,14 +1589,14 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		case .Follow_Audio:
 			editor.playhead = step.playhead
 			if step.restart_audio {
-				editor.last_audio_restart = time.now()
+				editor_state.transport_mark_restart(&editor.transport, now)
 				_ = editor_preview_audio(editor.playhead, true, true)
 			}
 		case .Follow_Wall:
 			editor.playhead = step.playhead
 		}
 
-		if editor.playing {
+		if editor.transport.playing {
 			bui.BK_custom_request_frame(node, 16)
 			if time.since(editor.last_label) > 100 * time.Millisecond {
 				editor_update_labels()
@@ -1891,8 +1885,7 @@ editor_unload :: proc() {
 	editor.active_source = -1
 	editor.active_clip = -1
 	editor.selected = -1
-	editor.playing = false
-	editor.audio_pending_start = false
+	editor_state.transport_stop(&editor.transport)
 	preview_audio_stop()
 	editor.scrub = {}
 	editor.drag_mode = .None

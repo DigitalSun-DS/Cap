@@ -21,7 +21,7 @@ work_dir :: proc() -> string {
 }
 
 Test_Tier :: enum u8 {
-	Model    = 0,
+	Pure     = 0,
 	Software = 1,
 	Hardware = 2,
 }
@@ -52,6 +52,7 @@ Test_Result :: struct {
 	name:    string,
 	tier:    Test_Tier,
 	ok:      bool,
+	skipped: bool,
 	detail:  [1024]u8,
 	detail_len: int,
 	metrics: [32]Test_Metric,
@@ -120,9 +121,9 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
-	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}"},
+	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", gates = "out_luma>=0.02;rmse_src=0.05;audio_db>=-45"},
 	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
-	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120"},
+	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
 	{name = "decode-ffmpeg", preferred = true, timeout = "60", gates = "frames>=5;total_frames>=50"},
 	{name = "player-engine", preferred = true, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
 	{name = "scrub-engine", preferred = true, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
@@ -295,35 +296,36 @@ has_name :: proc(names: []string, name: string) -> bool {
 }
 
 TEST_SPECS := [?]Test_Spec {
-	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
-	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
-	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},
-	{"player-state", "", .Model, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
-	{"playback-engine", "", .Model, .Package, "src/playback_engine", "odin", "player pump, staged cut, clock and audio-start decisions", false, .None},
-	{"media", "", .Model, .Package, "src/media", "odin", "source port, error ownership and fallback selection", false, .None},
-	{"ppm", "", .Model, .Package, "src/ppm", "odin", "PPM header framing and ARGB packing", false, .None},
-	{"child", "", .Model, .Package, "src/child", "odin", "child spawn, blocking read, kill and reap", false, .None},
-	{"options", "", .Model, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
-	{"cli", "", .Model, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
-	{"ffmpeg", "", .Model, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
-	{"export-unit", "", .Model, .Package, "src/export", "odin", "filter graph, atempo, output duration, rate parsing", false, .None},
-	{"cap-project-unit", "", .Model, .Package, "src/cap_project", "odin", "Cap import/write, path remap, non-destructive write", false, .None},
-	{"settings", "", .Model, .Package, "src/settings", "odin", "settings persistence", false, .None},
-	{"history", "", .Model, .Package, "src/history", "odin", "undo/redo snapshots", false, .None},
-	{"harness", "", .Model, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
-	{"testargs", "", .Model, .Package, "src/testargs", "odin", "test argument defaults and the gate list", false, .None},
-	{"suite", "", .Model, .Package, "src/suite", "odin", "suite row selection, arguments and reporting", false, .None},
-	{"audio-graph", "", .Model, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
-	{"audio-ring", "", .Model, .Package, "src/audio_ring", "odin", "ring wrap, zero-fill, starvation and discard", false, .None},
-	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, rate and frame index", false, .None},
-	{"scrub-cache", "", .Model, .Package, "src/scrub", "odin", "scrub request, cache, prefetch and session reuse", false, .None},
-	{"preview-audio", "", .Model, .Package, "src/preview_audio_engine", "odin", "preview audio pump, slot activation and position", false, .None},
-	{"audio-sink", "", .Model, .Package, "src/audio_sink", "odin", "preview sink open, start, stop and latency", false, .None},
-	{"capture-options", "", .Model, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
-	{"queue", "", .Model, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
-	{"wav", "", .Model, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, .None},
-	{"audio-align", "", .Model, .Package, "src/recorder/audio_align", "odin", "audio offset alignment and mic/system mix", false, .None},
-	{"pacing", "", .Model, .Package, "src/recorder/pacing", "odin", "CFR frame counts and encoder tick scheduling", false, .None},
+	{"model", "", .Pure, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
+	{"editor-state", "", .Pure, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
+	{"scene", "", .Pure, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},
+	{"player-state", "", .Pure, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
+	{"playback-engine", "", .Pure, .Package, "src/playback_engine", "odin", "player pump, staged cut, clock and audio-start decisions", false, .None},
+	{"media", "", .Pure, .Package, "src/media", "odin", "source port, error ownership and fallback selection", false, .None},
+	{"ppm", "", .Pure, .Package, "src/ppm", "odin", "PPM header framing and ARGB packing", false, .None},
+	{"child", "", .Pure, .Package, "src/child", "odin", "child spawn, blocking read, kill and reap", false, .None},
+	{"options", "", .Pure, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
+	{"cli", "", .Pure, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
+	{"ffmpeg", "", .Pure, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
+	{"export-unit", "", .Pure, .Package, "src/export", "odin", "filter graph, atempo, output duration, rate parsing", false, .None},
+	{"cap-project-unit", "", .Pure, .Package, "src/cap_project", "odin", "Cap import/write, path remap, non-destructive write", false, .None},
+	{"settings", "", .Pure, .Package, "src/settings", "odin", "settings persistence", false, .None},
+	{"history", "", .Pure, .Package, "src/history", "odin", "undo/redo snapshots", false, .None},
+	{"harness", "", .Pure, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
+	{"testargs", "", .Pure, .Package, "src/testargs", "odin", "test argument defaults and the gate list", false, .None},
+	{"suite", "", .Pure, .Package, "src/suite", "odin", "suite row selection, arguments and reporting", false, .None},
+	{"audio-graph", "", .Pure, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
+	{"audio-ring", "", .Pure, .Package, "src/audio_ring", "odin", "ring wrap, zero-fill, starvation and discard", false, .None},
+	{"preview-policy", "", .Pure, .Package, "src/preview_policy", "odin", "preview sizing, rate and frame index", false, .None},
+	{"scrub-cache", "", .Pure, .Package, "src/scrub", "odin", "scrub request, cache, prefetch and session reuse", false, .None},
+	{"preview-audio", "", .Pure, .Package, "src/preview_audio_engine", "odin", "preview audio pump, slot activation and position", false, .None},
+	{"audio-sink", "", .Pure, .Package, "src/audio_sink", "odin", "preview sink open, start, stop and latency", false, .None},
+	{"capture-options", "", .Pure, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
+	{"queue", "", .Pure, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
+	{"wav", "", .Pure, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, .None},
+	{"audio-align", "", .Pure, .Package, "src/recorder/audio_align", "odin", "audio offset alignment and mic/system mix", false, .None},
+	{"pacing", "", .Pure, .Package, "src/recorder/pacing", "odin", "CFR frame counts and encoder tick scheduling", false, .None},
+	{"session-state", "", .Pure, .Package, "src/recorder/session_state", "odin", "capture start/stop planning, output size and notes", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
@@ -455,23 +457,31 @@ test_metric :: proc(name: string, value: f64) {
 	test_result.count += 1
 }
 
-test_detail :: proc(format: string, args: ..any) {
-	if test_result.detail_len >= len(test_result.detail) {
+result_detail :: proc(result: ^Test_Result, format: string, args: ..any) {
+	if result.detail_len >= len(result.detail) {
 		return
 	}
-	if test_result.detail_len > 0 && test_result.detail_len + 1 < len(test_result.detail) {
-		test_result.detail[test_result.detail_len] = ';'
-		test_result.detail_len += 1
+	if result.detail_len > 0 && result.detail_len + 1 < len(result.detail) {
+		result.detail[result.detail_len] = ';'
+		result.detail_len += 1
 	}
-	remaining := len(test_result.detail) - test_result.detail_len
-	text := fmt.bprintf(test_result.detail[test_result.detail_len:], format, ..args)
-	test_result.detail_len += min(len(text), remaining)
+	remaining := len(result.detail) - result.detail_len
+	text := fmt.bprintf(result.detail[result.detail_len:], format, ..args)
+	result.detail_len += min(len(text), remaining)
+}
+
+result_fail :: proc(result: ^Test_Result, format: string, args: ..any) -> bool {
+	result.ok = false
+	result_detail(result, format, ..args)
+	return false
+}
+
+test_detail :: proc(format: string, args: ..any) {
+	result_detail(&test_result, format, ..args)
 }
 
 test_fail :: proc(format: string, args: ..any) -> bool {
-	test_result.ok = false
-	test_detail(format, ..args)
-	return false
+	return result_fail(&test_result, format, ..args)
 }
 
 test_require :: proc(condition: bool, format: string, args: ..any) -> bool {
@@ -506,41 +516,76 @@ json_escape :: proc(builder: ^strings.Builder, text: string) {
 	strings.write_byte(builder, '"')
 }
 
-test_end :: proc() -> bool {
-	for gate in gates[:gate_count] {
-		value, found := find_metric(test_result.metrics[:test_result.count], gate.name)
-		if !found {
-			_ = test_fail("gate %s missing", gate.name)
-		} else if !gate_allows(gate, value) {
-			if gate.has_max {
-				_ = test_fail("%s %.3f > %.3f", gate.name, value, gate.max)
-			} else {
-				_ = test_fail("%s %.3f < %.3f", gate.name, value, gate.min)
-			}
+write_result_json :: proc(result: ^Test_Result, seconds: f64, builder: ^strings.Builder) {
+	strings.write_string(builder, "{\"test\":")
+	json_escape(builder, result.name)
+	fmt.sbprintf(builder, ",\"tier\":%d,\"ok\":%v,\"seconds\":%.3f", int(result.tier), result.ok, seconds)
+	strings.write_string(builder, ",\"metrics\":{")
+	for index in 0 ..< result.count {
+		if index > 0 {
+			strings.write_byte(builder, ',')
 		}
+		metric := result.metrics[index]
+		json_escape(builder, metric.name)
+		fmt.sbprintf(builder, ":%.6f", metric.value)
 	}
+	strings.write_string(builder, "},\"detail\":")
+	detail := string(result.detail[:result.detail_len])
+	json_escape(builder, detail)
+	if result.skipped {
+		strings.write_string(builder, ",\"skip\":true,\"skip_reason\":")
+		json_escape(builder, detail)
+	}
+	strings.write_string(builder, "}")
+}
+
+print_result :: proc() {
 	seconds := time.duration_seconds(time.tick_since(test_result.started))
 	builder: strings.Builder
 	strings.builder_init(&builder, context.temp_allocator)
 	defer strings.builder_destroy(&builder)
-
-	strings.write_string(&builder, "{\"test\":")
-	json_escape(&builder, test_result.name)
-	fmt.sbprintf(&builder, ",\"tier\":%d,\"ok\":%v,\"seconds\":%.3f", int(test_result.tier), test_result.ok, seconds)
-	strings.write_string(&builder, ",\"metrics\":{")
-	for index in 0 ..< test_result.count {
-		if index > 0 {
-			strings.write_byte(&builder, ',')
-		}
-		metric := test_result.metrics[index]
-		json_escape(&builder, metric.name)
-		fmt.sbprintf(&builder, ":%.6f", metric.value)
-	}
-	strings.write_string(&builder, "},\"detail\":")
-	json_escape(&builder, string(test_result.detail[:test_result.detail_len]))
-	strings.write_string(&builder, "}")
-
+	write_result_json(&test_result, seconds, &builder)
 	fmt.println(strings.to_string(builder))
+}
+
+apply_gates :: proc(result: ^Test_Result, gate_list: []Gate) -> bool {
+	if result.skipped {
+		return true
+	}
+	ok := true
+	for gate in gate_list {
+		value, found := find_metric(result.metrics[:result.count], gate.name)
+		if !found {
+			ok = result_fail(result, "gate %s missing", gate.name)
+			continue
+		}
+		if !gate_allows(gate, value) {
+			if gate.has_max {
+				ok = result_fail(result, "%s %.3f > %.3f", gate.name, value, gate.max)
+			} else {
+				ok = result_fail(result, "%s %.3f < %.3f", gate.name, value, gate.min)
+			}
+		}
+	}
+	return ok
+}
+
+test_skip :: proc(reason: string) {
+	if !test_active {
+		return
+	}
+	test_result.skipped = true
+	test_result.ok = true
+	test_result.count = 0
+	test_result.detail_len = 0
+	test_detail("%s", reason)
+	print_result()
+	test_active = false
+}
+
+test_end :: proc() -> bool {
+	_ = apply_gates(&test_result, gates[:gate_count])
+	print_result()
 	test_active = false
 	if !test_result.ok {
 		test_failed = true

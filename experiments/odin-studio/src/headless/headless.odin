@@ -134,6 +134,16 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_metric("audio", out_audio ? 1 : 0)
 	_ = harness.test_require(out_duration > 0, "the export has no duration")
 	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
+
+	truth, truth_ok := export_truth(timeline, output, out_width, out_height)
+	if harness.test_require(truth_ok, "the export content could not be sampled") {
+		harness.test_metric("out_luma", truth.luma)
+		harness.test_metric("rmse_src", truth.rmse)
+		harness.test_metric("ab_diff", truth.boundary)
+		if truth.has_audio {
+			harness.test_metric("audio_db", truth.audio_db)
+		}
+	}
 	harness.test_end()
 }
 

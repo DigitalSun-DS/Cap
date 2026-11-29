@@ -15,6 +15,12 @@ encode_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 mic_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	_, capture_count := audio_device_infos(.Capture)
+	if capture_count == 0 {
+		harness.test_begin("mic", .Hardware)
+		harness.test_skip("no microphone capture device is available")
+		return .Done
+	}
 	run_mic_test()
 	return .Done
 }
@@ -74,6 +80,12 @@ scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	_, playback_count := audio_device_infos(.Playback)
+	if playback_count == 0 {
+		harness.test_begin("audio", .Hardware)
+		harness.test_skip("no playback device")
+		return .Done
+	}
 	harness.test_begin("audio", .Hardware)
 	ok, max_error_ms, buffered_s := preview_audio_test(args.open_path)
 	preview_audio_shutdown()
@@ -85,6 +97,12 @@ audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 system_audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	_, playback_count := audio_device_infos(.Playback)
+	if playback_count == 0 {
+		harness.test_begin("system-audio", .Hardware)
+		harness.test_skip("no playback device for WASAPI loopback")
+		return .Done
+	}
 	harness.test_begin("system-audio", .Hardware)
 	ok, samples, nonzero, keepalive := recorder.system_audio_test(settings.app_settings.system_device)
 	harness.test_metric("samples", f64(samples))

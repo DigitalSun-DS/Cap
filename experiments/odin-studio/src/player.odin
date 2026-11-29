@@ -7,6 +7,7 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "editor_state"
 import "media"
 import "media_ffmpeg"
 import "mf"
@@ -418,7 +419,7 @@ player_update :: proc() {
 			playback_engine.presented_stale(&player.engine),
 			player_presented_time(),
 			playback_engine.clock_time(&player.engine),
-			editor.audio_pending_start,
+			editor.transport.pending_audio_start,
 			preview_audio_active(),
 		)
 	}
@@ -457,7 +458,7 @@ player_update :: proc() {
 				path,
 				target,
 				speed,
-				editor.audio_pending_start,
+				editor.transport.pending_audio_start,
 			)
 		}
 	} else {
@@ -467,11 +468,12 @@ player_update :: proc() {
 		bui.BK_node_invalidate(player.node)
 	}
 	if playing {
-		if editor.audio_pending_start && preview_audio_eof() && preview_audio_buffered_seconds() <= 0 {
-			editor.audio_pending_start = false
+		if editor.transport.pending_audio_start && preview_audio_eof() &&
+		   preview_audio_buffered_seconds() <= 0 {
+			editor_state.transport_audio_began(&editor.transport)
 		}
-		if editor.audio_pending_start {
-			elapsed := time.duration_seconds(time.since(editor.play_started))
+		if editor.transport.pending_audio_start {
+			elapsed := editor_state.transport_elapsed(&editor.transport, time.now())
 			ready := playback_engine.audio_start_due(
 				player_has_frame(),
 				player_presented_time(),
@@ -484,7 +486,7 @@ player_update :: proc() {
 			if ready {
 				if preview_audio_start_at(editor.playhead) ||
 				   elapsed > playback_engine.AUDIO_START.max_wait {
-					editor.audio_pending_start = false
+					editor_state.transport_audio_began(&editor.transport)
 				}
 			}
 		}

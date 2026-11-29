@@ -25,6 +25,17 @@ $videoFixtures = @(
         audioBitrate = "96k"
     },
     [ordered]@{
+        name = "tiny-b-320x180-30.mp4"
+        duration = 2.0
+        width = 320
+        height = 180
+        fps = 30
+        crf = 28
+        gop = 30
+        audioBitrate = "96k"
+        pattern = "bars"
+    },
+    [ordered]@{
         name = "sync-a-1080p60.mp4"
         duration = 30.0
         width = 1920
@@ -48,9 +59,14 @@ $videoFixtures = @(
     }
 )
 $copyFixture = "sync-b-1080p60.mp4"
-$tinyCopyFixture = "tiny-b-320x180-30.mp4"
+$tinyBarsFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
 $tinyProjectFixture = "cut-tiny-project.capodin.json"
+
+$syncSpec = $videoFixtures | Where-Object { $_["name"] -eq "sync-a-1080p60.mp4" } | Select-Object -First 1
+if ($null -eq $syncSpec) {
+    throw "the sync source fixture is missing from the fixture specs"
+}
 
 function Resolve-UserPath {
     param([string]$Path, [string]$Base)
@@ -323,7 +339,7 @@ function New-CutProject {
 
 function New-TinyCutProject {
     $sources = @()
-    foreach ($name in @("tiny-320x180-30.mp4", $tinyCopyFixture)) {
+    foreach ($name in @("tiny-320x180-30.mp4", $tinyBarsFixture)) {
         $sources += [ordered]@{
             path = $name
             duration = 2
@@ -385,7 +401,7 @@ if ($Verify) {
     } else {
         try {
             $copyProbe = Get-MediaProbe $copyPath
-            Add-ProbeProblems $copyFixture $copyProbe $videoFixtures[1] $problems
+            Add-ProbeProblems $copyFixture $copyProbe $syncSpec $problems
             Write-Output ([string]::Format(
                     $invariant,
                     "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
@@ -398,28 +414,6 @@ if ($Verify) {
                     $copyPath))
         } catch {
             [void]$problems.Add("$copyFixture could not be probed: $($_.Exception.Message)")
-        }
-    }
-
-    $tinyCopyPath = Join-Path $fixtureDir $tinyCopyFixture
-    if (-not (Test-Path -LiteralPath $tinyCopyPath -PathType Leaf)) {
-        [void]$problems.Add("missing fixture: $tinyCopyPath")
-    } else {
-        try {
-            $tinyCopyProbe = Get-MediaProbe $tinyCopyPath
-            Add-ProbeProblems $tinyCopyFixture $tinyCopyProbe $videoFixtures[0] $problems
-            Write-Output ([string]::Format(
-                    $invariant,
-                    "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
-                    $tinyCopyFixture,
-                    $tinyCopyProbe["duration"],
-                    $tinyCopyProbe["width"],
-                    $tinyCopyProbe["height"],
-                    $tinyCopyProbe["fps"],
-                    (Get-Item -LiteralPath $tinyCopyPath).Length,
-                    $tinyCopyPath))
-        } catch {
-            [void]$problems.Add("$tinyCopyFixture could not be probed: $($_.Exception.Message)")
         }
     }
 
@@ -467,7 +461,7 @@ foreach ($spec in $videoFixtures) {
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $name, $size, $path))
 }
 
-$sourcePath = Join-Path $fixtureDir $videoFixtures[1]["name"]
+$sourcePath = Join-Path $fixtureDir $syncSpec["name"]
 $copyPath = Join-Path $fixtureDir $copyFixture
 $copyCommand = "Copy-Item -LiteralPath " + (ConvertTo-QuotedArgument $sourcePath) + " -Destination " + (ConvertTo-QuotedArgument $copyPath) + " -Force"
 if ((Test-Path -LiteralPath $copyPath -PathType Leaf) -and -not $Force) {
@@ -475,16 +469,6 @@ if ((Test-Path -LiteralPath $copyPath -PathType Leaf) -and -not $Force) {
 } else {
     Copy-Item -LiteralPath $sourcePath -Destination $copyPath -Force
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $copyFixture, (Get-Item -LiteralPath $copyPath).Length, $copyPath))
-}
-
-$tinySourcePath = Join-Path $fixtureDir $videoFixtures[0]["name"]
-$tinyCopyPath = Join-Path $fixtureDir $tinyCopyFixture
-$tinyCopyCommand = "Copy-Item -LiteralPath " + (ConvertTo-QuotedArgument $tinySourcePath) + " -Destination " + (ConvertTo-QuotedArgument $tinyCopyPath) + " -Force"
-if ((Test-Path -LiteralPath $tinyCopyPath -PathType Leaf) -and -not $Force) {
-    Write-Output "fixture: $tinyCopyFixture exists, skipped (use -Force to regenerate) $tinyCopyPath"
-} else {
-    Copy-Item -LiteralPath $tinySourcePath -Destination $tinyCopyPath -Force
-    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $tinyCopyFixture, (Get-Item -LiteralPath $tinyCopyPath).Length, $tinyCopyPath))
 }
 
 $projectPath = Join-Path $fixtureDir $projectFixture
@@ -553,27 +537,6 @@ Write-Output ([string]::Format(
         $copyProbe["fps"],
         (Get-Item -LiteralPath $copyPath).Length,
         $copyPath))
-$tinyCopyProbe = Get-MediaProbe $tinyCopyPath
-[void]$manifestFixtures.Add([ordered]@{
-        name = $tinyCopyFixture
-        bytes = (Get-Item -LiteralPath $tinyCopyPath).Length
-        sha256 = (Get-FileHash -LiteralPath $tinyCopyPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        duration = $tinyCopyProbe["duration"]
-        width = $tinyCopyProbe["width"]
-        height = $tinyCopyProbe["height"]
-        fps = $tinyCopyProbe["fps"]
-        command = ConvertTo-PortableCommand $tinyCopyCommand
-    })
-Write-Output ([string]::Format(
-        $invariant,
-        "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
-        $tinyCopyFixture,
-        $tinyCopyProbe["duration"],
-        $tinyCopyProbe["width"],
-        $tinyCopyProbe["height"],
-        $tinyCopyProbe["fps"],
-        (Get-Item -LiteralPath $tinyCopyPath).Length,
-        $tinyCopyPath))
 [void]$manifestFixtures.Add([ordered]@{
         name = $projectFixture
         bytes = (Get-Item -LiteralPath $projectPath).Length

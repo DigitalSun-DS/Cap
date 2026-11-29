@@ -64,7 +64,7 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			player_has_frame(),
 		)
 	}
-	if (rate_test_started && !editor.playing) || elapsed >= 5 * time.Second {
+	if (rate_test_started && !editor.transport.playing) || elapsed >= 5 * time.Second {
 		rate_test_active = false
 		editor_pause()
 		harness.test_metric("samples", f64(rate_test_samples))
