@@ -73,9 +73,18 @@ ui_test_needs_window :: proc(name: string) -> bool {
 
 run_smoke_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 	harness.test_begin("smoke", .Hardware)
+	started := time.now()
 	bui.BK_window_render_now(win)
-	harness.test_metric("gpu", f64(bui.BK_window_gpu(win)))
-	fmt.println("smoke ok: native window created and rendered")
+	gpu_ready := player_wait_gpu(win, 5000)
+	wait_ms := time.duration_milliseconds(time.since(started))
+	harness.test_metric("gpu", gpu_ready ? 1 : 0)
+	harness.test_metric("gpu_wait_ms", wait_ms)
+	harness.test_metric("frames", f64(bui.BK_window_frames(win)))
+	fmt.printf(
+		"smoke ok: native window created and rendered, gpu=%v after %.0f ms\n",
+		gpu_ready,
+		wait_ms,
+	)
 	harness.test_end()
 }
 

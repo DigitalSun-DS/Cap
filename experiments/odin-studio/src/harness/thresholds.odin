@@ -9,6 +9,8 @@ Thresholds :: struct {
 	mf_drag_p95_ms:                 f64,
 	ffmpeg_drag_p95_ms:             f64,
 	player_max_drops:               f64,
+	player_interval_p99_ms:         f64,
+	player_lag_p95_ms:              f64,
 	player_seek_tolerance_seconds:  f64,
 	av_sync_audio_limit_ms:         f64,
 	av_sync_video_limit_ms:         f64,
@@ -30,6 +32,8 @@ DEFAULT_THRESHOLDS :: Thresholds {
 	mf_drag_p95_ms                 = 26.0,
 	ffmpeg_drag_p95_ms             = 50.0,
 	player_max_drops               = 0,
+	player_interval_p99_ms         = 33.0,
+	player_lag_p95_ms              = 33.0,
 	player_seek_tolerance_seconds  = 0.1,
 	av_sync_audio_limit_ms         = 50.0,
 	av_sync_video_limit_ms         = 50.0,
@@ -60,6 +64,10 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 		return DEFAULT_THRESHOLDS.ffmpeg_drag_p95_ms, true
 	case "PlayerMaxDrops":
 		return DEFAULT_THRESHOLDS.player_max_drops, true
+	case "PlayerIntervalP99Ms":
+		return DEFAULT_THRESHOLDS.player_interval_p99_ms, true
+	case "PlayerLagP95Ms":
+		return DEFAULT_THRESHOLDS.player_lag_p95_ms, true
 	case "PlayerSeekDeltaMs":
 		return DEFAULT_THRESHOLDS.player_seek_tolerance_seconds * 1000, true
 	case "AvSyncAudioLimitMs":

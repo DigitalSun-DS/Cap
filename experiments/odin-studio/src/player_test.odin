@@ -252,14 +252,15 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 				}
 			}
 		}
-		interval_limit := 1500.0 / expected_fps
+		interval_limit := harness.DEFAULT_THRESHOLDS.player_interval_p99_ms
+		lag_limit := harness.DEFAULT_THRESHOLDS.player_lag_p95_ms
 		fmt.printf("player-test expectedFps=%.1f\n", expected_fps)
 		passed := stats.frames > 0 && !player_error()
 		if player_test_perf {
 			passed = passed &&
 				fps >= expected_fps * 0.98 &&
 				stats.interval[2] <= interval_limit &&
-				stats.lag[1] <= 33 &&
+				stats.lag[1] <= lag_limit &&
 				stats.drops == 0
 		}
 		fps_ratio := 0.0

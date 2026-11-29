@@ -214,6 +214,7 @@ foreign bui_kit {
 	BK_window_set_title :: proc "c" (win: ^BKWindow, title: cstring) ---
 	BK_window_set_gpu :: proc "c" (win: ^BKWindow, on: c.int) ---
 	BK_window_gpu :: proc "c" (win: ^BKWindow) -> c.int ---
+	BK_window_frames :: proc "c" (win: ^BKWindow) -> c.int ---
 	BK_window_get_size :: proc "c" (win: ^BKWindow, width, height: ^c.int) ---
 	BK_window_handle :: proc "c" (win: ^BKWindow) -> rawptr ---
 	BK_window_timer :: proc "c" (win: ^BKWindow, ms: c.int) -> c.int ---
