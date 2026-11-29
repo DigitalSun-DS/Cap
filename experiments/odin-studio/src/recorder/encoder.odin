@@ -6,6 +6,7 @@ import "core:os/os2"
 
 import win32 "core:sys/windows"
 
+import "../child"
 import "../ffmpeg"
 
 Encoder_Kind :: ffmpeg.Encoder_Kind
@@ -154,7 +155,7 @@ encoder_start :: proc(
 		"-y", path,
 	)
 
-	process, start_err := os2.process_start({
+	process, start_err := child.start_desc({
 		command = args[:],
 		stdin   = stdin_r,
 		stderr  = log_file,

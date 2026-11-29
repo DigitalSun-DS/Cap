@@ -11,6 +11,7 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "child"
 import "ffmpeg"
 import "harness"
 import "mf"
@@ -273,7 +274,7 @@ decode_session_start_ffmpeg :: proc(
 	process: os2.Process
 	{
 		defer os2.close(write_end)
-		process, pipe_err = os2.process_start({command = args, stdout = write_end})
+		process, pipe_err = child.start_desc({command = args, stdout = write_end})
 	}
 	if pipe_err != nil {
 		_ = os2.close(read_end)

@@ -123,11 +123,12 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}"},
 	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
 	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120"},
+	{name = "decode-ffmpeg", preferred = true, timeout = "60", gates = "frames>=5;width>=2;height>=2"},
+	{name = "player-engine", preferred = true, timeout = "60", gates = "frames>=10"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
 	{name = "mux", timeout = "60"},
-	{name = "child", timeout = "30"},
 	{name = "audio", timeout = "60"},
 	{name = "system-audio", timeout = "60"},
 	{name = "scale", timeout = "60"},
@@ -165,12 +166,22 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 	return config, true
 }
 
+runner_name :: proc(name: string) -> string {
+	if config, known := config_for(name); known && config.variant_of != "" {
+		return config.variant_of
+	}
+	return name
+}
+
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
 	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
 	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan and layer mapping", false, .None},
 	{"player-state", "", .Model, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
 	{"playback-engine", "", .Model, .Package, "src/playback_engine", "odin", "player open/seek/drain, staged cut and clock decisions", false, .None},
+	{"media", "", .Model, .Package, "src/media", "odin", "source port, error ownership and fallback selection", false, .None},
+	{"media-ffmpeg", "", .Model, .Package, "src/media_ffmpeg", "odin", "FFmpeg PPM framing, ARGB packing and frame timing", false, .None},
+	{"child", "", .Model, .Package, "src/child", "odin", "child spawn, blocking read, kill and reap", false, .None},
 	{"options", "", .Model, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
 	{"cli", "", .Model, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
 	{"ffmpeg", "", .Model, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
@@ -182,6 +193,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"testargs", "", .Model, .Package, "src/testargs", "odin", "test argument defaults and the gate list", false, .None},
 	{"suite", "", .Model, .Package, "src/suite", "odin", "suite row selection, arguments and reporting", false, .None},
 	{"audio-graph", "", .Model, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
+	{"audio-ring", "", .Model, .Package, "src/audio_ring", "odin", "ring wrap, zero-fill, starvation and discard", false, .None},
 	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, scrub and audio-start policy", false, .None},
 	{"preview-audio-state", "", .Model, .Package, "src/preview_audio_state", "odin", "preview audio slot selection, activation and position", false, .None},
 	{"capture-options", "", .Model, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
@@ -197,10 +209,11 @@ TEST_SPECS := [?]Test_Spec {
 	{"export-cut", "", .Software, .Headless, "", "project with a source-changing cut", "FFmpeg timeline export across sources", true, .Tiny_Cut_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
+	{"decode-ffmpeg", "", .Software, .Headless, "", "video file", "FFmpeg source port decode, seek and end of stream", true, .Tiny_File},
+	{"player-engine", "", .Software, .Headless, "", "video file", "player pump and fallback over the FFmpeg source port", true, .Tiny_File},
 	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
 	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", true, .None},
 	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", true, .File},
-	{"child", "", .Software, .App, "", "process pipes", "child spawn, pipe drain and kill", true, .None},
 	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", true, .None},
 	{"smoke", "--smoke", .Hardware, .App, "", "window, GPU", "native window created and rendered", true, .None},
 	{"shot", "--shot", .Hardware, .App, "", "video file or project, GPU", "offscreen render and scrub drag snapshot", true, .File_Or_Project},

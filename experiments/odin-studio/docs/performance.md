@@ -226,6 +226,14 @@ at ~8 ms. All limits are 50 ms.
 presented). `--audio-test` remains the isolated device-clock probe; its maximum
 error was 10.5 ms.
 
+When MF rejects a file, the same engine drives `src/media_ffmpeg`: one probe,
+`fps,scale=w:-2`, PPM frames at the drawn width and an ARGB pack. This is a
+correctness path, not a performance baseline: `--player-seek-test` on a generated
+H.264 4:4:4 320x180 file presents the 2.900 s target with a 0 ms delta, and the
+tier-1 `player-engine` row presents 40 fallback frames with zero drops and no
+window. No FPS row is frozen for it; it exists because the MF-only player had no
+picture for 4:4:4, 4:2:2, rotated or HEVC sources without the OS extension.
+
 ### Gapless source-changing cuts
 
 The source-changing cut row is the second iteration of this path. Before the

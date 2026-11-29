@@ -48,6 +48,8 @@ cut: zero dropped frames at source rate), `--player-seek-test`
 frame count and duration with bounded evictions), `scripts/check.ps1` (full
 serial suite passes on the two-source cut project, including the staged reader,
 second audio session and export),
+`decode-ffmpeg` and `player-engine` (tier 1: FFmpeg source seek/EOF and the
+player pump over the fallback, 40 frames with zero drops and no window),
 and `--export-test` on silent, real-audio and mixed-audio
 sources. The mixed export was checked in its real 2× segment and its silent
 segment. Numbers for every case are in
@@ -60,7 +62,8 @@ segment. Numbers for every case are in
   to FFmpeg on the Intel UHD 630 (found with the generated fixture; a
   `-profile:v main -bf 0` file decodes). Export uses x264 `medium`/NVENC `p5`,
   which produce B-frames, so some exported files and real recordings have no
-  hardware preview. Repro: encode with `-profile:v high -bf 2` and run
+  hardware preview; they now use the FFmpeg PPM preview source instead, which is
+  correct but slower than MF. Repro: encode with `-profile:v high -bf 2` and run
   `--decode-test` or `--decode-compare`; no fixture in the default suite covers
   it yet.
 
@@ -291,8 +294,10 @@ registry is the only case inventory; gates are asserted inside the test binary;
 tier 0 runs every pure suite in one build; tier 1 runs the software cases with
 no BUI or MSVC; tier 2 is the hardware suite. `scripts/quick.ps1` is the fast
 gate, `scripts/check-selftest.ps1` covers the runner, `-SkipBuild` refuses a
-stale binary, and `-Only` picks Debug or Release from the registry. The change
-history is in git; the open work is below.
+stale binary, and `-Only` picks Debug or Release from the registry. The full
+Release suite exposed one dispatch gap: `--test <variant>` now resolves
+`variant_of` to its base runner, so `scrub-ffmpeg` and `player-perf` run instead
+of exiting 2. The change history is in git; the open work is below.
 
 Remaining:
 
@@ -323,9 +328,9 @@ Done (9a): the player is driven by `src/playback_engine`.
 
 - `src/playback_engine` owns the slots, `player_state.Queue`, the
   open/seek/read pump, the skip window, the staged-reader takeover, the clock
-  step, selection and stats. Its `Reader` is a proc-table handle with a
-  `rawptr` payload, so it is movable without moving the implementation and a
-  fake is a few lines.
+  step, selection and stats. Its `Reader` is a `media.Source` proc-table handle
+  with a `rawptr` payload, so it is movable without moving the implementation and
+  a fake is a few lines.
 - `src/playback_engine/engine_test.odin` scripts a fake reader and passes an
   explicit clock. Ten tier-0 tests cover open/seek/read, queue capacity, one
   seek per rewind, selection drops, the skip window, a staged source cut that
@@ -343,34 +348,88 @@ Done (9a): the player is driven by `src/playback_engine`.
   slot so the draw never uploads a resized buffer at the old geometry, and
   `play`/`show` clear the error latch while a failed open clears the pending
   seek.
-- `src/child` now owns child-process spawn, non-blocking poll and kill, with a
-  windowless `child` row. `decode_compare` and preview audio use it; the
+- `src/child` now owns child-process creation (`spawn` and `start_desc`),
+  non-blocking poll and kill, with a tier-0 suite. `decode_compare`, preview
+  audio, `decode`, `export`, `encoder`, `suite` and `thumbs` use it; the
   inherited-handle reason for polling is in one place.
 - Re-ran the full tier-2 suite on the hardware machine: all rows pass,
   including `smoke` (`gpu=1`), `player`, `player-cut`, `player-seek`,
   `av-sync-cut` and `audio`.
 
-Remaining (9a-2): unify the scrub path behind the same `Reader` port and add
-the FFmpeg player fallback. `decode.odin` still owns `Decode_Backend`, the
-image2pipe session and the BUI `BKImBuf` conversion, and the player is still
-MF-only, so the 4:4:4 / rotated / HEVC sources that MF rejects get no preview
-player. That work should keep the engine free of BUI and add a tier-1 (or
-tier-0 with a scripted PPM reader) check for the fallback.
+Done (9a-2, player half): the FFmpeg preview fallback and the shared source port.
 
-Remaining (9b): move the preview audio ring, underrun accounting and
-slot/position math into a package over a sink port (`open/start/stop/position/
-write`), with the miniaudio device as the adapter. The ring copy and starvation
-logic currently live inside the callback in `preview_audio.odin` and are only
-reachable with a real device.
+- `src/media` owns the source port, a non-allocating fixed-buffer `Error`, and
+  the `Fallback` composite. The composite tries adapters in order, switches on
+  a failed open or a failed read, keeps the seek position, closes the failed
+  adapter, and disables the primary per file. Eight tier-0 tests cover open,
+  read fallback, stickiness, both-fail and close ownership.
+- `src/media_ffmpeg` is the BUI-free FFmpeg source: probe, `fps,scale=w:-2`,
+  PPM framing from `image2pipe`, RGB→ARGB packing and CFR PTS from the seek
+  frame. PPM framing, comments, split reads and timing have tier-0 tests.
+- `player.odin` builds one fallback per player slot (MF first, FFmpeg second).
+  The MF adapter validates one frame at open, so a source that MF cannot decode
+  falls through before the engine sizes its slots; the FFmpeg dimensions are
+  used. Thread-init failure no longer latches a source error, so a machine
+  without DXVA can still play through FFmpeg.
+- New tier-1 rows: `decode-ffmpeg` (5 frames after a seek, 57 frames to EOF)
+  and `player-engine` (40 presented frames, 0 drops, no window or GPU). Both
+  pass in the 8-row tier 1.
+- `--test player-seek` on a generated H.264 4:4:4 file now presents the exact
+  2.900 s frame (delta 0) through the fallback, and `player` still reports
+  59.8 fps / 0 drops on the MF path.
+
+Remaining (9a-2, scrub half): `decode.odin` still owns the scrub cache and its
+own MJPEG/`BKImBuf` backend selection. The player's PPM source is not a drop-in
+because the scrub cache stores BUI imbufs decoded from MJPEG. The next slice is a
+`src/scrub` service over `media.Source` that returns raw frames and keeps the
+request/cache/prefetch/fallback decisions; `decode.odin` keeps the imbuf
+conversion and BUI node. Add a fake-source tier-0 suite and one tier-1 row.
+`player_seek`-style fallback coverage is done; scrub fallback coverage is not.
+
+Done (9a-3): the prepared-cut handoff is a port.
+
+- `editor_state.activate_prepared` owns the order: activate audio, then switch
+  the reader, then restart on either failure. `Handoff` is a proc-table port, so
+  the six tier-0 tests cover success, audio failure, reader failure, video-only
+  anchoring, a mismatched prepared run and the end of the timeline.
+- `editor.odin` only supplies the real callbacks (`preview_audio_*`,
+  `player_switch`, `editor_play_from`). `player-cut` and `av-sync-cut` pass on
+  the hardware machine after the change.
+
+Done (9b, ring half): the preview ring is testable without a device.
+
+- `src/audio_ring` owns the interleaved ring, zero-fill, starvation count,
+  discard and reset; the miniaudio callback is now one `read_into` call and the
+  worker one `write` loop. Five tier-0 tests cover wrap, channel order,
+  partial fills, starvation accumulation and reset.
+- `audio` and `av-sync-cut` pass after the swap (`max_clock_error` unchanged).
+
+Remaining (9b, device half): a sink port over the miniaudio device
+(`open/start/stop/position`) so device start/stop and latency are behind an
+adapter. The ring and position math are already tier 0.
+
+Done (contracts): process creation and inheritable opens have one owner.
+
+- `src/child.start_desc` is the only `os2.process_start` site; `decode`,
+  `export`, `encoder`, `suite`, `thumbs` and `child.spawn` call it. A tier-0
+  source scan fails a direct spawn or a `core:os.open` outside the directory
+  reader. The `child` row moved from tier 2 to the `src/child` tier-0 suite
+  (3 tests, spawn/echo/kill/reap).
+- The new port uses a fixed-buffer `Error`; no caller deletes an error string.
+  The older `(ok, err: string)` packages still need the same conversion.
 
 Remaining (9c, optional): the capture session behind the same source/audio
 ports. The capture queue, pacing, WAV and offset alignment are already pure;
-`capture.odin`, `wgc.odin` and `session.odin` still need DXGI/WGC hardware.
+`capture.odin`, `wgc.odin` and `session.odin` still need DXGI/WGC hardware. If
+recording work resumes, design it as a frame-source port so the session (writer,
+mux, offsets, stop) runs tier 1 with synthetic frames.
 
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row; `--test decode`, `--test player`,
 `--test player-cut` and `--test av-sync` still pass on the hardware machine;
-the sources MF rejects get the FFmpeg preview fallback.
+the sources MF rejects get the FFmpeg preview fallback. The player fallback,
+the prepared-cut handoff and the audio ring meet this; the scrub service and the
+capture session do not.
 
 The player half needs a working GPU raster to validate, and the laptop has one:
 `smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero
@@ -384,15 +443,13 @@ shows up as low frame callbacks, so keep windowed rows serialized and check
 - MF hardware/color behavior varies by GPU and driver; the hardware scaler's
   chroma difference at the preview cap is a scrubbing-only trade-off. The
   measured RMSE is in [`docs/performance.md`](docs/performance.md).
-- `os2.process_start` spawns children with handle inheritance turned on
-  (`CreateProcessW(inherit_handles = true)`) and is not serialized across the
-  recorder, thumbs, export and decode workers. Handles opened by `core:os.open`
-  are inheritable by default, so a child can hold an app file until it exits;
-  this made project saves fail with `Permission_Denied` when a thumbnail FFmpeg
-  child was inherited the temp file. JSON writers therefore use
-  `os2.write_entire_file`, whose handles are non-inheritable. If intermittent
-  pipe/stall issues appear, add a process-spawn lock or use non-inheritable
-  pipes.
+- `os2.process_start` still creates children with handle inheritance turned on
+  (`CreateProcessW(inherit_handles = true)`). All creation now goes through
+  `src/child.start_desc`, and a tier-0 source scan fails a direct spawn or a
+  `core:os.open` outside the directory reader, so the handle-hygiene rule has one
+  audited place. The residual risk is the flag itself: a future handle-list
+  spawn would remove it. JSON writers use `os2.write_entire_file`, whose handles
+  are non-inheritable; `core:os.open` is the remaining inheritable open.
 - The Cap writer format is underdocumented relative to the Rust reader; keep
   fixtures and an explicit ignored-fields list.
 - Benchmark numbers are laptop-thermal-sensitive; always report build mode and
@@ -413,6 +470,10 @@ odin test src/model
 odin test src/editor_state
 odin test src/preview_policy
 odin test src/playback_engine
+odin test src/media
+odin test src/media_ffmpeg
+odin test src/audio_ring
+odin test src/child
 
 # fast agent gate: tier 0-1 plus the windowless app rows
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1
@@ -426,6 +487,8 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Headless -Release
 
 # one registered case (tier 2 is Release; add -Perf for the bars and gates)
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode-ffmpeg
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player-engine
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player -Perf
 

@@ -51,16 +51,21 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `odin test tools/test-all -all-packages` runs every pure suite;
   `check.ps1 -Tier 0` adds the registry build and runner self-test.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
-  `package main`. Keep pure packages free of win32, BUI and process imports.
+  `package main`. Keep pure packages free of win32, BUI and process imports
+  (`src/child` and `src/suite` are the audited exceptions: `child` is the only
+  process-creation site, and `suite` re-execs the test binary).
   Use the app-binary harness for integration and hardware behavior. Route new
   decisions to the matching package: timeline/project/playback math and
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
-  run boundaries, the cut transition and speed presets to `src/editor_state`;
-  output-time frame/layer plans and export segments to `src/scene`; player
-  queue selection, draining and stage matching to `src/player_state`; the
-  player open/seek/read pump, skip window, staged cut and clock step to
-  `src/playback_engine`; preview audio slot selection, activation and position
-  to `src/preview_audio_state`; export graph decisions to `src/export`. Do not
+  run boundaries, the cut transition, the prepared-cut handoff and speed presets
+  to `src/editor_state`; output-time frame/layer plans and export segments to
+  `src/scene`; player queue selection, draining and stage matching to
+  `src/player_state`; the player open/seek/read pump, skip window, staged cut and
+  clock step to `src/playback_engine`; source-port types, fallback selection and
+  error ownership to `src/media`; the FFmpeg source adapter to
+  `src/media_ffmpeg`; the preview sample ring, zero-fill and starvation to
+  `src/audio_ring`; preview audio slot selection, activation and position to
+  `src/preview_audio_state`; export graph decisions to `src/export`. Do not
   grow decision logic in the app service files (`editor.odin`, `player.odin`,
   `decode.odin`, `preview_audio.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
@@ -135,9 +140,12 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 
 - Preview playback requires BUI's GPU raster. Do not add a CPU-raster playback
   path for 1080p60.
-- The preview player is MF/DXVA hardware-only and decodes at up to 1280x720.
-  Export remains full resolution. Do not add a CPU readback fallback for the
-  player; direct NV12 texture import is the intended improvement.
+- The preview player is MF/DXVA first and decodes at up to 1280x720. When MF
+  rejects the file at open or the first read, `media.Fallback` switches to the
+  FFmpeg PPM source at the same position; keep both adapters behind
+  `media.Source` and keep the fallback mask per file. Export remains full
+  resolution. Do not add a CPU readback fallback for the player; direct NV12
+  texture import is the intended improvement.
 - Audio is the master clock. The video clock corrects toward the audio device
   position and snaps only on large jumps. These are tuned defaults; measure
   before changing them.
@@ -165,6 +173,15 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   children with `CreateProcessW(inherit_handles = true)`, so a concurrent
   FFmpeg child can inherit a temp file and the atomic rename then fails with
   `Permission_Denied`. The project, Cap and settings writers follow this rule.
+  All process creation goes through `child.start_desc`; the tier-0 source scan
+  fails a direct `os2.process_start` and a `core:os.open` outside
+  `suite/report.odin` and test files.
+- Preview audio keeps its samples in `audio_ring.Ring`; the callback only calls
+  `read_into` (zero-fill and starvation included) and the worker calls `write`.
+  Do not copy the ring in the callback or read the raw counters at call sites.
+- The prepared cut is applied by `editor_state.activate_prepared` over a
+  `Handoff` port. The ordering is audio activation, then the reader switch, then
+  the restart fallback; do not move that sequence back into `editor.odin`.
 
 ## Performance Tuning
 

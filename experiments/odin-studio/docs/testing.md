@@ -22,18 +22,27 @@ run without BUI, MSVC, a GPU or a window.
 
 - Tier 0 packages are real packages with `@(test)` procs beside the code. They
   import no `bui`, no `core:sys/windows`, no win32 bindings and no child
-  process, so they run on any machine. `src/suite` is the one exception: it
+  process, so they run without a window, GPU, audio device or media tool.
+  `src/suite` is the first exception: it
   imports `os2` to spawn rows, and its tests cover only selection, argument
-  construction and result parsing. `src/playback_engine` is the first tier-0
-  suite over a driver: it scripts a fake `Reader` and an explicit clock, so the
-  player open/seek/read pump, queue limit, staged cut and selection fail in
-  milliseconds without a window.
+  construction and result parsing. `src/child` is the second: it spawns
+  `cmd.exe` in its own tests, so tier 0 needs Windows, and it is the only
+  package allowed to call `os2.process_start`; the aggregate also scans the
+  source for direct spawns and inheritable `core:os.open` calls.
+  `src/playback_engine` is the first tier-0 suite over a driver: it scripts a
+  fake `Reader` and an explicit clock, so the player open/seek/read pump, queue
+  limit, staged cut and selection fail in milliseconds without a window.
+  `src/media` tests the source port and fallback with fakes; `src/media_ffmpeg`
+  tests PPM framing and ARGB packing without a process; `src/audio_ring` tests
+  wrap, zero-fill and starvation without a device.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
-  `thumbs`, `model`, `scene`); `build.ps1 -Headless` links no `src/lib`.
+  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`); `build.ps1 -Headless`
+  links no `src/lib`. Tier 1 now includes `decode-ffmpeg` (the FFmpeg source
+  port against a fixture) and `player-engine` (the player pump and fallback over
+  that source, with no window or GPU).
 - Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
-  `decode-compare`, `scrub`, `encode`, `mux`, `child`, `scale`, `list-sources`)
-  run with a locked desktop; rows marked `desktop` need an unlocked interactive
-  desktop.
+  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`) run with
+  a locked desktop; rows marked `desktop` need an unlocked interactive desktop.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
   for the exact selection) in about 15 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to

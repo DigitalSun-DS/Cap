@@ -13,7 +13,10 @@ import "../export"
 import "../ffmpeg"
 import "../harness"
 import "../history"
+import "../media"
+import "../media_ffmpeg"
 import "../model"
+import "../playback_engine"
 import "../thumbs"
 
 run_project :: proc(path: string, keep := false) {
@@ -131,8 +134,136 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_end()
 }
 
-run_edit :: proc(path: string) {
-	harness.test_begin("edit", .Software)
+run_decode_ffmpeg :: proc(path: string) {
+	harness.test_begin("decode-ffmpeg", .Software)
+	if path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+	session: media_ffmpeg.Session
+	defer media_ffmpeg.session_close(&session)
+	opened, open_err := media_ffmpeg.session_open(&session, path, 320)
+	if !harness.test_require(opened, "open: %s", media.error_text(&open_err)) {
+		harness.test_end()
+		return
+	}
+	info := media_ffmpeg.session_info(&session)
+	harness.test_metric("width", f64(info.out_w))
+	harness.test_metric("height", f64(info.out_h))
+	harness.test_metric("fps", info.fps)
+	if !harness.test_require(info.out_w > 0 && info.out_h > 0, "the source has a frame size") {
+		harness.test_end()
+		return
+	}
+	if !harness.test_require(media_ffmpeg.session_seek(&session, 0.1), "seek to 0.1 s") {
+		harness.test_end()
+		return
+	}
+
+	frame := make([]u32, info.out_w * info.out_h)
+	defer delete(frame)
+	frames := 0
+	last_pts: i64 = -1
+	for frames < 5 {
+		pts, _, ok := media_ffmpeg.session_read(&session, frame)
+		if !ok {
+			break
+		}
+		if last_pts >= 0 && !harness.test_require(pts > last_pts, "frame timestamps advance") {
+			break
+		}
+		last_pts = pts
+		frames += 1
+	}
+	harness.test_metric("frames", f64(frames))
+	harness.test_metric("last_pts", f64(last_pts))
+	_ = harness.test_require(frames == 5, "five frames decoded after the seek")
+
+	eof := false
+	for _ in 0 ..< 4096 {
+		if _, _, ok := media_ffmpeg.session_read(&session, frame); !ok {
+			eof = true
+			break
+		}
+		frames += 1
+	}
+	harness.test_metric("total_frames", f64(frames))
+	_ = harness.test_require(eof, "the source reports end of stream")
+	harness.test_end()
+}
+
+never_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
+	return false, media.make_error("backend unavailable")
+}
+
+never_info :: proc(data: rawptr) -> media.Info {
+	return {}
+}
+
+never_seek :: proc(data: rawptr, seconds: f64) -> bool {
+	return false
+}
+
+never_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	return 0, 0, false
+}
+
+never_close :: proc(data: rawptr) {}
+
+run_player_engine :: proc(path: string) {
+	harness.test_begin("player-engine", .Software)
+	if path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+	session: media_ffmpeg.Session
+	defer media_ffmpeg.session_close(&session)
+	unavailable := media.Source {
+		open  = never_open,
+		info  = never_info,
+		seek  = never_seek,
+		read  = never_read,
+		close = never_close,
+	}
+	fallback := media.new_fallback([]media.Source{unavailable, media_ffmpeg.source(&session)})
+	engine: playback_engine.Engine
+	playback_engine.init(
+		&engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		320,
+		false,
+		media.source(&fallback),
+		{},
+		{},
+	)
+	defer playback_engine.shutdown(&engine)
+
+	playback_engine.play(&engine, path, 0, 1, 320, 180)
+	frames := 0
+	for _ in 0 ..< 4 {
+		_ = playback_engine.pump(&engine, false)
+	}
+	now := 0.0
+	target := 0.0
+	for _ in 0 ..< 40 {
+		if playback_engine.update(&engine, now, path, target, 1, false) {
+			frames += 1
+		}
+		now += 1.0 / 30.0
+		target += 1.0 / 30.0
+		_ = playback_engine.pump(&engine, false)
+	}
+	stats := playback_engine.stats(&engine)
+	harness.test_metric("frames", f64(frames))
+	harness.test_metric("presents", f64(stats.frames))
+	harness.test_metric("drops", f64(stats.drops))
+	harness.test_metric("seeks", f64(stats.seeks))
+	_ = harness.test_require(!playback_engine.failed(&engine), "the fallback source did not fail")
+	_ = harness.test_require(frames >= 10, "the engine presented fallback frames")
+	harness.test_end()
+}
+
+run_edit :: proc(path: string) {	harness.test_begin("edit", .Software)
 	if path == "" {
 		harness.test_abort("pass --open <video>")
 		return

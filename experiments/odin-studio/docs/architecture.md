@@ -71,12 +71,17 @@ the audio clock and advances at clip boundaries.
 
 Preview video is a custom BUI node (`player.odin`) over `src/playback_engine`.
 The engine owns the slot queue, the open/seek/read pump, staging and the smooth
-clock; it reads through a small `Reader` port so a test can drive it with a fake
-reader and an explicit clock. `player.odin` supplies the MF/DXVA adapter, the
-BUI frame draw and the thread hooks. The engine queues four decoded frames,
-advances the clock at clip speed and corrects it toward the audio device
-position. A seek repositions the reader and drains to the requested frame off
-the render thread.
+clock; it reads through a small `media.Source` port so a test can drive it with a
+fake reader and an explicit clock. `player.odin` supplies the adapters, the
+BUI frame draw and the thread hooks. The adapter is a `media.Fallback`: the MF
+adapter is tried first, and a file it rejects at open or on the first read falls
+through to `src/media_ffmpeg`'s PPM `image2pipe` source at the same position.
+The fallback mask is per file, so one unsupported file does not downgrade later
+ones. Both adapters are BUI-free; the MF wrapper validates one frame at open so
+the engine sizes its slots from the adapter that actually works. The engine
+queues four decoded frames, advances the clock at clip speed and corrects it
+toward the audio device position. A seek repositions the reader and drains to
+the requested frame off the render thread.
 The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
 a worker-owned exact-frame decoder for scrubbing. During a drag the editor:
 
@@ -208,7 +213,8 @@ which code can run where.
 | 2 | `cap-studio.exe` over window, DXVA, audio and editor wiring | BUI build, GPU; a window for some rows |
 
 `src/model`, `src/editor_state`, `src/scene`, `src/player_state`,
-`src/playback_engine`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
+`src/playback_engine`, `src/media`, `src/media_ffmpeg`, `src/audio_ring`,
+`src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_state`, `src/capture_options`, `src/cap_project`,
 `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
@@ -220,12 +226,17 @@ consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
 `preview_policy` owns the preview width, scrub rate/frame key/cache victim and
 audio-start decision; `preview_audio_state` owns slot selection, activation and
 position math; `audio_graph` owns the preview filter/mix strings shared with
-`export`'s atempo chain; `capture_options` maps the fps/quality dropdowns to
-recorder options; `scene` is the video counterpart of `audio_graph` and the
-compositor boundary. `playback_engine` is the worker decision boundary: the
-open/seek/read pump, queue capacity, skip window, staged takeover, clock step
-and selection. `player.odin` keeps only the BUI node, the MF adapter and the
-thread hooks, and `src/child` owns the shared child-process poll/kill helper.
+`export`'s atempo chain; `audio_ring` owns the interleaved sample ring,
+zero-fill and starvation accounting; `capture_options` maps the fps/quality
+dropdowns to recorder options; `scene` is the video counterpart of
+`audio_graph` and the compositor boundary. `playback_engine` is the worker
+decision boundary: the open/seek/read pump, queue capacity, skip window, staged
+takeover, clock step and selection. `media` owns the source port and the
+fallback selection; `media_ffmpeg` is the only FFmpeg source adapter and stays
+free of BUI and win32. `player.odin` keeps only the BUI node, the MF adapter and
+the thread hooks, and `src/child` is the only process-creation site (spawn,
+read, kill, reap); a tier-0 source scan fails a direct `os2.process_start` or a
+`core:os.open` outside the directory reader.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
@@ -262,9 +273,12 @@ verification are described in [`testing.md`](testing.md).
   static CRT (`/MT`) and Odin adds `libcpmt.lib`; keep those in sync.
 - WGC and Media Foundation are hand-written bindings. WGC is verified for
   window capture and resize scaling; multi-monitor edge cases still need work.
-- Child processes inherit inheritable handles (`os2.process_start`). File
+- Child processes inherit inheritable handles (`os2.process_start`). All
+  process creation now goes through `src/child.start_desc`, and a tier-0 source
+  scan fails a direct spawn outside `src/child`. File
   writers must use `os2.write_entire_file`; `core:os.open` handles are
-  inheritable and can be held by a concurrent FFmpeg child until it exits.
+  inheritable and can be held by a concurrent FFmpeg child until it exits. The
+  scan also allows `core:os.open` only in the directory reader and test files.
   `os2.pipe` also marks both ends inheritable and its `File` does not expose the
   handle, so `src/child` ends a stream from the child's exit state instead of
   waiting for EOF; that is why the poll path exists.
@@ -273,19 +287,22 @@ verification are described in [`testing.md`](testing.md).
 - `src/editor.odin`, `src/playback_engine`, `src/decode.odin` and
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions live in `model` (timeline, playback selection and clock), `history`
-  (undo stack), `editor_state` (view, trim/scrub session, cut transition and the
-  audio-master playhead step), `scene` (frame plan and export segments),
-  `playback_engine` (player pump, queue, skip window, staged takeover and
-  selection), `player_state` (queue selection/draining and staging matches),
-  `preview_policy` (sizing, scrub rate/key/victim, audio start),
-  `preview_audio_state` (slot selection, activation and position), `audio_graph`,
-  `capture_options`, `recorder/audio_align` and `recorder/pacing`; `main` applies
-  them and keeps the BUI wiring. The player's reader, clock and threads are now
-  behind `playback_engine` and exercised at tier 0 with a fake reader, so a
-  mistake in the handoff order fails in milliseconds. The remaining gaps are the
-  scrub FFmpeg session behind the same reader port, the preview audio ring and
-  device behind a sink port, and the capture session, which still need a tier-2
-  machine. Plan item 9 tracks them.
+  (undo stack), `editor_state` (view, trim/scrub session, cut transition, the
+  audio-master playhead step and the prepared-cut handoff), `scene` (frame plan
+  and export segments), `playback_engine` (player pump, queue, skip window,
+  staged takeover and selection), `player_state` (queue selection/draining and
+  staging matches), `preview_policy` (sizing, scrub rate/key/victim, audio
+  start), `preview_audio_state` (slot selection, activation and position),
+  `media` (source port and fallback), `audio_ring` (sample ring and starvation),
+  `audio_graph`, `capture_options`, `recorder/audio_align` and
+  `recorder/pacing`; `main` applies them and keeps the BUI wiring. The player's
+  reader, clock, threads and both adapters are behind `media`/`playback_engine`
+  and exercised at tier 0/1 with fakes and a real FFmpeg source. The prepared cut
+  is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
+  restart are tier-0 tested; `editor.odin` only supplies the real callbacks. The
+  remaining gaps are the scrub service (`decode.odin`) behind the same source
+  port, the miniaudio device behind a sink adapter, and the capture session,
+  which still need a tier-2 machine. Plan item 9 tracks them.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check.

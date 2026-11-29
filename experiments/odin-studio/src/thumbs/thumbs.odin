@@ -10,6 +10,7 @@ import "core:time"
 
 import "base:runtime"
 
+import "../child"
 import "../ffmpeg"
 
 THUMB_WIDTH :: 480
@@ -89,7 +90,7 @@ thumbs_worker :: proc(t: ^thread.Thread) {
 		"-y", pattern,
 	}
 
-	process, start_err := os2.process_start({command = args})
+	process, start_err := child.start_desc({command = args})
 	if start_err != nil {
 		set.failed = true
 		sync.atomic_store(&set.done, true)

@@ -6,6 +6,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../media"
 import "../model"
 import "../player_state"
 import "../preview_policy"
@@ -19,19 +20,8 @@ Hooks :: struct {
 	thread_shutdown: proc(),
 }
 
-Reader_Info :: struct {
-	out_w, out_h: int,
-	fps:          f64,
-}
-
-Reader :: struct {
-	data:  rawptr,
-	open:  proc(data: rawptr, path: string, out_w: u32) -> (ok: bool, err: string),
-	info:  proc(data: rawptr) -> Reader_Info,
-	seek:  proc(data: rawptr, seconds: f64) -> bool,
-	read:  proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
-	close: proc(data: rawptr),
-}
+Reader_Info :: media.Info
+Reader :: media.Source
 
 reader_close :: proc(reader: ^Reader) {
 	release_reader(reader)
@@ -190,18 +180,16 @@ worker_entry :: proc(t: ^thread.Thread) {
 	if engine == nil {
 		return
 	}
+	hook_ok := true
 	if engine.hooks.thread_init != nil {
 		ok, err := engine.hooks.thread_init()
 		if !ok {
 			fmt.eprintln("playback_engine: worker thread init failed:", err)
 			delete(err)
-			sync.lock(&engine.mutex)
-			engine.source_error = true
-			sync.unlock(&engine.mutex)
-			return
+			hook_ok = false
 		}
 	}
-	defer if engine.hooks.thread_shutdown != nil {
+	defer if hook_ok && engine.hooks.thread_shutdown != nil {
 		engine.hooks.thread_shutdown()
 	}
 	for !bool(sync.atomic_load(&engine.stop)) {
@@ -214,15 +202,16 @@ stage_entry :: proc(t: ^thread.Thread) {
 	if engine == nil {
 		return
 	}
+	hook_ok := true
 	if engine.hooks.thread_init != nil {
 		ok, err := engine.hooks.thread_init()
 		if !ok {
 			fmt.eprintln("playback_engine: stage thread init failed:", err)
 			delete(err)
-			return
+			hook_ok = false
 		}
 	}
-	defer if engine.hooks.thread_shutdown != nil {
+	defer if hook_ok && engine.hooks.thread_shutdown != nil {
 		engine.hooks.thread_shutdown()
 	}
 	for !bool(sync.atomic_load(&engine.stage_stop)) {
@@ -866,9 +855,8 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		}
 		opened, open_err := open_reader(engine, path, u32(width))
 		if !opened {
-			if open_err != "" {
-				fmt.eprintln("playback_engine: cannot open preview source:", open_err)
-				delete(open_err)
+			if text := media.error_text(&open_err); text != "" {
+				fmt.eprintln("playback_engine: cannot open preview source:", text)
 			}
 			delete(path)
 			sync.lock(&engine.mutex)
@@ -1016,9 +1004,8 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 
 	opened, open_err := staged.open(staged.data, path, u32(max(width, 2)))
 	if !opened {
-		if open_err != "" {
-			fmt.eprintln("playback_engine: cannot stage preview source:", open_err)
-			delete(open_err)
+		if text := media.error_text(&open_err); text != "" {
+			fmt.eprintln("playback_engine: cannot stage preview source:", text)
 		}
 		release_reader(&staged)
 		delete(old_argb)
@@ -1086,9 +1073,9 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 // ---------------------------------------------------------------------------
 // Reader plumbing
 
-open_reader :: proc(engine: ^Engine, path: string, out_w: u32) -> (bool, string) {
+open_reader :: proc(engine: ^Engine, path: string, out_w: u32) -> (bool, media.Error) {
 	if engine.reader.open == nil {
-		return false, "no reader backend"
+		return false, media.make_error("no reader backend")
 	}
 	return engine.reader.open(engine.reader.data, path, out_w)
 }

@@ -9,6 +9,7 @@ import "core:sync"
 import "core:time"
 
 import "../audio_graph"
+import "../child"
 import "../ffmpeg"
 import "../model"
 import "../scene"
@@ -277,7 +278,7 @@ render_controlled :: proc(
 		defer os2.close(stdout_w)
 		defer os2.close(stderr_w)
 		start_err: os2.Error
-		process, start_err = os2.process_start(
+		process, start_err = child.start_desc(
 			{command = args[:], stdout = stdout_w, stderr = stderr_w},
 		)
 		if start_err != nil {

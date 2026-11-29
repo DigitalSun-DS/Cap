@@ -1467,6 +1467,43 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 	return 0
 }
 
+editor_handoff_activate :: proc(data: rawptr, output: f64) -> bool {
+	return preview_audio_activate_pending(output)
+}
+
+editor_handoff_stop :: proc(data: rawptr) {
+	preview_audio_stop()
+}
+
+editor_handoff_anchor :: proc(data: rawptr, output: f64) {
+	editor.play_anchor_output = output
+	editor.play_started = time.now()
+}
+
+editor_handoff_switch :: proc(
+	data: rawptr,
+	path: string,
+	source_in: f64,
+	speed: f64,
+	width, height: int,
+) -> bool {
+	return player_switch(path, source_in, speed, width, height)
+}
+
+editor_handoff_restart :: proc(data: rawptr, output: f64) {
+	editor_play_from(output, false)
+}
+
+editor_handoff :: proc() -> editor_state.Handoff {
+	return {
+		activate_audio = editor_handoff_activate,
+		stop_audio = editor_handoff_stop,
+		anchor_audio = editor_handoff_anchor,
+		switch_reader = editor_handoff_switch,
+		restart = editor_handoff_restart,
+	}
+}
+
 editor_advance_playing :: proc() {
 	diag_log("editor_advance_playing clip=%d", editor.active_clip)
 	cut_timing_mark("editor.advance_playing clip=%d", editor.active_clip)
@@ -1508,35 +1545,23 @@ editor_advance_playing :: proc() {
 		editor_update_labels()
 		editor_invalidate_timeline()
 	case .Use_Prepared:
-		next_clip := editor.timeline.clips[next]
-		next_start := model.timeline_clip_start(&editor.timeline, next)
-		source := &editor.timeline.sources[next_clip.source]
-		audio_ok := true
-		if editor.prepared.has_audio {
-			audio_ok = preview_audio_activate_pending(next_start)
-		} else {
-			preview_audio_stop()
-			editor.play_anchor_output = next_start
-			editor.play_started = time.now()
-		}
-		if audio_ok && player_switch(
-			source.path,
-			next_clip.source_in,
-			model.clip_speed(next_clip),
-			source.width,
-			source.height,
-		) {
-			editor.active_clip = next
-			editor.playhead = max(editor.playhead, next_start)
-			editor.audio_run_end = editor.prepared.end
+		outcome := editor_state.activate_prepared(
+			editor_handoff(),
+			&editor.timeline,
+			editor.active_clip,
+			editor.prepared,
+		)
+		if outcome.kind == .Activated {
+			editor.active_clip = outcome.clip
+			editor.playhead = max(editor.playhead, outcome.start)
+			editor.audio_run_end = outcome.end
 			editor.audio_pending_start = false
 			editor.prepared.valid = false
-			cut_timing_mark("editor.switch clip=%d start=%.3f", next, next_start)
+			cut_timing_mark("editor.switch clip=%d start=%.3f", outcome.clip, outcome.start)
 			editor_update_labels()
 			editor_invalidate_timeline()
 			return
 		}
-		editor_play_from(next_start, false)
 	case .Restart:
 		editor_play_from(model.timeline_clip_start(&editor.timeline, next), false)
 	}

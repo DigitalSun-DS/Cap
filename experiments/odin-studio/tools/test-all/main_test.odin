@@ -3,14 +3,18 @@ package main
 import "core:testing"
 
 import "../../src/audio_graph"
+import "../../src/audio_ring"
 import "../../src/cap_project"
 import "../../src/capture_options"
+import "../../src/child"
 import "../../src/cli"
 import "../../src/editor_state"
 import "../../src/export"
 import "../../src/ffmpeg"
 import "../../src/harness"
 import "../../src/history"
+import "../../src/media"
+import "../../src/media_ffmpeg"
 import "../../src/model"
 import "../../src/options"
 import "../../src/playback_engine"
@@ -28,14 +32,18 @@ import "../../src/testargs"
 
 SUITE_PATHS :: [?]string {
 	audio_graph.SUITE_PATH,
+	audio_ring.SUITE_PATH,
 	cap_project.SUITE_PATH,
 	capture_options.SUITE_PATH,
+	child.SUITE_PATH,
 	cli.SUITE_PATH,
 	editor_state.SUITE_PATH,
 	export.SUITE_PATH,
 	ffmpeg.SUITE_PATH,
 	harness.SUITE_PATH,
 	history.SUITE_PATH,
+	media.SUITE_PATH,
+	media_ffmpeg.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
 	playback_engine.SUITE_PATH,

@@ -41,6 +41,15 @@ test_find_metric_reports_missing_names :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_runner_name_resolves_variants_to_their_base :: proc(t: ^testing.T) {
+	testing.expect(t, runner_name("scrub") == "scrub", "a base name is unchanged")
+	testing.expect(t, runner_name("scrub-ffmpeg") == "scrub", "an environment variant uses its base runner")
+	testing.expect(t, runner_name("player-perf") == "player", "a perf variant uses its base runner")
+	testing.expect(t, runner_name("av-sync-cut-perf") == "av-sync-cut", "a cut perf variant uses its base runner")
+	testing.expect(t, runner_name("not-a-test") == "not-a-test", "an unknown name is unchanged")
+}
+
+@(test)
 test_gate_bounds_are_inclusive :: proc(t: ^testing.T) {	maximum := Gate{has_max = true, max = 10}
 	testing.expect(t, gate_allows(maximum, 10), "the maximum itself passes")
 	testing.expect(t, gate_allows(maximum, 9.999), "a value under the maximum passes")

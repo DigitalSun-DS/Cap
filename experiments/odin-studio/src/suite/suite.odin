@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
+import "../child"
 import "../testargs"
 
 SUITE_PATH :: "src/suite"
@@ -188,7 +189,7 @@ run_row :: proc(
 	{
 		defer os2.close(out_file)
 		defer os2.close(err_file)
-		process, start_err = os2.process_start({command = argv[:], env = env, stdout = out_file, stderr = err_file})
+		process, start_err = child.start_desc({command = argv[:], env = env, stdout = out_file, stderr = err_file})
 	}
 	result.elapsed = time.duration_seconds(time.tick_since(started))
 	result.has_elapsed = true

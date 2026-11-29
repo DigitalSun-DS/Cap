@@ -25,7 +25,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "quick: windowless app cases"
-& $powershellExe -NoProfile -ExecutionPolicy Bypass -File $check -Only "commands,shot,encode,mux,scale,list-sources,child" -Fixture $fixture @skip
+& $powershellExe -NoProfile -ExecutionPolicy Bypass -File $check -Only "commands,shot,encode,mux,scale,list-sources" -Fixture $fixture @skip
 if ($LASTEXITCODE -ne 0) {
     Write-Host "quick: FAIL (windowless app)" -ForegroundColor Red
     exit $LASTEXITCODE

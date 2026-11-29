@@ -37,6 +37,16 @@ edit_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
+decode_ffmpeg_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	run_decode_ffmpeg(args.open_path)
+	return .Done
+}
+
+player_engine_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	run_player_engine(args.open_path)
+	return .Done
+}
+
 HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"project", project_runner},
 	{"cap-project", cap_project_runner},
@@ -45,6 +55,8 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"export-cut", export_runner},
 	{"thumbs", thumbs_runner},
 	{"edit", edit_runner},
+	{"decode-ffmpeg", decode_ffmpeg_runner},
+	{"player-engine", player_engine_runner},
 }
 
 runners :: proc() -> []harness.Runner_Entry {

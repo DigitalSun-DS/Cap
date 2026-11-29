@@ -13,6 +13,7 @@ import "base:runtime"
 import ma "vendor:miniaudio"
 
 import "audio_graph"
+import "audio_ring"
 import "child"
 import "ffmpeg"
 import "preview_audio_state"
@@ -27,10 +28,7 @@ PREVIEW_AUDIO_PREBUFFER :: preview_policy.AUDIO_START.prebuffer
 Preview_Audio_Track :: audio_graph.Track
 
 Preview_Audio_Session :: struct {
-	ring:           []i16,
-	read_frame:     u64,
-	write_frame:    u64,
-	starved_frames: u64,
+	ring:           audio_ring.Ring,
 	active:         b32,
 	stop:           b32,
 	failed:         b32,
@@ -72,12 +70,13 @@ preview_audio_pending_session :: proc() -> ^Preview_Audio_Session {
 }
 
 preview_audio_callback :: proc "c" (device: ^ma.device, output, _: rawptr, frame_count: u32) {
+	context = runtime.default_context()
 	audio := cast(^Preview_Audio)device.pUserData
 	if audio == nil || output == nil || frame_count == 0 {
 		return
 	}
 	session := &audio.sessions[sync.atomic_load(&audio.active)]
-	if session.ring == nil {
+	if session.ring.frames == 0 {
 		return
 	}
 	out := cast([^]i16)output
@@ -85,27 +84,8 @@ preview_audio_callback :: proc "c" (device: ^ma.device, output, _: rawptr, frame
 		mem.set(rawptr(out), 0, int(frame_count) * PREVIEW_AUDIO_CHANNELS * 2)
 		return
 	}
-
-	read := sync.atomic_load(&session.read_frame)
-	write := sync.atomic_load(&session.write_frame)
-	available := write - read
-	take := min(u64(frame_count), available)
-	capacity := u64(PREVIEW_AUDIO_RING_FRAMES)
-	for frame in 0 ..< take {
-		source := int((read + frame) % capacity) * PREVIEW_AUDIO_CHANNELS
-		target := int(frame) * PREVIEW_AUDIO_CHANNELS
-		out[target + 0] = session.ring[source + 0]
-		out[target + 1] = session.ring[source + 1]
-	}
-	missing := u64(frame_count) - take
-	if missing > 0 {
-		rest := int(missing)
-		mem.set(rawptr(&out[int(take) * PREVIEW_AUDIO_CHANNELS]), 0, rest * PREVIEW_AUDIO_CHANNELS * 2)
-		_ = sync.atomic_add(&session.starved_frames, missing)
-	}
-	if take > 0 {
-		sync.atomic_store(&session.read_frame, read + take)
-	}
+	samples := out[: int(frame_count) * PREVIEW_AUDIO_CHANNELS]
+	_, _ = audio_ring.read_into(&session.ring, samples)
 }
 
 preview_audio_device :: proc() -> bool {
@@ -259,7 +239,6 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 	}
 
 	buffer: [16384]u8
-	capacity := u64(PREVIEW_AUDIO_RING_FRAMES)
 	for !bool(sync.atomic_load(&session.stop)) {
 		has_data, exited := child.poll(&pipe)
 		if exited {
@@ -276,24 +255,13 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 			frames := samples / PREVIEW_AUDIO_CHANNELS
 			if frames > 0 {
 				source := cast([^]i16)rawptr(&buffer[0])
+				interleaved := source[: frames * PREVIEW_AUDIO_CHANNELS]
 				written := 0
 				for written < frames && !bool(sync.atomic_load(&session.stop)) {
-					write := sync.atomic_load(&session.write_frame)
-					read := sync.atomic_load(&session.read_frame)
-					free := capacity - min(write - read, capacity)
-					if free == 0 {
+					written += audio_ring.write(&session.ring, interleaved[written * PREVIEW_AUDIO_CHANNELS:])
+					if written < frames {
 						time.sleep(2 * time.Millisecond)
-						continue
 					}
-					take := min(u64(frames - written), free)
-					for frame in 0 ..< take {
-						target := int((write + frame) % capacity) * PREVIEW_AUDIO_CHANNELS
-						index := (written + int(frame)) * PREVIEW_AUDIO_CHANNELS
-						session.ring[target + 0] = source[index + 0]
-						session.ring[target + 1] = source[index + 1]
-					}
-					sync.atomic_store(&session.write_frame, write + take)
-					written += int(take)
 				}
 			}
 		}
@@ -354,12 +322,9 @@ preview_audio_session_begin :: proc(
 	session.signed_latency = false
 	sync.unlock(&preview_audio.mutex)
 
-	if session.ring == nil {
-		session.ring = make([]i16, PREVIEW_AUDIO_RING_FRAMES * PREVIEW_AUDIO_CHANNELS)
+	if !audio_ring.init(&session.ring, PREVIEW_AUDIO_RING_FRAMES) {
+		return false
 	}
-	sync.atomic_store(&session.read_frame, 0)
-	sync.atomic_store(&session.write_frame, 0)
-	sync.atomic_store(&session.starved_frames, 0)
 	sync.atomic_store(&session.stop, false)
 	sync.atomic_store(&session.failed, false)
 	sync.atomic_store(&session.eof, false)
@@ -374,7 +339,7 @@ preview_audio_session_begin :: proc(
 }
 
 preview_audio_session_stop :: proc(session: ^Preview_Audio_Session) {
-	if session.worker == nil && session.ring == nil && len(session.tracks) == 0 &&
+	if session.worker == nil && session.ring.frames == 0 && len(session.tracks) == 0 &&
 	   !session.has_process {
 		return
 	}
@@ -389,9 +354,7 @@ preview_audio_session_stop :: proc(session: ^Preview_Audio_Session) {
 		thread.destroy(session.worker)
 		session.worker = nil
 	}
-	sync.atomic_store(&session.read_frame, 0)
-	sync.atomic_store(&session.write_frame, 0)
-	sync.atomic_store(&session.starved_frames, 0)
+	audio_ring.reset(&session.ring)
 	sync.atomic_store(&session.stop, false)
 	sync.atomic_store(&session.failed, false)
 	sync.atomic_store(&session.eof, false)
@@ -531,9 +494,7 @@ preview_audio_activate_pending :: proc(output_position: f64) -> bool {
 		return false
 	}
 	pending_index := preview_audio.pending
-	buffered := f64(
-		sync.atomic_load(&pending.write_frame) - sync.atomic_load(&pending.read_frame),
-	) / PREVIEW_AUDIO_RATE
+	buffered := f64(audio_ring.available(&pending.ring)) / PREVIEW_AUDIO_RATE
 	_, next_index, activation_ok := preview_audio_state.activate(
 		sync.atomic_load(&audio.active),
 		pending_index,
@@ -601,12 +562,6 @@ preview_audio_play :: proc(
 		return false
 	}
 	current := preview_audio_current()
-	if current.ring == nil {
-		current.ring = make(
-			[]i16,
-			PREVIEW_AUDIO_RING_FRAMES * PREVIEW_AUDIO_CHANNELS,
-		)
-	}
 	if !preview_audio_session_begin(
 		current,
 		tracks,
@@ -686,11 +641,8 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 		return true
 	}
 	if !bool(sync.atomic_load(&audio.active)) {
-		read := sync.atomic_load(&audio.read_frame)
-		write := sync.atomic_load(&audio.write_frame)
 		wanted := u64(max(output_position - audio.base_output, 0) * PREVIEW_AUDIO_RATE)
-		skip := min(wanted, write - min(read, write))
-		sync.atomic_store(&audio.read_frame, read + skip)
+		skip := audio_ring.discard(&audio.ring, wanted)
 		audio.base_output += f64(skip) / PREVIEW_AUDIO_RATE
 	}
 	if preview_audio_buffered_seconds() <= 0 && bool(sync.atomic_load(&audio.eof)) {
@@ -714,17 +666,12 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 }
 
 preview_audio_buffered_seconds :: proc() -> f64 {
-	if preview_audio_current().ring == nil {
-		return 0
-	}
-	write := sync.atomic_load(&preview_audio_current().write_frame)
-	read := sync.atomic_load(&preview_audio_current().read_frame)
-	return f64(write - min(read, write)) / PREVIEW_AUDIO_RATE
+	return f64(audio_ring.available(&preview_audio_current().ring)) / PREVIEW_AUDIO_RATE
 }
 
 preview_audio_position :: proc() -> f64 {
 	session := preview_audio_current()
-	read := sync.atomic_load(&session.read_frame)
+	read := audio_ring.read_position(&session.ring)
 	return preview_audio_state.position(
 		session.base_output,
 		read,
@@ -735,7 +682,7 @@ preview_audio_position :: proc() -> f64 {
 }
 
 preview_audio_starved_seconds :: proc() -> f64 {
-	return f64(sync.atomic_load(&preview_audio_current().starved_frames)) / PREVIEW_AUDIO_RATE
+	return f64(audio_ring.starved_frames(&preview_audio_current().ring)) / PREVIEW_AUDIO_RATE
 }
 
 preview_audio_eof :: proc() -> bool {
@@ -758,10 +705,7 @@ preview_audio_shutdown :: proc() {
 		preview_audio.device_name = ""
 	}
 	for i in 0 ..< len(preview_audio.sessions) {
-		if preview_audio.sessions[i].ring != nil {
-			delete(preview_audio.sessions[i].ring)
-			preview_audio.sessions[i].ring = nil
-		}
+		audio_ring.clear(&preview_audio.sessions[i].ring)
 	}
 }
 

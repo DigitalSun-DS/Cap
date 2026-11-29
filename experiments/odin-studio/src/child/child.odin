@@ -3,6 +3,8 @@ package child
 import "core:fmt"
 import "core:os/os2"
 
+SUITE_PATH :: "src/child"
+
 Child :: struct {
 	process: os2.Process,
 	stdout:  ^os2.File,
@@ -16,13 +18,17 @@ spawn :: proc(args: []string) -> (c: Child, ok: bool, err: string) {
 	process: os2.Process
 	{
 		defer os2.close(write_end)
-		process, pipe_err = os2.process_start({command = args, stdout = write_end})
+		process, pipe_err = start_desc({command = args, stdout = write_end})
 	}
 	if pipe_err != nil {
 		_ = os2.close(read_end)
 		return {}, false, fmt.aprintf("start: %v", pipe_err)
 	}
 	return {process = process, stdout = read_end}, true, ""
+}
+
+start_desc :: proc(desc: os2.Process_Desc) -> (process: os2.Process, err: os2.Error) {
+	return os2.process_start(desc)
 }
 
 poll :: proc(c: ^Child) -> (has_data, exited: bool) {

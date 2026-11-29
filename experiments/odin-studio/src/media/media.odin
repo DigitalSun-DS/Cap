@@ -1,0 +1,246 @@
+﻿package media
+
+import "core:fmt"
+import "core:strings"
+
+SUITE_PATH :: "src/media"
+
+ERROR_MESSAGE_MAX :: 240
+FALLBACK_MAX :: 4
+
+Error :: struct {
+	present: bool,
+	length:  int,
+	message: [ERROR_MESSAGE_MAX]u8,
+}
+
+Info :: struct {
+	out_w, out_h: int,
+	fps:          f64,
+}
+
+Source :: struct {
+	data:  rawptr,
+	open:  proc(data: rawptr, path: string, out_w: u32) -> (ok: bool, err: Error),
+	info:  proc(data: rawptr) -> Info,
+	seek:  proc(data: rawptr, seconds: f64) -> bool,
+	read:  proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
+	close: proc(data: rawptr),
+}
+
+make_error :: proc(format: string, args: ..any) -> Error {
+	err := Error{present = true}
+	text := fmt.bprintf(err.message[:], format, ..args)
+	err.length = len(text)
+	return err
+}
+
+error_text :: proc(err: ^Error) -> string {
+	if err == nil || !err.present || err.length <= 0 {
+		return ""
+	}
+	return string(err.message[:err.length])
+}
+
+close_source :: proc(source: ^Source) {
+	if source.close != nil {
+		source.close(source.data)
+	}
+}
+
+Fallback :: struct {
+	sources:            [FALLBACK_MAX]Source,
+	count:              int,
+	active:             int,
+	disabled_path_hash: u64,
+	path:               string,
+	out_w:              int,
+	last_seek:          f64,
+	has_seek:           bool,
+	last_error:         Error,
+}
+
+new_fallback :: proc(sources: []Source) -> Fallback {
+	fallback := Fallback {
+		active = -1,
+	}
+	fallback.count = min(len(sources), FALLBACK_MAX)
+	for index in 0 ..< fallback.count {
+		fallback.sources[index] = sources[index]
+	}
+	return fallback
+}
+
+source :: proc(fallback: ^Fallback) -> Source {
+	return {
+		data = rawptr(fallback),
+		open = fallback_open,
+		info = fallback_info,
+		seek = fallback_seek,
+		read = fallback_read,
+		close = fallback_close,
+	}
+}
+
+path_hash :: proc(path: string) -> u64 {
+	hash := u64(0xcbf29ce484222325)
+	for byte in path {
+		hash = (hash ~ u64(byte)) * 0x100000001b3
+	}
+	return hash
+}
+
+fallback_close :: proc(data: rawptr) {
+	fallback := cast(^Fallback)data
+	if fallback == nil {
+		return
+	}
+	if fallback.active >= 0 && fallback.active < fallback.count {
+		if close := fallback.sources[fallback.active].close; close != nil {
+			close(fallback.sources[fallback.active].data)
+		}
+	}
+	fallback.active = -1
+	if fallback.path != "" {
+		delete(fallback.path)
+		fallback.path = ""
+	}
+	fallback.out_w = 0
+	fallback.last_seek = 0
+	fallback.has_seek = false
+}
+
+fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
+	fallback := cast(^Fallback)data
+	if fallback == nil {
+		return false, make_error("no preview source")
+	}
+	fallback_close(data)
+	fallback.last_error = {}
+	fallback.path = strings.clone(path)
+	fallback.out_w = int(out_w)
+	fallback.last_seek = 0
+	fallback.has_seek = false
+
+	first := 0
+	if fallback.count > 1 && fallback.disabled_path_hash == path_hash(path) {
+		first = 1
+	}
+	for index in first ..< fallback.count {
+		candidate := fallback.sources[index]
+		if candidate.open == nil {
+			continue
+		}
+		opened, err := candidate.open(candidate.data, path, out_w)
+		if opened {
+			fallback.active = index
+			return true, {}
+		}
+		if candidate.close != nil {
+			candidate.close(candidate.data)
+		}
+		fallback.last_error = err
+		if index == 0 && fallback.count > 1 {
+			fallback.disabled_path_hash = path_hash(path)
+		}
+	}
+	if !fallback.last_error.present {
+		fallback.last_error = make_error("no preview source could open %s", path)
+	}
+	if fallback.path != "" {
+		delete(fallback.path)
+		fallback.path = ""
+	}
+	return false, fallback.last_error
+}
+
+try_next :: proc(fallback: ^Fallback) -> bool {
+	if fallback.path == "" {
+		return false
+	}
+	start := fallback.active + 1
+	if fallback.active < 0 {
+		start = 0
+	}
+	if start >= fallback.count {
+		return false
+	}
+	if fallback.active >= 0 {
+		if close := fallback.sources[fallback.active].close; close != nil {
+			close(fallback.sources[fallback.active].data)
+		}
+	}
+	fallback.active = -1
+	for index in start ..< fallback.count {
+		candidate := fallback.sources[index]
+		if candidate.open == nil {
+			continue
+		}
+		opened, err := candidate.open(candidate.data, fallback.path, u32(fallback.out_w))
+		if !opened {
+			if candidate.close != nil {
+				candidate.close(candidate.data)
+			}
+			fallback.last_error = err
+			continue
+		}
+		if fallback.has_seek && candidate.seek != nil {
+			if !candidate.seek(candidate.data, fallback.last_seek) {
+				if candidate.close != nil {
+					candidate.close(candidate.data)
+				}
+				continue
+			}
+		}
+		fallback.active = index
+		return true
+	}
+	return false
+}
+
+fallback_info :: proc(data: rawptr) -> Info {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return {}
+	}
+	if info := fallback.sources[fallback.active].info; info != nil {
+		return info(fallback.sources[fallback.active].data)
+	}
+	return {}
+}
+
+fallback_seek :: proc(data: rawptr, seconds: f64) -> bool {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return false
+	}
+	fallback.last_seek = seconds
+	fallback.has_seek = true
+	if seek := fallback.sources[fallback.active].seek; seek != nil {
+		return seek(fallback.sources[fallback.active].data, seconds)
+	}
+	return false
+}
+
+fallback_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return 0, 0, false
+	}
+	if read := fallback.sources[fallback.active].read; read != nil {
+		pts, dur, ok = read(fallback.sources[fallback.active].data, dst)
+		if ok {
+			return
+		}
+	}
+	if fallback.active == 0 && fallback.count > 1 && fallback.path != "" {
+		fallback.disabled_path_hash = path_hash(fallback.path)
+	}
+	if !try_next(fallback) {
+		return 0, 0, false
+	}
+	if read := fallback.sources[fallback.active].read; read != nil {
+		return read(fallback.sources[fallback.active].data, dst)
+	}
+	return 0, 0, false
+}

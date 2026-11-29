@@ -1,6 +1,5 @@
 package main
 
-import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -102,16 +101,7 @@ free_import_lines :: proc(lines: [dynamic]string) {
 
 @(test)
 test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
-	root := ""
-	for candidate in ([]string{"src", "../../src"}) {
-		probe := filepath.join({candidate, "testargs"})
-		exists := os.exists(probe)
-		delete(probe)
-		if exists {
-			root = candidate
-			break
-		}
-	}
+	root := find_src_root()
 	if root == "" {
 		testing.fail_now(t, "could not locate the src tree from the test working directory")
 	}

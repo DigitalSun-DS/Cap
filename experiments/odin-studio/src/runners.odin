@@ -24,11 +24,6 @@ mux_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
-child_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	run_child_test()
-	return .Done
-}
-
 record_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	source := recorder.Source{kind = .Display, display_index = args.record_display}
 	if args.has_record_area {
@@ -129,7 +124,6 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"encode", encode_runner},
 	{"mic", mic_runner},
 	{"mux", mux_runner},
-	{"child", child_runner},
 	{"record", record_runner},
 	{"decode", decode_runner},
 	{"decode-compare", decode_compare_runner},
@@ -142,6 +136,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 }
 
 dispatch_test :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	args.name = harness.runner_name(args.name)
 	if ui_test_exists(args.name) {
 		return .Open_Ui
 	}

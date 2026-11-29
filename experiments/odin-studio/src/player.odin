@@ -7,6 +7,8 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "media"
+import "media_ffmpeg"
 import "mf"
 import "model"
 import "playback_engine"
@@ -60,6 +62,13 @@ cut_timing_span :: proc(label: string, start: time.Tick) {
 	fmt.eprintf("cut-timing %8.2f ms %s %.2f ms\n", cut_timing_now(), label, elapsed)
 }
 
+Player_Cell :: struct {
+	mf:       mf.Reader,
+	ffmpeg:   media_ffmpeg.Session,
+	fallback: media.Fallback,
+	reader:   playback_engine.Reader,
+}
+
 Player :: struct {
 	node: ^bui.BKNode,
 	win:  ^bui.BKWindow,
@@ -71,7 +80,7 @@ Player :: struct {
 	render_period: f64,
 	frame_calls: u64,
 	draw_calls: u64,
-	reader_cells: [2]^mf.Reader,
+	reader_cells: [2]^Player_Cell,
 	initialized: bool,
 }
 
@@ -84,11 +93,36 @@ Player_Class: bui.BKCustomClass
 // ---------------------------------------------------------------------------
 // Media Foundation reader adapter
 
-mf_reader_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, string) {
-	return mf.open(cast(^mf.Reader)data, path, out_w)
+mf_reader_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
+	reader := cast(^mf.Reader)data
+	opened, err := mf.open(reader, path, out_w)
+	if !opened {
+		if err == "" {
+			return false, media.make_error("Media Foundation rejected the source")
+		}
+		fmt.eprintln("preview: Media Foundation unavailable, using FFmpeg:", err)
+		result := media.make_error("%s", err)
+		delete(err)
+		return false, result
+	}
+	info := mf.info(reader)
+	width := int(info.Out_W)
+	height := int(info.Out_H)
+	if width <= 0 || height <= 0 {
+		mf.close(reader)
+		return false, media.make_error("Media Foundation returned no frame size")
+	}
+	probe := make([]u32, width * height)
+	defer delete(probe)
+	if _, _, ok := mf.read_next_argb(reader, probe); !ok || reader.unsupported {
+		fmt.eprintln("preview: Media Foundation cannot decode the source, using FFmpeg")
+		mf.close(reader)
+		return false, media.make_error("Media Foundation cannot decode %s", path)
+	}
+	return true, {}
 }
 
-mf_reader_info :: proc(data: rawptr) -> playback_engine.Reader_Info {
+mf_reader_info :: proc(data: rawptr) -> media.Info {
 	info := mf.info(cast(^mf.Reader)data)
 	fps := info.Fps_D > 0 ? f64(info.Fps_N) / f64(info.Fps_D) : 30
 	return {
@@ -110,7 +144,7 @@ mf_reader_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
 
-mf_reader :: proc(cell: ^mf.Reader) -> playback_engine.Reader {
+mf_reader :: proc(cell: ^mf.Reader) -> media.Source {
 	return {
 		data = rawptr(cell),
 		open = mf_reader_open,
@@ -119,6 +153,14 @@ mf_reader :: proc(cell: ^mf.Reader) -> playback_engine.Reader {
 		read = mf_reader_read,
 		close = mf_reader_close,
 	}
+}
+
+player_cell_reader :: proc(cell: ^Player_Cell) -> playback_engine.Reader {
+	cell.fallback = media.new_fallback(
+		[]media.Source{mf_reader(&cell.mf), media_ffmpeg.source(&cell.ffmpeg)},
+	)
+	cell.reader = media.source(&cell.fallback)
+	return cell.reader
 }
 
 mf_thread_init :: proc() -> (bool, string) {
@@ -140,15 +182,18 @@ player_init :: proc(win: ^bui.BKWindow) {
 	player.win = win
 	player.tick_origin = time.tick_now()
 	player.tick_origin_set = true
-	player.reader_cells[0] = new(mf.Reader)
-	player.reader_cells[1] = new(mf.Reader)
+	for index in 0 ..< 2 {
+		cell := new(Player_Cell)
+		_ = player_cell_reader(cell)
+		player.reader_cells[index] = cell
+	}
 	playback_engine.init(
 		&player.engine,
 		playback_config,
 		preview_width_cap,
 		player_stage_enabled,
-		mf_reader(player.reader_cells[0]),
-		mf_reader(player.reader_cells[1]),
+		player.reader_cells[0].reader,
+		player.reader_cells[1].reader,
 		{thread_init = mf_thread_init, thread_shutdown = mf_thread_shutdown},
 	)
 	player.initialized = true
@@ -177,8 +222,9 @@ player_shutdown :: proc() {
 		playback_engine.shutdown(&player.engine)
 	}
 	for index in 0 ..< 2 {
-		if player.reader_cells[index] != nil {
-			free(player.reader_cells[index])
+		if cell := player.reader_cells[index]; cell != nil {
+			media_ffmpeg.session_close(&cell.ffmpeg)
+			free(cell)
 			player.reader_cells[index] = nil
 		}
 	}

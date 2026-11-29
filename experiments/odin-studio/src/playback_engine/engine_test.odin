@@ -2,6 +2,7 @@ package playback_engine
 
 import "core:testing"
 
+import "../media"
 import "../model"
 
 Fake_Frame :: struct {
@@ -21,13 +22,16 @@ Fake :: struct {
 	fail:    bool,
 }
 
-fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, string) {
+fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 	fake := cast(^Fake)data
 	fake.opened += 1
 	fake.index = 0
 	_ = path
 	_ = out_w
-	return fake.open_ok, ""
+	if !fake.open_ok {
+		return false, media.make_error("fake open failed")
+	}
+	return true, {}
 }
 
 fake_info :: proc(data: rawptr) -> Reader_Info {
@@ -340,4 +344,64 @@ test_read_failures_end_the_source :: proc(t: ^testing.T) {
 	testing.expect(t, engine.source_eof, "the source reports end of stream")
 	testing.expect(t, failed(&engine), "eight failures surface an error")
 	testing.expect(t, engine.queue.len == 0, "no failed read is queued")
+}
+
+@(test)
+test_engine_opens_a_fallback_source :: proc(t: ^testing.T) {
+	primary := make_fake()
+	secondary := make_fake()
+	defer delete(primary.frames)
+	defer delete(secondary.frames)
+	primary.open_ok = false
+	for index in 0 ..< 8 {
+		append(&secondary.frames, frame(f64(index) / 30))
+	}
+	fallback := media.new_fallback([]media.Source{fake_reader(&primary), fake_reader(&secondary)})
+	engine: Engine
+	init(
+		&engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		1280,
+		false,
+		media.source(&fallback),
+		fake_reader(&primary),
+		{},
+	)
+	defer shutdown(&engine)
+
+	play(&engine, "rotated.mp4", 0, 1, 320, 180)
+	result := pump(&engine, false)
+	testing.expect(t, result == .Opened, "the pump opened the fallback")
+	testing.expect(t, primary.opened == 1, "the primary was tried once")
+	testing.expect(t, secondary.opened == 1, "the fallback opened")
+	testing.expect(t, engine.queue.len == 1, "the fallback frame is queued")
+	testing.expect(t, !failed(&engine), "a working fallback is not an error")
+}
+
+@(test)
+test_engine_reports_both_source_failures :: proc(t: ^testing.T) {
+	primary := make_fake()
+	secondary := make_fake()
+	defer delete(primary.frames)
+	defer delete(secondary.frames)
+	primary.open_ok = false
+	secondary.open_ok = false
+	fallback := media.new_fallback([]media.Source{fake_reader(&primary), fake_reader(&secondary)})
+	engine: Engine
+	init(
+		&engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		1280,
+		false,
+		media.source(&fallback),
+		fake_reader(&primary),
+		{},
+	)
+	defer shutdown(&engine)
+
+	play(&engine, "missing.mp4", 0, 1, 320, 180)
+	testing.expect(t, pump(&engine, false) == .Failed, "both failures are reported")
+	testing.expect(t, primary.opened == 1 && secondary.opened == 1, "both backends were tried")
+	testing.expect(t, failed(&engine), "the error latch is set")
+	testing.expect(t, !seek_pending(&engine), "no pending seek is left behind")
 }
