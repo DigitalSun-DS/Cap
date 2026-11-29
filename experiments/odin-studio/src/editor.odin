@@ -1267,130 +1267,110 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	}
 }
 
-timeline_hit :: proc(x: f32, width: f32) -> (index: int, edge: int) {
-	result := editor_state.hit(&editor.timeline, editor_view(), x, width)
-	return result.index, result.edge
-}
-
 timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent) -> c.int {
 	context = runtime.default_context()
+	kind: editor_state.Input_Kind
 	switch e.type {
 	case bui.BK_CUSTOM_PRESS:
-		if e.button != 1 || len(editor.timeline.clips) == 0 {
-			return 0
-		}
-		index, edge := timeline_hit(e.x, timeline_node_width())
-		if index >= 0 {
-			editor.selected = index
-			if edge == -1 {
-				editor_begin_trim(index, true, e.x)
-				return 1
-			}
-			if edge == 1 {
-				editor_begin_trim(index, false, e.x)
-				return 1
-			}
-		} else {
-			editor.selected = -1
-		}
-		editor.drag_mode = .Scrub
-		editor_begin_scrub(e.x)
-		return 1
+		kind = .Press
 	case bui.BK_CUSTOM_MOTION:
-		if editor.drag_mode == .Scrub {
-			editor_scrub_to(e.x)
-			return 1
-		}
-		if editor.trim.mode != .None {
-			editor_drag_trim(e.x)
-			return 1
-		}
-		_, edge := timeline_hit(e.x, timeline_node_width())
-		bui.BK_custom_set_cursor(node, edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)
+		kind = .Motion
 	case bui.BK_CUSTOM_RELEASE:
-		if editor.drag_mode == .Scrub {
-			editor.drag_mode = .None
-			editor_end_scrub()
-			return 1
-		}
-		if editor.trim.mode != .None {
-			editor_end_trim()
-			return 1
-		}
+		kind = .Release
 	case bui.BK_CUSTOM_WHEEL:
-		factor := math.pow(1.2, -f64(e.wheel_y))
-		editor_zoom(e.x, factor)
-		return 1
+		kind = .Wheel
 	case bui.BK_CUSTOM_KEY:
-		if e.keysym == nil {
-			return 0
-		}
-		key := string(e.keysym)
-		ctrl := (e.mods & bui.BK_CTRL) != 0
-		shift := (e.mods & bui.BK_SHIFT) != 0
-		switch key {
-		case "space":
-			editor_toggle_play()
-			return 1
-		case "Delete", "BackSpace":
-			editor_delete_selected()
-			return 1
-		case "s":
-			if ctrl {
-				save_project()
-			} else {
-				editor_split_at_playhead()
-			}
-			return 1
-		case "e":
-			if ctrl {
-				export_timeline()
-				return 1
-			}
-		case "o":
-			if ctrl {
-				open_recording()
-				return 1
-			}
-		case "z":
-			if ctrl {
-				if shift {
-					editor_redo()
-				} else {
-					editor_undo()
-				}
-				return 1
-			}
-		case "y":
-			if ctrl {
-				editor_redo()
-				return 1
-			}
-		case "Escape":
-			editor.selected = -1
-			editor_refresh_speed()
-			editor_invalidate_timeline()
-			return 1
-		case "Home":
-			editor_pause()
-			editor_show_time(0, true)
-			return 1
-		case "End":
-			editor_pause()
-			editor_show_time(editor_duration(), true)
-			return 1
-		case "Left", "Right":
-			editor_pause()
-			step := shift ? 1.0 : 1.0 / 30.0
-			if key == "Left" {
-				step = -step
-			}
-			editor_show_time(clamp(editor.playhead + step, 0, editor_duration()), true)
-			return 1
-		}
+		kind = .Key
 	case:
+		return 0
 	}
-	return 0
+
+	mods: editor_state.Input_Mods
+	if (e.mods & bui.BK_CTRL) != 0 {
+		mods += {.Ctrl}
+	}
+	if (e.mods & bui.BK_SHIFT) != 0 {
+		mods += {.Shift}
+	}
+	key := ""
+	if e.keysym != nil {
+		key = string(e.keysym)
+	}
+	drag := editor_state.Drag_Mode.None
+	if editor.drag_mode == .Scrub {
+		drag = .Scrub
+	} else if editor.trim.mode != .None {
+		drag = .Trim
+	}
+
+	action := editor_state.timeline_action(
+		&editor.timeline,
+		editor_view(),
+		drag,
+		{
+			kind = kind,
+			x = e.x,
+			button = int(e.button),
+			wheel = e.wheel_y,
+			key = key,
+			mods = mods,
+		},
+		timeline_node_width(),
+	)
+
+	switch action.kind {
+	case .Begin_Trim:
+		editor.selected = action.index
+		editor_begin_trim(action.index, action.edge == -1, action.x)
+	case .Begin_Scrub:
+		editor.selected = action.index
+		editor.drag_mode = .Scrub
+		editor_begin_scrub(action.x)
+	case .Scrub_To:
+		editor_scrub_to(action.x)
+	case .End_Scrub:
+		editor.drag_mode = .None
+		editor_end_scrub()
+	case .Trim_To:
+		editor_drag_trim(action.x)
+	case .End_Trim:
+		editor_end_trim()
+	case .Hover_Edge:
+		bui.BK_custom_set_cursor(node, action.edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)
+	case .Zoom:
+		editor_zoom(action.x, action.factor)
+	case .Toggle_Play:
+		editor_toggle_play()
+	case .Delete_Selected:
+		editor_delete_selected()
+	case .Split:
+		editor_split_at_playhead()
+	case .Save:
+		save_project()
+	case .Export:
+		export_timeline()
+	case .Open:
+		open_recording()
+	case .Undo:
+		editor_undo()
+	case .Redo:
+		editor_redo()
+	case .Deselect:
+		editor.selected = -1
+		editor_refresh_speed()
+		editor_invalidate_timeline()
+	case .Home:
+		editor_pause()
+		editor_show_time(0, true)
+	case .End:
+		editor_pause()
+		editor_show_time(editor_duration(), true)
+	case .Step_Backward, .Step_Forward:
+		editor_pause()
+		editor_show_time(clamp(editor.playhead + action.step, 0, editor_duration()), true)
+	case .None:
+	}
+	return action.handled ? 1 : 0
 }
 
 editor_handoff_activate :: proc(data: rawptr, output: f64) -> bool {
@@ -1443,6 +1423,13 @@ editor_advance_playing :: proc() {
 			pending_ready = !editor.prepared.has_audio || preview_audio_pending_ready()
 		}
 	}
+	cut_timing_mark(
+		"editor.cut_check staged=%v pending=%v audio=%v prepared=%v",
+		staged_ready,
+		pending_ready,
+		preview_audio_active(),
+		editor.prepared.valid,
+	)
 	action := editor_state.cut_action(
 		&editor.timeline,
 		editor.active_clip,

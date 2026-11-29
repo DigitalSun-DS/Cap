@@ -11,8 +11,8 @@ import "core:time"
 import "base:runtime"
 
 import "audio_align"
+import "loop"
 import "pacing"
-import "queue"
 import "session_state"
 import "wav"
 
@@ -43,7 +43,7 @@ Session :: struct {
 	mic:             Mic,
 	system_audio:    System_Audio,
 	capture:         Capture,
-	queue:           queue.Frame_Queue,
+	loop:            loop.Loop,
 	worker:          ^thread.Thread,
 	enc_worker:      ^thread.Thread,
 	stop:            b32,
@@ -54,9 +54,6 @@ Session :: struct {
 	encoder_name:    string,
 	output_width:    int,
 	output_height:   int,
-	captured_frames: int,
-	encoded_frames:  int,
-	queue_drops:     u64,
 	device_tick:     time.Tick,
 	start_tick:      time.Tick,
 	started:         time.Time,
@@ -81,72 +78,42 @@ recordings_dir :: proc() -> string {
 	return dir
 }
 
+capture_loop_frame :: proc(data: rawptr) -> []u8 {
+	return capture_buffer(cast(^Capture)data)
+}
+
+capture_loop_lost :: proc(data: rawptr) -> bool {
+	return capture_lost(cast(^Capture)data)
+}
+
+capture_loop_error :: proc(data: rawptr) -> string {
+	return capture_error(cast(^Capture)data)
+}
+
+encoder_loop_write :: proc(data: rawptr, frame: []u8) -> bool {
+	return encoder_write(cast(^Encoder)data, frame)
+}
+
 encoder_worker :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
-	q := &session.queue
+	recording := &session.loop
 
 	if stall := session.options.encoder_stall_ms; stall > 0 {
 		// Test hook: one sleep before the first write, then normal pacing.
 		time.sleep(time.Duration(stall) * time.Millisecond)
 	}
 
-	last_slot := -1
-	frame_slot := -1
-	frame_index: u64
-	have_frame := false
-
-	for !sync.atomic_load(&session.encoder_failed) {
-		if !have_frame {
-			if entry, ok := queue.frame_queue_take(q); ok {
-				frame_slot = entry.slot
-				frame_index = entry.index
-				have_frame = true
-			}
-		}
-
-		if !have_frame && last_slot < 0 {
-			if queue.frame_queue_finished(q) {
-				break
-			}
+	encoder_loop: for {
+		elapsed := time.duration_nanoseconds(time.tick_since(session.start_tick))
+		switch loop.encoder_step(recording, elapsed) {
+		case .Finished, .Failed:
+			break encoder_loop
+		case .Wrote:
+		case .Idle:
 			time.sleep(1 * time.Millisecond)
-			continue
-		}
-
-		target := pacing.frames_for_span(time.tick_since(session.start_tick), session.options.fps)
-		index, claimed := queue.frame_queue_claim(q, target)
-		if !claimed {
-			if queue.frame_queue_finished(q) {
-				break
-			}
-			time.sleep(1 * time.Millisecond)
-			continue
-		}
-
-		use_frame := have_frame && (frame_index <= u64(index) || last_slot < 0)
-		source := use_frame ? frame_slot : last_slot
-		if source < 0 {
-			continue
-		}
-		if !encoder_write(&session.enc, q.buffers[source]) {
-			sync.atomic_store(&session.encoder_failed, true)
-			break
-		}
-		_ = sync.atomic_add(&session.encoded_frames, 1)
-		if use_frame {
-			if last_slot >= 0 {
-				queue.frame_queue_release(q, last_slot)
-			}
-			last_slot = frame_slot
-			have_frame = false
 		}
 	}
-
-	if have_frame {
-		queue.frame_queue_release(q, frame_slot)
-	}
-	if last_slot >= 0 {
-		queue.frame_queue_release(q, last_slot)
-	}
+	loop.finish_encoder(recording)
 }
 
 capture_worker :: proc(_: ^thread.Thread) {
@@ -170,55 +137,21 @@ capture_worker :: proc(_: ^thread.Thread) {
 		return
 	}
 
-	interval := time.Second / time.Duration(max(session.options.fps, 1))
-	interval_ns := time.duration_nanoseconds(interval)
 	base := time.tick_now()
-	last_ns: i64
-	for !sync.atomic_load(&session.stop) {
+	capture_loop: for !sync.atomic_load(&session.stop) {
 		_ = capture_poll(&session.capture, 5)
-
-		if capture_lost(&session.capture) {
-			message := capture_error(&session.capture)
-			if message == "" {
-				message = "capture stopped"
-			}
+		elapsed := time.duration_nanoseconds(time.tick_since(base))
+		switch loop.capture_step(&session.loop, elapsed) {
+		case .Failed:
+			message := loop.error_text(&session.loop)
 			n := min(len(message), len(session.capture_error) - 1)
 			copy(session.capture_error[:n], message)
 			session.capture_error[n] = 0
 			sync.atomic_store(&session.stop, true)
-			break
-		}
-
-		if sync.atomic_load(&session.encoder_failed) {
-			message := "the encoder stopped accepting frames"
-			n := min(len(message), len(session.capture_error) - 1)
-			copy(session.capture_error[:n], message)
-			session.capture_error[n] = 0
-			sync.atomic_store(&session.stop, true)
-			break
-		}
-
-		due, next_last_ns := pacing.tick_due(
-			time.duration_nanoseconds(time.tick_since(base)),
-			last_ns,
-			interval_ns,
-		)
-		if due {
-			frame := capture_buffer(&session.capture)
-			if len(frame) == 0 {
-				time.sleep(1 * time.Millisecond)
-				continue
-			}
-			dropped, queued := queue.frame_queue_push(&session.queue, frame)
-			if dropped {
-				_ = sync.atomic_add(&session.queue_drops, 1)
-			}
-			if queued {
-				_ = sync.atomic_add(&session.captured_frames, 1)
-			}
-			last_ns = next_last_ns
-		} else {
+			break capture_loop
+		case .Idle:
 			time.sleep(1 * time.Millisecond)
+		case .Pushed, .Evicted:
 		}
 	}
 
@@ -276,9 +209,6 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	session.encoder_name = ""
 	session.output_width = 0
 	session.output_height = 0
-	session.captured_frames = 0
-	session.encoded_frames = 0
-	session.queue_drops = 0
 	session.mic.first_offset_ns = 0
 	session.mic.origin = {}
 	session.system_audio.first_offset_ns = 0
@@ -343,7 +273,18 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	session.final_path = final_path
 	session.video_path = video_path
 	session.audio_path = audio_path
-	queue.frame_queue_init(&session.queue, src_w * src_h * 4)
+	loop.init(
+		&session.loop,
+		src_w * src_h * 4,
+		opts.fps,
+		{
+			data = rawptr(&session.capture),
+			frame = capture_loop_frame,
+			lost = capture_loop_lost,
+			error = capture_loop_error,
+		},
+		{data = rawptr(&session.enc), write = encoder_loop_write},
+	)
 
 	session.device_tick = time.tick_now()
 	mic_err := ""
@@ -367,7 +308,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 		stop_worker()
 		mic_free(&session.mic)
 		system_audio_free(&session.system_audio)
-		queue.frame_queue_destroy(&session.queue)
+		loop.destroy(&session.loop)
 		encoder_abort(&session.enc)
 		return "", "could not start the encoder worker"
 	}
@@ -387,14 +328,14 @@ session_stop :: proc() -> (path: string, err: string) {
 		time.tick_diff(session.start_tick, stop_tick),
 		session.options.fps,
 	)
-	_ = queue.frame_queue_finish(&session.queue, final_frames)
+	loop.finish(&session.loop, final_frames)
 	stop_worker()
 	system_audio_stop(&session.system_audio)
 	mic_stop(&session.mic)
 	stop_encoder_worker()
 
-	queue.frame_queue_destroy(&session.queue)
-	enc_frames := sync.atomic_load(&session.encoded_frames)
+	enc_frames := sync.atomic_load(&session.loop.encoded)
+	loop.destroy(&session.loop)
 	encoded, enc_err := encoder_finish(&session.enc)
 	if !encoded {
 		mic_free(&session.mic)
@@ -529,15 +470,15 @@ session_seconds :: proc() -> int {
 }
 
 session_frames :: proc() -> int {
-	return sync.atomic_load(&session.encoded_frames)
+	return sync.atomic_load(&session.loop.encoded)
 }
 
 session_stats :: proc() -> Session_Stats {
 	pre_roll := time.tick_diff(session.device_tick, session.start_tick)
 	return {
-		captured_frames = sync.atomic_load(&session.captured_frames),
-		encoded_frames  = sync.atomic_load(&session.encoded_frames),
-		queue_drops     = sync.atomic_load(&session.queue_drops),
+		captured_frames = sync.atomic_load(&session.loop.captured),
+		encoded_frames  = sync.atomic_load(&session.loop.encoded),
+		queue_drops     = sync.atomic_load(&session.loop.drops),
 		mic_start_ms    = audio_align.audio_start_ms(
 			sync.atomic_load(&session.mic.first_offset_ns),
 			time.duration_nanoseconds(pre_roll),

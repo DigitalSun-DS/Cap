@@ -108,6 +108,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5", perf_gates = "drag_accepted>=30"},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
+	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
@@ -128,6 +129,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "player-engine", preferred = true, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
 	{name = "scrub-engine", preferred = true, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
 	{name = "preview-audio-engine", preferred = true, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
+	{name = "record-engine", preferred = true, timeout = "60", gates = "base_frames>=300;base_repeats=0;base_drops=0;stall_frames>=300;stall_drops>=1;stall_repeats>=1"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
@@ -326,6 +328,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"audio-align", "", .Pure, .Package, "src/recorder/audio_align", "odin", "audio offset alignment and mic/system mix", false, .None},
 	{"pacing", "", .Pure, .Package, "src/recorder/pacing", "odin", "CFR frame counts and encoder tick scheduling", false, .None},
 	{"session-state", "", .Pure, .Package, "src/recorder/session_state", "odin", "capture start/stop planning, output size and notes", false, .None},
+	{"loop", "", .Pure, .Package, "src/recorder/loop", "odin", "capture and encoder pacing, eviction and frame repeat", false, .None},
+	{"render-check", "", .Pure, .Package, "src/render_check", "odin", "RGBA image comparison and diff images", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
@@ -338,12 +342,14 @@ TEST_SPECS := [?]Test_Spec {
 	{"player-engine", "", .Software, .Headless, "", "video file", "player pump and fallback over the FFmpeg source port", true, .Tiny_File},
 	{"scrub-engine", "", .Software, .Headless, "", "video file", "scrub cache and fallback over the FFmpeg source port", true, .Tiny_File},
 	{"preview-audio-engine", "", .Software, .Headless, "", "video file", "preview audio pump and prepared cut over the FFmpeg reader", true, .Tiny_File},
+	{"record-engine", "--record-engine-test", .Software, .Headless, "", "none", "capture and encoder loop over a synthetic frame source", true, .None},
 	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
 	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", true, .None},
 	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", true, .File},
 	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", true, .None},
 	{"smoke", "--smoke", .Hardware, .App, "", "window, GPU", "native window created and rendered", true, .None},
 	{"shot", "--shot", .Hardware, .App, "", "video file or project, GPU", "offscreen render and scrub drag snapshot", true, .File_Or_Project},
+	{"render", "--render-test", .Software, .App, "", "GPU raster", "offscreen app render compared with committed goldens", true, .None},
 	{"commands", "--commands-test", .Software, .App, "", "video file or project", "windowless editor commands: split, delete, undo, speed, trim, save", true, .File_Or_Project},
 	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, .File},
 	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, .Compare_File},
@@ -829,6 +835,21 @@ test_path :: proc(name: string) -> string {
 	defer delete(dir)
 	_ = os2.make_directory_all(dir)
 	return filepath.join([]string{dir, name}) or_else name
+}
+
+goldens_dir :: proc() -> string {
+	if dir := os.get_env("CAP_GOLDENS_DIR"); dir != "" {
+		return dir
+	}
+	dir := work_dir()
+	defer delete(dir)
+	return filepath.join([]string{dir, "..", "goldens", "render"}) or_else "goldens/render"
+}
+
+goldens_update :: proc() -> bool {
+	value := os.get_env("CAP_UPDATE_GOLDENS")
+	defer delete(value)
+	return value != "" && value != "0"
 }
 
 test_wait :: proc(label: string, timeout: time.Duration, ready: proc() -> bool) -> bool {

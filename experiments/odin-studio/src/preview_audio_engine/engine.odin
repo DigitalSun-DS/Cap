@@ -20,6 +20,15 @@ CHANNELS :: audio_ring.CHANNELS
 DEFAULT_RING_FRAMES :: 96000
 PREBUFFER :: playback_engine.AUDIO_START.prebuffer
 PREBUFFER_WAIT :: 700 * time.Millisecond
+MANUAL_PUMP_LIMIT :: 4096
+READ_CHUNK :: 16384
+FRAME_BYTES :: CHANNELS * 2
+
+Reader_Step :: enum u8 {
+	Idle,
+	Progress,
+	Finished,
+}
 
 Track :: audio_graph.Track
 
@@ -46,6 +55,9 @@ Session :: struct {
 	failed:         b32,
 	eof:            b32,
 	started:        b32,
+	opened:         b32,
+	finished:       b32,
+	read_failed:    b32,
 	worker:         ^thread.Thread,
 	reader:         Reader,
 	tracks:         [dynamic]Track,
@@ -53,6 +65,9 @@ Session :: struct {
 	output_span:    f64,
 	base_output:    f64,
 	signed_latency: bool,
+	read_buffer:    [READ_CHUNK]u8,
+	read_len:       int,
+	read_offset:    int,
 }
 
 Engine :: struct {
@@ -63,6 +78,7 @@ Engine :: struct {
 	mutex:       sync.Mutex,
 	factory:     Reader_Factory,
 	ring_frames: int,
+	manual:      bool,
 }
 
 init :: proc(
@@ -75,10 +91,21 @@ init :: proc(
 	engine.pending = NONE
 	engine.factory = factory
 	engine.ring_frames = max(ring_frames, RATE)
+	engine.manual = false
 	engine.sink.device = device
 	for &session in engine.sessions {
 		session.engine = engine
 	}
+}
+
+init_manual :: proc(
+	engine: ^Engine,
+	factory: Reader_Factory,
+	device: audio_sink.Device,
+	ring_frames := DEFAULT_RING_FRAMES,
+) {
+	init(engine, factory, device, ring_frames)
+	engine.manual = true
 }
 
 shutdown :: proc(engine: ^Engine) {
@@ -167,6 +194,11 @@ begin :: proc(
 	sync.atomic_store(&session.eof, false)
 	sync.atomic_store(&session.active, false)
 	sync.atomic_store(&session.started, false)
+	sync.atomic_store(&session.opened, false)
+	sync.atomic_store(&session.finished, false)
+	sync.atomic_store(&session.read_failed, false)
+	session.read_len = 0
+	session.read_offset = 0
 	if engine.factory.make == nil {
 		session_stop(engine, session)
 		return false
@@ -177,6 +209,10 @@ begin :: proc(
 		return false
 	}
 	session.engine = engine
+	if engine.manual {
+		spawn_reader(session)
+		return true
+	}
 	session.worker = thread.create(worker)
 	if session.worker == nil {
 		session_stop(engine, session)
@@ -187,14 +223,8 @@ begin :: proc(
 	return true
 }
 
-worker :: proc(t: ^thread.Thread) {
-	context = runtime.default_context()
-	session := cast(^Session)t.data
-	if session == nil || session.engine == nil {
-		return
-	}
+spawn_reader :: proc(session: ^Session) -> bool {
 	engine := session.engine
-
 	sync.lock(&engine.mutex)
 	tracks := session.tracks[:]
 	speed := session.speed
@@ -204,50 +234,70 @@ worker :: proc(t: ^thread.Thread) {
 	if !session.reader.spawn(session.reader.data, tracks, speed, output_span) {
 		sync.atomic_store(&session.failed, true)
 		sync.atomic_store(&session.eof, true)
-		return
+		return false
 	}
 
 	sync.lock(&engine.mutex)
+	sync.atomic_store(&session.opened, true)
 	sync.atomic_store(&session.started, true)
 	should_stop := bool(sync.atomic_load(&session.stop))
 	sync.unlock(&engine.mutex)
 	if should_stop {
 		session.reader.kill(session.reader.data)
 	}
+	return true
+}
 
-	buffer: [16384]u8
-	for !bool(sync.atomic_load(&session.stop)) {
+step :: proc(session: ^Session) -> Reader_Step {
+	if session == nil || session.reader.data == nil || session.reader.poll == nil {
+		return .Finished
+	}
+	if bool(sync.atomic_load(&session.stop)) || bool(sync.atomic_load(&session.eof)) {
+		return .Finished
+	}
+	if session.read_offset >= session.read_len {
 		has_data, exited := session.reader.poll(session.reader.data)
 		if exited {
-			break
+			return .Finished
 		}
 		if !has_data {
-			time.sleep(1 * time.Millisecond)
-			continue
+			return .Idle
 		}
-		n, read_ok := session.reader.read(session.reader.data, buffer[:])
-		if n > 0 {
-			samples := n / 2
-			frames := samples / CHANNELS
-			if frames > 0 {
-				source := cast([^]i16)rawptr(&buffer[0])
-				interleaved := source[: frames * CHANNELS]
-				written := 0
-				for written < frames && !bool(sync.atomic_load(&session.stop)) {
-					written += audio_ring.write(&session.ring, interleaved[written * CHANNELS:])
-					if written < frames {
-						time.sleep(2 * time.Millisecond)
-					}
-				}
-			}
+		n, ok := session.reader.read(session.reader.data, session.read_buffer[:])
+		if !ok {
+			sync.atomic_store(&session.read_failed, true)
 		}
-		if !read_ok {
-			break
+		session.read_len = (max(n, 0) / FRAME_BYTES) * FRAME_BYTES
+		session.read_offset = 0
+		if session.read_len == 0 {
+			return bool(sync.atomic_load(&session.read_failed)) ? .Finished : .Idle
 		}
 	}
+	frames := session.read_len / FRAME_BYTES
+	offset := session.read_offset / FRAME_BYTES
+	samples := cast([^]i16)rawptr(&session.read_buffer[0])
+	written := audio_ring.write(&session.ring, samples[offset * CHANNELS:frames * CHANNELS])
+	if written > 0 {
+		session.read_offset += written * FRAME_BYTES
+	}
+	if session.read_offset < session.read_len {
+		return written > 0 ? .Progress : .Idle
+	}
+	return bool(sync.atomic_load(&session.read_failed)) ? .Finished : .Progress
+}
+
+finish_session :: proc(session: ^Session) {
+	engine := session.engine
+	if engine == nil || session.reader.data == nil || session.reader.wait == nil {
+		return
+	}
+	if bool(sync.atomic_load(&session.finished)) {
+		return
+	}
+	sync.atomic_store(&session.finished, true)
 
 	exited, code := session.reader.wait(session.reader.data, 2 * time.Second)
-	if !exited {
+	if !exited && session.reader.kill != nil {
 		session.reader.kill(session.reader.data)
 		exited, code = session.reader.wait(session.reader.data, 2 * time.Second)
 	}
@@ -260,9 +310,41 @@ worker :: proc(t: ^thread.Thread) {
 	sync.atomic_store(&session.eof, true)
 }
 
+pump_session :: proc(engine: ^Engine, session: ^Session) {
+	for _ in 0 ..< MANUAL_PUMP_LIMIT {
+		if buffered_seconds(engine) >= PREBUFFER || bool(sync.atomic_load(&session.eof)) {
+			return
+		}
+		if step(session) == .Finished {
+			finish_session(session)
+			return
+		}
+	}
+}
+
+worker :: proc(t: ^thread.Thread) {
+	context = runtime.default_context()
+	session := cast(^Session)t.data
+	if session == nil || session.engine == nil {
+		return
+	}
+	if !spawn_reader(session) {
+		return
+	}
+	for {
+		#partial switch step(session) {
+		case .Idle:
+			time.sleep(1 * time.Millisecond)
+		case .Finished:
+			finish_session(session)
+			return
+		}
+	}
+}
+
 session_stop :: proc(engine: ^Engine, session: ^Session) {
-	if session.worker == nil && session.ring.frames == 0 && len(session.tracks) == 0 &&
-	   session.reader.data == nil {
+	if !bool(sync.atomic_load(&session.opened)) && session.ring.frames == 0 &&
+	   len(session.tracks) == 0 && session.reader.data == nil {
 		return
 	}
 	sync.atomic_store(&session.stop, true)
@@ -275,6 +357,8 @@ session_stop :: proc(engine: ^Engine, session: ^Session) {
 		thread.join(session.worker)
 		thread.destroy(session.worker)
 		session.worker = nil
+	} else if engine.manual && bool(sync.atomic_load(&session.opened)) {
+		finish_session(session)
 	}
 	if session.reader.close != nil {
 		session.reader.close(session.reader.data)
@@ -286,6 +370,11 @@ session_stop :: proc(engine: ^Engine, session: ^Session) {
 	sync.atomic_store(&session.eof, false)
 	sync.atomic_store(&session.active, false)
 	sync.atomic_store(&session.started, false)
+	sync.atomic_store(&session.opened, false)
+	sync.atomic_store(&session.finished, false)
+	sync.atomic_store(&session.read_failed, false)
+	session.read_len = 0
+	session.read_offset = 0
 	sync.lock(&engine.mutex)
 	for &track in session.tracks {
 		delete(track.path)
@@ -312,10 +401,12 @@ stop :: proc(engine: ^Engine) {
 	current_session := current(engine)
 	pending := pending_session(engine)
 	current_busy := bool(sync.atomic_load(&current_session.active)) ||
-		current_session.worker != nil || len(current_session.tracks) > 0
-	pending_busy := pending != nil && (pending.worker != nil || len(pending.tracks) > 0)
+		bool(sync.atomic_load(&current_session.opened)) || current_session.reader.data != nil ||
+		len(current_session.tracks) > 0
+	pending_busy := pending != nil &&
+		(bool(sync.atomic_load(&pending.opened)) || pending.reader.data != nil || len(pending.tracks) > 0)
 	other := &engine.sessions[1 - sync.atomic_load(&engine.active)]
-	other_busy := other.worker != nil
+	other_busy := bool(sync.atomic_load(&other.opened)) || other.reader.data != nil
 	if !current_busy && !pending_busy && !other_busy && !engine.sink.running {
 		return
 	}
@@ -366,7 +457,7 @@ prepare :: proc(
 
 pending_ready :: proc(engine: ^Engine) -> bool {
 	pending := pending_session(engine)
-	return pending != nil && pending.worker != nil
+	return pending != nil && bool(sync.atomic_load(&pending.opened))
 }
 
 activate_pending :: proc(engine: ^Engine, output_position: f64) -> bool {
@@ -379,7 +470,7 @@ activate_pending :: proc(engine: ^Engine, output_position: f64) -> bool {
 	_, next_index, activation_ok := activate(
 		sync.atomic_load(&engine.active),
 		pending_index,
-		pending.worker != nil,
+		bool(sync.atomic_load(&pending.opened)),
 		buffered,
 		bool(sync.atomic_load(&pending.eof)),
 	)
@@ -420,11 +511,15 @@ play :: proc(
 		return false
 	}
 	if wait_for_buffer {
-		deadline := time.now()
-		for buffered_seconds(engine) < PREBUFFER &&
-		    time.since(deadline) < PREBUFFER_WAIT &&
-		    !bool(sync.atomic_load(&current_session.eof)) {
-			time.sleep(3 * time.Millisecond)
+		if engine.manual {
+			pump_session(engine, current_session)
+		} else {
+			deadline := time.now()
+			for buffered_seconds(engine) < PREBUFFER &&
+			    time.since(deadline) < PREBUFFER_WAIT &&
+			    !bool(sync.atomic_load(&current_session.eof)) {
+				time.sleep(3 * time.Millisecond)
+			}
 		}
 		if buffered_seconds(engine) <= 0 && bool(sync.atomic_load(&current_session.eof)) {
 			stop(engine)
@@ -447,7 +542,7 @@ start :: proc(engine: ^Engine) -> bool {
 
 start_at :: proc(engine: ^Engine, output_position: f64) -> bool {
 	session := current(engine)
-	if session.worker == nil || bool(sync.atomic_load(&session.failed)) {
+	if !bool(sync.atomic_load(&session.opened)) || bool(sync.atomic_load(&session.failed)) {
 		return false
 	}
 	if engine.sink.running {

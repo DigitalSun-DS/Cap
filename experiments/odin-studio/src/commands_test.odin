@@ -3,6 +3,7 @@ package main
 import "core:strings"
 import "core:time"
 
+import "bui"
 import "harness"
 import "testargs"
 
@@ -92,6 +93,28 @@ run_commands_test :: proc(args: ^testargs.Args) {
 			"the saved project should reopen with the same clips",
 		)
 	}
+
+	event_clips := len(editor.timeline.clips)
+	editor.selected = 0
+	delete_event := bui.BKCustomEvent {
+		type   = bui.BK_CUSTOM_KEY,
+		keysym = cstring("Delete"),
+	}
+	_ = timeline_event(nil, editor.timeline_node, &delete_event)
+	_ = harness.test_require(
+		len(editor.timeline.clips) == event_clips - 1,
+		"a Delete key event should remove the selected clip",
+	)
+	undo_event := bui.BKCustomEvent {
+		type   = bui.BK_CUSTOM_KEY,
+		keysym = cstring("z"),
+		mods   = bui.BK_CTRL,
+	}
+	_ = timeline_event(nil, editor.timeline_node, &undo_event)
+	_ = harness.test_require(
+		len(editor.timeline.clips) == event_clips,
+		"a Ctrl+Z key event should restore the clip",
+	)
 
 	shot_path := harness.test_path("commands.png")
 	defer delete(shot_path)

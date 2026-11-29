@@ -19,18 +19,27 @@ pure_suite_names :: proc() -> [dynamic]string {
 	return names
 }
 
-pure_import_target :: proc(import_path: string) -> (string, bool) {
+pure_import_target :: proc(suite, import_path: string) -> (string, bool) {
 	if index := strings.index(import_path, "src/"); index >= 0 {
 		return import_path[index + 4:], true
 	}
 	trimmed := import_path
+	base := suite
 	for strings.has_prefix(trimmed, "../") {
 		trimmed = trimmed[3:]
+		if index := strings.last_index(base, "/"); index >= 0 {
+			base = base[:index]
+		} else {
+			base = ""
+		}
 	}
 	if strings.has_prefix(trimmed, "./") {
-		return "", false
+		trimmed = trimmed[2:]
 	}
-	return trimmed, true
+	if base == "" || base == "." {
+		return trimmed, true
+	}
+	return strings.concatenate({base, "/", trimmed}, context.temp_allocator), true
 }
 
 pure_import_lines :: proc(dir: string) -> (lines: [dynamic]string, ok: bool) {
@@ -140,7 +149,7 @@ test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
 			if strings.has_prefix(import_path, "core:") || strings.has_prefix(import_path, "base:") {
 				continue
 			}
-			target, has_target := pure_import_target(import_path)
+			target, has_target := pure_import_target(name, import_path)
 			if !has_target {
 				continue
 			}

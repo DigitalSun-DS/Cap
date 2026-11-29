@@ -1,11 +1,8 @@
 package main
 
-import "core:c"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-
-import stbi "vendor:stb/image"
 
 import "bui"
 import "harness"
@@ -27,6 +24,7 @@ Ui_Runner_Entry :: struct {
 UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"smoke", run_smoke_test},
 	{"shot", run_shot_test},
+	{"render", run_render_test},
 	{"commands", ui_commands_test},
 	{"player", ui_player_test},
 	{"player-cut", ui_player_test},
@@ -174,42 +172,3 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 	harness.test_end()
 }
 
-render_shot :: proc(width, height: c.int, path: cstring) {
-	raster := bui.BUI_raster_create(width, height)
-	if raster == nil {
-		fmt.eprintln("raster create failed")
-		return
-	}
-	bui.BK_render(app.ctx, raster, width, height, 1)
-
-	w := int(bui.BUI_raster_width(raster))
-	h := int(bui.BUI_raster_height(raster))
-	src := bui.BUI_raster_pixels(raster)
-	out := make([]u8, w * h * 4)
-	defer delete(out)
-
-	bg: [4]f32
-	bui.BK_theme_color("region_bg", &bg[0])
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			p := src[y * w + x]
-			a := u32((p >> 24) & 0xff)
-			if a == 0 {
-				a = 255
-			}
-			r := u32((p >> 16) & 0xff)
-			g := u32((p >> 8) & 0xff)
-			b := u32(p & 0xff)
-			inv := 255 - a
-			i := (y * w + x) * 4
-			out[i + 0] = u8(min(r + u32(bg[0] * 255) * inv / 255, 255))
-			out[i + 1] = u8(min(g + u32(bg[1] * 255) * inv / 255, 255))
-			out[i + 2] = u8(min(b + u32(bg[2] * 255) * inv / 255, 255))
-			out[i + 3] = 255
-		}
-	}
-
-	ok := stbi.write_png(path, c.int(w), c.int(h), 4, raw_data(out), c.int(w * 4))
-	bui.BUI_raster_free(raster)
-	fmt.println("shot", string(path), "ok", ok)
-}

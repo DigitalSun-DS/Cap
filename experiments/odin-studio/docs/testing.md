@@ -45,6 +45,10 @@ run without BUI, MSVC, a GPU or a window.
   the tier-1 rows exercise the process path. `src/recorder/session_state` plans
   a capture session's start and stop (fps clamp, output size, audio trim and
   channel choice, note precedence) without a device, thread or process.
+  `src/recorder/loop` scripts a synthetic frame source and a counting sink for
+  the capture/encoder pacing, eviction and frame-repeat decisions.
+  `src/render_check` compares RGBA buffers and builds diff images for the
+  golden render row.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
@@ -53,20 +57,24 @@ run without BUI, MSVC, a GPU or a window.
   window or GPU), `scrub-engine` (the scrub cache over the same source,
   including an open-fallback and a read-fallback case) and
   `preview-audio-engine` (the preview audio pump and a prepared cut over the
-  real FFmpeg reader with a simulated sink). The `export` and `export-cut` rows
+  real FFmpeg reader with a simulated sink), and `record-engine` (the capture
+  and encoder loop over a synthetic frame source and a counting sink, with an
+  injected stall; no capture device, window or GPU). The `export` and
+  `export-cut` rows
   also decode three frames from the rendered file and from the source frame the
   scene plan names at the same time: `rmse_src` is the worst difference,
   `ab_diff` compares the first and last sample so a cut between two sources
   cannot silently export one of them, `out_luma` catches a black render and
   `audio_db` catches a silent mix.
-- Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
-  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`, `audio`,
-  `mic`, `system-audio`, `list-audio-devices`) run with a locked desktop; rows
+- Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `render`,
+  `decode`, `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`,
+  `audio`, `mic`, `system-audio`, `list-audio-devices`) run with a locked
+  desktop; rows
   marked `desktop` need an unlocked interactive desktop. `audio`, `mic` and
   `system-audio` still need a real device, and report `SKIP` instead of a
   failure when the device is missing.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
-  for the exact selection) in about 20 s. Use it before a windowed run.
+  for the exact selection) in about 24 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
@@ -177,6 +185,9 @@ to have the hardware.
    number, not a boolean.
 6. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
    then regenerate with `scripts/fixtures.ps1`.
+7. If it renders a scene, add the scene to `src/render_test.odin`, record the
+   golden with `check.ps1 -Only render -UpdateGoldens`, and add its `_pct` and
+   `_max_delta` gates to the `render` config.
 
 A new case edits no scheduler: `src/suite` and `check.ps1` both read the
 registry, and a `variant_of` row reuses its base runner.
@@ -190,14 +201,20 @@ Every scheduled case gets its own directory and settings file:
 - `CAP_SETTINGS_PATH` — device settings, so a test never writes the developer's
   `%APPDATA%\CapOdin\settings.json`.
 - `CAP_BUILD_DIR` — build output, so two agents do not share `.build`.
+- `CAP_GOLDENS_DIR` — the golden image directory for the `render` row; it is an
+  input, so a run never writes a baseline unless `CAP_UPDATE_GOLDENS` is set.
 
 `--run-suite` kills only the PID tree it started, so two agents can run tier 0/1
 concurrently in different worktrees. Serialize tier 2 builds and every
 benchmark: never run two GPU-heavy or timed cases at once. The scripts enforce
-the two shared resources with named mutexes: a non-headless `build.ps1` takes a
-lock scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do
-not contend), and `check.ps1 -Perf` takes one fixed machine-wide lock. Both fail
-fast with an agent-specific message; pass `-LockWait <seconds>` to wait instead.
+the shared resources with named mutexes: a non-headless `build.ps1` takes a lock
+scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do not
+contend), `check.ps1` takes the same kind of per-build-dir lock while it builds
+and reads the shared test-list binary, and `check.ps1 -Perf` takes one fixed
+machine-wide lock. They fail fast with an agent-specific message; pass
+`-LockWait <seconds>` to wait instead. The test-list lock waits up to 120 s by
+default, because its build is a single link and failing a launcher there is
+never useful.
 Tier 0/1 headless builds are not locked. Concurrent builds still assume a stable
 source tree; give each agent its own worktree while another is editing.
 
@@ -225,6 +242,9 @@ restores per-package isolation when a collision is suspected.
   evidence.
 - `-LockWait <seconds>` makes an app build or a `-Perf` run wait for the lock
   instead of failing fast; the default is 0 (fail with a message).
+- `check.ps1 -UpdateGoldens` sets `CAP_UPDATE_GOLDENS=1` for the run, so the
+  `render` row rewrites `goldens/render/*.png` instead of comparing. Commit the
+  changed PNGs with the scene change.
 
 ## Fixtures
 
@@ -236,6 +256,23 @@ B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
 SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.
+
+## Goldens
+
+The `render` row rasterizes the app offscreen with `BUI_raster_create` and
+`BK_render`, so it needs the app binary and a working D3D11 raster but no window,
+desktop or media. It sets a fixed source/device list and a synthetic two-clip
+timeline, then compares four scenes (`empty`, `timeline`, `zoom`, `trim`) with
+`goldens/render/*.png`. Each scene reports `<scene>_pct` and `<scene>_max_delta`;
+the default gates allow 0.35 % changed pixels and a 128 channel delta, which
+absorbs font and rounding noise but fails a layout or colour change.
+
+A failure writes `render-<scene>.png` and `render-<scene>-diff.png` under the
+case directory and names both paths in the result detail. A missing baseline
+fails with the `-UpdateGoldens` hint. Goldens are per machine and per raster
+adapter; regenerate them after a theme, font or BUI change, and commit them with
+the scene change. They are not a substitute for a windowed row: playback,
+device and camera behaviour still needs the hardware tiers.
 
 ## Reading a failure
 

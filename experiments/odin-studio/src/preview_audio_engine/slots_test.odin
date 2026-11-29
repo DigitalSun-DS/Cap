@@ -38,9 +38,9 @@ test_inactive_slot_invalid :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_activation_ready_no_worker :: proc(t: ^testing.T) {
-	testing.expect(t, !activation_ready(false, 1, false), "no worker blocks even a full buffer")
-	testing.expect(t, !activation_ready(false, 1, true), "no worker blocks even at eof")
+test_activation_ready_closed :: proc(t: ^testing.T) {
+	testing.expect(t, !activation_ready(false, 1, false), "a closed reader blocks even a full buffer")
+	testing.expect(t, !activation_ready(false, 1, true), "a closed reader blocks even at eof")
 }
 
 @(test)
@@ -84,9 +84,9 @@ test_activate_swap :: proc(t: ^testing.T) {
 @(test)
 test_activate_requires_buffer :: proc(t: ^testing.T) {
 	old, next, ok := activate(0, 1, false, 1, false)
-	expect_equal(t, old, NONE, "no worker returns no old slot")
-	expect_equal(t, next, 0, "no worker keeps the active slot")
-	expect_bool(t, ok, false, "no worker cannot activate")
+	expect_equal(t, old, NONE, "a closed reader returns no old slot")
+	expect_equal(t, next, 0, "a closed reader keeps the active slot")
+	expect_bool(t, ok, false, "a closed reader cannot activate")
 	old, next, ok = activate(0, 1, true, MIN_ACTIVATION_BUFFERED, false)
 	expect_equal(t, old, NONE, "low buffer returns no old slot")
 	expect_equal(t, next, 0, "low buffer keeps the active slot")

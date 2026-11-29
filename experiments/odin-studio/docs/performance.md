@@ -249,7 +249,10 @@ MF reader at the boundary. Historical: on that removed reopen path the first new
 frame landed 88–172 ms after the boundary and the cut gap measured 152 ms
 (~150 ms); the staged swap below replaced it.
 
-The current path prepares both sides about 2.5 s before the boundary. The editor
+The `av-sync-cut` correctness row arms the cut 1.0 s before the boundary (1.5 s
+at the perf scale), so a cold staged-source open fits; production still arms
+about 2.5 s ahead. The current path prepares both sides about 2.5 s before the
+boundary. The editor
 fills the inactive audio session slot (`preview_audio_prepare`) and asks a
 dedicated staging thread to open, seek and decode one frame from the next source
 (`player_stage`). At the cut `preview_audio_activate_pending` flips the audio

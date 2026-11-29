@@ -244,7 +244,7 @@ av_sync_pause_window_seconds :: proc() -> f64 {
 }
 
 av_sync_start_cut :: proc(win: ^bui.BKWindow) {
-	lead := clamp(av_sync_seconds * 0.1, 0.5, 1.5)
+	lead := clamp(av_sync_seconds * 0.15, 1.0, 1.5)
 	left := av_sync_seconds - time.duration_seconds(time.since(av_sync_started))
 	if left < lead + AV_SYNC_CUT_SETTLE_SECONDS + AV_SYNC_MIN_MEASURE_SECONDS {
 		av_sync_finish(win, "the budget ended before the cut phase")

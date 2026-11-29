@@ -59,8 +59,9 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
   run boundaries, the cut transition, the prepared-cut handoff, the playback
   transport (playing, pending audio start, anchor, restart backoff) and speed
-  presets to `src/editor_state`; output-time frame/layer plans, the output-run
-  audio track mapping and export segments to `src/scene`; player queue
+  presets and input-to-action mapping to `src/editor_state`; output-time
+  frame/layer plans, the output-run audio track mapping and export segments to
+  `src/scene`; player queue
   selection, draining and stage matching to `src/player_state`; the player
   open/seek/read pump, skip window, staged cut and clock step to
   `src/playback_engine`; source-port types, fallback selection and error
@@ -69,7 +70,9 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   and starvation to `src/audio_ring`; the preview audio session pump, slot
   activation and position to `src/preview_audio_engine`; capture session
   start/stop planning, output size and note precedence to
-  `src/recorder/session_state`; export graph decisions to `src/export`. Do not
+  `src/recorder/session_state`; capture/encoder pacing, queue eviction and
+  frame repeat to `src/recorder/loop`; RGBA image comparison and diff images to
+  `src/render_check`; export graph decisions to `src/export`. Do not
   grow decision logic in the app service files (`editor.odin`, `player.odin`,
   `decode.odin`, `preview_audio.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
@@ -77,10 +80,13 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
   `src/lib`), tier 2 window/GPU/audio and app wiring. Use the windowless app
   rows before a windowed case: `-Only commands` drives
-  split/delete/undo/speed/trim/save, and `-Only shot` covers the scrub overlay;
-  both run with a locked desktop. Reserve the window/GPU/audio cases for player,
+  split/delete/undo/speed/trim/save, `-Only render` compares the layout scenes
+  with the committed goldens, and `-Only shot` covers the scrub overlay; all run
+  with a locked desktop. Reserve the window/GPU/audio cases for player,
   decoder, capture and audio changes. `scripts/quick.ps1` runs tier 0-1 plus the
-  windowless app rows in one command.
+  windowless app rows in one command. After a timeline or layout change, run
+  `-Only render`; record a deliberate visual change with `-UpdateGoldens` and
+  commit the goldens with it.
 - `--run-suite` (`src/suite`) schedules and times out; assertions belong in the
   test: pass `--gate metric=max` (or `metric>=min`) and let the binary fail
   itself. `gates` apply to every run and `perf_gates` only with `-Perf`.
@@ -195,6 +201,18 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - The prepared cut is applied by `editor_state.activate_prepared` over a
   `Handoff` port. The ordering is audio activation, then the reader switch, then
   the restart fallback; do not move that sequence back into `editor.odin`.
+- Input mapping lives in `editor_state.timeline_action`; `timeline_event` only
+  translates BUI events and executes the returned `Action`. Do not add new key
+  or gesture dispatch to `editor.odin`.
+- `preview_audio_engine.step` is the worker body; the worker only sleeps on
+  `.Idle`. Keep `step` free of sleeps and wall-clock waits so tests can drive it
+  deterministically.
+- Capture tick claiming, queue eviction and encoder repeat live in
+  `src/recorder/loop`; the two workers only poll, sleep and call the steps. Do
+  not move that logic back into `session.odin`.
+- The `render` scenes rasterize the app offscreen. A layout change updates
+  `goldens/render/*.png` with `check.ps1 -Only render -UpdateGoldens` and commits
+  the PNGs; never hand-edit a golden.
 
 ## Performance Tuning
 

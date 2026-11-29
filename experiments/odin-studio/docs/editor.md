@@ -452,7 +452,8 @@ editor-relevant cases.
 `odin test src/model` covers the pure math, the JSON round-trip (including
 relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/editor_state` covers timeline view math,
-hit testing, trim deltas and presets, plus the trim/scrub sessions and playback
+hit testing, trim deltas and presets, the input-to-action mapping (press, motion,
+release, wheel and every key binding), plus the trim/scrub sessions and playback
 cut decisions, without a window. `odin test src/scene` pins the output-time
 layer plan, the output-run audio track mapping and export segments,
 `odin test src/player_state` pins queue
@@ -470,7 +471,9 @@ machine-readable registry (flag, tier, scope, package, JSON contract and
 media source kind), and `cap-studio-headless.exe` runs the tier 0-1 subset
 without BUI. `--project-test` probes a real MP4, saves and reloads a project.
 `--edit-test` runs a trim, split, delete, undo and redo sequence plus a project
-round trip without opening a window.
+round trip without opening a window. `--render-test` rasterizes the empty,
+timeline, zoom and trim scenes offscreen and compares them with
+`goldens/render/*.png`; `-UpdateGoldens` records a deliberate change.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
 writes and inspects a temporary Cap project,

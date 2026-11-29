@@ -48,12 +48,14 @@ cut: zero dropped frames at source rate), `--player-seek-test`
 frame count and duration with bounded evictions), `scripts/check.ps1` (full
 serial suite passes on the two-source cut project, including the staged reader,
 second audio session and export),
-`decode-ffmpeg`, `player-engine`, `scrub-engine` and `preview-audio-engine`
-(tier 1: FFmpeg source seek/EOF, the player pump over the fallback, 40 frames
-with zero drops and no window, the scrub cache over the same source with
-open/read fallback, and the preview audio pump plus a prepared cut against a
-simulated sink), and `--export-test` on silent, real-audio and mixed-audio
-sources. The mixed export was checked in its real 2× segment and its silent
+`decode-ffmpeg`, `player-engine`, `scrub-engine`, `preview-audio-engine` and
+`record-engine` (tier 1: FFmpeg source seek/EOF, the player pump over the
+fallback, 40 frames with zero drops and no window, the scrub cache over the same
+source with open/read fallback, the preview audio pump plus a prepared cut
+against a simulated sink, and 300 synthetic capture frames with a 1 s encoder
+stall, bounded evictions and capture progress), `render` (four offscreen app
+scenes compared with committed goldens; zero changed pixels in Debug and
+Release), and `--export-test` on silent, real-audio and mixed-audio sources. The mixed export was checked in its real 2× segment and its silent
 segment. Numbers for every case are in
 [`docs/performance.md`](docs/performance.md).
 
@@ -305,6 +307,12 @@ a build-directory mutex and `-Perf` takes a machine-wide one, so parallel agents
 fail fast instead of racing the exe or contaminating timings (`-LockWait`
 waits). The change history is in git; the open work is below.
 
+The loop also carries the visual regression: `render` rasterizes four scenes
+offscreen and compares them with `goldens/render/*.png`; a layout change fails in
+about a second with an actual and diff PNG. Tier 1 gained `record-engine`, the
+synthetic capture/encoder loop, so recording pacing no longer depends only on a
+desktop run.
+
 The export rows now carry content gates: `export`/`export-cut` decode three
 frames from the rendered file and from the source frame the scene plan names,
 with `rmse_src`, `ab_diff` (cut rows), `out_luma` and `audio_db` asserted inside
@@ -391,7 +399,7 @@ Done (9a-2, player half): the FFmpeg preview fallback and the shared source port
 - New tier-1 rows: `decode-ffmpeg` (5 frames after a seek, 57 frames to EOF)
   and `player-engine` (40 open-fallback frames and 40 read-fallback frames, no
   window or GPU). Both
-  pass in the 10-row tier 1.
+  pass in the tier 1 lane.
 - `--test player-seek` on a generated H.264 4:4:4 file now presents the exact
   2.900 s frame (delta 0) through the fallback, and `player` still reports
   59.8 fps / 0 drops on the MF path.
@@ -502,13 +510,23 @@ the mix gate and the note precedence (capture error, then the two 10-minute
 buffer limits). Twenty tier-0 tests cover it; `session.odin` keeps the threads,
 DXGI/WGC capture, encoder pipe, miniaudio devices, WAV/mux and file handling.
 
-Remaining (9c, optional): the device half behind ports. `capture.odin`,
+Done (9c, loop half): the frame/encoder loop is `src/recorder/loop`.
+
+- `Source` and `Sink` ports carry the frames and encoder writes; `capture_step`
+  and `encoder_step` own the CFR tick claim, queue eviction, last-frame repeat
+  and failure latch. `session.odin` keeps the threads, DXGI/WGC, miniaudio and
+  FFmpeg adapters, and calls the same steps the tests call.
+- Seven tier-0 tests cover due ticks, eviction and drop counts, late-tick
+  repeats, the final CFR limit, sink failure, source loss and an empty queue.
+- `record-engine` (tier 1) drives 300 synthetic frames in a baseline and in a
+  run with a 1 s injected encoder stall: both encode 300 frames, the stall
+  evicts with bounded memory, and capture keeps stepping.
+
+Remaining (9c): the device adapters and the audio half. `capture.odin`,
 `wgc.odin`, `mic.odin`, `system_audio.odin` and the encoder still need DXGI/WGC
-hardware; `session.odin` still reads one package global and polls with 1 ms
-sleeps. If recording work resumes, design the frame source, encoder sink and
-audio sources as ports so the session loop runs tier 1 with synthetic frames.
-Until then, treat recording changes as tier-2-only and run `record` on a
-desktop machine.
+and miniaudio; `session.odin` still reads one package global and polls with 1 ms
+sleeps. The mic/system start, stop and offsets can move behind audio-source ports
+next. Until then, `record` remains the tier-2 acceptance row.
 
 Done (9e): the playback transport is `editor_state.Transport` — playing, the
 pending audio start, the play anchor, the start time and the restart backoff.
@@ -522,15 +540,19 @@ covered by a real-time tier-2 row; `--test decode`, `--test player`,
 `--test player-cut` and `--test av-sync` still pass on the hardware machine;
 the sources MF rejects get the FFmpeg preview fallback. The player fallback, the
 prepared-cut handoff, the preview audio pump, the audio ring, the scrub service,
-the audio sink, the output-run audio mapping and the transport meet this; only
-the capture session's device adapters (9c) remain.
+the audio sink, the output-run audio mapping, the transport and the capture
+frame/encoder loop meet this; only the capture device adapters and the audio
+source half (9c) remain.
 
-The player half needs a working GPU raster to validate, and the laptop has one:
-`smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero
-drops, and `av-sync-cut` keeps the audio error inside 10 ms. A windowed row that
-loses the draw loop (a throttled or occluded window) presents nothing and only
-shows up as low frame callbacks, so keep windowed rows serialized and check
-`calls`/`frames` when a playback row fails.
+The player half needs a working GPU raster and an unoccluded window. On the last
+full run the windowed player rows presented no frames with `calls` around 15 in
+3 s, while the windowless `shot` row, the tier-1 `player-engine` row and `audio`
+passed; that is the documented occluded-window symptom, not a decode failure.
+Rerun those rows with the desktop unlocked and the test window visible. Earlier
+runs measured ~59 fps with zero drops, and the audio error stayed inside 10 ms.
+A windowed row that loses the draw loop presents nothing and only shows up as low
+frame callbacks, so keep windowed rows serialized and check `calls`/`frames`
+when a playback row fails.
 
 ## Risks / open questions
 
@@ -548,6 +570,9 @@ shows up as low frame callbacks, so keep windowed rows serialized and check
   fixtures and an explicit ignored-fields list.
 - Benchmark numbers are laptop-thermal-sensitive; always report build mode and
   interleave comparison runs.
+- `render` goldens are per machine and raster adapter. A theme, font or BUI
+  change needs `check.ps1 -Only render -UpdateGoldens` and the changed PNGs in
+  the same commit. The goldens cover layout, not playback or device behavior.
 
 ## Commands
 
@@ -571,6 +596,8 @@ odin test src/scrub
 odin test src/preview_audio_engine
 odin test src/audio_ring
 odin test src/audio_sink
+odin test src/recorder/loop
+odin test src/render_check
 odin test src/child
 
 # fast agent gate: tier 0-1 plus the windowless app rows
@@ -589,6 +616,9 @@ powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only deco
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only player-engine
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only scrub-engine
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only preview-audio-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only record-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only render
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only render -UpdateGoldens
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player -Perf
 

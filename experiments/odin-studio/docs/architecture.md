@@ -29,7 +29,11 @@ The short version:
   `%APPDATA%\CapOdin\settings.json`.
 - **Pacing** is CFR. Capture copies due frames into a bounded queue; a separate
   encoder worker repeats the newest frame for late ticks, and a full queue
-  evicts its oldest frame, so an encoder stall never stalls capture.
+  evicts its oldest frame, so an encoder stall never stalls capture. The queue,
+  tick claiming, eviction and repeat decisions live in `src/recorder/loop` over
+  a frame-source and frame-sink port; `session.odin` keeps the DXGI/WGC,
+  miniaudio and FFmpeg adapters and the two workers. The tier-1 `record-engine`
+  row drives the same loop with a synthetic source and a counting sink.
 
 ## Editor architecture
 
@@ -45,7 +49,7 @@ Timeline
   sources[]                 path, duration, size, fps, audio flag
   clips[]                   source, source_in, source_out, speed, name
 editor
-  editor_state              view math, hit tests, trim/scrub session, run/cut action
+  editor_state              view math, hit tests, trim/scrub session, run/cut action, input->action
   scene.frame_at            output time -> layer list (today one opaque layer)
   scene.audio_at            output run -> embedded/mic/system audio tracks
   scene.segments            timeline -> clip ranges consumed by export
@@ -59,7 +63,10 @@ editor
 ```
 
 `editor_player_target`, `editor_show_time` and `editor_scrub_to` consume
-`scene.frame_at` instead of re-deriving output→source mapping. Export consumes
+`scene.frame_at` instead of re-deriving output→source mapping. `timeline_event`
+is only a BUI translator: it builds an `editor_state.Input_Event`, calls
+`timeline_action`, and executes the returned `Action`. Press, motion, release,
+wheel and every key binding therefore run at tier 0 without a window. Export consumes
 `scene.segments`, which derives the same output→source mapping for clip ranges;
 a parity test samples both projections at segment boundaries and midpoints, and
 the tier-1 export rows decode the rendered file and compare it with the source
@@ -237,13 +244,15 @@ which code can run where.
 `src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
 `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
 `src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
-`src/recorder/pacing` and `src/recorder/session_state` are real packages with
-`@(test)` suites where the code is pure. `export` imports `audio_graph`, `ffmpeg`,
+`src/recorder/pacing`, `src/recorder/session_state` and `src/recorder/loop` are
+real packages with `@(test)` suites where the code is pure; `src/render_check` is
+pure image comparison. `export` imports `audio_graph`, `ffmpeg`,
 `model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
 consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
 `preview_policy` owns the preview width, rate and frame index; `preview_audio_engine`
-owns the two session slots, the FFmpeg reader pump, prepare/activate, stop and
-position math; `audio_graph` owns the preview filter/mix strings shared with
+owns the two session slots, the step-driven FFmpeg reader pump, prepare/activate,
+stop and position math; `recorder/loop` owns the capture/encoder pacing, queue
+eviction, CFR tick claiming and frame repeat; `audio_graph` owns the preview filter/mix strings shared with
 `export`'s atempo chain; `audio_ring` owns the interleaved sample ring,
 zero-fill and starvation accounting; `audio_sink` owns the playback device
 state machine (open/start/stop, latency clamp and position) over an adapter;
@@ -273,6 +282,13 @@ missing registry row fails the suite instead of silently skipping tests. Odin ha
 no incremental compilation, so at this size a package boundary does not save
 build time; its value is that the package can host `@(test)`, cannot reach BUI
 or win32, and that the headless lane links no `src/lib`.
+
+The visual seam is the `render` row: it rasterizes the app offscreen without a
+window, sets a fixed source/device list and a synthetic timeline, and compares
+four scenes with committed goldens. `render_check` owns the pixel diff;
+`src/render.odin` owns the raster capture and PNG I/O; `render_test.odin` owns
+the scenes. A layout change therefore fails in about a second with an actual and
+diff PNG, instead of waiting for a human to open the app.
 
 The result contract, the `--gate` assertions and the registry fields are
 specified in [`testing.md`](testing.md) and enforced by
@@ -312,14 +328,15 @@ verification are described in [`testing.md`](testing.md).
 - `src/editor.odin`, `src/playback_engine`, `src/decode.odin` and
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions live in `model` (timeline, playback selection and clock), `history`
-  (undo stack), `editor_state` (view, trim/scrub session, cut transition, the
-  audio-master playhead step, the prepared-cut handoff and the playback
-  transport's pending-start/anchor/restart state), `scene` (frame plan,
+  (undo stack), `editor_state` (view, input-to-action mapping, trim/scrub
+  session, cut transition, the audio-master playhead step, the prepared-cut
+  handoff and the playback transport's pending-start/anchor/restart state),
+  `scene` (frame plan,
   audio track mapping and export segments), `playback_engine` (player pump,
   queue, skip window, staged takeover, selection and audio-start gate),
   `player_state` (queue selection/draining and staging matches),
   `preview_policy` (sizing, rate and frame index), `preview_audio_engine`
-  (session slots, FFmpeg reader pump, activation and position),
+  (session slots, step-driven FFmpeg reader pump, activation and position),
   `scrub` (requests, cache, session reuse and session matching),
   `media` (source port and fallback), `audio_ring` (sample ring and starvation),
   `audio_graph`, `capture_options`, `recorder/audio_align`,
@@ -333,10 +350,14 @@ verification are described in [`testing.md`](testing.md).
   `scrub-engine` at tier 1), the playback device is behind `src/audio_sink`, and
   the preview audio pump is in `src/preview_audio_engine` (tier-0 fakes plus
   `preview-audio-engine` at tier 1). The capture session's start/stop decisions
-  are in `src/recorder/session_state` (tier 0); its threads, DXGI/WGC capture,
-  encoder pipe and audio devices still need a tier-2 machine. Plan item 9
-  tracks the remaining adapters.
+  are in `src/recorder/session_state`, and its frame/encoder pacing, eviction
+  and repeat loop is `src/recorder/loop` (tier 0 plus `record-engine` at tier 1);
+  the DXGI/WGC, miniaudio and FFmpeg adapters still need a tier-2 machine. Plan
+  item 9 tracks the remaining adapters.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
-  and overlays still needs the compositor and a real-media export check.
+  and overlays still needs the compositor and a real-media export check. The
+  `render` goldens cover the window layout and timeline, not playback: a
+  windowed row still needs an unlocked desktop, and the goldens are per machine
+  and raster adapter.
 - GPL/AGPL applies to the whole linked app.

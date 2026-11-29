@@ -41,8 +41,9 @@ change the Rust desktop app; it adds a parallel implementation under
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
   `--run-suite` and `--all-tiers` are the machine interface. Windowless app
-  cases (`--shot`, `--commands-test`) render and edit without a window; unknown
-  arguments exit 2 instead of opening the UI. Tiers, gates and the registry are
+  cases (`--shot`, `--render-test`, `--commands-test`) render and edit without a
+  window; the `render` scenes compare against committed goldens with per-scene
+  diff artifacts. Unknown arguments exit 2 instead of opening the UI. Tiers, gates and the registry are
   specified in [`docs/testing.md`](docs/testing.md); the mode catalogue is under
   Build.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
@@ -92,7 +93,10 @@ and DXVA setup. A non-DXGI sample or a missing DXVA device is treated as
 unsupported, logged once per file, and that source uses one persistent FFmpeg
 `image2pipe` session; a different file retries the hardware path.
 `CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Frozen scrub, player and
-export measurements live in [`docs/performance.md`](docs/performance.md). Export
+export measurements live in [`docs/performance.md`](docs/performance.md).
+`--render-test` is the visual regression: it needs the app binary and a working
+D3D11 raster but no window, and its committed goldens are per machine and raster
+adapter; they cover layout, not playback. Export
 fills missing source audio with silence; transitions, overlays, camera and
 cursor compositing are not implemented; WGC window capture needs Windows 10
 1903+ and an allowed screen capture policy (the free-threaded frame pool needs
@@ -138,6 +142,8 @@ odin test src/scrub                 # request/cache/prefetch, session reuse and 
 odin test src/preview_audio_engine  # audio pump, prepare/activate, position and stop
 odin test src/audio_ring            # ring wrap, zero-fill and starvation accounting
 odin test src/audio_sink            # playback device open/start/stop, latency and position
+odin test src/recorder/loop         # capture/encoder pacing, eviction and frame repeat
+odin test src/render_check          # RGBA image comparison and diff images
 odin test src/child                 # child spawn, blocking read, kill and reap
 odin test src/harness              # registry config and metric gates
 
@@ -182,6 +188,7 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 # non-interactive checks
 .\.build\cap-studio.exe --list-tests --json
 .\.build\cap-studio.exe --shot
+.\.build\cap-studio.exe --render-test
 .\.build\cap-studio.exe --commands-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --list-sources
 .\.build\cap-studio.exe --record-test --record-seconds 2
@@ -249,7 +256,7 @@ logs and `summary.txt` land under `.build/checks/<timestamp>/`, and
 `-Only <name>` runs one case.
 
 ```powershell
-# fast agent gate: packages + software + windowless app rows (~20 s)
+# fast agent gate: packages + software + windowless app rows (~24 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\quick.ps1
 
 # pure package suites only: one build, all suites (~3 s with the runner overhead)
@@ -268,6 +275,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only pl
 # packages + software checks, no BUI and no window (~10 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -Headless
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
+
+# the offscreen render scenes against the committed goldens, or record new ones
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only render
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only render -UpdateGoldens
 
 # the full hardware suite in Release without the performance bars
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
@@ -335,7 +346,7 @@ src/editor.odin        preview, timeline, playback, scrub coordination
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
-src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, transport, @(test)
+src/editor_state/      view math, hit testing, input->action mapping, trim/scrub sessions, cut transitions, transport, @(test)
 src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
 src/playback_engine/   player pump, staged cut, clock and audio-start decisions, @(test)
@@ -368,8 +379,13 @@ src/mf/decode.odin     warm Media Foundation/DXVA reader, staged RGB/ARGB readba
 src/preview_audio.odin miniaudio device adapter and app wrappers over preview_audio_engine
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
+src/recorder/loop/     capture/encoder pacing, eviction and frame repeat over ports, @(test)
 src/recorder/queue/    bounded CFR capture queue, @(test)
 src/recorder/session_state/ capture start/stop planning, output size and notes, @(test)
+src/render.odin        offscreen raster capture, PNG I/O and golden comparison
+src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
+src/render_check/      RGBA image comparison and diff images, @(test)
+goldens/render/        committed baseline PNGs for the render row
 src/recorder/wav/      WAV writer, @(test)
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 docs/bui-api-notes.md  source-grounded C API reference

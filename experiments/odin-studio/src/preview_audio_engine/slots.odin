@@ -15,13 +15,13 @@ inactive_slot :: proc(active: int) -> (slot: int, ok: bool) {
 	return SLOTS - 1 - active, true
 }
 
-activation_ready :: proc(has_worker: bool, buffered: f64, eof: bool) -> bool {
-	return has_worker && (buffered > MIN_ACTIVATION_BUFFERED || eof)
+activation_ready :: proc(opened: bool, buffered: f64, eof: bool) -> bool {
+	return opened && (buffered > MIN_ACTIVATION_BUFFERED || eof)
 }
 
 activate :: proc(
 	active, pending: int,
-	has_worker: bool,
+	opened: bool,
 	buffered: f64,
 	eof: bool,
 ) -> (
@@ -31,7 +31,7 @@ activate :: proc(
 	if !valid_slot(active) || !valid_slot(pending) || active == pending {
 		return NONE, active, false
 	}
-	if !activation_ready(has_worker, buffered, eof) {
+	if !activation_ready(opened, buffered, eof) {
 		return NONE, active, false
 	}
 	return active, pending, true

@@ -123,12 +123,16 @@ aspect ratio (`setsar=1`) and uses `+faststart`; Media Foundation reads these
 files without a remux step.
 
 The capture loop is constant-rate. Due frames are copied into a bounded queue
-(`src/recorder/frame_queue.odin`): four ready slots plus two buffers owned by
-the encoder worker, allocated once per session. Capture never waits on the
+(`src/recorder/queue/frame_queue.odin`): four ready slots plus two buffers owned
+by the encoder worker, allocated once per session. Capture never waits on the
 encoder; when the pool is exhausted the oldest ready frame is evicted and
 counted as a drop. A separate encoder worker claims output ticks from the
 elapsed session time, writes the next queued frame, and repeats the last
-encoded frame for late ticks. An encoder stall therefore freezes the last
+encoded frame for late ticks. The decisions live in `src/recorder/loop`:
+`capture_step` and `encoder_step` own the tick claim, eviction and repeat over a
+frame-source and frame-sink port, while the two workers only poll, sleep and
+call the steps. Seven tier-0 tests and the tier-1 `record-engine` row drive the
+same steps with synthetic frames. An encoder stall therefore freezes the last
 presented frame and evicts queued frames, but keeps the CFR frame count and
 duration. `CAP_RECORD_ENCODER_STALL_MS` injects one stall before the first
 write for the headless record test; it is off by default. `--record-test` prints

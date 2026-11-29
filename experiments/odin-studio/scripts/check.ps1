@@ -14,6 +14,7 @@ param(
     [switch]$ReleaseBuild,
     [switch]$Perf,
     [switch]$Headless,
+    [switch]$UpdateGoldens,
     [string]$Only = "",
     [int]$LockWait = 0
 )
@@ -153,37 +154,45 @@ function Get-TestRegistry {
     }
     New-Item -ItemType Directory -Force $outDir | Out-Null
     $listExe = Join-Path $outDir "cap-studio-list.exe"
-    $sources = @(
-        (Join-Path $studio "src"),
-        (Join-Path $studio "tools/headless")
-    )
-    $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $sources |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    $rebuild = -not (Test-Path -LiteralPath $listExe)
-    if (-not $rebuild) {
-        $listItem = Get-Item -LiteralPath $listExe
-        $rebuild = ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $listItem.LastWriteTime)
+    $listLock = Enter-StudioLock -Name ("list-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds 120
+    if ($null -eq $listLock) {
+        throw "another check.ps1 run is using the test list binary in $outDir"
     }
-    if ($rebuild) {
-        Push-Location $studio
-        try {
-            & $odin build "tools/headless" "-out:$listExe" "-debug" | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw "odin could not build the test list binary"
-            }
-        } finally {
-            Pop-Location
+    try {
+        $sources = @(
+            (Join-Path $studio "src"),
+            (Join-Path $studio "tools/headless")
+        )
+        $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $sources |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        $rebuild = -not (Test-Path -LiteralPath $listExe)
+        if (-not $rebuild) {
+            $listItem = Get-Item -LiteralPath $listExe
+            $rebuild = ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $listItem.LastWriteTime)
         }
+        if ($rebuild) {
+            Push-Location $studio
+            try {
+                & $odin build "tools/headless" "-out:$listExe" "-debug" | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "odin could not build the test list binary"
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+        $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
+        $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
+        $output = & $listExe --list-tests --json --all-tiers --player-seconds $playerSecondsText --av-sync-seconds $avSyncSecondsText
+        if ($LASTEXITCODE -ne 0 -or $null -eq $output) {
+            throw "could not read --list-tests --json from $listExe"
+        }
+        $rows = ConvertFrom-Json -InputObject ([string]::Join("", @($output)))
+        return $rows
+    } finally {
+        Exit-StudioLock $listLock
     }
-    $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
-    $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
-    $output = & $listExe --list-tests --json --all-tiers --player-seconds $playerSecondsText --av-sync-seconds $avSyncSecondsText
-    if ($LASTEXITCODE -ne 0 -or $null -eq $output) {
-        throw "could not read --list-tests --json from $listExe"
-    }
-    $rows = ConvertFrom-Json -InputObject ([string]::Join("", @($output)))
-    return $rows
 }
 
 function Get-TierZeroChecks {
@@ -482,6 +491,12 @@ if ($script:ffmpegPath -ne "") {
 }
 if ($script:ffprobePath -ne "") {
     $env:CAP_FFPROBE = $script:ffprobePath
+}
+$env:CAP_GOLDENS_DIR = Join-Path $studio "goldens/render"
+if ($UpdateGoldens) {
+    $env:CAP_UPDATE_GOLDENS = "1"
+} elseif (Test-Path Env:CAP_UPDATE_GOLDENS) {
+    Remove-Item Env:CAP_UPDATE_GOLDENS
 }
 
 $runId = Get-Date -Format "yyyyMMdd-HHmmss"
