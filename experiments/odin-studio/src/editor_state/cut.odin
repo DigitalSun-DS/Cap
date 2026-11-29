@@ -41,6 +41,16 @@ activate_prepared :: proc(
 		return outcome
 	}
 	next_start := model.timeline_clip_start(timeline, next)
+	if !prepared.valid {
+		outcome := Prepared_Outcome {
+			kind  = .Restarted,
+			start = next_start,
+		}
+		if handoff.restart != nil {
+			handoff.restart(handoff.data, outcome.start)
+		}
+		return outcome
+	}
 	if prepared.clip != next {
 		outcome := Prepared_Outcome {
 			kind  = .Restarted,

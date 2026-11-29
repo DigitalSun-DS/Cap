@@ -7,22 +7,10 @@ import "core:time"
 import "../child"
 import "../ffmpeg"
 import "../media"
+import "../ppm"
 import "../preview_policy"
 
-SUITE_PATH :: "src/media_ffmpeg"
-
 READ_CHUNK :: 256 * 1024
-
-Ppm_State :: enum {
-	Ok,
-	Need_More,
-	Bad,
-}
-
-Ppm_Header :: struct {
-	width, height: int,
-	offset:        int,
-}
 
 Session :: struct {
 	child:      child.Child,
@@ -33,114 +21,7 @@ Session :: struct {
 	next_frame: i64,
 	buffer:     [dynamic]u8,
 	error:      media.Error,
-}
-
-is_ppm_space :: proc(byte: u8) -> bool {
-	return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'
-}
-
-skip_ppm_space :: proc(data: []u8, index: ^int) -> Ppm_State {
-	for {
-		if index^ >= len(data) {
-			return .Need_More
-		}
-		byte := data[index^]
-		if is_ppm_space(byte) {
-			index^ += 1
-			continue
-		}
-		if byte == '#' {
-			for index^ < len(data) && data[index^] != '\n' {
-				index^ += 1
-			}
-			if index^ >= len(data) {
-				return .Need_More
-			}
-			continue
-		}
-		return .Ok
-	}
-}
-
-parse_ppm_int :: proc(data: []u8, index: ^int, value: ^int) -> Ppm_State {
-	if index^ >= len(data) {
-		return .Need_More
-	}
-	start := index^
-	result := 0
-	for index^ < len(data) && data[index^] >= '0' && data[index^] <= '9' {
-		result = result * 10 + int(data[index^] - '0')
-		index^ += 1
-	}
-	if index^ == start {
-		return .Bad
-	}
-	if index^ >= len(data) {
-		return .Need_More
-	}
-	value^ = result
-	return .Ok
-}
-
-parse_ppm_header :: proc(data: []u8) -> (header: Ppm_Header, state: Ppm_State) {
-	if len(data) < 2 {
-		return {}, .Need_More
-	}
-	if data[0] != 'P' || data[1] != '6' {
-		return {}, .Bad
-	}
-	index := 2
-	state = skip_ppm_space(data, &index)
-	if state != .Ok {
-		return {}, state
-	}
-	state = parse_ppm_int(data, &index, &header.width)
-	if state != .Ok {
-		return {}, state
-	}
-	state = skip_ppm_space(data, &index)
-	if state != .Ok {
-		return {}, state
-	}
-	state = parse_ppm_int(data, &index, &header.height)
-	if state != .Ok {
-		return {}, state
-	}
-	state = skip_ppm_space(data, &index)
-	if state != .Ok {
-		return {}, state
-	}
-	maxval := 0
-	state = parse_ppm_int(data, &index, &maxval)
-	if state != .Ok {
-		return {}, state
-	}
-	if maxval != 255 {
-		return {}, .Bad
-	}
-	if index >= len(data) {
-		return {}, .Need_More
-	}
-	if !is_ppm_space(data[index]) {
-		return {}, .Bad
-	}
-	index += 1
-	if header.width <= 0 || header.height <= 0 {
-		return {}, .Bad
-	}
-	header.offset = index
-	return header, .Ok
-}
-
-pack_argb :: proc(dst: []u32, rgb: []u8) {
-	count := min(len(dst), len(rgb) / 3)
-	for index in 0 ..< count {
-		base := index * 3
-		dst[index] = 0xFF000000 |
-			u32(rgb[base]) << 16 |
-			u32(rgb[base + 1]) << 8 |
-			u32(rgb[base + 2])
-	}
+	eof:        bool,
 }
 
 frame_pts :: proc(frame: i64, rate: f64) -> i64 {
@@ -175,6 +56,7 @@ read_more :: proc(session: ^Session) -> bool {
 			}
 		}
 		if exited {
+			session.eof = true
 			return false
 		}
 		if misses < 64 {
@@ -197,7 +79,7 @@ trim_buffer :: proc(session: ^Session, count: int) {
 
 read_frame :: proc(session: ^Session, dst: []u32) -> (width, height: int, ok: bool) {
 	for {
-		header, state := parse_ppm_header(session.buffer[:])
+		header, state := ppm.parse_ppm_header(session.buffer[:])
 		switch state {
 		case .Bad:
 			session.error = media.make_error("FFmpeg source: invalid PPM frame")
@@ -226,7 +108,7 @@ read_frame :: proc(session: ^Session, dst: []u32) -> (width, height: int, ok: bo
 					)
 					return 0, 0, false
 				}
-				pack_argb(dst, rgb)
+				ppm.pack_argb(dst, rgb)
 			}
 			trim_buffer(session, total)
 			return header.width, header.height, true
@@ -242,6 +124,7 @@ spawn :: proc(session: ^Session, seconds: f64) -> bool {
 	child.close(&session.child)
 	resize(&session.buffer, 0)
 	session.error = {}
+	session.eof = false
 
 	start_seconds := max(seconds, 0)
 	start_buf: [32]u8
@@ -361,6 +244,7 @@ session_close :: proc(session: ^Session) {
 	session.rate = 0
 	session.next_frame = 0
 	session.error = {}
+	session.eof = false
 }
 
 source_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
@@ -379,6 +263,11 @@ source_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	return session_read(cast(^Session)data, dst)
 }
 
+source_eof :: proc(data: rawptr) -> bool {
+	session := cast(^Session)data
+	return session.eof && !session.error.present
+}
+
 source_close :: proc(data: rawptr) {
 	session_close(cast(^Session)data)
 }
@@ -390,6 +279,7 @@ source :: proc(session: ^Session) -> media.Source {
 		info = source_info,
 		seek = source_seek,
 		read = source_read,
+		eof = source_eof,
 		close = source_close,
 	}
 }

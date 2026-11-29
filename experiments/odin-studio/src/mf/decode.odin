@@ -261,6 +261,7 @@ Reader :: struct {
 	pending_ts:     i64,
 	position:       i64,
 	eos:            bool,
+	error:          bool,
 	seeks:          int,
 	unsupported:    bool,
 	rgb:            [dynamic]u8,
@@ -619,6 +620,7 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.eos = false
+	r.error = false
 	r.seeks += 1
 	return true
 }
@@ -771,11 +773,13 @@ copy_rgb24 :: proc(r: ^Reader, sample: ^IMFSample) -> bool {
 	case .Ok:
 		return true
 	case .Not_Hardware:
+		r.error = true
 		if !r.unsupported {
 			r.unsupported = true
 			fmt.eprintln("scrub decoder: Media Foundation decoder is not DXGI hardware, using FFmpeg")
 		}
 	case .Failed:
+		r.error = true
 	}
 	return false
 }
@@ -834,10 +838,12 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 			&sample,
 		)
 		if !succeeded(hr) {
+			r.error = true
 			break
 		}
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			r.eos = true
+			r.error = true
 			break
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
@@ -848,6 +854,7 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
 			if !check_output_size(r) {
 				release_sample(&sample)
+				r.error = true
 				return nil, 0, false
 			}
 		}
@@ -898,11 +905,13 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		)
 		if !succeeded(hr) {
 			r.eos = true
+			r.error = true
 			return 0, 0, false
 		}
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			release_sample(&sample)
 			r.eos = true
+			r.error = true
 			return 0, 0, false
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
@@ -913,6 +922,7 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
 			if !check_output_size(r) {
 				release_sample(&sample)
+				r.error = true
 				return 0, 0, false
 			}
 		}
@@ -923,6 +933,7 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		actual: i64
 		if !succeeded(sample->GetSampleTime(&actual)) {
 			sample->Release()
+			r.error = true
 			return 0, 0, false
 		}
 		r.position = actual
@@ -936,6 +947,7 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		)
 		if readback != .Ok {
 			sample->Release()
+			r.error = true
 			return 0, 0, false
 		}
 		sample_duration: i64

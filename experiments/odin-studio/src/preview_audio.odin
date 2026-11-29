@@ -21,7 +21,7 @@ import "preview_policy"
 import "settings"
 
 PREVIEW_AUDIO_RATE :: audio_graph.RATE
-PREVIEW_AUDIO_CHANNELS :: 2
+PREVIEW_AUDIO_CHANNELS :: audio_ring.CHANNELS
 PREVIEW_AUDIO_RING_FRAMES :: 96000
 PREVIEW_AUDIO_PREBUFFER :: preview_policy.AUDIO_START.prebuffer
 
@@ -323,6 +323,7 @@ preview_audio_session_begin :: proc(
 	sync.unlock(&preview_audio.mutex)
 
 	if !audio_ring.init(&session.ring, PREVIEW_AUDIO_RING_FRAMES) {
+		preview_audio_session_stop(session)
 		return false
 	}
 	sync.atomic_store(&session.stop, false)
@@ -331,6 +332,7 @@ preview_audio_session_begin :: proc(
 	sync.atomic_store(&session.active, false)
 	session.worker = thread.create(preview_audio_worker)
 	if session.worker == nil {
+		preview_audio_session_stop(session)
 		return false
 	}
 	session.worker.data = rawptr(session)
@@ -469,6 +471,7 @@ preview_audio_prepare :: proc(
 		output_start,
 		output_span,
 	) {
+		preview_audio_session_stop(&preview_audio.sessions[slot])
 		return false
 	}
 	preview_audio.pending = slot

@@ -28,12 +28,19 @@ test_echo_child_streams_and_exits :: proc(t: ^testing.T) {
 	output: [dynamic]u8
 	defer delete(output)
 	buffer: [4096]u8
-	for {
-		count, _ := read_blocking(&echo, buffer[:])
-		if count <= 0 {
+	deadline := time.tick_now()
+	for time.tick_since(deadline) < 5*time.Second {
+		has_data, exited := poll(&echo)
+		if has_data {
+			count, _ := read(&echo, buffer[:])
+			if count > 0 {
+				append(&output, ..buffer[:count])
+			}
+		}
+		if exited {
 			break
 		}
-		append(&output, ..buffer[:count])
+		time.sleep(1 * time.Millisecond)
 	}
 	state, wait_err := wait(&echo, 2 * time.Second)
 	testing.expect(t, wait_err == nil, "the child is reaped")

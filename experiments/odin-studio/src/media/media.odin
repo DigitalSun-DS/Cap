@@ -25,6 +25,7 @@ Source :: struct {
 	info:  proc(data: rawptr) -> Info,
 	seek:  proc(data: rawptr, seconds: f64) -> bool,
 	read:  proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
+	eof:   proc(data: rawptr) -> bool,
 	close: proc(data: rawptr),
 }
 
@@ -48,16 +49,19 @@ close_source :: proc(source: ^Source) {
 	}
 }
 
+DISABLED_MAX :: 4
+
 Fallback :: struct {
-	sources:            [FALLBACK_MAX]Source,
-	count:              int,
-	active:             int,
-	disabled_path_hash: u64,
-	path:               string,
-	out_w:              int,
-	last_seek:          f64,
-	has_seek:           bool,
-	last_error:         Error,
+	sources:       [FALLBACK_MAX]Source,
+	count:         int,
+	active:        int,
+	disabled:      [DISABLED_MAX]u64,
+	disabled_next: int,
+	path:          string,
+	out_w:         int,
+	last_seek:     f64,
+	has_seek:      bool,
+	last_error:    Error,
 }
 
 new_fallback :: proc(sources: []Source) -> Fallback {
@@ -78,6 +82,7 @@ source :: proc(fallback: ^Fallback) -> Source {
 		info = fallback_info,
 		seek = fallback_seek,
 		read = fallback_read,
+		eof = fallback_eof,
 		close = fallback_close,
 	}
 }
@@ -88,6 +93,25 @@ path_hash :: proc(path: string) -> u64 {
 		hash = (hash ~ u64(byte)) * 0x100000001b3
 	}
 	return hash
+}
+
+disabled_for :: proc(fallback: ^Fallback, hash: u64) -> bool {
+	for value in fallback.disabled {
+		if value != 0 && value == hash {
+			return true
+		}
+	}
+	return false
+}
+
+remember_disabled :: proc(fallback: ^Fallback, hash: u64) {
+	for value in fallback.disabled {
+		if value == hash {
+			return
+		}
+	}
+	fallback.disabled[fallback.disabled_next % DISABLED_MAX] = hash
+	fallback.disabled_next = (fallback.disabled_next + 1) % DISABLED_MAX
 }
 
 fallback_close :: proc(data: rawptr) {
@@ -123,7 +147,7 @@ fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
 	fallback.has_seek = false
 
 	first := 0
-	if fallback.count > 1 && fallback.disabled_path_hash == path_hash(path) {
+	if fallback.count > 1 && disabled_for(fallback, path_hash(path)) {
 		first = 1
 	}
 	for index in first ..< fallback.count {
@@ -141,7 +165,7 @@ fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
 		}
 		fallback.last_error = err
 		if index == 0 && fallback.count > 1 {
-			fallback.disabled_path_hash = path_hash(path)
+			remember_disabled(fallback, path_hash(path))
 		}
 	}
 	if !fallback.last_error.present {
@@ -232,9 +256,13 @@ fallback_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 		if ok {
 			return
 		}
+		if eof := fallback.sources[fallback.active].eof; eof != nil &&
+		   eof(fallback.sources[fallback.active].data) {
+			return 0, 0, false
+		}
 	}
 	if fallback.active == 0 && fallback.count > 1 && fallback.path != "" {
-		fallback.disabled_path_hash = path_hash(fallback.path)
+		remember_disabled(fallback, path_hash(fallback.path))
 	}
 	if !try_next(fallback) {
 		return 0, 0, false
@@ -243,4 +271,15 @@ fallback_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 		return read(fallback.sources[fallback.active].data, dst)
 	}
 	return 0, 0, false
+}
+
+fallback_eof :: proc(data: rawptr) -> bool {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return false
+	}
+	if eof := fallback.sources[fallback.active].eof; eof != nil {
+		return eof(fallback.sources[fallback.active].data)
+	}
+	return false
 }

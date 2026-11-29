@@ -76,9 +76,9 @@ smooth audio-mastered clock that corrects toward the audio device position. It
 requires BUI's GPU renderer; the CPU raster is not used for 1080p60 playback.
 The current MF path stages each DXGI surface through the CPU, so decode costs
 more than Rust's; NV12 texture import is the next step. Sources that MF rejects
-(4:4:4, 4:2:2, rotated, or HEVC without the OS extension) fall back to the
-FFmpeg preview source: one `image2pipe` PPM stream at the drawn width, shared by
-the player and the tier-1 `decode-ffmpeg` / `player-engine` rows.
+at open or on a read error fall back to the FFmpeg preview source (end of stream
+does not count as a failure): one `image2pipe` PPM stream at the drawn width,
+shared by the player and the tier-1 `decode-ffmpeg` / `player-engine` rows.
 `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
 device and logs the chosen adapter; `CAP_PLAYER_STAGE=0` disables the second
 staged reader for diagnosis. Output/mic/system devices are enumerated and
@@ -130,7 +130,8 @@ odin test src/recorder/audio_align # mic/system offsets, pad/trim and mixing
 odin test src/recorder/pacing      # CFR frame counts and encoder tick grid
 odin test src/playback_engine       # player open/seek/drain, staged cut and clock decisions
 odin test src/media                 # source port, fallback selection and error ownership
-odin test src/media_ffmpeg          # FFmpeg PPM framing, ARGB packing and frame timing
+odin test src/ppm                   # PPM header framing and ARGB packing
+odin test src/media_ffmpeg          # PPM framing and frame timing in the process adapter
 odin test src/audio_ring            # ring wrap, zero-fill and starvation accounting
 odin test src/child                 # child spawn, blocking read, kill and reap
 odin test src/harness              # registry config and metric gates
@@ -331,7 +332,8 @@ src/scene/             pure output-time frame plan and layer mapping, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
 src/playback_engine/   player open/seek/drain, staged cut and clock decisions, @(test)
 src/media/             source port, fallback selection and non-allocating errors, @(test)
-src/media_ffmpeg/      FFmpeg PPM source adapter (no BUI or win32), @(test)
+src/media_ffmpeg/      FFmpeg PPM source adapter (tier 1; no BUI or win32)
+src/ppm/               PPM header framing and ARGB packing, @(test)
 src/audio_ring/        interleaved preview ring, zero-fill and starvation, @(test)
 src/child/             the only process-creation site: spawn, read, kill, @(test)
 src/options/           CAP_* environment parsing and defaults, @(test)

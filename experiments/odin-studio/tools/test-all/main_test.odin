@@ -14,11 +14,11 @@ import "../../src/ffmpeg"
 import "../../src/harness"
 import "../../src/history"
 import "../../src/media"
-import "../../src/media_ffmpeg"
 import "../../src/model"
 import "../../src/options"
 import "../../src/playback_engine"
 import "../../src/player_state"
+import "../../src/ppm"
 import "../../src/preview_audio_state"
 import "../../src/preview_policy"
 import "../../src/recorder/audio_align"
@@ -43,11 +43,11 @@ SUITE_PATHS :: [?]string {
 	harness.SUITE_PATH,
 	history.SUITE_PATH,
 	media.SUITE_PATH,
-	media_ffmpeg.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
 	playback_engine.SUITE_PATH,
 	player_state.SUITE_PATH,
+	ppm.SUITE_PATH,
 	preview_audio_state.SUITE_PATH,
 	preview_policy.SUITE_PATH,
 	audio_align.SUITE_PATH,

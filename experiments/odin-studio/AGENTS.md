@@ -63,7 +63,7 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `src/player_state`; the player open/seek/read pump, skip window, staged cut and
   clock step to `src/playback_engine`; source-port types, fallback selection and
   error ownership to `src/media`; the FFmpeg source adapter to
-  `src/media_ffmpeg`; the preview sample ring, zero-fill and starvation to
+  `src/media_ffmpeg`; PPM framing and ARGB packing to `src/ppm`; the preview sample ring, zero-fill and starvation to
   `src/audio_ring`; preview audio slot selection, activation and position to
   `src/preview_audio_state`; export graph decisions to `src/export`. Do not
   grow decision logic in the app service files (`editor.odin`, `player.odin`,
@@ -141,11 +141,11 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - Preview playback requires BUI's GPU raster. Do not add a CPU-raster playback
   path for 1080p60.
 - The preview player is MF/DXVA first and decodes at up to 1280x720. When MF
-  rejects the file at open or the first read, `media.Fallback` switches to the
-  FFmpeg PPM source at the same position; keep both adapters behind
-  `media.Source` and keep the fallback mask per file. Export remains full
-  resolution. Do not add a CPU readback fallback for the player; direct NV12
-  texture import is the intended improvement.
+  rejects the file at open, or a read fails with an error (not end of stream),
+  `media.Fallback` switches to the FFmpeg PPM source at the same position; keep
+  both adapters behind `media.Source` and keep the fallback mask per file.
+  Export remains full resolution. Do not add a CPU readback fallback for the
+  player; direct NV12 texture import is the intended improvement.
 - Audio is the master clock. The video clock corrects toward the audio device
   position and snaps only on large jumps. These are tuned defaults; measure
   before changing them.

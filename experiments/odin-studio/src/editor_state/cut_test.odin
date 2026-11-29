@@ -159,6 +159,19 @@ test_video_only_run_anchors_the_clock_instead_of_audio :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_invalid_prepared_run_restarts :: proc(t: ^testing.T) {
+	timeline := cut_timeline()
+	defer model.timeline_clear(&timeline)
+	recorder := make_recorder()
+	prepared := Prepared_Run{valid = false, has_audio = true, clip = 1, start = 4, end = 6}
+
+	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	testing.expect(t, outcome.kind == .Restarted, "an invalid prepared run restarts")
+	testing.expect(t, recorder.count == 1 && recorder.calls[0] == .Restart, "only the restart runs")
+	testing.expect(t, recorder.start == 4, "the restart happens at the next boundary")
+}
+
+@(test)
 test_mismatched_prepared_run_restarts :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)

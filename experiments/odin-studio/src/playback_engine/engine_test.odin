@@ -4,6 +4,7 @@ import "core:testing"
 
 import "../media"
 import "../model"
+import "../player_state"
 
 Fake_Frame :: struct {
 	pts, dur: i64,
@@ -344,6 +345,57 @@ test_read_failures_end_the_source :: proc(t: ^testing.T) {
 	testing.expect(t, engine.source_eof, "the source reports end of stream")
 	testing.expect(t, failed(&engine), "eight failures surface an error")
 	testing.expect(t, engine.queue.len == 0, "no failed read is queued")
+}
+
+@(test)
+test_read_geometry_change_resizes_the_slots :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	testing.expect(t, engine.out_w == 320 && engine.out_h == 180, "the first source sizes the slots")
+
+	active.fail = true
+	active.info = {out_w = 640, out_h = 360, fps = 30}
+	result := pump(&engine, false)
+	testing.expect(t, result == .Idle, "a geometry change resizes instead of failing")
+	testing.expect(t, engine.out_w == 640 && engine.out_h == 360, "the slots follow the new source")
+	testing.expect(t, !engine.source_eof, "a geometry change is not end of stream")
+
+	active.fail = false
+	append(&active.frames, frame(0.1))
+	_ = pump(&engine, false)
+	testing.expect(t, engine.queue.len == 2, "the resized source queues the next frame")
+	last, has_last := player_state.newest(&engine.queue)
+	testing.expect(t, has_last && engine.slots[last].w == 640 && engine.slots[last].h == 360, "the queued frame uses the new size")
+}
+
+@(test)
+test_successful_geometry_change_updates_the_slot :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.info = {out_w = 640, out_h = 360, fps = 30}
+	append(&active.frames, frame(0), frame(0.1))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 640, 360)
+	_ = pump(&engine, false)
+	testing.expect(t, engine.out_w == 640, "the first frame uses the first size")
+
+	active.info = {out_w = 320, out_h = 180, fps = 30}
+	_ = pump(&engine, false)
+	testing.expect(t, engine.out_w == 320 && engine.out_h == 180, "a successful smaller frame updates the geometry")
+	last, has_last := player_state.newest(&engine.queue)
+	testing.expect(t, has_last && engine.slots[last].w == 320 && engine.slots[last].h == 180, "the new frame carries the new size")
 }
 
 @(test)

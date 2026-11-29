@@ -9,6 +9,7 @@ Fake :: struct {
 	closed:    int,
 	open_ok:   bool,
 	fail_read: bool,
+	eof:       bool,
 	open_err:  Error,
 	info:      Info,
 	last_seek: f64,
@@ -53,6 +54,10 @@ fake_close :: proc(data: rawptr) {
 	(cast(^Fake)data).closed += 1
 }
 
+fake_eof :: proc(data: rawptr) -> bool {
+	return (cast(^Fake)data).eof
+}
+
 fake_source :: proc(fake: ^Fake) -> Source {
 	return {
 		data = rawptr(fake),
@@ -60,6 +65,7 @@ fake_source :: proc(fake: ^Fake) -> Source {
 		info = fake_info,
 		seek = fake_seek,
 		read = fake_read,
+		eof = fake_eof,
 		close = fake_close,
 	}
 }
@@ -153,6 +159,10 @@ test_failed_primary_is_sticky_for_the_path_only :: proc(t: ^testing.T) {
 	_, _ = handle.open(handle.data, "other.mp4", 640)
 	testing.expect(t, primary.opened == 2, "a different path retries the primary")
 	close_source(&handle)
+
+	_, _ = handle.open(handle.data, "rotated.mp4", 640)
+	testing.expect(t, primary.opened == 2, "the first disabled path is remembered")
+	close_source(&handle)
 }
 
 @(test)
@@ -196,6 +206,27 @@ test_both_reads_fail :: proc(t: ^testing.T) {
 	testing.expect(t, !read_ok, "no source can read")
 	testing.expect(t, primary.closed == 1, "the failed primary is released")
 	testing.expect(t, secondary.closed == 0, "the active source stays open for a later seek")
+}
+
+@(test)
+test_end_of_stream_does_not_fall_through :: proc(t: ^testing.T) {
+	primary := make_fake(true)
+	primary.fail_read = true
+	primary.eof = true
+	secondary := make_fake(true)
+	fallback := new_fallback([]Source{fake_source(&primary), fake_source(&secondary)})
+	handle := source(&fallback)
+	defer close_source(&handle)
+
+	opened, _ := handle.open(handle.data, "short.mp4", 640)
+	testing.expect(t, opened, "the primary opens")
+	dst: [4]u32
+	_, _, read_ok := handle.read(handle.data, dst[:])
+	testing.expect(t, !read_ok, "end of stream reports no frame")
+	testing.expect(t, handle.eof(handle.data), "the composite reports end of stream")
+	testing.expect(t, secondary.opened == 0, "end of stream does not open the fallback")
+	testing.expect(t, primary.closed == 0, "the ended source stays open for a replay")
+	testing.expect(t, !disabled_for(&fallback, path_hash("short.mp4")), "end of stream does not disable the primary")
 }
 
 @(test)

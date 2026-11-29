@@ -32,9 +32,11 @@ run without BUI, MSVC, a GPU or a window.
   `src/playback_engine` is the first tier-0 suite over a driver: it scripts a
   fake `Reader` and an explicit clock, so the player open/seek/read pump, queue
   limit, staged cut and selection fail in milliseconds without a window.
-  `src/media` tests the source port and fallback with fakes; `src/media_ffmpeg`
-  tests PPM framing and ARGB packing without a process; `src/audio_ring` tests
-  wrap, zero-fill and starvation without a device.
+  `src/media` tests the source port and fallback with fakes; `src/ppm` tests
+  PPM framing and ARGB packing without a process; `src/audio_ring` tests
+  wrap, zero-fill and starvation without a device. `src/media_ffmpeg` is the
+  process adapter over `ppm`; its framing and timing tests run directly, and
+  the tier-1 rows exercise the process path.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`); `build.ps1 -Headless`
   links no `src/lib`. Tier 1 now includes `decode-ffmpeg` (the FFmpeg source

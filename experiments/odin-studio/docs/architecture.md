@@ -74,8 +74,9 @@ The engine owns the slot queue, the open/seek/read pump, staging and the smooth
 clock; it reads through a small `media.Source` port so a test can drive it with a
 fake reader and an explicit clock. `player.odin` supplies the adapters, the
 BUI frame draw and the thread hooks. The adapter is a `media.Fallback`: the MF
-adapter is tried first, and a file it rejects at open or on the first read falls
-through to `src/media_ffmpeg`'s PPM `image2pipe` source at the same position.
+adapter is tried first, and a file it rejects at open or a read error (end of
+stream is not an error) falls through to `src/media_ffmpeg`'s PPM `image2pipe`
+source at the same position.
 The fallback mask is per file, so one unsupported file does not downgrade later
 ones. Both adapters are BUI-free; the MF wrapper validates one frame at open so
 the engine sizes its slots from the adapter that actually works. The engine
@@ -213,7 +214,7 @@ which code can run where.
 | 2 | `cap-studio.exe` over window, DXVA, audio and editor wiring | BUI build, GPU; a window for some rows |
 
 `src/model`, `src/editor_state`, `src/scene`, `src/player_state`,
-`src/playback_engine`, `src/media`, `src/media_ffmpeg`, `src/audio_ring`,
+`src/playback_engine`, `src/media`, `src/ppm`, `src/audio_ring`,
 `src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_state`, `src/capture_options`, `src/cap_project`,
@@ -232,7 +233,8 @@ dropdowns to recorder options; `scene` is the video counterpart of
 `audio_graph` and the compositor boundary. `playback_engine` is the worker
 decision boundary: the open/seek/read pump, queue capacity, skip window, staged
 takeover, clock step and selection. `media` owns the source port and the
-fallback selection; `media_ffmpeg` is the only FFmpeg source adapter and stays
+fallback selection; `ppm` owns the PPM header/framing and ARGB packing;
+`media_ffmpeg` is the only FFmpeg source adapter and stays
 free of BUI and win32. `player.odin` keeps only the BUI node, the MF adapter and
 the thread hooks, and `src/child` is the only process-creation site (spawn,
 read, kill, reap); a tier-0 source scan fails a direct `os2.process_start` or a

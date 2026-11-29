@@ -210,6 +210,24 @@ never_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 
 never_close :: proc(data: rawptr) {}
 
+late_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
+	return true, {}
+}
+
+late_info :: proc(data: rawptr) -> media.Info {
+	return {out_w = 320, out_h = 180, fps = 30}
+}
+
+late_seek :: proc(data: rawptr, seconds: f64) -> bool {
+	return true
+}
+
+late_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	return 0, 0, false
+}
+
+late_close :: proc(data: rawptr) {}
+
 run_player_engine :: proc(path: string) {
 	harness.test_begin("player-engine", .Software)
 	if path == "" {
@@ -260,10 +278,54 @@ run_player_engine :: proc(path: string) {
 	harness.test_metric("seeks", f64(stats.seeks))
 	_ = harness.test_require(!playback_engine.failed(&engine), "the fallback source did not fail")
 	_ = harness.test_require(frames >= 10, "the engine presented fallback frames")
+
+	late_session: media_ffmpeg.Session
+	defer media_ffmpeg.session_close(&late_session)
+	late := media.Source {
+		open  = late_open,
+		info  = late_info,
+		seek  = late_seek,
+		read  = late_read,
+		close = never_close,
+	}
+	late_fallback := media.new_fallback(
+		[]media.Source{late, media_ffmpeg.source(&late_session)},
+	)
+	late_engine: playback_engine.Engine
+	playback_engine.init(
+		&late_engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		320,
+		false,
+		media.source(&late_fallback),
+		{},
+		{},
+	)
+	defer playback_engine.shutdown(&late_engine)
+
+	playback_engine.play(&late_engine, path, 0, 1, 320, 180)
+	read_frames := 0
+	for _ in 0 ..< 4 {
+		_ = playback_engine.pump(&late_engine, false)
+	}
+	now = 0
+	target = 0
+	for _ in 0 ..< 40 {
+		if playback_engine.update(&late_engine, now, path, target, 1, false) {
+			read_frames += 1
+		}
+		now += 1.0 / 30.0
+		target += 1.0 / 30.0
+		_ = playback_engine.pump(&late_engine, false)
+	}
+	harness.test_metric("read_frames", f64(read_frames))
+	_ = harness.test_require(!playback_engine.failed(&late_engine), "the read fallback did not fail")
+	_ = harness.test_require(read_frames >= 10, "the engine presented read-fallback frames")
 	harness.test_end()
 }
 
-run_edit :: proc(path: string) {	harness.test_begin("edit", .Software)
+run_edit :: proc(path: string) {
+	harness.test_begin("edit", .Software)
 	if path == "" {
 		harness.test_abort("pass --open <video>")
 		return

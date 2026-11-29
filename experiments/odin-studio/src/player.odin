@@ -144,6 +144,11 @@ mf_reader_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
 
+mf_reader_eof :: proc(data: rawptr) -> bool {
+	reader := cast(^mf.Reader)data
+	return reader.eos && !reader.error
+}
+
 mf_reader :: proc(cell: ^mf.Reader) -> media.Source {
 	return {
 		data = rawptr(cell),
@@ -151,6 +156,7 @@ mf_reader :: proc(cell: ^mf.Reader) -> media.Source {
 		info = mf_reader_info,
 		seek = mf_reader_seek,
 		read = mf_reader_read,
+		eof = mf_reader_eof,
 		close = mf_reader_close,
 	}
 }

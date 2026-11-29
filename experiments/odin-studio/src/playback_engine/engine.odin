@@ -918,6 +918,25 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	pts, dur, read_ok := read_reader(engine, engine.slots[slot_index].argb[:])
 	elapsed_ms := time.duration_milliseconds(time.tick_since(read_start))
 	if !read_ok {
+		info := reader_info(engine)
+		if info.out_w > 0 && info.out_h > 0 &&
+		   (info.out_w != engine.out_w || info.out_h != engine.out_h) {
+			sync.lock(&engine.mutex)
+			engine.out_w = info.out_w
+			engine.out_h = info.out_h
+			engine.fps = info.fps > 0 ? info.fps : engine.fps
+			for index in 0 ..< SLOTS {
+				if index == engine.queue.presenting {
+					continue
+				}
+				resize(&engine.slots[index].argb, engine.out_w * engine.out_h)
+				engine.slots[index].seq = 0
+			}
+			engine.read_failures = 0
+			_ = player_state.release(&engine.queue, slot_index)
+			sync.unlock(&engine.mutex)
+			return .Idle
+		}
 		sync.lock(&engine.mutex)
 		engine.source_eof = true
 		engine.seek_pending = false
@@ -932,6 +951,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	record_decode(engine, elapsed_ms)
 
 	pts_seconds := f64(pts) / 1e7
+	info := reader_info(engine)
 	sync.lock(&engine.mutex)
 	if pts_seconds < engine.skip_until {
 		_ = player_state.release(&engine.queue, slot_index)
@@ -943,6 +963,19 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		_ = player_state.release(&engine.queue, slot_index)
 		sync.unlock(&engine.mutex)
 		return .Idle
+	}
+	if info.out_w > 0 && info.out_h > 0 &&
+	   (info.out_w != engine.out_w || info.out_h != engine.out_h) {
+		engine.out_w = info.out_w
+		engine.out_h = info.out_h
+		engine.fps = info.fps > 0 ? info.fps : engine.fps
+		for index in 0 ..< SLOTS {
+			if index == slot_index || index == engine.queue.presenting {
+				continue
+			}
+			resize(&engine.slots[index].argb, engine.out_w * engine.out_h)
+			engine.slots[index].seq = 0
+		}
 	}
 	engine.read_failures = 0
 	slot := &engine.slots[slot_index]

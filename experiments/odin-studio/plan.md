@@ -360,19 +360,22 @@ Done (9a-2, player half): the FFmpeg preview fallback and the shared source port
 
 - `src/media` owns the source port, a non-allocating fixed-buffer `Error`, and
   the `Fallback` composite. The composite tries adapters in order, switches on
-  a failed open or a failed read, keeps the seek position, closes the failed
-  adapter, and disables the primary per file. Eight tier-0 tests cover open,
-  read fallback, stickiness, both-fail and close ownership.
+  a failed open or a read error (not end of stream), keeps the seek position, closes the failed
+  adapter, and disables the primary per file. Nine tier-0 tests cover open,
+  read fallback, end of stream, stickiness, both-fail and close ownership.
 - `src/media_ffmpeg` is the BUI-free FFmpeg source: probe, `fps,scale=w:-2`,
   PPM framing from `image2pipe`, RGB→ARGB packing and CFR PTS from the seek
-  frame. PPM framing, comments, split reads and timing have tier-0 tests.
+  frame. The header/framing/packing helpers live in `src/ppm` with tier-0 tests;
+  the process adapter's two-frame framing test runs directly. `decode-ffmpeg`
+  covers the real pipe.
 - `player.odin` builds one fallback per player slot (MF first, FFmpeg second).
   The MF adapter validates one frame at open, so a source that MF cannot decode
   falls through before the engine sizes its slots; the FFmpeg dimensions are
   used. Thread-init failure no longer latches a source error, so a machine
   without DXVA can still play through FFmpeg.
 - New tier-1 rows: `decode-ffmpeg` (5 frames after a seek, 57 frames to EOF)
-  and `player-engine` (40 presented frames, 0 drops, no window or GPU). Both
+  and `player-engine` (40 open-fallback frames and 40 read-fallback frames, no
+  window or GPU). Both
   pass in the 8-row tier 1.
 - `--test player-seek` on a generated H.264 4:4:4 file now presents the exact
   2.900 s frame (delta 0) through the fallback, and `player` still reports
@@ -409,7 +412,6 @@ Remaining (9b, device half): a sink port over the miniaudio device
 adapter. The ring and position math are already tier 0.
 
 Done (contracts): process creation and inheritable opens have one owner.
-
 - `src/child.start_desc` is the only `os2.process_start` site; `decode`,
   `export`, `encoder`, `suite`, `thumbs` and `child.spawn` call it. A tier-0
   source scan fails a direct spawn or a `core:os.open` outside the directory
@@ -417,6 +419,16 @@ Done (contracts): process creation and inheritable opens have one owner.
   (3 tests, spawn/echo/kill/reap).
 - The new port uses a fixed-buffer `Error`; no caller deletes an error string.
   The older `(ok, err: string)` packages still need the same conversion.
+
+Audit follow-up (same slice): the source port now carries an explicit end of
+stream, so a normal EOF leaves the active adapter and mask alone; the engine
+re-reads `info` and resizes on a read error or a successful geometry change;
+the PPM header/framing/ARGB helpers moved to `src/ppm` (tier 0) and the process
+adapter keeps only the pipe and timing; the audio session frees its tracks and
+ring if begin fails; the disabled set remembers four paths rather than one;
+`activate_prepared` rejects an invalid prepared run; the child test uses a
+deadline instead of a blocking read; the tier-1 gates assert
+`presents`/`read_frames`/`total_frames` rather than only frame count.
 
 Remaining (9c, optional): the capture session behind the same source/audio
 ports. The capture queue, pacing, WAV and offset alignment are already pure;
@@ -471,6 +483,7 @@ odin test src/editor_state
 odin test src/preview_policy
 odin test src/playback_engine
 odin test src/media
+odin test src/ppm
 odin test src/media_ffmpeg
 odin test src/audio_ring
 odin test src/child
