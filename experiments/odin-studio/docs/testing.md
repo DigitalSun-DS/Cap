@@ -17,7 +17,7 @@ run without BUI, MSVC, a GPU or a window.
 |---|---|---|---|---|
 | 0 | `odin test tools/test-all -all-packages` | one process, all pure suites | ~2 s | Odin |
 | 0 | `check.ps1 -Tier 0` | registry build, tier 0, runner self-test | ~3 s | Odin |
-| 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~8 s | Odin, FFmpeg |
+| 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~10 s | Odin, FFmpeg |
 | 2 | `check.ps1` | `cap-studio.exe` | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
 
 - Tier 0 packages are real packages with `@(test)` procs beside the code. They
@@ -38,20 +38,27 @@ run without BUI, MSVC, a GPU or a window.
   playback device state machine (open/start/stop, latency and position) with a
   fake adapter; `src/scrub` scripts a fake `media.Source` for request/cache/
   prefetch, session reuse, failed-request retry and geometry/backend/EOF
-  handling. `src/media_ffmpeg` is the
+  handling; `src/preview_audio_engine` scripts a fake audio reader and a fake
+  sink for play/prebuffer, prepare/activate, stop/join, position and spawn
+  failure. `src/media_ffmpeg` is the
   process adapter over `ppm`; its framing and timing tests run directly, and
   the tier-1 rows exercise the process path.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
-  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`); `build.ps1
-  -Headless` links no `src/lib`. Tier 1 now includes `decode-ffmpeg` (the FFmpeg
-  source port against a fixture), `player-engine` (the player pump and fallback
-  over that source, with no window or GPU) and `scrub-engine` (the scrub cache
-  over the same source, including an open-fallback and a read-fallback case).
+  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
+  `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
+  includes `decode-ffmpeg` (the FFmpeg source port against a fixture),
+  `player-engine` (the player pump and fallback over that source, with no
+  window or GPU), `scrub-engine` (the scrub cache over the same source,
+  including an open-fallback and a read-fallback case) and
+  `preview-audio-engine` (the preview audio pump and a prepared cut over the
+  real FFmpeg reader with a simulated sink).
 - Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
-  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`) run with
-  a locked desktop; rows marked `desktop` need an unlocked interactive desktop.
+  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`, `audio`,
+  `mic`, `system-audio`, `list-audio-devices`) run with a locked desktop; rows
+  marked `desktop` need an unlocked interactive desktop (and `audio`, `mic` and
+  `system-audio` still need a real device).
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
-  for the exact selection) in about 15 s. Use it before a windowed run.
+  for the exact selection) in about 20 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
@@ -168,9 +175,13 @@ Every scheduled case gets its own directory and settings file:
 
 `--run-suite` kills only the PID tree it started, so two agents can run tier 0/1
 concurrently in different worktrees. Serialize tier 2 builds and every
-benchmark: never run two GPU-heavy or timed cases at once. Concurrent builds
-assume a stable source tree; give each agent its own worktree while another is
-editing.
+benchmark: never run two GPU-heavy or timed cases at once. The scripts enforce
+the two shared resources with named mutexes: a non-headless `build.ps1` takes a
+lock scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do
+not contend), and `check.ps1 -Perf` takes one fixed machine-wide lock. Both fail
+fast with an agent-specific message; pass `-LockWait <seconds>` to wait instead.
+Tier 0/1 headless builds are not locked. Concurrent builds still assume a stable
+source tree; give each agent its own worktree while another is editing.
 
 Tier 0 suites run in parallel in one process. Do not mutate a package global in
 a test and do not give two suites the same output filename. `-Only <package>`
@@ -194,6 +205,8 @@ restores per-package isolation when a collision is suspected.
   Release, a functional selection builds Debug. `-Perf` and `-ReleaseBuild`
   force Release, `-DebugBuild` forces Debug. Debug builds are not performance
   evidence.
+- `-LockWait <seconds>` makes an app build or a `-Perf` run wait for the lock
+  instead of failing fast; the default is 0 (fail with a message).
 
 ## Fixtures
 

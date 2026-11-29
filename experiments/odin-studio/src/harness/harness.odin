@@ -126,6 +126,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "decode-ffmpeg", preferred = true, timeout = "60", gates = "frames>=5;total_frames>=50"},
 	{name = "player-engine", preferred = true, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
 	{name = "scrub-engine", preferred = true, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
+	{name = "preview-audio-engine", preferred = true, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
@@ -174,12 +175,131 @@ runner_name :: proc(name: string) -> string {
 	return name
 }
 
+Registry_Problem :: struct {
+	name:  string,
+	kind:  Registry_Problem_Kind,
+	scope: Test_Scope,
+}
+
+Registry_Problem_Kind :: enum u8 {
+	Missing_Runner,
+	Orphan_Runner,
+	Wrong_Scope,
+}
+
+registry_problems :: proc(
+	specs: []Test_Spec,
+	entries: []Runner_Entry,
+	scopes: bit_set[Test_Scope],
+	extra_names: []string,
+	out: []Registry_Problem,
+) -> int {
+	count := 0
+	for spec in specs {
+		if spec.scope not_in scopes {
+			continue
+		}
+		if config, _ := config_for(spec.name); config.variant_of != "" {
+			continue
+		}
+		if !has_runner_entry(entries, spec.name) && !has_name(extra_names, spec.name) {
+			count = add_registry_problem(out, count, spec.name, .Missing_Runner, spec.scope)
+		}
+	}
+	for entry in entries {
+		spec, known := spec_in(specs, entry.name)
+		if !known {
+			count = add_registry_problem(out, count, entry.name, .Orphan_Runner, .Package)
+			continue
+		}
+		if spec.scope not_in scopes {
+			count = add_registry_problem(out, count, entry.name, .Wrong_Scope, spec.scope)
+		}
+	}
+	for name in extra_names {
+		if _, known := spec_in(specs, name); !known {
+			count = add_registry_problem(out, count, name, .Orphan_Runner, .Package)
+		}
+	}
+	return count
+}
+
+add_registry_problem :: proc(
+	out: []Registry_Problem,
+	count: int,
+	name: string,
+	kind: Registry_Problem_Kind,
+	scope: Test_Scope,
+) -> int {
+	if count >= len(out) {
+		return count
+	}
+	out[count] = {name = name, kind = kind, scope = scope}
+	return count + 1
+}
+
+validate_registry :: proc(
+	specs: []Test_Spec,
+	entries: []Runner_Entry,
+	scopes: bit_set[Test_Scope],
+	extra_names: []string = nil,
+) -> bool {
+	problems: [64]Registry_Problem
+	count := registry_problems(specs, entries, scopes, extra_names, problems[:])
+	for problem in problems[:count] {
+		switch problem.kind {
+		case .Missing_Runner:
+			fmt.eprintf(
+				"registry: %s is scope %s but has no runner\n",
+				problem.name,
+				test_scope_name(problem.scope),
+			)
+		case .Orphan_Runner:
+			fmt.eprintf("registry: runner %s has no registry row\n", problem.name)
+		case .Wrong_Scope:
+			fmt.eprintf(
+				"registry: runner %s runs a %s row outside its scope\n",
+				problem.name,
+				test_scope_name(problem.scope),
+			)
+		}
+	}
+	return count == 0
+}
+
+spec_in :: proc(specs: []Test_Spec, name: string) -> (spec: Test_Spec, ok: bool) {
+	for candidate in specs {
+		if candidate.name == name {
+			return candidate, true
+		}
+	}
+	return {}, false
+}
+
+has_runner_entry :: proc(entries: []Runner_Entry, name: string) -> bool {
+	for entry in entries {
+		if entry.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+has_name :: proc(names: []string, name: string) -> bool {
+	for candidate in names {
+		if candidate == name {
+			return true
+		}
+	}
+	return false
+}
+
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
 	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
-	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan and layer mapping", false, .None},
+	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},
 	{"player-state", "", .Model, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
-	{"playback-engine", "", .Model, .Package, "src/playback_engine", "odin", "player open/seek/drain, staged cut and clock decisions", false, .None},
+	{"playback-engine", "", .Model, .Package, "src/playback_engine", "odin", "player pump, staged cut, clock and audio-start decisions", false, .None},
 	{"media", "", .Model, .Package, "src/media", "odin", "source port, error ownership and fallback selection", false, .None},
 	{"ppm", "", .Model, .Package, "src/ppm", "odin", "PPM header framing and ARGB packing", false, .None},
 	{"child", "", .Model, .Package, "src/child", "odin", "child spawn, blocking read, kill and reap", false, .None},
@@ -195,9 +315,9 @@ TEST_SPECS := [?]Test_Spec {
 	{"suite", "", .Model, .Package, "src/suite", "odin", "suite row selection, arguments and reporting", false, .None},
 	{"audio-graph", "", .Model, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
 	{"audio-ring", "", .Model, .Package, "src/audio_ring", "odin", "ring wrap, zero-fill, starvation and discard", false, .None},
-	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, scrub and audio-start policy", false, .None},
+	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, rate and frame index", false, .None},
 	{"scrub-cache", "", .Model, .Package, "src/scrub", "odin", "scrub request, cache, prefetch and session reuse", false, .None},
-	{"preview-audio-state", "", .Model, .Package, "src/preview_audio_state", "odin", "preview audio slot selection, activation and position", false, .None},
+	{"preview-audio", "", .Model, .Package, "src/preview_audio_engine", "odin", "preview audio pump, slot activation and position", false, .None},
 	{"audio-sink", "", .Model, .Package, "src/audio_sink", "odin", "preview sink open, start, stop and latency", false, .None},
 	{"capture-options", "", .Model, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
 	{"queue", "", .Model, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
@@ -215,6 +335,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"decode-ffmpeg", "", .Software, .Headless, "", "video file", "FFmpeg source port decode, seek and end of stream", true, .Tiny_File},
 	{"player-engine", "", .Software, .Headless, "", "video file", "player pump and fallback over the FFmpeg source port", true, .Tiny_File},
 	{"scrub-engine", "", .Software, .Headless, "", "video file", "scrub cache and fallback over the FFmpeg source port", true, .Tiny_File},
+	{"preview-audio-engine", "", .Software, .Headless, "", "video file", "preview audio pump and prepared cut over the FFmpeg reader", true, .Tiny_File},
 	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
 	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", true, .None},
 	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", true, .File},

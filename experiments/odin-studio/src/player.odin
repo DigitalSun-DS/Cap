@@ -12,7 +12,6 @@ import "media_ffmpeg"
 import "mf"
 import "model"
 import "playback_engine"
-import "preview_policy"
 
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
 
@@ -473,18 +472,18 @@ player_update :: proc() {
 		}
 		if editor.audio_pending_start {
 			elapsed := time.duration_seconds(time.since(editor.play_started))
-			ready := preview_policy.audio_start_due(
+			ready := playback_engine.audio_start_due(
 				player_has_frame(),
 				player_presented_time(),
 				playback_engine.paused_target(&player.engine),
 				preview_audio_buffered_seconds(),
 				elapsed,
 				preview_audio_eof(),
-				preview_policy.AUDIO_START,
+				playback_engine.AUDIO_START,
 			)
 			if ready {
 				if preview_audio_start_at(editor.playhead) ||
-				   elapsed > preview_policy.AUDIO_START.max_wait {
+				   elapsed > playback_engine.AUDIO_START.max_wait {
 					editor.audio_pending_start = false
 				}
 			}

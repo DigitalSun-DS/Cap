@@ -20,7 +20,7 @@ import "../../src/options"
 import "../../src/playback_engine"
 import "../../src/player_state"
 import "../../src/ppm"
-import "../../src/preview_audio_state"
+import "../../src/preview_audio_engine"
 import "../../src/preview_policy"
 import "../../src/recorder/audio_align"
 import "../../src/recorder/pacing"
@@ -51,7 +51,7 @@ SUITE_PATHS :: [?]string {
 	playback_engine.SUITE_PATH,
 	player_state.SUITE_PATH,
 	ppm.SUITE_PATH,
-	preview_audio_state.SUITE_PATH,
+	preview_audio_engine.SUITE_PATH,
 	preview_policy.SUITE_PATH,
 	audio_align.SUITE_PATH,
 	pacing.SUITE_PATH,

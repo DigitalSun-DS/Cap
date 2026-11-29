@@ -154,3 +154,88 @@ function Get-BuildSkipProblems {
     }
     return $stale
 }
+
+$script:studioLockSuffixLimit = 96
+
+function Get-StudioLockName {
+    param([string]$Name)
+    $suffix = ([string]$Name).ToLowerInvariant() -replace '[^a-z0-9_-]', '_'
+    if ($suffix.Length -eq 0) {
+        $suffix = "unnamed"
+    }
+    if ($suffix.Length -gt $script:studioLockSuffixLimit) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$Name))
+        }
+        finally {
+            $sha.Dispose()
+        }
+        $hex = [BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant()
+        $suffix = $suffix.Substring(0, 48) + "-" + $hex.Substring(0, 32)
+    }
+    return "Global\CapOdin-$suffix"
+}
+
+function Enter-StudioLock {
+    param(
+        [string]$Name,
+        [int]$WaitSeconds = 0
+    )
+    $mutexName = Get-StudioLockName -Name $Name
+    try {
+        $mutex = New-Object System.Threading.Mutex($false, $mutexName)
+    }
+    catch {
+        Write-Host "could not create the studio lock '$mutexName': $($_.Exception.Message)" -ForegroundColor Red
+        return $null
+    }
+    try {
+        if ($WaitSeconds -gt 0) {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds($WaitSeconds))
+        }
+        else {
+            $acquired = $mutex.WaitOne(0)
+        }
+    }
+    catch [System.Threading.AbandonedMutexException] {
+        $acquired = $true
+    }
+    catch {
+        Write-Host "could not acquire the studio lock '$mutexName': $($_.Exception.Message)" -ForegroundColor Red
+        $mutex.Dispose()
+        return $null
+    }
+    if (-not $acquired) {
+        $mutex.Dispose()
+        Write-Host "the studio lock '$mutexName' is held by another process" -ForegroundColor Yellow
+        return $null
+    }
+    return [pscustomobject]@{
+        Name  = $mutexName
+        Mutex = $mutex
+    }
+}
+
+function Exit-StudioLock {
+    param($Lock)
+    if ($null -eq $Lock) {
+        return
+    }
+    $mutex = $Lock
+    if ($Lock -isnot [System.Threading.Mutex]) {
+        $mutex = $Lock.Mutex
+    }
+    if ($null -eq $mutex) {
+        return
+    }
+    try {
+        $mutex.ReleaseMutex()
+    }
+    catch {
+        Write-Host "could not release the studio lock: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    finally {
+        $mutex.Dispose()
+    }
+}

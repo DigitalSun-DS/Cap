@@ -1,4 +1,4 @@
-package preview_audio_state
+package preview_audio_engine
 
 import "core:testing"
 
@@ -117,41 +117,41 @@ test_activate_rejects_invalid_slots :: proc(t: ^testing.T) {
 test_position_signed :: proc(t: ^testing.T) {
 	expect_near(
 		t,
-		position(10, 48000, 480, true, 48000),
+		clock_position(10, 48000, 480, true, 48000),
 		10.99,
 		"a signed read above latency moves forward",
 	)
-	expect_near(t, position(10, 24000, 480, true, 48000), 10.49, "a half-second read")
+	expect_near(t, clock_position(10, 24000, 480, true, 48000), 10.49, "a half-second read")
 	expect_near(
 		t,
-		position(10, 0, 480, true, 48000),
+		clock_position(10, 0, 480, true, 48000),
 		9.99,
 		"a signed read below latency moves backward",
 	)
 	expect_near(
 		t,
-		position(0, 0, 480, true, 48000),
+		clock_position(0, 0, 480, true, 48000),
 		-0.01,
 		"a signed offset can be negative",
 	)
-	expect_near(t, position(10, 480, 480, true, 48000), 10.0, "a signed read at latency")
+	expect_near(t, clock_position(10, 480, 480, true, 48000), 10.0, "a signed read at latency")
 }
 
 @(test)
 test_position_unsigned :: proc(t: ^testing.T) {
 	expect_near(
 		t,
-		position(5, 960, 480, false, 48000),
+		clock_position(5, 960, 480, false, 48000),
 		5.01,
 		"an unsigned read past latency subtracts it",
 	)
-	expect_near(t, position(5, 480, 480, false, 48000), 5.0, "an unsigned read at latency clamps")
-	expect_near(t, position(5, 100, 480, false, 48000), 5.0, "an unsigned read below latency clamps")
-	expect_near(t, position(5, 0, 480, false, 48000), 5.0, "a zero read clamps")
+	expect_near(t, clock_position(5, 480, 480, false, 48000), 5.0, "an unsigned read at latency clamps")
+	expect_near(t, clock_position(5, 100, 480, false, 48000), 5.0, "an unsigned read below latency clamps")
+	expect_near(t, clock_position(5, 0, 480, false, 48000), 5.0, "a zero read clamps")
 }
 
 @(test)
 test_position_zero_rate :: proc(t: ^testing.T) {
-	expect_near(t, position(3.5, 48000, 480, true, 0), 3.5, "a signed zero rate guards")
-	expect_near(t, position(3.5, 48000, 480, false, 0), 3.5, "an unsigned zero rate guards")
+	expect_near(t, clock_position(3.5, 48000, 480, true, 0), 3.5, "a signed zero rate guards")
+	expect_near(t, clock_position(3.5, 48000, 480, false, 0), 3.5, "an unsigned zero rate guards")
 }

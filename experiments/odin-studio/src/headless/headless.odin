@@ -8,6 +8,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
+import "../audio_sink"
 import "../cap_project"
 import "../export"
 import "../ffmpeg"
@@ -17,6 +18,7 @@ import "../media"
 import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
+import "../preview_audio_engine"
 import "../scrub"
 import "../thumbs"
 
@@ -755,5 +757,160 @@ run_cap_write :: proc(source_path: string) {
 	harness.test_metric("sources", f64(len(loaded.sources)))
 	harness.test_metric("media_duration_s", media_duration)
 	harness.test_metric("audio", has_audio ? 1 : 0)
+	harness.test_end()
+}
+
+Preview_Engine_Sink :: struct {
+	running:   bool,
+	fail_open: bool,
+	latency:   u64,
+	consumed:  u64,
+	callback:  audio_sink.Callback,
+	user:      rawptr,
+}
+
+preview_engine_sink_open :: proc(
+	data: rawptr,
+	rate, channels: u32,
+	callback: audio_sink.Callback,
+	user: rawptr,
+) -> (ok: bool, latency_frames: u64) {
+	sink := cast(^Preview_Engine_Sink)data
+	if sink == nil || sink.fail_open {
+		return false, 0
+	}
+	sink.callback = callback
+	sink.user = user
+	return true, sink.latency
+}
+
+preview_engine_sink_start :: proc(data: rawptr) -> bool {
+	sink := cast(^Preview_Engine_Sink)data
+	if sink == nil {
+		return false
+	}
+	sink.running = true
+	return true
+}
+
+preview_engine_sink_stop :: proc(data: rawptr) {
+	sink := cast(^Preview_Engine_Sink)data
+	if sink != nil {
+		sink.running = false
+	}
+}
+
+preview_engine_sink_close :: proc(data: rawptr) {
+	preview_engine_sink_stop(data)
+}
+
+preview_engine_sink_position :: proc(data: rawptr) -> u64 {
+	sink := cast(^Preview_Engine_Sink)data
+	if sink == nil {
+		return 0
+	}
+	engine := cast(^preview_audio_engine.Engine)sink.user
+	if engine == nil {
+		return 0
+	}
+	return preview_audio_engine.read_position(engine)
+}
+
+preview_engine_sink_device :: proc(sink: ^Preview_Engine_Sink) -> audio_sink.Device {
+	return {
+		data = rawptr(sink),
+		open = preview_engine_sink_open,
+		start = preview_engine_sink_start,
+		stop = preview_engine_sink_stop,
+		close = preview_engine_sink_close,
+		position = preview_engine_sink_position,
+	}
+}
+
+preview_engine_sink_drain :: proc(sink: ^Preview_Engine_Sink, frames: u32) -> u32 {
+	if !sink.running || sink.callback == nil {
+		return 0
+	}
+	buffer: [960 * preview_audio_engine.CHANNELS]i16
+	count := min(int(frames), len(buffer) / preview_audio_engine.CHANNELS)
+	sink.callback(sink.user, &buffer[0], preview_audio_engine.CHANNELS, u32(count))
+	return u32(count)
+}
+
+preview_engine_sink_advance :: proc(sink: ^Preview_Engine_Sink, target: u64) {
+	for sink.consumed < target {
+		remaining := target - sink.consumed
+		drained := preview_engine_sink_drain(sink, u32(min(remaining, 960)))
+		if drained == 0 {
+			return
+		}
+		sink.consumed += u64(drained)
+	}
+}
+
+run_preview_audio_engine :: proc(path: string) {
+	harness.test_begin("preview-audio-engine", .Software)
+	if path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+
+	sink: Preview_Engine_Sink
+	engine: preview_audio_engine.Engine
+	preview_audio_engine.init(
+		&engine,
+		preview_audio_engine.ffmpeg_factory(),
+		preview_engine_sink_device(&sink),
+		96000,
+	)
+	defer preview_audio_engine.shutdown(&engine)
+
+	tracks := [1]preview_audio_engine.Track{{path = path, start = 0, span = 1.0, gain = 1}}
+	if !preview_audio_engine.play(&engine, tracks[:], 1, 0, 1.0, true, true) {
+		harness.test_abort("the preview audio session did not start")
+		return
+	}
+
+	started := time.now()
+	deadline := time.now()
+	max_error := 0.0
+	position := 0.0
+	prepared := 0
+	activated := 0
+	for time.since(deadline) < 5 * time.Second {
+		if preview_audio_engine.current_failed(&engine) {
+			harness.test_abort("the preview audio worker failed")
+			return
+		}
+		target := u64(time.duration_seconds(time.since(started)) * preview_audio_engine.RATE)
+		preview_engine_sink_advance(&sink, target)
+		position = preview_audio_engine.position(&engine)
+		elapsed := time.duration_seconds(time.since(started))
+		if position > 0.005 {
+			max_error = max(max_error, abs(position - elapsed))
+		}
+		if prepared == 0 && position >= 0.45 {
+			if preview_audio_engine.prepare(&engine, tracks[:], 1, 0.6, 0.4) {
+				prepared = 1
+			}
+		}
+		if prepared == 1 && activated == 0 && position >= 0.58 {
+			if preview_audio_engine.activate_pending(&engine, 0.6) {
+				activated = 1
+			}
+		}
+		if position > 0.75 {
+			break
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+
+	harness.test_metric("position_s", position)
+	harness.test_metric("max_clock_error_ms", max_error * 1000)
+	harness.test_metric("buffered_s", preview_audio_engine.buffered_seconds(&engine))
+	harness.test_metric("prepared", f64(prepared))
+	harness.test_metric("activated", f64(activated))
+	_ = harness.test_require(position > 0.7, "the audio position did not pass 0.7 s")
+	_ = harness.test_require(activated == 1, "the prepared session did not activate")
 	harness.test_end()
 }

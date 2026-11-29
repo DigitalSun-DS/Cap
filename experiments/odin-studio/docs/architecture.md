@@ -47,8 +47,10 @@ Timeline
 editor
   editor_state              view math, hit tests, trim/scrub session, run/cut action
   scene.frame_at            output time -> layer list (today one opaque layer)
+  scene.audio_at            output run -> embedded/mic/system audio tracks
   scene.segments            timeline -> clip ranges consumed by export
   playback_engine           player slots, queue, open/seek/read pump, staging, clock
+  preview_audio_engine      audio slots, FFmpeg reader pump, prepare/activate, position
   player                    BUI node, frame draw and the MF reader adapter
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
@@ -62,7 +64,11 @@ editor
 a parity test samples both projections at segment boundaries and midpoints.
 Today a frame has one layer at opacity 1; transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
-consume that plan instead of duplicating the geometry.
+consume that plan instead of duplicating the geometry. `scene.audio_at` is the
+audio sibling: it maps an output run to the embedded, Cap microphone and Cap
+system tracks with their start, span, delay and gain. Preview audio and future
+export track mixing consume that one projection; `editor.odin` no longer builds
+tracks.
 
 The timeline is gapless: a clip's output start is the sum of the previous clip
 durations. A clip's duration is `(source_out - source_in) / speed`, matching the
@@ -112,7 +118,7 @@ Trimming keeps the filmstrip fallback: a generated strip shows 1–4 thumbs per
 second, and if no strip is ready the trim preview uses a throttled `player_show`
 seek every 100 ms. A one-second GOP keeps the final exact seek short.
 
-Preview audio is the master clock: `preview_audio.odin` opens a miniaudio
+Preview audio is the master clock: `src/preview_audio_engine` opens a miniaudio
 playback device through the `src/audio_sink` port and streams FFmpeg `s16le` PCM
 for the active clip into a small ring buffer. It starts at the mapped source
 time, applies the clip speed with an `atempo` chain, and stops on pause. Two
@@ -122,7 +128,11 @@ inactive slot and stages the next MF reader; at the boundary the callback is
 flipped to the new ring without stopping the device and the player worker swaps
 readers plus the predecoded first frame. The player corrects its smooth clock
 toward the device position and snaps only on large jumps (above 150 ms; normal
-audio callback quantization is filtered).
+audio callback quantization is filtered). The engine owns the session slots,
+worker, prepare/activate, stop and position over an audio `Reader` proc table;
+`preview_audio.odin` keeps only the miniaudio adapter and the app wrappers, so
+the pump runs tier 0 with fakes and tier 1 with the real FFmpeg reader and a
+simulated sink.
 
 `--av-sync-test` covers play, pause/resume and that cut. It asserts that the
 audio-clock and video-follow errors stay within the 50 ms limits;
@@ -222,15 +232,15 @@ which code can run where.
 `src/audio_sink`, `src/scrub`,
 `src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
-`src/preview_audio_state`, `src/capture_options`, `src/cap_project`,
+`src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
 `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
 `src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align` and
 `src/recorder/pacing` are real packages with
 `@(test)` suites where the code is pure. `export` imports `audio_graph`, `ffmpeg`,
 `model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
 consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
-`preview_policy` owns the preview width, scrub rate/frame key/cache victim and
-audio-start decision; `preview_audio_state` owns slot selection, activation and
+`preview_policy` owns the preview width, rate and frame index; `preview_audio_engine`
+owns the two session slots, the FFmpeg reader pump, prepare/activate, stop and
 position math; `audio_graph` owns the preview filter/mix strings shared with
 `export`'s atempo chain; `audio_ring` owns the interleaved sample ring,
 zero-fill and starvation accounting; `audio_sink` owns the playback device
@@ -238,7 +248,8 @@ state machine (open/start/stop, latency clamp and position) over an adapter;
 `scrub` owns the request, raw-frame cache, prefetch, session-reuse and
 EOF/geometry/backend decisions over a `media.Source`; `capture_options` maps the
 fps/quality dropdowns to recorder options; `scene` is the video counterpart of
-`audio_graph` and the compositor boundary. `playback_engine` is the worker
+`audio_graph` and the compositor boundary, and `scene.audio_at` is the audio
+counterpart of `scene.frame_at`. `playback_engine` is the worker
 decision boundary: the open/seek/read pump, queue capacity, skip window, staged
 takeover, clock step and selection. `media` owns the source port and the
 fallback selection; `ppm` owns the PPM header/framing and ARGB packing;
@@ -300,11 +311,13 @@ verification are described in [`testing.md`](testing.md).
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions live in `model` (timeline, playback selection and clock), `history`
   (undo stack), `editor_state` (view, trim/scrub session, cut transition, the
-  audio-master playhead step and the prepared-cut handoff), `scene` (frame plan
-  and export segments), `playback_engine` (player pump, queue, skip window,
-  staged takeover and selection), `player_state` (queue selection/draining and
-  staging matches), `preview_policy` (sizing, scrub rate/key/victim, audio
-  start), `preview_audio_state` (slot selection, activation and position),
+  audio-master playhead step and the prepared-cut handoff), `scene` (frame plan,
+  audio track mapping and export segments), `playback_engine` (player pump,
+  queue, skip window, staged takeover, selection and audio-start gate),
+  `player_state` (queue selection/draining and staging matches),
+  `preview_policy` (sizing, rate and frame index), `preview_audio_engine`
+  (session slots, FFmpeg reader pump, activation and position),
+  `scrub` (requests, cache, session reuse and session matching),
   `media` (source port and fallback), `audio_ring` (sample ring and starvation),
   `audio_graph`, `capture_options`, `recorder/audio_align` and
   `recorder/pacing`; `main` applies them and keeps the BUI wiring. The player's
@@ -313,9 +326,10 @@ verification are described in [`testing.md`](testing.md).
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
   restart are tier-0 tested; `editor.odin` only supplies the real callbacks. The
   scrub cache and session decisions are in `src/scrub` (tier-0 fake suite plus
-  `scrub-engine` at tier 1), and the playback device is behind `src/audio_sink`.
-  The remaining gap is the capture session, which still needs a tier-2 machine.
-  Plan item 9 tracks it.
+  `scrub-engine` at tier 1), the playback device is behind `src/audio_sink`, and
+  the preview audio pump is in `src/preview_audio_engine` (tier-0 fakes plus
+  `preview-audio-engine` at tier 1). The remaining gap is the capture session,
+  which still needs a tier-2 machine. Plan item 9 tracks it.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check.

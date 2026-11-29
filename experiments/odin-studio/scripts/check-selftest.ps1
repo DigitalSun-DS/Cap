@@ -86,6 +86,54 @@ Expect-Equal "microseconds are reported" $micro "4 tests, 472 us"
 Expect-True "an empty suite has no summary" ($null -eq (Get-SuiteSummary "No tests to run."))
 Expect-True "a crashed suite has no summary" ($null -eq (Get-SuiteSummary "thread panicked"))
 
+Expect-Equal "a path scope is sanitized" (Get-StudioLockName -Name "build-C:\Work Tree\app.exe") "Global\CapOdin-build-c__work_tree_app_exe"
+$longName = Get-StudioLockName -Name ("build-" + ("x" * 200))
+Expect-True "a long scope stays within the cap" ($longName.Length -le ("Global\CapOdin-").Length + 96)
+Expect-True "a long scope keeps a readable prefix" ($longName.StartsWith("Global\CapOdin-build-xxxx"))
+
+$testLockName = "selftest-$PID-$([DateTime]::UtcNow.Ticks)"
+$testLock = Enter-StudioLock -Name $testLockName -WaitSeconds 0
+Expect-True "a test lock is acquired" ($null -ne $testLock)
+Expect-Equal "the test lock name is global" $testLock.Name "Global\CapOdin-$testLockName"
+
+$probeText = @'
+param($Name)
+$probe = New-Object System.Threading.Mutex($false, $Name)
+try {
+    try {
+        $got = $probe.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $got = $true
+    }
+} finally {
+    $probe.Dispose()
+}
+$got
+'@
+$probeRunspace = [runspacefactory]::CreateRunspace()
+$probeRunspace.Open()
+$probeShell = [powershell]::Create()
+try {
+    $probeShell.Runspace = $probeRunspace
+    [void]$probeShell.AddScript($probeText).AddArgument($testLock.Name)
+    $probeResult = @($probeShell.Invoke())
+}
+finally {
+    $probeShell.Dispose()
+    $probeRunspace.Close()
+    $probeRunspace.Dispose()
+}
+Expect-True "a held lock blocks another thread" ($probeResult.Count -eq 1 -and -not [bool]$probeResult[0])
+
+Exit-StudioLock $testLock
+$testLock = $null
+$reacquired = Enter-StudioLock -Name $testLockName -WaitSeconds 0
+Expect-True "the lock is re-acquired after release" ($null -ne $reacquired)
+Exit-StudioLock $reacquired
+
+Exit-StudioLock $null
+Write-Host "ok  a null lock release is safe"
+
 if ($failures.Count -gt 0) {
     Write-Host ""
     Write-Host "check-selftest: $($failures.Count) failure(s)" -ForegroundColor Red

@@ -135,6 +135,7 @@ odin test src/media                 # source port, fallback selection and error 
 odin test src/ppm                   # PPM header framing and ARGB packing
 odin test src/media_ffmpeg          # PPM framing and frame timing in the process adapter
 odin test src/scrub                 # request/cache/prefetch, session reuse and EOF handling
+odin test src/preview_audio_engine  # audio pump, prepare/activate, position and stop
 odin test src/audio_ring            # ring wrap, zero-fill and starvation accounting
 odin test src/audio_sink            # playback device open/start/stop, latency and position
 odin test src/child                 # child spawn, blocking read, kill and reap
@@ -145,7 +146,9 @@ odin check src/model -no-entry-point
 odin check src/export -no-entry-point
 odin check src
 
-# builds BUI if needed (keyed lib cache, shared lock), copies its libs, then runs the app
+# a non-headless build takes a named lock so parallel agents fail fast instead of
+# racing the exe; -LockWait <seconds> waits. Builds BUI if needed (keyed lib
+# cache), copies its libs, then runs the app.
 powershell -NoProfile -File build.ps1
 
 # compile only
@@ -246,7 +249,7 @@ logs and `summary.txt` land under `.build/checks/<timestamp>/`, and
 `-Only <name>` runs one case.
 
 ```powershell
-# fast agent gate: packages + software + windowless app rows (~15 s)
+# fast agent gate: packages + software + windowless app rows (~20 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\quick.ps1
 
 # pure package suites only: one build, all suites (~3 s with the runner overhead)
@@ -262,7 +265,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only de
 # one app case with the Release build and its metric gates
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
 
-# packages + software checks, no BUI and no window (~8 s)
+# packages + software checks, no BUI and no window (~10 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -Headless
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
 
@@ -270,6 +273,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
 # the full hardware suite with the acceptance bars and numeric gates
+# (-Perf takes the machine-wide benchmark lock; -LockWait <seconds> waits)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Perf
 
 # use a different fixture
@@ -332,15 +336,16 @@ src/harness/           registry-driven test tiers, gates, JSON results, --list-t
 src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
 src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, @(test)
-src/scene/             pure output-time frame plan and layer mapping, @(test)
+src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
-src/playback_engine/   player open/seek/drain, staged cut and clock decisions, @(test)
+src/playback_engine/   player pump, staged cut, clock and audio-start decisions, @(test)
 src/media/             source port, fallback selection and non-allocating errors, @(test)
 src/media_ffmpeg/      FFmpeg PPM source adapter (tier 1; no BUI or win32)
 src/ppm/               PPM header framing and ARGB packing, @(test)
 src/scrub/             scrub request, raw ARGB cache, prefetch and session reuse, @(test)
 src/audio_ring/        interleaved preview ring, zero-fill and starvation, @(test)
 src/audio_sink/        preview playback device open/start/stop, latency and position, @(test)
+src/preview_audio_engine/ preview audio pump, prepare/activate, position and stop, @(test)
 src/child/             the only process-creation site: spawn, read, kill, @(test)
 src/options/           CAP_* environment parsing and defaults, @(test)
 src/cli/               shared argument parsing and defaults, @(test)
@@ -348,7 +353,7 @@ src/history/           undo/redo stack over timeline clips, @(test)
 src/ffmpeg/            FFmpeg tool paths and encoder args, no win32, @(test)
 src/export/            FFmpeg timeline renderer (separate package)
 src/audio_graph/       preview filter/mix graph strings, @(test)
-src/preview_policy/    preview sizing, scrub and audio-start policy, @(test)
+src/preview_policy/    preview sizing, rate and frame index, @(test)
 src/capture_options/   fps/quality presets to capture options, @(test)
 src/cap_project/       Cap recording-meta/project-config import and write, @(test)
 src/settings/          device settings persistence, @(test)
@@ -360,7 +365,7 @@ src/decode.odin        scrub BUI node, MF adapter, imbuf conversion and thread h
 src/capture_test.odin  encode, mic, mux and record app runners
 src/rate_test.odin     speed-preset app runner and timer
 src/mf/decode.odin     warm Media Foundation/DXVA reader, staged RGB/ARGB readback
-src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio over audio_sink
+src/preview_audio.odin miniaudio device adapter and app wrappers over preview_audio_engine
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
 src/recorder/queue/    bounded CFR capture queue, @(test)

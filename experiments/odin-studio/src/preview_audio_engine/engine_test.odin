@@ -1,0 +1,422 @@
+package preview_audio_engine
+
+import "core:sync"
+import "core:testing"
+import "core:time"
+
+import "../audio_ring"
+import "../audio_sink"
+
+Fake_Sink :: struct {
+	opened:    bool,
+	running:   bool,
+	fail_open: bool,
+	frames:    u64,
+	latency:   u64,
+	callback:  audio_sink.Callback,
+	user:      rawptr,
+}
+
+fake_sink_open :: proc(
+	data: rawptr,
+	rate, channels: u32,
+	callback: audio_sink.Callback,
+	user: rawptr,
+) -> (ok: bool, latency_frames: u64) {
+	sink := cast(^Fake_Sink)data
+	if sink == nil || sink.fail_open {
+		return false, 0
+	}
+	sink.callback = callback
+	sink.user = user
+	sink.opened = true
+	return true, sink.latency
+}
+
+fake_sink_start :: proc(data: rawptr) -> bool {
+	sink := cast(^Fake_Sink)data
+	if sink == nil {
+		return false
+	}
+	sink.running = true
+	return true
+}
+
+fake_sink_stop :: proc(data: rawptr) {
+	sink := cast(^Fake_Sink)data
+	if sink != nil {
+		sink.running = false
+	}
+}
+
+fake_sink_close :: proc(data: rawptr) {
+	sink := cast(^Fake_Sink)data
+	if sink != nil {
+		sink.opened = false
+		sink.running = false
+	}
+}
+
+fake_sink_position :: proc(data: rawptr) -> u64 {
+	sink := cast(^Fake_Sink)data
+	if sink == nil {
+		return 0
+	}
+	return sink.frames
+}
+
+fake_device :: proc(sink: ^Fake_Sink) -> audio_sink.Device {
+	return {
+		data = rawptr(sink),
+		open = fake_sink_open,
+		start = fake_sink_start,
+		stop = fake_sink_stop,
+		close = fake_sink_close,
+		position = fake_sink_position,
+	}
+}
+
+drain :: proc(sink: ^Fake_Sink, frames: u32) {
+	if !sink.running || sink.callback == nil {
+		return
+	}
+	buffer: [960 * CHANNELS]i16
+	count := min(int(frames), len(buffer) / CHANNELS)
+	sink.callback(sink.user, &buffer[0], CHANNELS, u32(count))
+	sink.frames += u64(count)
+}
+
+Fake_Reader :: struct {
+	spawned:    int,
+	killed:     int,
+	closed:     int,
+	reads:      int,
+	data_reads: int,
+	fail_spawn: bool,
+	block:      bool,
+	stopped:    bool,
+}
+
+Fake_Control :: struct {
+	readers:    [4]Fake_Reader,
+	index:      int,
+	data_reads: int,
+	fail_spawn: bool,
+	block:      bool,
+}
+
+fake_make :: proc(data: rawptr) -> Reader {
+	control := cast(^Fake_Control)data
+	if control == nil || control.index >= len(control.readers) {
+		return {}
+	}
+	reader := &control.readers[control.index]
+	control.index += 1
+	reader^ = {
+		data_reads = control.data_reads,
+		fail_spawn = control.fail_spawn,
+		block      = control.block,
+	}
+	return {
+		data = rawptr(reader),
+		spawn = fake_spawn,
+		poll = fake_poll,
+		read = fake_read,
+		kill = fake_kill,
+		wait = fake_wait,
+		close = fake_close,
+	}
+}
+
+fake_factory :: proc(control: ^Fake_Control) -> Reader_Factory {
+	return {data = rawptr(control), make = fake_make}
+}
+
+fake_spawn :: proc(data: rawptr, tracks: []Track, speed, output_span: f64) -> bool {
+	reader := cast(^Fake_Reader)data
+	reader.spawned += 1
+	return !reader.fail_spawn
+}
+
+fake_poll :: proc(data: rawptr) -> (has_data, exited: bool) {
+	reader := cast(^Fake_Reader)data
+	if reader.block && !reader.stopped {
+		return false, false
+	}
+	if reader.reads >= reader.data_reads {
+		return false, true
+	}
+	return true, false
+}
+
+fake_read :: proc(data: rawptr, dst: []u8) -> (n: int, ok: bool) {
+	reader := cast(^Fake_Reader)data
+	if reader.reads >= reader.data_reads {
+		return 0, false
+	}
+	reader.reads += 1
+	n = min(len(dst), 960 * CHANNELS * 2)
+	samples := cast([^]i16)rawptr(&dst[0])
+	for index in 0 ..< n / 2 {
+		samples[index] = 1000
+	}
+	return n, true
+}
+
+fake_kill :: proc(data: rawptr) {
+	reader := cast(^Fake_Reader)data
+	reader.stopped = true
+	reader.killed += 1
+}
+
+fake_wait :: proc(data: rawptr, timeout: time.Duration) -> (exited: bool, code: int) {
+	reader := cast(^Fake_Reader)data
+	if reader.stopped || reader.reads >= reader.data_reads {
+		return true, reader.stopped ? 1 : 0
+	}
+	return false, 0
+}
+
+fake_close :: proc(data: rawptr) {
+	reader := cast(^Fake_Reader)data
+	reader.closed += 1
+}
+
+wait_buffered :: proc(engine: ^Engine, seconds: f64) -> bool {
+	deadline := time.now()
+	for time.since(deadline) < 2 * time.Second {
+		if buffered_seconds(engine) >= seconds {
+			return true
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	return false
+}
+
+pending_buffered :: proc(engine: ^Engine) -> f64 {
+	pending := pending_session(engine)
+	if pending == nil {
+		return 0
+	}
+	return f64(audio_ring.available(&pending.ring)) / RATE
+}
+
+wait_pending_buffered :: proc(engine: ^Engine, seconds: f64) -> bool {
+	deadline := time.now()
+	for time.since(deadline) < 2 * time.Second {
+		if pending_buffered(engine) >= seconds {
+			return true
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	return false
+}
+
+tone_track :: proc(path: string, start, span: f64) -> Track {
+	return {path = path, start = start, span = span, gain = 1}
+}
+
+@(test)
+test_play_fills_and_starts :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 1)}
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 1.0, false, true), "the session starts")
+	testing.expect(t, sink.opened, "the device opened")
+	testing.expect(t, wait_buffered(&engine, 0.02), "the worker filled the ring")
+	testing.expect(t, active(&engine), "the session is active")
+	testing.expect(t, !current_failed(&engine), "the session did not fail")
+
+	drain(&sink, 960)
+	testing.expect(t, position(&engine) > 0.009, "the position advances with the device")
+	testing.expect(t, starved_seconds(&engine) == 0, "the ring did not starve")
+}
+
+@(test)
+test_play_waits_for_prebuffer :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 1)}
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 1.0, true, false), "the session prebuffers")
+	testing.expectf(
+		t,
+		buffered_seconds(&engine) >= PREBUFFER,
+		"the prebuffer gate was met: buffered=%v prebuffer=%v",
+		buffered_seconds(&engine),
+		PREBUFFER,
+	)
+	testing.expect(t, !sink.running, "the device did not start early")
+	testing.expect(t, !active(&engine), "the session is not active before the device starts")
+	testing.expect(t, start(&engine), "the device starts")
+	testing.expect(t, sink.running, "the device is running")
+}
+
+@(test)
+test_prepare_activates_the_inactive_slot :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	first := [1]Track{tone_track("a.wav", 0, 1)}
+	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, true, true), "the first session plays")
+	testing.expect(t, wait_buffered(&engine, 0.02), "the first session buffered")
+
+	second := [1]Track{tone_track("b.wav", 0, 1)}
+	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
+	testing.expect(t, pending_ready(&engine), "the pending session has a worker")
+	testing.expect(t, wait_pending_buffered(&engine, 0.02), "the pending session buffered")
+	testing.expect(t, activate_pending(&engine, 0.5), "the pending session activates")
+	testing.expect(t, sync.atomic_load(&engine.active) == 1, "the active slot swapped")
+	testing.expect(t, engine.pending == NONE, "the pending slot is cleared")
+	testing.expect(t, sink.running, "the device stayed running")
+	testing.expect(t, control.readers[0].killed > 0, "the old reader was stopped")
+
+	stop(&engine)
+	testing.expect(t, control.readers[0].closed == 1, "the old reader closed")
+}
+
+@(test)
+test_stop_releases_both_slots :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 1)}
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 1.0, false, true), "the session starts")
+	testing.expect(t, wait_buffered(&engine, 0.02), "the session buffered")
+	stop(&engine)
+
+	testing.expect(t, !sink.running, "the device stopped")
+	testing.expect(t, engine.sessions[0].worker == nil, "the worker joined")
+	testing.expect(t, len(engine.sessions[0].tracks) == 0, "the tracks were freed")
+	testing.expect(t, control.readers[0].closed == 1, "the reader closed")
+	testing.expect(t, !active(&engine), "the session is inactive")
+}
+
+@(test)
+test_spawn_failure_stops_the_session :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10, fail_spawn = true}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 1)}
+	testing.expect(t, !play(&engine, tracks[:], 1, 0, 1.0, true, true), "a failed spawn fails play")
+	testing.expect(t, !active(&engine), "a failed spawn is not active")
+	testing.expect(t, control.readers[0].spawned == 1, "the worker tried to spawn")
+	testing.expect(t, control.readers[0].closed == 1, "the reader was closed")
+}
+
+@(test)
+test_start_at_discards_to_the_position :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 2)}
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 2.0, true, false), "the session prebuffers")
+	testing.expect(t, wait_buffered(&engine, 0.6), "the ring has enough audio")
+	testing.expect(t, start_at(&engine, 0.5), "the session starts at the position")
+
+	session := current(&engine)
+	expect_near(t, session.base_output, 0.5, "the discard advanced the base output")
+	testing.expect(t, buffered_seconds(&engine) < 1.8, "the discarded audio left the ring")
+	testing.expect(t, sink.running, "the device started")
+}
+
+@(test)
+test_activate_requires_a_buffer :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10, block = true}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	first := [1]Track{tone_track("a.wav", 0, 1)}
+	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, false, false), "the first session begins")
+	second := [1]Track{tone_track("b.wav", 0, 1)}
+	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
+	testing.expect(t, pending_ready(&engine), "the pending worker exists")
+	testing.expect(t, !activate_pending(&engine, 0.5), "an empty pending session cannot activate")
+	testing.expect(t, sync.atomic_load(&engine.active) == 0, "the active slot did not swap")
+	testing.expect(t, engine.pending == 1, "the pending slot is kept")
+}
+
+@(test)
+test_cancel_pending_stops_the_pending_worker :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	first := [1]Track{tone_track("a.wav", 0, 1)}
+	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, false, false), "the first session begins")
+	second := [1]Track{tone_track("b.wav", 0, 1)}
+	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
+	cancel_pending(&engine)
+
+	testing.expect(t, engine.pending == NONE, "the pending slot is cleared")
+	testing.expect(t, engine.sessions[1].worker == nil, "the pending worker joined")
+	testing.expect(t, control.readers[1].closed == 1, "the pending reader closed")
+	testing.expect(t, sync.atomic_load(&engine.active) == 0, "the active slot did not move")
+}
+
+@(test)
+test_device_open_failure_is_recoverable :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink := Fake_Sink{fail_open = true}
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 1)}
+	testing.expect(t, !play(&engine, tracks[:], 1, 0, 1.0, false, true), "a failed device open fails play")
+	testing.expect(t, engine.sink.failed, "the sink is latched")
+
+	audio_sink.reset(&engine.sink)
+	sink.fail_open = false
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 1.0, true, true), "the session recovers")
+	testing.expect(t, wait_buffered(&engine, 0.02), "the recovered session buffered")
+}
+
+@(test)
+test_position_subtracts_device_latency :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink := Fake_Sink{latency = 4800}
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	tracks := [1]Track{tone_track("tone.wav", 0, 2)}
+	testing.expect(t, play(&engine, tracks[:], 1, 0, 2.0, true, false), "the session prebuffers")
+	sink.frames = 48000 + 4800
+	expect_near(t, position(&engine), 1.0, "the position removes the device latency")
+}
+
+@(test)
+test_empty_tracks_stop :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	testing.expect(t, !play(&engine, nil, 1, 0, 1.0, false, true), "no tracks fails play")
+	testing.expect(t, !sink.running, "the device did not start")
+}

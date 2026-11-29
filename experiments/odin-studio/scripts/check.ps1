@@ -14,7 +14,8 @@ param(
     [switch]$ReleaseBuild,
     [switch]$Perf,
     [switch]$Headless,
-    [string]$Only = ""
+    [string]$Only = "",
+    [int]$LockWait = 0
 )
 
 Set-StrictMode -Version Latest
@@ -792,10 +793,21 @@ if ($canRun -and -not $script:modelOnly) {
     }
     $suiteArguments += @("--suite-out", $script:runDir)
 
+    $perfLock = $null
+    if ($Perf) {
+        $perfLock = Enter-StudioLock -Name "perf" -WaitSeconds $LockWait
+        if ($null -eq $perfLock) {
+            Write-Host "check.ps1: another agent is running performance measurements on this machine." -ForegroundColor Red
+            Write-Host "Wait for it to finish, or pass -LockWait <seconds>." -ForegroundColor Yellow
+            exit 1
+        }
+    }
     try {
         & $exe @suiteArguments
     } catch {
         Stop-Check "could not run $exe --run-suite: $($_.Exception.Message)"
+    } finally {
+        Exit-StudioLock $perfLock
     }
     if ($null -eq $LASTEXITCODE -or $LASTEXITCODE -ne 0) {
         $script:runFailed = $true

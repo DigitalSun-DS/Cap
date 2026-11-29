@@ -41,8 +41,13 @@ Stats :: struct {
 	last_error:    media.Error,
 }
 
+Key :: struct {
+	source: int,
+	frame:  int,
+}
+
 Entry :: struct {
-	key:   preview_policy.Key,
+	key:   Key,
 	frame: Frame,
 	used:  u64,
 }
@@ -90,14 +95,14 @@ Service :: struct {
 	generation:   u64,
 	request:      Request,
 	has_request:  bool,
-	last_key:      preview_policy.Key,
+	last_key:      Key,
 	has_last_key:  bool,
 	opened_any:    bool,
 	last_hardware: bool,
-	ready_key:     preview_policy.Key,
+	ready_key:     Key,
 	ready_at:     f64,
 	ready:        bool,
-	pinned:       preview_policy.Key,
+	pinned:       Key,
 	has_pin:      bool,
 	last_error:   media.Error,
 }
@@ -164,7 +169,7 @@ request :: proc(service: ^Service, source: int, path: string, at, fps: f64, out_
 		return
 	}
 	frame := preview_policy.frame_index(at, fps)
-	key := preview_policy.Key{source = source, frame = frame}
+	key := Key{source = source, frame = frame}
 
 	sync.lock(&service.mutex)
 	if service.has_last_key && service.last_key == key {
@@ -219,7 +224,7 @@ step :: proc(service: ^Service) -> bool {
 	}
 	state := session_state(&service.session)
 	sync.unlock(&service.mutex)
-	if !preview_policy.session_serves(state, req.path, req.source, rate, req.out_w, req.frame) {
+	if !session_serves(state, req.path, req.source, rate, req.out_w, req.frame) {
 		close_session(service)
 		if !open_session(service, req.path, req.source, rate, req.out_w, req.frame, generation) {
 			return true
@@ -440,7 +445,7 @@ source_eof :: proc(service: ^Service) -> bool {
 	return service.source.eof(service.source.data)
 }
 
-session_state :: proc(session: ^Session) -> preview_policy.Session_State {
+session_state :: proc(session: ^Session) -> Session_State {
 	return {
 		active         = session.active,
 		killed         = session.killed,
@@ -788,7 +793,7 @@ mark_ready :: proc(service: ^Service, req: Request, entry: ^Entry) {
 }
 
 cache_find :: proc(service: ^Service, source, frame: int) -> ^Entry {
-	key := preview_policy.Key{source = source, frame = frame}
+	key := Key{source = source, frame = frame}
 	for &entry in service.cache {
 		if entry.key == key {
 			entry.used = service.clock
@@ -799,8 +804,22 @@ cache_find :: proc(service: ^Service, source, frame: int) -> ^Entry {
 	return nil
 }
 
+cache_victim :: proc(used: []u64, pinned: []bool) -> int {
+	count := min(len(used), len(pinned))
+	victim := -1
+	for index in 0 ..< count {
+		if pinned[index] {
+			continue
+		}
+		if victim < 0 || used[index] < used[victim] {
+			victim = index
+		}
+	}
+	return victim
+}
+
 cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
-	key := preview_policy.Key{source = source, frame = frame}
+	key := Key{source = source, frame = frame}
 	for &entry in service.cache {
 		if entry.key == key {
 			delete(value.pixels)
@@ -823,7 +842,7 @@ cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
 			(service.has_pin && entry.key == service.pinned) ||
 			(service.ready && entry.key == service.ready_key)
 	}
-	oldest := preview_policy.cache_victim(used[:count], pinned[:count])
+	oldest := cache_victim(used[:count], pinned[:count])
 	if oldest >= 0 {
 		delete(service.cache[oldest].frame.pixels)
 		ordered_remove(&service.cache, oldest)

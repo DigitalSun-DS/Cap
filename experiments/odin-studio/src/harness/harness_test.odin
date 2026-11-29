@@ -2,6 +2,8 @@ package harness
 
 import "core:testing"
 
+import "../testargs"
+
 @(test)
 test_parse_gate_reads_a_maximum :: proc(t: ^testing.T) {
 	gate, ok := parse_gate("drag_p95_ms=26.5")
@@ -62,8 +64,7 @@ test_gate_bounds_are_inclusive :: proc(t: ^testing.T) {	maximum := Gate{has_max 
 }
 
 @(test)
-test_configs_name_registered_specs :: proc(t: ^testing.T) {
-	for config in TEST_CONFIGS {
+test_configs_name_registered_specs :: proc(t: ^testing.T) {	for config in TEST_CONFIGS {
 		_, known := test_spec_by_name(config.name)
 		testing.expectf(t, known, "config %q has no registry row", config.name)
 	}
@@ -149,4 +150,101 @@ test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, config.variant_env != "" || config.perf_scale, "variant %q has no environment override", config.name)
 	}
+}
+
+noop_runner :: proc(args: ^testargs.Args) -> Runner_Result {
+	return .Done
+}
+
+REGISTRY_TEST_SPECS := [2]Test_Spec {
+	{name = "registry-a", tier = .Software, scope = .Headless},
+	{name = "registry-b", tier = .Software, scope = .App},
+}
+
+registry_specs :: proc() -> []Test_Spec {
+	return REGISTRY_TEST_SPECS[:]
+}
+
+registry_problem_count :: proc(
+	specs: []Test_Spec,
+	entries: []Runner_Entry,
+	scopes: bit_set[Test_Scope],
+	extra_names: []string = nil,
+) -> int {
+	problems: [16]Registry_Problem
+	return registry_problems(specs, entries, scopes, extra_names, problems[:])
+}
+
+@(test)
+test_validate_registry_accepts_matching_tables :: proc(t: ^testing.T) {
+	specs := registry_specs()
+	entries := []Runner_Entry{{name = "registry-a", run = noop_runner}}
+	testing.expect(
+		t,
+		registry_problem_count(specs, entries, {.Headless}) == 0,
+		"a matching headless table passes",
+	)
+}
+
+@(test)
+test_validate_registry_rejects_missing_runner :: proc(t: ^testing.T) {
+	specs := registry_specs()
+	testing.expect(
+		t,
+		registry_problem_count(specs, nil, {.Headless}) == 1,
+		"a missing runner is rejected",
+	)
+}
+
+@(test)
+test_validate_registry_rejects_orphan_runner :: proc(t: ^testing.T) {
+	specs := registry_specs()
+	entries := []Runner_Entry {
+		{name = "registry-a", run = noop_runner},
+		{name = "registry-z", run = noop_runner},
+	}
+	testing.expect(
+		t,
+		registry_problem_count(specs, entries, {.Headless}) == 1,
+		"an orphan runner is rejected",
+	)
+}
+
+@(test)
+test_validate_registry_rejects_runner_outside_scope :: proc(t: ^testing.T) {
+	specs := registry_specs()
+	entries := []Runner_Entry {
+		{name = "registry-a", run = noop_runner},
+		{name = "registry-b", run = noop_runner},
+	}
+	testing.expect(
+		t,
+		registry_problem_count(specs, entries, {.Headless}) == 1,
+		"an out-of-scope runner is rejected",
+	)
+}
+
+@(test)
+test_validate_registry_accepts_extra_runner_names :: proc(t: ^testing.T) {
+	specs := registry_specs()
+	testing.expect(
+		t,
+		registry_problem_count(specs[1:], nil, {.App}, []string{"registry-b"}) == 0,
+		"an extra runner name satisfies the app row",
+	)
+	testing.expect(
+		t,
+		registry_problem_count(specs[1:], nil, {.App}, []string{"registry-b", "registry-z"}) == 1,
+		"an unknown extra runner name is rejected",
+	)
+}
+
+@(test)
+test_validate_registry_skips_variants :: proc(t: ^testing.T) {
+	specs := []Test_Spec{{name = "scrub-ffmpeg", tier = .Hardware, scope = .App}}
+	testing.expect(
+		t,
+		registry_problem_count(specs, nil, {.App}) == 0,
+		"a variant row needs no own runner",
+	)
 }

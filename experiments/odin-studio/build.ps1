@@ -6,12 +6,14 @@ param(
     [switch]$Release,
     [switch]$OdinOnly,
     [switch]$Headless,
-    [switch]$PrintKey
+    [switch]$PrintKey,
+    [int]$LockWait = 0
 )
 
 $ErrorActionPreference = "Stop"
 
 $studio = $PSScriptRoot
+. (Join-Path $studio "scripts/CheckLib.ps1")
 $bui = Join-Path $studio "vendor/bui"
 $libDir = Join-Path $studio "src/lib"
 $outDir = $env:CAP_BUILD_DIR
@@ -208,19 +210,29 @@ if ($Release) {
     $odinArgs += "-debug"
 }
 
+$buildLock = Enter-StudioLock -Name ("build-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds $LockWait
+if ($null -eq $buildLock) {
+    Write-Host "build.ps1: another agent is building in this build directory ($outDir)." -ForegroundColor Red
+    Write-Host "Wait for it to finish, pass -LockWait <seconds>, or set a separate CAP_BUILD_DIR for this agent." -ForegroundColor Yellow
+    exit 1
+}
+
 Push-Location $studio
 try {
     & $odin @odinArgs
     if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
+
+    if ($NoRun) {
+        New-Item -ItemType Directory -Force $outDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
+        $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII
+    }
 }
 finally {
     Pop-Location
+    Exit-StudioLock $buildLock
 }
 
 if (-not $NoRun) { return }
-
-New-Item -ItemType Directory -Force $outDir | Out-Null
-Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
-Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
-$hashLines = Get-SourceHashes @((Join-Path $studio "src"))
-Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII

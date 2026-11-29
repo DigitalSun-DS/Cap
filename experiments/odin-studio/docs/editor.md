@@ -454,9 +454,12 @@ relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/editor_state` covers timeline view math,
 hit testing, trim deltas and presets, plus the trim/scrub sessions and playback
 cut decisions, without a window. `odin test src/scene` pins the output-time
-layer plan and export segments, `odin test src/player_state` pins queue
-selection, draining and stage matching, and `odin test src/preview_audio_state`
-pins audio slot activation and position.
+layer plan, the output-run audio track mapping and export segments,
+`odin test src/player_state` pins queue
+selection, draining and stage matching, and `odin test src/preview_audio_engine`
+pins the session pump, audio slot activation and position, with a fake reader
+and a fake sink. `preview-audio-engine` at tier 1 runs the same pump over the
+real FFmpeg reader.
 `odin test src/export` pins the filter graph for normal, speed and missing-audio
 clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
 `src/cap_project`,

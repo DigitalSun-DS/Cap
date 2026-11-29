@@ -11,32 +11,7 @@ import "../../src/options"
 import "../../src/suite"
 
 validate_registry :: proc() -> bool {
-	ok := true
-	for spec in harness.test_specs() {
-		if spec.scope != .Headless {
-			continue
-		}
-		if config, _ := harness.config_for(spec.name); config.variant_of != "" {
-			continue
-		}
-		found := false
-		for entry in headless.runners() {
-			if entry.name == spec.name {
-				found = true
-			}
-		}
-		if !found {
-			fmt.eprintf("registry: %s is scope headless but has no headless runner\n", spec.name)
-			ok = false
-		}
-	}
-	for entry in headless.runners() {
-		if _, known := harness.test_spec_by_name(entry.name); !known {
-			fmt.eprintf("registry: headless runner %s has no registry row\n", entry.name)
-			ok = false
-		}
-	}
-	return ok
+	return harness.validate_registry(harness.test_specs(), headless.runners(), {.Headless})
 }
 
 main :: proc() {

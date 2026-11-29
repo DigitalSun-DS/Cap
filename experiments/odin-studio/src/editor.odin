@@ -777,74 +777,10 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 	return false
 }
 
-editor_add_audio_track :: proc(
-	tracks: ^[3]Preview_Audio_Track,
-	count: int,
-	track: model.Timeline_Audio_Track,
-	display_path: string,
-	source_time, source_out, speed: f64,
-) -> int {
-	if track.path == "" || track.duration <= 0 || track.gain <= 0 ||
-	   track.path == display_path {
-		return count
-	}
-	position := source_time + track.start
-	delay := 0.0
-	if position < 0 {
-		delay = -position / speed
-		position = 0
-	}
-	end := min(track.duration, source_out + track.start)
-	if end <= position {
-		return count
-	}
-	tracks[count] = Preview_Audio_Track {
-		path  = track.path,
-		start = position,
-		span  = end - position,
-		delay = delay,
-		gain  = track.gain,
-	}
-	return count + 1
-}
-
-editor_audio_tracks :: proc(
-	output, run_end: f64,
-	tracks: ^[3]Preview_Audio_Track,
-) -> int {
-	clip_index, source_time := model.timeline_at(&editor.timeline, output)
-	if clip_index < 0 {
-		return 0
-	}
-	clip := editor.timeline.clips[clip_index]
-	if clip.source < 0 || clip.source >= len(editor.timeline.sources) {
-		return 0
-	}
-	source := editor.timeline.sources[clip.source]
-	speed := model.clip_speed(clip)
-	source_end := clip.source_in +
-		max(run_end - model.timeline_clip_start(&editor.timeline, clip_index), 0) * speed
-	source_end = min(source_end, source.duration)
-	count := 0
-	if source.has_audio {
-		tracks[count] = Preview_Audio_Track {
-			path  = source.path,
-			start = source_time,
-			span  = max(source_end - source_time, 0),
-			gain  = 1,
-		}
-		count += 1
-	}
-	count = editor_add_audio_track(tracks, count, source.mic, source.path, source_time, source_end, speed)
-	count = editor_add_audio_track(tracks, count, source.system, source.path, source_time, source_end, speed)
-	return count
-}
-
 editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bool {
 	run_end := editor_state.run_end(&editor.timeline, output)
-	tracks: [3]Preview_Audio_Track
-	count := editor_audio_tracks(output, run_end, &tracks)
-	if count == 0 {
+	tracks := scene.audio_at(&editor.timeline, output, run_end)
+	if tracks.count == 0 {
 		preview_audio_stop()
 		return false
 	}
@@ -855,7 +791,7 @@ editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bo
 	}
 	clip := editor.timeline.clips[clip_index]
 	if !preview_audio_play(
-		tracks[:count],
+		tracks.tracks[:tracks.count],
 		model.clip_speed(clip),
 		output,
 		max(run_end - output, 0.01),
@@ -882,9 +818,8 @@ editor_prepare_next :: proc() {
 	}
 	clip := editor.timeline.clips[candidate.clip]
 	source := &editor.timeline.sources[clip.source]
-	tracks: [3]Preview_Audio_Track
-	count := editor_audio_tracks(candidate.start, candidate.end, &tracks)
-	has_audio := count > 0
+	tracks := scene.audio_at(&editor.timeline, candidate.start, candidate.end)
+	has_audio := tracks.count > 0
 	arm_start := time.tick_now()
 	cut_timing_mark(
 		"editor.prepare output=%.3f audio=%.3f next=%.3f",
@@ -894,7 +829,7 @@ editor_prepare_next :: proc() {
 	)
 	if has_audio {
 		_ = preview_audio_prepare(
-			tracks[:count],
+			tracks.tracks[:tracks.count],
 			model.clip_speed(clip),
 			candidate.start,
 			candidate.end - candidate.start,

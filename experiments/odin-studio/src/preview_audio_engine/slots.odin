@@ -1,6 +1,4 @@
-package preview_audio_state
-
-SUITE_PATH :: "src/preview_audio_state"
+package preview_audio_engine
 
 SLOTS :: 2
 NONE :: -1
@@ -39,7 +37,7 @@ activate :: proc(
 	return active, pending, true
 }
 
-position :: proc(
+clock_position :: proc(
 	base_output: f64,
 	read_frame: u64,
 	latency_frames: u64,

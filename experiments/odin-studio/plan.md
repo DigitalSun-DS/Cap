@@ -48,10 +48,11 @@ cut: zero dropped frames at source rate), `--player-seek-test`
 frame count and duration with bounded evictions), `scripts/check.ps1` (full
 serial suite passes on the two-source cut project, including the staged reader,
 second audio session and export),
-`decode-ffmpeg`, `player-engine` and `scrub-engine` (tier 1: FFmpeg source
-seek/EOF, the player pump over the fallback, 40 frames with zero drops and no
-window, and the scrub cache over the same source with open/read fallback),
-and `--export-test` on silent, real-audio and mixed-audio
+`decode-ffmpeg`, `player-engine`, `scrub-engine` and `preview-audio-engine`
+(tier 1: FFmpeg source seek/EOF, the player pump over the fallback, 40 frames
+with zero drops and no window, the scrub cache over the same source with
+open/read fallback, and the preview audio pump plus a prepared cut against a
+simulated sink), and `--export-test` on silent, real-audio and mixed-audio
 sources. The mixed export was checked in its real 2× segment and its silent
 segment. Numbers for every case are in
 [`docs/performance.md`](docs/performance.md).
@@ -298,7 +299,11 @@ gate, `scripts/check-selftest.ps1` covers the runner, `-SkipBuild` refuses a
 stale binary, and `-Only` picks Debug or Release from the registry. The full
 Release suite exposed one dispatch gap: `--test <variant>` now resolves
 `variant_of` to its base runner, so `scrub-ffmpeg` and `player-perf` run instead
-of exiting 2. The change history is in git; the open work is below.
+of exiting 2. Registry validation lives in `harness` and is covered at tier 0,
+so the app and headless binaries share one contract. A non-headless build takes
+a build-directory mutex and `-Perf` takes a machine-wide one, so parallel agents
+fail fast instead of racing the exe or contaminating timings (`-LockWait`
+waits). The change history is in git; the open work is below.
 
 Remaining:
 
@@ -378,7 +383,7 @@ Done (9a-2, player half): the FFmpeg preview fallback and the shared source port
 - New tier-1 rows: `decode-ffmpeg` (5 frames after a seek, 57 frames to EOF)
   and `player-engine` (40 open-fallback frames and 40 read-fallback frames, no
   window or GPU). Both
-  pass in the 9-row tier 1.
+  pass in the 10-row tier 1.
 - `--test player-seek` on a generated H.264 4:4:4 file now presents the exact
   2.900 s frame (delta 0) through the fallback, and `player` still reports
   59.8 fps / 0 drops on the MF path.
@@ -443,6 +448,26 @@ Done (9b, device half): the playback device is `src/audio_sink`.
 - `audio` and `av-sync-cut` behavior is unchanged; the port does not touch the
   ring or the position math.
 
+Done (9d): the preview audio pump is `src/preview_audio_engine`.
+
+- The package owns the two session slots, the worker, prepare/activate/stop, the
+  ring fill, the prebuffer gate, position/starved/EOF and session cleanup. Its
+  `Reader` is a proc table (spawn/poll/read/kill/wait/close); `audio_sink.Port`
+  is the device port. The FFmpeg adapter lives beside it and is the only
+  FFmpeg audio process owner; `preview_audio.odin` keeps the miniaudio adapter
+  and the app wrappers. The old `src/preview_audio_state` package was folded in
+  as `slots.odin`, so the audio seam count did not grow.
+- Twenty-two tier-0 tests script a fake reader and a fake sink: play/prebuffer,
+  prepare and activate a pending slot, cancel pending, stop/join/close, failed
+  spawn, device-open recovery, position discard, latency and empty tracks.
+- `preview-audio-engine` (tier 1, real FFmpeg reader + simulated sink) plays
+  0.8 s, prepares and activates a cut at 0.6 s, and holds
+  `max_clock_error_ms` near 10 ms against the 100 ms gate. It runs in about
+  0.8 s with no audio device, so the pump no longer needs a tier-2 run.
+- `scene.audio_at` now owns the output-run -> embedded/mic/system track mapping
+  (the audio sibling of `scene.frame_at`); `editor.odin` no longer builds tracks
+  and the tier-0 `scene` suite covers it. Export can reuse it for track mixing.
+
 Done (contracts): process creation and inheritable opens have one owner.
 - `src/child.start_desc` is the only `os2.process_start` site; `decode`,
   `export`, `encoder`, `suite`, `thumbs` and `child.spawn` call it. A tier-0
@@ -466,14 +491,23 @@ Remaining (9c, optional): the capture session behind the same source/audio
 ports. The capture queue, pacing, WAV and offset alignment are already pure;
 `capture.odin`, `wgc.odin` and `session.odin` still need DXGI/WGC hardware. If
 recording work resumes, design it as a frame-source port so the session (writer,
-mux, offsets, stop) runs tier 1 with synthetic frames.
+mux, offsets, stop) runs tier 1 with synthetic frames. Until then, treat
+recording changes as tier-2-only and run `record` on a desktop machine.
+
+Remaining (9e, optional): the transport's `audio_pending_start` flag still lives
+on the `editor` global and is written from both `editor.odin` and `player.odin`.
+The preview audio engine owns the sessions now, so the next step is one small
+transport struct (playing, pending start, play anchor and restart backoff) in
+`playback_engine` or `editor_state`, with `player.odin` reading it instead of
+editor globals. The current tests do not require it.
 
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row; `--test decode`, `--test player`,
 `--test player-cut` and `--test av-sync` still pass on the hardware machine;
 the sources MF rejects get the FFmpeg preview fallback. The player fallback, the
-prepared-cut handoff, the audio ring, the scrub service and the audio sink meet
-this; only the optional capture session (9c) remains.
+prepared-cut handoff, the preview audio pump, the audio ring, the scrub service,
+the audio sink and the output-run audio mapping meet this; only the optional
+capture session (9c) remains.
 
 The player half needs a working GPU raster to validate, and the laptop has one:
 `smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero
@@ -518,6 +552,7 @@ odin test src/media
 odin test src/ppm
 odin test src/media_ffmpeg
 odin test src/scrub
+odin test src/preview_audio_engine
 odin test src/audio_ring
 odin test src/audio_sink
 odin test src/child
@@ -535,8 +570,9 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Headless -Release
 # one registered case (tier 2 is Release; add -Perf for the bars and gates)
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode-ffmpeg
-powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player-engine
-powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only scrub-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only player-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only scrub-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Tier 1 -Headless -Only preview-audio-engine
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player -Perf
 

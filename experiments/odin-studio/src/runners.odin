@@ -162,46 +162,14 @@ dispatch_test :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	os.exit(2)
 }
 
-has_runner :: proc(entries: []harness.Runner_Entry, name: string) -> bool {
-	for entry in entries {
-		if entry.name == name {
-			return true
-		}
-	}
-	return false
-}
-
 validate_registry :: proc() -> bool {
-	ok := true
-	for spec in harness.test_specs() {
-		if config, _ := harness.config_for(spec.name); config.variant_of != "" {
-			continue
-		}
-		switch spec.scope {
-		case .Package:
-		case .Headless:
-			if !has_runner(headless.runners(), spec.name) {
-				fmt.eprintf("registry: %s is scope headless but has no headless runner\n", spec.name)
-				ok = false
-			}
-		case .App:
-			if !ui_test_exists(spec.name) && !has_runner(APP_RUNNERS[:], spec.name) {
-				fmt.eprintf("registry: %s is scope app but has no app runner\n", spec.name)
-				ok = false
-			}
-		}
+	ok := harness.validate_registry(harness.test_specs(), headless.runners(), {.Headless})
+	ui_names: [len(UI_RUNNERS)]string
+	for entry, index in UI_RUNNERS {
+		ui_names[index] = entry.name
 	}
-	for entry in APP_RUNNERS {
-		if _, known := harness.test_spec_by_name(entry.name); !known {
-			fmt.eprintf("registry: app runner %s has no registry row\n", entry.name)
-			ok = false
-		}
-	}
-	for entry in UI_RUNNERS {
-		if _, known := harness.test_spec_by_name(entry.name); !known {
-			fmt.eprintf("registry: ui runner %s has no registry row\n", entry.name)
-			ok = false
-		}
+	if !harness.validate_registry(harness.test_specs(), APP_RUNNERS[:], {.App}, ui_names[:]) {
+		ok = false
 	}
 	return ok
 }

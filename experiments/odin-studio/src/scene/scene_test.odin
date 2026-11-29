@@ -1,6 +1,7 @@
 package scene
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 import "../model"
@@ -198,4 +199,91 @@ test_segments_reject_invalid_input :: proc(t: ^testing.T) {
 	zero_segments, zero_ok := segments(&zero_span)
 	testing.expect(t, !zero_ok, "a clip with no source span has no segments")
 	testing.expect(t, len(zero_segments) == 0, "a zero span allocates nothing")
+}
+
+@(test)
+test_audio_at_selects_embedded_and_cap_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, true)
+	timeline.sources[source].mic = {path = strings.clone("mic.wav"), duration = 4, start = 0.5, gain = 0.5}
+	timeline.sources[source].system = {
+		path     = strings.clone("system.wav"),
+		duration = 6,
+		start    = -4,
+		gain     = 0.25,
+	}
+	_ = model.timeline_add_clip(&timeline, source, 1, 5, 1)
+
+	frame := audio_at(&timeline, 2, 4)
+	testing.expect(t, frame.count == 3, "the embedded, mic and system tracks are selected")
+	embedded := frame.tracks[0]
+	testing.expect(t, embedded.path == "display.mp4", "the embedded track uses the source")
+	expect_close(t, embedded.start, 3, "the embedded track starts at the source time")
+	expect_close(t, embedded.span, 2, "the embedded track spans the run")
+	testing.expect(t, embedded.gain == 1, "the embedded track is at unity")
+
+	mic := frame.tracks[1]
+	testing.expect(t, mic.path == "mic.wav", "the mic track uses the Cap path")
+	expect_close(t, mic.start, 3.5, "the mic track applies its start offset")
+	expect_close(t, mic.span, 0.5, "the mic track is clamped to its duration")
+	testing.expect(t, mic.gain == 0.5, "the mic gain is kept")
+
+	system := frame.tracks[2]
+	testing.expect(t, system.path == "system.wav", "the system track uses the Cap path")
+	expect_close(t, system.start, 0, "a negative start is clamped to zero")
+	expect_close(t, system.delay, 1, "the skipped lead-in becomes a delay")
+	expect_close(t, system.span, 1, "the system track spans the remaining run")
+}
+
+@(test)
+test_audio_at_scales_with_clip_speed :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_clip(&timeline, source, 1, 5, 2)
+
+	frame := audio_at(&timeline, 1, 2)
+	testing.expect(t, frame.count == 1, "the source has one audio track")
+	expect_close(t, frame.tracks[0].start, 3, "the source time follows the clip speed")
+	expect_close(t, frame.tracks[0].span, 2, "the run end maps through the speed")
+}
+
+@(test)
+test_audio_at_skips_silent_and_duplicate_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, false)
+	timeline.sources[source].mic = {path = strings.clone("display.mp4"), duration = 4, gain = 1}
+	timeline.sources[source].system = {path = strings.clone("system.wav"), duration = 4, gain = 0}
+	_ = model.timeline_add_clip(&timeline, source, 0, 4, 1)
+
+	frame := audio_at(&timeline, 1, 3)
+	testing.expect(t, frame.count == 0, "a silent source with muted or duplicate tracks has no audio")
+}
+
+@(test)
+test_audio_at_clamps_to_source_duration :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	source := model.timeline_add_source(&timeline, "display.mp4", 3, 1920, 1080, 30, true)
+	_ = model.timeline_add_clip(&timeline, source, 0, 3, 1)
+
+	frame := audio_at(&timeline, 2.5, 99)
+	testing.expect(t, frame.count == 1, "the source has one audio track")
+	expect_close(t, frame.tracks[0].span, 0.5, "the track stops at the source duration")
+}
+
+@(test)
+test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
+	empty: model.Timeline
+	empty_frame := audio_at(&empty, 0, 1)
+	testing.expect(t, empty_frame.count == 0, "an empty timeline has no audio")
+
+	invalid: model.Timeline
+	defer model.timeline_clear(&invalid)
+	_ = model.timeline_add_source(&invalid, "display.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_clip(&invalid, 4, 0, 1, 1)
+	invalid_frame := audio_at(&invalid, 0, 1)
+	testing.expect(t, invalid_frame.count == 0, "an invalid source has no audio")
 }
