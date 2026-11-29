@@ -19,6 +19,7 @@ Result :: struct {
 	command: Command,
 	json:    bool,
 	setting: string,
+	unknown: string,
 	args:    testargs.Args,
 }
 
@@ -154,11 +155,16 @@ parse :: proc(argv: []string) -> Result {
 				}
 			}
 		case:
+			registered := false
 			for spec in harness.test_specs() {
 				if spec.flag != "" && spec.flag == arg {
 					result.command = .Run_Test
 					result.args.name = spec.name
+					registered = true
 				}
+			}
+			if !registered && arg != "" && arg[0] == '-' && result.unknown == "" {
+				result.unknown = arg
 			}
 		}
 	}

@@ -20,18 +20,22 @@ Ui_Dispatch :: enum u8 {
 Ui_Runner :: proc(args: ^testargs.Args, win: ^bui.BKWindow)
 
 Ui_Runner_Entry :: struct {
-	name:         string,
-	needs_window: bool,
-	run:          Ui_Runner,
+	name: string,
+	run:  Ui_Runner,
 }
 
 UI_RUNNERS := [?]Ui_Runner_Entry {
-	{"smoke", true, run_smoke_test},
-	{"shot", false, run_shot_test},
-	{"player", true, ui_player_test},
-	{"player-seek", true, ui_player_seek_test},
-	{"av-sync", true, ui_av_sync_test},
-	{"rate", true, ui_rate_test},
+	{"smoke", run_smoke_test},
+	{"shot", run_shot_test},
+	{"commands", ui_commands_test},
+	{"player", ui_player_test},
+	{"player-seek", ui_player_seek_test},
+	{"av-sync", ui_av_sync_test},
+	{"rate", ui_rate_test},
+}
+
+ui_commands_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
+	run_commands_test(args)
 }
 
 run_ui_test :: proc(name: string, args: ^testargs.Args, win: ^bui.BKWindow) -> Ui_Dispatch {
@@ -42,7 +46,7 @@ run_ui_test :: proc(name: string, args: ^testargs.Args, win: ^bui.BKWindow) -> U
 		if entry.name != name {
 			continue
 		}
-		if entry.needs_window && win == nil {
+		if ui_test_needs_window(entry.name) && win == nil {
 			return .Needs_Window
 		}
 		entry.run(args, win)
@@ -61,12 +65,8 @@ ui_test_exists :: proc(name: string) -> bool {
 }
 
 ui_test_needs_window :: proc(name: string) -> bool {
-	for entry in UI_RUNNERS {
-		if entry.name == name {
-			return entry.needs_window
-		}
-	}
-	return false
+	config, _ := harness.config_for(name)
+	return config.window
 }
 
 run_smoke_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {

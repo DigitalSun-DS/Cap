@@ -1,0 +1,100 @@
+package main
+
+import "core:strings"
+import "core:time"
+
+import "harness"
+import "testargs"
+
+commands_wait_for_timeline :: proc() -> bool {
+	deadline := time.now()
+	for time.since(deadline) < 5 * time.Second {
+		if !editor.waiting_duration && len(editor.timeline.clips) > 0 && editor_duration() > 0 {
+			return true
+		}
+		timeline_frame(nil, editor.timeline_node)
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+run_commands_test :: proc(args: ^testargs.Args) {
+	harness.test_begin("commands", .Software)
+	if args.open_project == "" && args.open_path == "" {
+		harness.test_abort("needs --open <video> or --open-project <project>")
+		return
+	}
+	if args.open_project != "" {
+		editor_open_project(args.open_project)
+	} else {
+		editor_load(args.open_path)
+	}
+	if !harness.test_require(commands_wait_for_timeline(), "the timeline did not load") {
+		harness.test_end()
+		return
+	}
+
+	duration := editor_duration()
+	harness.test_metric("duration_s", duration)
+	harness.test_metric("clips", f64(len(editor.timeline.clips)))
+	if !harness.test_require(len(editor.timeline.clips) == 1, "the source should open as one clip") {
+		harness.test_end()
+		return
+	}
+
+	editor.playhead = duration * 0.5
+	editor.selected = 0
+	editor_split_at_playhead()
+	split_clips := f64(len(editor.timeline.clips))
+	harness.test_metric("split_clips", split_clips)
+	_ = harness.test_require(split_clips == 2, "split at the playhead should produce two clips")
+	_ = harness.test_require(abs(editor_duration() - duration) < 0.001, "split should preserve the duration")
+
+	editor.selected = 1
+	editor_delete_selected()
+	harness.test_metric("delete_clips", f64(len(editor.timeline.clips)))
+	_ = harness.test_require(len(editor.timeline.clips) == 1, "delete should remove the selected clip")
+
+	editor_undo()
+	undo_clips := f64(len(editor.timeline.clips))
+	harness.test_metric("undo_clips", undo_clips)
+	_ = harness.test_require(undo_clips == 2, "undo should restore the deleted clip")
+
+	editor.selected = 0
+	before_speed := editor_duration()
+	editor_set_speed(4)
+	speed_duration := editor_duration()
+	harness.test_metric("speed_duration_s", speed_duration)
+	_ = harness.test_require(speed_duration < before_speed - 0.001, "a faster preset should shorten the timeline")
+	editor_undo()
+	_ = harness.test_require(abs(editor_duration() - before_speed) < 0.001, "undo should restore the clip speed")
+
+	editor_fit()
+	editor.timeline_draw_w = 1000
+	before_trim := editor_duration()
+	editor_begin_trim(0, false, 1000)
+	editor_drag_trim(700)
+	editor_end_trim()
+	editor.timeline_draw_w = 0
+	trimmed := editor_duration()
+	harness.test_metric("trim_duration_s", trimmed)
+	_ = harness.test_require(trimmed < before_trim - 0.001, "dragging the end handle should shorten the clip")
+
+	harness.test_metric("undo_depth", f64(len(editor.undo.items)))
+	clips_before_save := len(editor.timeline.clips)
+	save_path := harness.test_path("commands.capodin.json")
+	defer delete(save_path)
+	if harness.test_require(editor_save_project(save_path, true), "the project should save") {
+		editor_open_project(save_path)
+		harness.test_metric("reload_clips", f64(len(editor.timeline.clips)))
+		_ = harness.test_require(
+			len(editor.timeline.clips) == clips_before_save,
+			"the saved project should reopen with the same clips",
+		)
+	}
+
+	shot_path := harness.test_path("commands.png")
+	defer delete(shot_path)
+	render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
+	harness.test_end()
+}

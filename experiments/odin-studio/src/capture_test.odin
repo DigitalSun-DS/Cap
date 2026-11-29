@@ -1,6 +1,7 @@
 package main
 
-import "core:fmt"
+import "core:math"
+import "core:os"
 import "core:strings"
 import "core:time"
 
@@ -12,18 +13,28 @@ import "settings"
 
 record_stall_ms: int
 
+stat_size :: proc(path: string) -> f64 {
+	if info, err := os.stat(path, context.temp_allocator); err == nil {
+		return f64(info.size)
+	}
+	return 0
+}
+
 run_encode_test :: proc() {
+	harness.test_begin("encode", .Software)
 	path := harness.test_path("encode-test.mp4")
 	defer delete(path)
+	defer os.remove(path)
 	width, height, fps := 640, 360, 30
 	enc, err := recorder.encoder_start(path, width, height, width, height, fps)
-	if err != "" {
-		fmt.eprintln(err)
+	if !harness.test_require(err == "", "encoder start: %s", err) {
+		harness.test_end()
 		return
 	}
 
 	frame := make([]u8, width * height * 4)
 	defer delete(frame)
+	written := 0
 	for f in 0 ..< 90 {
 		for y in 0 ..< height {
 			for x in 0 ..< width {
@@ -35,24 +46,31 @@ run_encode_test :: proc() {
 			}
 		}
 		if !recorder.encoder_write(&enc, frame) {
-			fmt.eprintln("encode-test: write failed")
+			harness.test_metric("frames", f64(written))
+			harness.test_metric("bytes", 0)
+			_ = harness.test_fail("encoder write failed at frame %d", written)
 			recorder.encoder_abort(&enc)
+			harness.test_end()
 			return
 		}
+		written += 1
 	}
 
 	ok, finish_err := recorder.encoder_finish(&enc)
-	if ok {
-		fmt.println("encode-test ok:", path)
-	} else {
-		fmt.eprintln("encode-test failed:", finish_err)
-	}
+	bytes := stat_size(path)
+	harness.test_metric("frames", f64(written))
+	harness.test_metric("bytes", bytes)
+	_ = harness.test_require(ok, "encoder finish: %s", finish_err)
+	_ = harness.test_require(bytes > 0, "the output is empty")
+	harness.test_end()
 }
 
 run_mic_test :: proc() {
+	harness.test_begin("mic", .Hardware)
 	m: recorder.Mic
 	if err := recorder.mic_start(&m, settings.app_settings.mic_device); err != "" {
-		fmt.eprintln("mic-test:", err)
+		_ = harness.test_fail("mic start: %s", err)
+		harness.test_end()
 		return
 	}
 	time.sleep(3 * time.Second)
@@ -60,56 +78,76 @@ run_mic_test :: proc() {
 	samples := recorder.mic_samples(&m)
 	wav_path := harness.test_path("mic-test.wav")
 	defer delete(wav_path)
+	defer os.remove(wav_path)
 	werr := recorder.write_wav(wav_path, samples)
-	fmt.printf("mic-test: %d samples, wav=%v\n", len(samples), werr)
+	harness.test_metric("samples", f64(len(samples)))
+	harness.test_metric("wav_bytes", stat_size(wav_path))
+	_ = harness.test_require(len(samples) > 0, "no samples were captured")
+	_ = harness.test_require(werr == nil, "wav write: %v", werr)
 	recorder.mic_free(&m)
+	harness.test_end()
 }
 
-run_mux_test :: proc() {
-	video := harness.test_path("encode-test.mp4")
-	defer delete(video)
-	audio := harness.test_path("mic-test.wav")
+run_mux_test :: proc(video: string) {
+	harness.test_begin("mux", .Software)
+	if !harness.test_require(video != "", "pass --open <video>") {
+		harness.test_end()
+		return
+	}
+	audio := harness.test_path("mux-input.wav")
 	defer delete(audio)
+	defer os.remove(audio)
+	samples := make([]i16, recorder.AUDIO_SAMPLE_RATE * 2)
+	defer delete(samples)
+	for frame in 0 ..< recorder.AUDIO_SAMPLE_RATE {
+		value := i16(math.sin(2 * math.PI * 440 * f64(frame) / f64(recorder.AUDIO_SAMPLE_RATE)) * 0.25 * 32767)
+		samples[frame * 2 + 0] = value
+		samples[frame * 2 + 1] = value
+	}
+	if werr := recorder.write_wav(audio, samples, 2, recorder.AUDIO_SAMPLE_RATE); !harness.test_require(werr == nil, "wav write: %v", werr) {
+		harness.test_end()
+		return
+	}
+
 	output := harness.test_path("mux-test.mp4")
 	defer delete(output)
+	defer os.remove(output)
 	ok, err := recorder.mux_audio(video, audio, output)
-	fmt.println("mux-test", ok, err)
+	bytes := stat_size(output)
+	harness.test_metric("bytes", bytes)
+	_ = harness.test_require(ok, "mux: %s", err)
+	_ = harness.test_require(bytes > 0, "the output is empty")
+	harness.test_end()
 }
 
 run_record_test :: proc(start: recorder.Start_Options, seconds: int) {
-	started_path, err := recorder.session_start(start)
+	harness.test_begin("record", .Hardware)
+	_, err := recorder.session_start(start)
 	if err != "" {
-		fmt.eprintln("record-test:", err)
+		_ = harness.test_fail("record start: %s", err)
+		harness.test_end()
 		return
 	}
 	time.sleep(time.Duration(seconds) * time.Second)
-	path, stop_err := recorder.session_stop()
-	fmt.println("record-test started:", started_path)
-	fmt.println("record-test encoder:", recorder.session_encoder_name())
-	w, h := recorder.session_size()
-	fmt.println("record-test size:", w, h)
+	_, stop_err := recorder.session_stop()
 	stats := recorder.session_stats()
-	fmt.println(
-		"record-test frames captured",
-		stats.captured_frames,
-		"encoded",
-		stats.encoded_frames,
-		"drops",
-		stats.queue_drops,
-		"micStartMs",
-		stats.mic_start_ms,
-		"systemStartMs",
-		stats.system_start_ms,
-	)
-	note := recorder.session_note()
-	if note != "" {
-		fmt.println("record-test note:", note)
-	}
-	if stop_err != "" {
-		fmt.eprintln("record-test stop:", stop_err)
-		return
-	}
-	fmt.println("record-test output:", path)
+	encoded := stats.encoded_frames
+	expected := f64(seconds) * f64(start.fps)
+	harness.test_metric("captured", f64(stats.captured_frames))
+	harness.test_metric("encoded", f64(encoded))
+	harness.test_metric("drops", f64(stats.queue_drops))
+	harness.test_metric("fps", f64(start.fps))
+	harness.test_metric("seconds", f64(seconds))
+	_ = harness.test_require(stop_err == "", "record stop: %s", stop_err)
+	_ = harness.test_require(stats.captured_frames > 0, "no frames were captured")
+	_ = harness.test_require(abs(f64(encoded) - expected) <= 1, "encoded %d frames, expected %.0f", encoded, expected)
+	harness.test_end()
+}
+
+run_record_missing_window :: proc(title: string) {
+	harness.test_begin("record", .Hardware)
+	_ = harness.test_fail("no window matched: %s", title)
+	harness.test_end()
 }
 
 find_window :: proc(title: string) -> win32.HWND {

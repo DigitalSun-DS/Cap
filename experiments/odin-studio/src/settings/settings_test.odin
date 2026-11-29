@@ -8,10 +8,12 @@ import "core:time"
 
 @(test)
 test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
-	base := os.get_env("CAP_TEST_DIR")
-	if base == "" {
-		base = os.get_env("TEMP")
+	env_base := os.get_env("CAP_TEST_DIR")
+	if env_base == "" {
+		env_base = os.get_env("TEMP")
 	}
+	defer delete(env_base)
+	base := env_base
 	if base == "" {
 		base = "."
 	}
@@ -22,13 +24,9 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 	restore := settings_file
 	defer configure(restore)
 	configure(path)
-	defer {
-		settings_replace(&app_settings.output_device, "")
-		settings_replace(&app_settings.mic_device, "")
-		settings_replace(&app_settings.system_device, "")
-	}
+	defer settings_destroy()
 
-	app_settings = {}
+	settings_destroy()
 	settings_load()
 	testing.expect(t, app_settings.output_device == "", "a missing file loads nothing")
 	testing.expect(t, app_settings.mic_device == "", "a missing file keeps the mic empty")
@@ -38,14 +36,14 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 	testing.expect(t, settings_set_system("Loopback"), "the system device saves")
 	testing.expect(t, os.is_file(path), "the settings file exists")
 
-	app_settings = {}
+	settings_destroy()
 	settings_load()
 	testing.expect(t, app_settings.output_device == "Speakers", "the output device reloads")
 	testing.expect(t, app_settings.mic_device == "Microphone", "the mic device reloads")
 	testing.expect(t, app_settings.system_device == "Loopback", "the system device reloads")
 
 	_ = os.write_entire_file(path, transmute([]u8)string("{not json"))
-	app_settings = {}
+	settings_destroy()
 	settings_load()
 	testing.expect(t, app_settings.system_device == "", "a broken file loads nothing")
 

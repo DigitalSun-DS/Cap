@@ -31,7 +31,7 @@ settings_path :: proc() -> string {
 			return path
 		}
 	}
-	exe_dir := filepath.dir(os.args[0])
+	exe_dir := filepath.dir(os.args[0], context.temp_allocator)
 	if exe_dir == "" {
 		exe_dir = "."
 	}
@@ -47,6 +47,19 @@ settings_replace :: proc(target: ^string, value: string) {
 		delete(target^)
 	}
 	target^ = cloned
+}
+
+settings_destroy :: proc() {
+	if app_settings.output_device != "" {
+		delete(app_settings.output_device)
+	}
+	if app_settings.mic_device != "" {
+		delete(app_settings.mic_device)
+	}
+	if app_settings.system_device != "" {
+		delete(app_settings.system_device)
+	}
+	app_settings = {}
 }
 
 settings_load :: proc() {
@@ -90,7 +103,8 @@ settings_save :: proc() -> bool {
 
 	temporary := fmt.aprintf("%s.tmp", path)
 	defer delete(temporary)
-	if !os.write_entire_file(temporary, data) {
+	if write_err := os2.write_entire_file(temporary, data); write_err != nil {
+		fmt.eprintln("settings: could not write", temporary, write_err)
 		return false
 	}
 	if rename_err := os2.rename(temporary, path); rename_err != nil {

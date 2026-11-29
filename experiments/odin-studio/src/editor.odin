@@ -116,7 +116,6 @@ timeline_class: bui.BKCustomClass
 timeline_grip_class: bui.BKCustomClass
 scrub_class: bui.BKCustomClass
 
-EDITOR_AUDIO_STARVE_SECONDS :: 0.15
 TIMELINE_MIN_HEIGHT :: 100
 TIMELINE_DEFAULT_HEIGHT :: 120
 TIMELINE_TRACK_TOP :: 55
@@ -1630,33 +1629,35 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			}
 		}
 
-		if preview_audio_active() && preview_audio_position() > 0 {
-			position := preview_audio_position()
-			audio_drained := preview_audio_eof() &&
-				preview_audio_buffered_seconds() <= 0.01
-			if audio_drained && position >= clip_end - 0.25 {
-				editor_advance_playing()
-			} else if audio_drained {
-				preview_audio_stop()
-			} else if position >= clip_end - 0.05 {
-				editor_advance_playing()
-			} else if !editor.audio_pending_start {
-				editor.playhead = clamp(position, clip_start, clip_end)
-				if preview_audio_starved_seconds() > EDITOR_AUDIO_STARVE_SECONDS &&
-				   preview_audio_buffered_seconds() < 0.01 &&
-				   time.since(editor.last_audio_restart) > time.Second {
-					editor.last_audio_restart = time.now()
-					_ = editor_preview_audio(editor.playhead, true, true)
-				}
+		position := preview_audio_position()
+		step := editor_state.playhead_step({
+			audio_active   = preview_audio_active(),
+			audio_position = position,
+			audio_eof      = preview_audio_eof(),
+			audio_buffered = preview_audio_buffered_seconds(),
+			audio_starved  = preview_audio_starved_seconds(),
+			since_restart  = time.duration_seconds(time.since(editor.last_audio_restart)),
+			pending_start  = editor.audio_pending_start,
+			clip_start     = clip_start,
+			clip_end       = clip_end,
+			play_anchor    = editor.play_anchor_output,
+			elapsed        = time.duration_seconds(time.since(editor.play_started)),
+			duration       = editor_duration(),
+		})
+		switch step.action {
+		case .Hold:
+		case .Advance:
+			editor_advance_playing()
+		case .Stop_Audio:
+			preview_audio_stop()
+		case .Follow_Audio:
+			editor.playhead = step.playhead
+			if step.restart_audio {
+				editor.last_audio_restart = time.now()
+				_ = editor_preview_audio(editor.playhead, true, true)
 			}
-		} else if !editor.audio_pending_start {
-			elapsed := time.duration_seconds(time.since(editor.play_started))
-			output := editor.play_anchor_output + elapsed
-			if output >= clip_end - 0.004 {
-				editor_advance_playing()
-			} else {
-				editor.playhead = clamp(output, 0, editor_duration())
-			}
+		case .Follow_Wall:
+			editor.playhead = step.playhead
 		}
 
 		if editor.playing {

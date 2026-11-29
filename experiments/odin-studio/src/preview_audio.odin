@@ -775,17 +775,15 @@ preview_audio_shutdown :: proc() {
 	}
 }
 
-preview_audio_test :: proc(path: string) {
+preview_audio_test :: proc(path: string) -> (ok: bool, max_error_ms: f64, buffered_s: f64) {
 	if path == "" {
-		fmt.eprintln("audio-test: no input")
-		return
+		return false, 0, 0
 	}
 	tests := [1]Preview_Audio_Track {
 		{path = path, start = 0, span = 1.0, delay = 0, gain = 1},
 	}
 	if !preview_audio_play(tests[:], 1, 0, 1.0, true) {
-		fmt.eprintln("audio-test: device or decode start failed")
-		return
+		return false, 0, 0
 	}
 	defer preview_audio_stop()
 
@@ -794,25 +792,15 @@ preview_audio_test :: proc(path: string) {
 	deadline := time.now()
 	for time.since(deadline) < 4 * time.Second {
 		if bool(sync.atomic_load(&preview_audio_current().failed)) {
-			fmt.eprintln("audio-test: decode failed")
-			return
+			return false, max_error * 1000, 0
 		}
 		position := preview_audio_position()
 		elapsed := time.duration_seconds(time.since(started))
-		error_seconds := abs(position - elapsed)
-		max_error = max(max_error, error_seconds)
+		max_error = max(max_error, abs(position - elapsed))
 		if position > 0.6 {
-			fmt.println(
-				"audio-test ok position",
-				position,
-				"buffered",
-				preview_audio_buffered_seconds(),
-				"maxClockErrorMs",
-				max_error * 1000,
-			)
-			return
+			return true, max_error * 1000, preview_audio_buffered_seconds()
 		}
 		time.sleep(10 * time.Millisecond)
 	}
-	fmt.eprintln("audio-test: no audio position")
+	return false, max_error * 1000, 0
 }

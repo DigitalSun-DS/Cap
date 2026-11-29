@@ -55,7 +55,10 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
   `src/lib`), tier 2 window/GPU/audio. Reserve tier 2 for player, decoder,
-  capture and audio changes.
+  capture and audio changes. Before a windowed tier-2 case, use the windowless
+  editor rows: `-Only commands` drives split/delete/undo/speed/trim/save and
+  writes a PNG, and `-Only shot` covers the scrub overlay. Both run with a
+  locked desktop.
 - `scripts/check.ps1` schedules and times out. Assertions belong in the test:
   pass `--gate metric=max` (or `metric>=min`) and let the binary fail itself.
   Tier 2 defaults to Release because the player, seek, A/V and rate cases are
@@ -73,10 +76,19 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - A new case is one row in `src/harness/harness.odin` (flag, tier, scope,
   `json`, `source`, summary) plus a runner in the matching runner table: the
   `headless` package table for tier 1, the UI table in `src/ui_tests.odin` or
-  `src/runners.odin` for the app binary. `source` selects the media argument
-  (`file`, `compare_file`, `cap_project`, `file_or_project`, `none`). Scope is
-  `package` (tier 0, `odin test <package>`), `headless` (tier 1) or `app`
-  (tier 2). `--list-tests --json` is the machine-readable inventory; `check.ps1`
+  `src/runners.odin` for the app binary. Scheduling data that only the runner
+  needs goes in `TEST_CONFIGS` in the same file (`window`, `desktop`,
+  `preferred`, `timeout`, `args`, `gates`, `wall`, `variant_of`,
+  `variant_env`); use `{ThresholdName}` placeholders resolved from
+  `scripts/thresholds.psd1` and a `?metric=` gate for a threshold that may be
+  zero. A `variant_of` row re-runs its base case with `variant_env` (the scrub
+  backends are the example), so do not add per-case branches to `check.ps1`.
+  `source` selects the media argument (`file`, `compare_file`, `cap_project`,
+  `file_or_project`, `none`). Scope is `package` (tier 0, `odin test
+  <package>`), `headless` (tier 1) or `app` (tier 2); `check.ps1` matches the
+  row scope to the binary it built. Mark `desktop` only for a case that needs
+  an unlocked desktop; windowless app cases still run when the desktop is
+  locked. `--list-tests --json` is the machine-readable inventory; `check.ps1`
   derives the `-Only` package list from it and builds `cap-studio-list.exe` on
   demand. The default tier 0 run uses `tools/test-all`; its `PACKAGES` list is
   compared with the registry by a `@(test)`, so add a new pure package to both.
@@ -101,9 +113,11 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   harness kills only the PID it started. Only performance measurements are
   serialized: never run two benchmarks, or a benchmark and another GPU-heavy
   run, at the same time.
-- `-SkipBuild` verifies the recorded build mode and that no `src` file is newer
-  than the binary; it fails instead of silently reusing a stale exe. Use
-  `build.ps1 -Headless` for the tier 0-1 binary; it needs no BUI or MSVC.
+- `-SkipBuild` verifies the recorded build mode, the recorded BUI library key
+  and that the source hashes match the last build (for the headless binary too);
+  it fails instead of silently reusing a stale exe. Use `build.ps1 -Headless`
+  for the tier 0-1 binary; it needs no BUI or MSVC. `build.ps1 -PrintKey` prints
+  the key the next build would record.
 - For a playback milestone, include a project with a source-changing cut. The
   default single-fixture run never crosses a source boundary.
 
@@ -128,6 +142,11 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   not add a reader path that bypasses the serialized copy/map section.
 - Each player slot carries its own draw size. Do not draw a frame with the
   previous source's dimensions after a cut between differently sized sources.
+- Write files with `os2.write_entire_file` (or `core:os.open` with `O_CLOEXEC`).
+  `core:os.open` marks the handle inheritable, and `os2.process_start` spawns
+  children with `CreateProcessW(inherit_handles = true)`, so a concurrent
+  FFmpeg child can inherit a temp file and the atomic rename then fails with
+  `Permission_Denied`. The project, Cap and settings writers follow this rule.
 
 ## Performance Tuning
 

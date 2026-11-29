@@ -40,28 +40,40 @@ change the Rust desktop app; it adds a parallel implementation under
   default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests` prints the registry with
-  tier/scope/needs/source/summary; `--list-tests --json` prints it as JSON with
-  `scope`, `package` and `source` on every row, and `--test <name>` runs one
-  case. The registry's `source` kind selects the media argument
+  tier/scope/window/desktop/needs/source/summary; `--list-tests --json` adds
+  `scope`, `package`, `source`, `window`, `desktop`, `preferred`, `timeout`,
+  `args`, `gates`, `wall`, `variant_of` and `variant_env` on every row, and
+  `--test <name>` runs one case. The registry's `source` kind selects the media argument
   (`--open <fixture>`, `--open <compare fixture>`, `--open <cap project>`, the
   selected project, or none) and all numeric defaults live in `src/testargs`, so
-  a new case is one row plus its runner. `--gate name=max` and
-  `--gate name>=min` assert named metrics inside the test binary; `--perf`
-  enables the playback acceptance bars. Tier 0 rows run as
-  `odin test <package>`, tier 1 rows in `tools/headless` and tier 2 rows in the
-  app binary. Pure suites also run as packages: `odin test src/model`,
+  a new case is one row plus its runner. Per-case scheduling data lives in the
+  same registry: `timeout`, extra `args`, `gates`, an optional `wall` budget and
+  `desktop`/`window` needs; `scripts/check.ps1` expands the `{Threshold}`
+  placeholders from `scripts/thresholds.psd1` and passes `--gate` only with
+  `-Perf`. A `variant_of` row runs the base case with `variant_env`, so the two
+  scrub backends are data, not script branches. `--gate name=max` and
+  `--gate name>=min` assert named metrics inside the test binary. Tier 0 rows
+  run as `odin test <package>`, tier 1 rows in `tools/headless` and tier 2 rows
+  in the app binary; the scheduler matches the row scope to the binary. Pure
+  suites also run as packages: `odin test src/model`,
   `odin test src/editor_state`, `odin test src/options`, `odin test src/cli`,
   `odin test src/ffmpeg`, `odin test src/export`, `odin test src/audio_graph`,
-  `odin test src/capture_options` and `odin test src/preview_policy` need no
-  build, window, GPU or FFmpeg. Headless modes include `--smoke`, `--shot`,
-  `--record-test`, `--list-sources`, `--record-window`, `--record-window-region`,
+  `odin test src/capture_options`, `odin test src/preview_policy`,
+  `odin test src/recorder/audio_align` and `odin test src/recorder/pacing` need
+  no build, window, GPU or FFmpeg. Headless modes include `--smoke`, `--shot`,
+  `--commands-test`, `--record-test`, `--list-sources`, `--record-window`,
+  `--record-window-region`,
   `--record-area`, `--record-fps`, `--no-mic`, `--area-test`, `--thumbs-test`,
   `--project-test`, `--cap-project-test`,
   `--cap-write-test`, `--edit-test`, `--export-test`, `--decode-test`,
   `--decode-compare`, `--audio-test`, `--av-sync-test`, `--player-test`,
   `--player-seek-test`, `--list-audio-devices`, `--system-audio-test`,
   `--scale-test`, `--rate-test`, `--scrub-benchmark`, `--encode-test`,
-  `--mic-test`, `--mux-test`, and `scripts/check.ps1`.
+  `--mic-test`, `--mux-test`, and `scripts/check.ps1`. `--shot` and
+  `--commands-test` render and edit without a window: `shot` drags the scrub
+  overlay offscreen and writes PNGs, and `commands` drives the editor buttons'
+  own handlers (split, delete, undo, speed, trim, save and reopen) and writes a
+  PNG. Unknown arguments exit 2 instead of opening the UI.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
   [`docs/performance.md`](docs/performance.md) for the relative probes,
   [`docs/editor.md`](docs/editor.md) for the timeline/project/export model and
@@ -141,13 +153,16 @@ odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
 odin test src/history      # undo/redo snapshots
 odin test src/recorder/queue # bounded capture queue eviction and release
 odin test src/recorder/wav   # WAV header and sample count
+odin test src/recorder/audio_align # mic/system offsets, pad/trim and mixing
+odin test src/recorder/pacing      # CFR frame counts and encoder tick grid
+odin test src/harness              # registry config and metric gates
 
 # fast type check while editing one package, or the whole source tree
 odin check src/model -no-entry-point
 odin check src/export -no-entry-point
 odin check src
 
-# builds BUI if needed (shared lib cache), copies its libs, then runs the app
+# builds BUI if needed (keyed lib cache, shared lock), copies its libs, then runs the app
 powershell -NoProfile -File build.ps1
 
 # compile only
@@ -158,6 +173,9 @@ powershell -NoProfile -File build.ps1 -Release -NoRun
 
 # rebuild only the Odin package after the BUI libs exist (fast inner loop)
 powershell -NoProfile -File build.ps1 -Release -NoRun -OdinOnly
+
+# the BUI library key recorded by the last build (used by check.ps1 -SkipBuild)
+powershell -NoProfile -File build.ps1 -PrintKey
 
 # tier 0-1 binary: no BUI, no MSVC, no src/lib (CI/clean-checkout lane)
 powershell -NoProfile -File build.ps1 -Headless -Release
@@ -177,6 +195,7 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 # non-interactive checks
 .\.build\cap-studio.exe --list-tests --json
 .\.build\cap-studio.exe --shot
+.\.build\cap-studio.exe --commands-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --list-sources
 .\.build\cap-studio.exe --record-test --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-window "Notepad" --record-seconds 2

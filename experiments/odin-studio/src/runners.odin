@@ -20,7 +20,7 @@ mic_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 mux_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	run_mux_test()
+	run_mux_test(args.open_path)
 	return .Done
 }
 
@@ -38,7 +38,7 @@ record_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	} else if args.record_window != "" {
 		hwnd := find_window(args.record_window)
 		if hwnd == nil {
-			fmt.eprintln("no window matched:", args.record_window)
+			run_record_missing_window(args.record_window)
 			return .Done
 		}
 		source = recorder.source_from_window(hwnd, !args.record_window_region)
@@ -74,28 +74,49 @@ scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	preview_audio_test(args.open_path)
+	harness.test_begin("audio", .Hardware)
+	ok, max_error_ms, buffered_s := preview_audio_test(args.open_path)
 	preview_audio_shutdown()
+	harness.test_metric("max_clock_error_ms", max_error_ms)
+	harness.test_metric("buffered_s", buffered_s)
+	_ = harness.test_require(ok, "the audio position did not pass 0.6 s")
+	harness.test_end()
 	return .Done
 }
 
 system_audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	recorder.system_audio_test(settings.app_settings.system_device)
+	harness.test_begin("system-audio", .Hardware)
+	ok, samples, nonzero, keepalive := recorder.system_audio_test(settings.app_settings.system_device)
+	harness.test_metric("samples", f64(samples))
+	harness.test_metric("nonzero", f64(nonzero))
+	harness.test_metric("keepalive", keepalive ? 1 : 0)
+	_ = harness.test_require(ok, "system audio did not start")
+	_ = harness.test_require(samples > 0, "no samples were captured")
+	harness.test_end()
 	return .Done
 }
 
 scale_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	recorder.scale_test()
+	harness.test_begin("scale", .Software)
+	harness.test_metric("checks", 6)
+	_ = harness.test_require(recorder.scale_test(), "the scaled alpha checks failed")
+	harness.test_end()
 	return .Done
 }
 
 list_sources_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	list_sources()
+	harness.test_begin("list-sources", .Software)
+	displays, windows := list_sources()
+	harness.test_metric("displays", f64(displays))
+	harness.test_metric("windows", f64(windows))
+	_ = harness.test_require(displays > 0, "no displays were found")
+	harness.test_end()
 	return .Done
 }
 
 list_audio_devices_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	list_audio_devices()
+	playback, capture := list_audio_devices()
+	fmt.printf("playback: %d capture: %d\n", playback, capture)
 	return .Done
 }
 
@@ -152,6 +173,9 @@ has_runner :: proc(entries: []harness.Runner_Entry, name: string) -> bool {
 validate_registry :: proc() -> bool {
 	ok := true
 	for spec in harness.test_specs() {
+		if config, _ := harness.config_for(spec.name); config.variant_of != "" {
+			continue
+		}
 		switch spec.scope {
 		case .Package:
 		case .Headless:

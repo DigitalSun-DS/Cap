@@ -72,6 +72,37 @@ test_device_setters_are_distinct_commands :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_known_flags_stay_clean :: proc(t: ^testing.T) {
+	result := parse_args("--decode-compare", "--open", "clip.mp4", "--json")
+	testing.expect(t, result.unknown == "", "known flags do not report an unknown argument")
+}
+
+@(test)
+test_unknown_long_flag_is_reported :: proc(t: ^testing.T) {
+	result := parse_args("--open-projct", "clip.capodin.json")
+	testing.expect(t, result.unknown == "--open-projct", "the typo is reported")
+}
+
+@(test)
+test_unknown_flag_after_a_gate_is_reported :: proc(t: ^testing.T) {
+	result := parse_args("--test", "export", "--gate", "x=1", "--bogus")
+	testing.expect(t, result.args.gate_count == 1, "parsing continues after the gate")
+	testing.expect(t, result.unknown == "--bogus", "the later unknown flag is reported")
+}
+
+@(test)
+test_test_flag_stays_clean :: proc(t: ^testing.T) {
+	result := parse_args("--test", "export")
+	testing.expect(t, result.unknown == "", "--test is a known flag")
+}
+
+@(test)
+test_positional_arguments_are_not_unknown_flags :: proc(t: ^testing.T) {
+	result := parse_args("clip.mp4")
+	testing.expect(t, result.unknown == "", "a bare positional argument is left alone")
+}
+
+@(test)
 test_record_sources_and_limits :: proc(t: ^testing.T) {
 	area := parse_args("--record-test", "--record-area", "10", "20", "30", "40", "--record-seconds", "3")
 	testing.expect(t, area.args.has_record_area, "the area is present")

@@ -186,14 +186,14 @@ can fail, instead of linking the whole app for every change.
 |---|---|---|---|
 | 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing and trim/cut sessions, preview sizing/scrub/audio-start policy, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
 | 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
-| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio | serial, GPU-bound; needs an unlocked desktop, Release by default, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild` for functional cases |
+| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild` for functional cases |
 
 `src/model`, `src/editor_state`, `src/options`, `src/cli`, `src/history`,
 `src/ffmpeg`, `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/capture_options`, `src/cap_project`, `src/settings`, `src/harness`,
-`src/testargs`, `src/thumbs`, `src/headless`, `src/recorder/queue` and
-`src/recorder/wav` are real packages with `@(test)` suites where the code is
-pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
+`src/testargs`, `src/thumbs`, `src/headless`, `src/recorder/queue`,
+`src/recorder/wav`, `src/recorder/audio_align` and `src/recorder/pacing` are
+real packages with `@(test)` suites where the code is pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
 Media Foundation or miniaudio, and it takes `model.Timeline_Source`/
 `Timeline_Clip` directly instead of mirroring them. `preview_policy` owns the
 preview width, scrub rate/frame key/cache victim and audio-start decision;
@@ -223,10 +223,15 @@ timeouts; the test binary applies the `--gate` assertions and is authoritative
 for pass/fail. The registry in `src/harness/harness.odin` drives
 `--list-tests`, `--test`, the tier-0 package inventory and the media `source`
 kind for each case, so the inventory and its arguments are not duplicated in
-prose or in the PowerShell script. `--list-tests --json` emits `tier`, `scope`,
-`package`, `needs`, `summary` and `source` for every row; `scope`/`package` are
-the tier boundary (package, `tools/headless` or app binary). Entry points, tier
-contents and the `check.ps1` schedule are in [`../README.md`](../README.md).
+prose or in the PowerShell script. A second table, `TEST_CONFIGS`, holds only the
+rows that need scheduling data: `window`/`desktop` needs, `preferred` order,
+`timeout`, extra `args`, metric `gates`, an optional `wall` budget and
+`variant_of`/`variant_env`. `--list-tests --json` emits those fields with
+`tier`, `scope`, `package`, `needs`, `summary` and `source` for every row;
+`scope`/`package` are the tier boundary (package, `tools/headless` or app
+binary) and `check.ps1` expands the `{Threshold}` placeholders from
+`scripts/thresholds.psd1`. Entry points, tier contents and the `check.ps1`
+schedule are in [`../README.md`](../README.md).
 
 Fixtures come from `scripts/fixtures.ps1` and are described by
 `scripts/fixtures.manifest.json`. The sync pair is generated as Main profile
@@ -245,14 +250,18 @@ two runs (or two agents) can share a machine.
   static CRT (`/MT`) and Odin adds `libcpmt.lib`; keep those in sync.
 - WGC and Media Foundation are hand-written bindings. WGC is verified for
   window capture and resize scaling; multi-monitor edge cases still need work.
+- Child processes inherit inheritable handles (`os2.process_start`). File
+  writers must use `os2.write_entire_file`; `core:os.open` handles are
+  inheritable and can be held by a concurrent FFmpeg child until it exits.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - `src/editor.odin`, `src/player.odin`, `src/decode.odin` and
   `src/preview_audio.odin` still mix UI or hardware effects with policy. The
   pure decisions live in `model` (timeline, playback selection and clock),
-  `history` (undo stack), `editor_state` (view, trim, cut), `preview_policy`
-  (sizing, scrub rate/key/victim, audio start), `audio_graph` and
-  `capture_options`; `main` applies them and keeps the BUI wiring. The next
+  `history` (undo stack), `editor_state` (view, trim, cut transition and the
+  audio-master playhead step), `preview_policy` (sizing, scrub rate/key/victim,
+  audio start), `audio_graph`, `capture_options`, `recorder/audio_align` and
+  `recorder/pacing`; `main` applies them and keeps the BUI wiring. The next
   seams are the player queue/staging bookkeeping and the scrub session
   lifecycle.
 - Preview/export parity still needs the real-media export check; the graph math

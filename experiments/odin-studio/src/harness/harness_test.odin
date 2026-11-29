@@ -51,3 +51,28 @@ test_gate_bounds_are_inclusive :: proc(t: ^testing.T) {	maximum := Gate{has_max 
 	testing.expect(t, gate_allows(minimum, 8), "a value over the minimum passes")
 	testing.expect(t, !gate_allows(minimum, 6.999), "a value under the minimum fails")
 }
+
+@(test)
+test_configs_name_registered_specs :: proc(t: ^testing.T) {
+	for config in TEST_CONFIGS {
+		_, known := test_spec_by_name(config.name)
+		testing.expectf(t, known, "config %q has no registry row", config.name)
+	}
+}
+
+@(test)
+test_variants_reference_their_base_case :: proc(t: ^testing.T) {
+	for config in TEST_CONFIGS {
+		if config.variant_of == "" {
+			continue
+		}
+		base, known := test_spec_by_name(config.variant_of)
+		testing.expectf(t, known, "variant %q references unknown base %q", config.name, config.variant_of)
+		variant, variant_known := test_spec_by_name(config.name)
+		testing.expectf(t, variant_known, "variant %q has no registry row", config.name)
+		if known && variant_known {
+			testing.expectf(t, variant.tier == base.tier && variant.scope == base.scope, "variant %q must match its base tier and scope", config.name)
+		}
+		testing.expectf(t, config.variant_env != "", "variant %q has no environment override", config.name)
+	}
+}

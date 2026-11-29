@@ -181,7 +181,7 @@ scale_rgba_fit :: proc(src: []u8, src_w, src_h: int, dst: []u8, dst_w, dst_h: in
 	}
 }
 
-scale_test :: proc() {
+scale_test :: proc() -> bool {
 	src := []u8{
 		255, 0, 0, 255,
 		0, 255, 0, 255,
@@ -191,17 +191,13 @@ scale_test :: proc() {
 	dst := make([]u8, 4 * 8 * 4)
 	defer delete(dst)
 	scale_rgba_fit(src, 2, 2, dst, 4, 8)
-	assert(dst[3] == 0)
-	assert(dst[(7 * 4 + 3) * 4 + 3] == 0)
-	assert(dst[(4 * 4 + 2) * 4 + 3] > 0)
+	tall_ok := dst[3] == 0 && dst[(7 * 4 + 3) * 4 + 3] == 0 && dst[(4 * 4 + 2) * 4 + 3] > 0
 
 	wide := make([]u8, 8 * 4 * 4)
 	defer delete(wide)
 	scale_rgba_fit(src, 2, 2, wide, 8, 4)
-	assert(wide[(1 * 8 + 0) * 4 + 3] == 0)
-	assert(wide[(1 * 8 + 7) * 4 + 3] == 0)
-	assert(wide[(1 * 8 + 2) * 4 + 3] > 0)
-	fmt.println("scale-test ok")
+	wide_ok := wide[(1 * 8 + 0) * 4 + 3] == 0 && wide[(1 * 8 + 7) * 4 + 3] == 0 && wide[(1 * 8 + 2) * 4 + 3] > 0
+	return tall_ok && wide_ok
 }
 
 capture_lost :: proc(c: ^Capture) -> bool {

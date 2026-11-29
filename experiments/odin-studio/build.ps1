@@ -5,14 +5,14 @@ param(
     [switch]$NoRun,
     [switch]$Release,
     [switch]$OdinOnly,
-    [switch]$Headless
+    [switch]$Headless,
+    [switch]$PrintKey
 )
 
 $ErrorActionPreference = "Stop"
 
 $studio = $PSScriptRoot
 $bui = Join-Path $studio "vendor/bui"
-$build = Join-Path $studio ".build/bui"
 $libDir = Join-Path $studio "src/lib"
 $outDir = $env:CAP_BUILD_DIR
 if (-not $outDir) { $outDir = Join-Path $studio ".build" }
@@ -42,7 +42,13 @@ if (-not $cacheRoot) {
     }
 }
 $cacheDir = Join-Path $cacheRoot $cacheKey
+$buildDir = Join-Path (Join-Path $studio ".build/bui") $cacheKey
 $libNames = @("bui_kit.lib", "bui_core.lib", "bui_gpu.lib")
+
+if ($PrintKey) {
+    Write-Output $cacheKey
+    exit 0
+}
 
 function Test-BuiLibCache {
     param([string]$Dir)
@@ -56,13 +62,22 @@ function Copy-BuiLibCache {
     param([string]$Dir)
     New-Item -ItemType Directory -Force $libDir | Out-Null
     foreach ($name in $libNames) {
-        Copy-Item -LiteralPath (Join-Path $Dir $name) -Destination (Join-Path $libDir $name) -Force
+        $temporary = Join-Path $libDir "$name.tmp"
+        Copy-Item -LiteralPath (Join-Path $Dir $name) -Destination $temporary -Force
+        Move-Item -LiteralPath $temporary -Destination (Join-Path $libDir $name) -Force
     }
 }
 
 function Save-BuiLibCache {
-    New-Item -ItemType Directory -Force $cacheDir | Out-Null
-    Get-ChildItem -LiteralPath $libDir -Filter *.lib | Copy-Item -Destination $cacheDir -Force
+    param([string]$Dir)
+    New-Item -ItemType Directory -Force $Dir | Out-Null
+    Get-ChildItem -LiteralPath $libDir -Filter *.lib | Copy-Item -Destination $Dir -Force
+}
+
+function Get-SourceHashes {
+    param([string[]]$Paths)
+    $files = Get-ChildItem -Recurse -File -Filter *.odin -Path $Paths | Sort-Object FullName
+    return @($files | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
 }
 
 $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
@@ -90,6 +105,8 @@ if ($Headless) {
     $headlessMode = "Debug"
     if ($Release) { $headlessMode = "Release" }
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value $headlessMode -Encoding ASCII
+    $headlessHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/headless"))
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
     exit 0
 }
 
@@ -106,50 +123,51 @@ if (-not $OdinOnly) {
     $vcvars = Join-Path $vsPath "VC/Auxiliary/Build/vcvars64.bat"
     if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found under $vsPath." }
 
-    $patchApplied = $false
-    if (Test-Path $patch) {
-        & cmd.exe /d /c "git -C `"$bui`" apply --check `"$patch`" >nul 2>nul"
-        if ($LASTEXITCODE -eq 0) {
-            & cmd.exe /d /c "git -C `"$bui`" apply `"$patch`" >nul 2>nul"
-            if ($LASTEXITCODE -ne 0) { throw "Applying $patch failed with exit code $LASTEXITCODE" }
-            $patchApplied = $true
+    New-Item -ItemType Directory -Force $cacheRoot | Out-Null
+    $lock = Join-Path $cacheRoot "build.lock"
+    $deadline = (Get-Date).AddMinutes(10)
+    while (-not (New-Item -ItemType Directory -Path $lock -ErrorAction SilentlyContinue)) {
+        if ((Get-Date) -gt $deadline) {
+            throw "another build is using the BUI cache at $cacheRoot; remove $lock if no build is running"
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    try {
+        if (Test-Path $patch) {
+            & cmd.exe /d /c "git -C `"$bui`" apply --check `"$patch`" >nul 2>nul"
+            if ($LASTEXITCODE -eq 0) {
+                & cmd.exe /d /c "git -C `"$bui`" apply `"$patch`" >nul 2>nul"
+                if ($LASTEXITCODE -ne 0) { throw "Applying $patch failed with exit code $LASTEXITCODE" }
+            }
+            else {
+                & cmd.exe /d /c "git -C `"$bui`" apply --reverse --check `"$patch`" >nul 2>nul"
+                if ($LASTEXITCODE -ne 0) { throw "BUI at $bui has neither the base nor the patched video-rate sources." }
+            }
+        }
+
+        if (-not $Rebuild -and (Test-BuiLibCache $cacheDir)) {
+            Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
         }
         else {
-            & cmd.exe /d /c "git -C `"$bui`" apply --reverse --check `"$patch`" >nul 2>nul"
-            if ($LASTEXITCODE -ne 0) { throw "BUI at $bui has neither the base nor the patched video-rate sources." }
-        }
-    }
+            New-Item -ItemType Directory -Force $buildDir | Out-Null
+            $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$bui`" -B `"$buildDir`" -G `"NMake Makefiles`" " +
+                "-DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded " +
+                "-DBUI_BUILD_TESTS=OFF -DBUI_BUILD_EXAMPLES=OFF -DBUI_BUILD_PYTHON_BINDINGS=OFF " +
+                "-DBUI_BUILD_LUA_BINDINGS=OFF -DBUI_BUILD_QT_BACKEND=OFF -DBUI_BUILD_IMGUI=OFF " +
+                "&& `"$cmake`" --build `"$buildDir`" --target bui_kit"
+            Write-Host "> building bui_kit" -ForegroundColor DarkGray
+            & cmd.exe /d /c $configure
+            if ($LASTEXITCODE -ne 0) { throw "BUI build failed with exit code $LASTEXITCODE" }
 
-    $needBuild = $Rebuild -or $patchApplied -or -not (Test-Path (Join-Path $libDir "bui_kit.lib"))
-    $cacheHit = $false
-    if ($needBuild -and -not $Rebuild -and (Test-BuiLibCache $cacheDir)) {
+            New-Item -ItemType Directory -Force $libDir | Out-Null
+            Get-ChildItem -Path $buildDir -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
+            Save-BuiLibCache $cacheDir
+            Write-Host "> bui lib cache filled: $cacheDir" -ForegroundColor DarkGray
+        }
         Copy-BuiLibCache $cacheDir
-        $cacheHit = $true
-        $needBuild = $false
-        Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
     }
-
-    if ($needBuild) {
-        New-Item -ItemType Directory -Force $build | Out-Null
-        $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$bui`" -B `"$build`" -G `"NMake Makefiles`" " +
-            "-DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded " +
-            "-DBUI_BUILD_TESTS=OFF -DBUI_BUILD_EXAMPLES=OFF -DBUI_BUILD_PYTHON_BINDINGS=OFF " +
-            "-DBUI_BUILD_LUA_BINDINGS=OFF -DBUI_BUILD_QT_BACKEND=OFF -DBUI_BUILD_IMGUI=OFF " +
-            "&& `"$cmake`" --build `"$build`" --target bui_kit"
-        Write-Host "> building bui_kit" -ForegroundColor DarkGray
-        & cmd.exe /d /c $configure
-        if ($LASTEXITCODE -ne 0) { throw "BUI build failed with exit code $LASTEXITCODE" }
-
-        New-Item -ItemType Directory -Force $libDir | Out-Null
-        Get-ChildItem -Path $build -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
-        Save-BuiLibCache
-        Write-Host "> bui lib cache filled: $cacheDir" -ForegroundColor DarkGray
-    }
-    elseif (-not $cacheHit) {
-        New-Item -ItemType Directory -Force $libDir | Out-Null
-        if (Test-Path $build) {
-            Get-ChildItem -Path $build -Recurse -Filter *.lib | Copy-Item -Destination $libDir -Force
-        }
+    finally {
+        Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 elseif (-not (Test-Path (Join-Path $libDir "bui_kit.lib"))) {
@@ -192,7 +210,6 @@ if (-not $NoRun) { return }
 
 New-Item -ItemType Directory -Force $outDir | Out-Null
 Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
-$hashLines = Get-ChildItem -Recurse -File -Filter *.odin (Join-Path $studio "src") |
-    Sort-Object FullName |
-    ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
+$hashLines = Get-SourceHashes @((Join-Path $studio "src"))
 Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII

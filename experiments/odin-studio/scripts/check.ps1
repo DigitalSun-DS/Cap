@@ -26,12 +26,13 @@ if (-not $outDir) { $outDir = Join-Path $studio ".build" }
 if ($Headless) {
     $exe = Join-Path $outDir "cap-studio-headless.exe"
     $modeFile = Join-Path $outDir "cap-studio-headless.mode"
-    $buildInfoPath = ""
+    $buildInfoPath = Join-Path $outDir "cap-studio-headless.buildinfo"
 } else {
     $exe = Join-Path $outDir "cap-studio.exe"
     $modeFile = Join-Path $outDir "cap-studio.mode"
     $buildInfoPath = Join-Path $outDir "cap-studio.buildinfo"
 }
+$buildKeyPath = Join-Path $outDir "cap-studio.buildkey"
 $buildScript = Join-Path $studio "build.ps1"
 $fixturesScript = Join-Path $studio "scripts/fixtures.ps1"
 $thresholdsPath = Join-Path $PSScriptRoot "thresholds.psd1"
@@ -789,10 +790,12 @@ try {
         Invoke-SelfCheck
     }
 
-    if ($canRun -and -not $script:modelOnly -and $script:tierIndex -ge 2 -and (Test-DesktopLocked)) {
-        Add-Result -Check "desktop" -Status "FAIL" -Measured "locked" -Limit "-" -Seconds $null -Details "the desktop is locked; unlock it and rerun the tier 2 checks"
-        Write-Host "check.ps1: the desktop is locked; unlock it before tier 2" -ForegroundColor Red
-        $canRun = $false
+    $desktopLocked = $false
+    if ($canRun -and -not $script:modelOnly) {
+        $desktopLocked = Test-DesktopLocked
+        if ($desktopLocked) {
+            Write-Host "check.ps1: the desktop is locked; window-dependent checks will be reported as failures" -ForegroundColor Yellow
+        }
     }
 
     if ($canRun -and -not $script:modelOnly) {
@@ -810,8 +813,12 @@ try {
             if ($buildInfoPath -ne "" -and (Test-Path -LiteralPath $buildInfoPath)) {
                 $expectedHashes = @(Get-Content -LiteralPath $buildInfoPath)
             }
+            $hashSources = @((Join-Path $studio "src"))
+            if ($Headless) {
+                $hashSources += (Join-Path $studio "tools/headless")
+            }
             $currentHashes = @(
-                Get-ChildItem -Recurse -File -Filter *.odin -Path (Join-Path $studio "src") |
+                Get-ChildItem -Recurse -File -Filter *.odin -Path $hashSources |
                     Sort-Object FullName |
                     ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
             )
@@ -819,7 +826,22 @@ try {
                 if (($expectedHashes -join ",") -ne ($currentHashes -join ",")) {
                     $stale += "the source tree differs from the last build"
                 }
-            }            $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path (Join-Path $studio "src") |
+            }
+            if (-not $Headless) {
+                $recordedKey = ""
+                if (Test-Path -LiteralPath $buildKeyPath) {
+                    $recordedKey = (Get-Content -LiteralPath $buildKeyPath -Raw).Trim()
+                }
+                $keyOutput = & $powershellExe -NoProfile -ExecutionPolicy Bypass -File $buildScript -PrintKey
+                $currentKey = ""
+                if ($LASTEXITCODE -eq 0) {
+                    $currentKey = ([string](@($keyOutput)[0])).Trim()
+                }
+                if ($currentKey -ne "" -and $recordedKey -ne $currentKey) {
+                    $stale += "the BUI library key differs from the last build"
+                }
+            }
+            $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $hashSources |
                 Sort-Object LastWriteTime -Descending |
                 Select-Object -First 1
             if ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $exeItem.LastWriteTime) {
@@ -905,99 +927,130 @@ try {
             }
         }
 
-        $variants = @{
-            "scrub" = @(
-                @{ Name = "scrub-mf"; Environment = @{} },
-                @{ Name = "scrub-ffmpeg"; Environment = @{ CAP_SCRUB_DECODER = "ffmpeg" } }
-            )
+        $substitutions = @{
+            PlayerSeconds        = $playerSecondsText
+            AvSyncSeconds        = $avSyncSecondsText
+            PlayerTimeoutSeconds = ConvertTo-InvariantText ($playerTimeoutBase + $PlayerSeconds)
+            AvSyncTimeoutSeconds = ConvertTo-InvariantText ($avSyncTimeoutBase + $AvSyncSeconds)
+            PlayerSeekDeltaMs    = ConvertTo-InvariantText ($seekTolerance * 1000)
         }
-        $seekGateValue = $null
-        if ($seekGate -gt 0) {
-            $seekGateValue = $seekGate
+        foreach ($key in $thresholds.Keys) {
+            if (-not $substitutions.ContainsKey($key)) {
+                $substitutions[$key] = $thresholds[$key]
+            }
         }
-        $gates = @{
-            "decode"        = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" })
-            "scrub-mf"      = @(@{ Metric = "drag_p95_ms"; Max = $mfP95; Label = "p95 <= $mfP95 ms" }, @{ Metric = "backend_mf"; Min = 1; Label = "MF backend" }, @{ Metric = "max_seek_ms"; Max = $seekGateValue; Label = "seek <= $seekGate ms" })
-            "scrub-ffmpeg"  = @(@{ Metric = "drag_p95_ms"; Max = $ffmpegP95; Label = "p95 <= $ffmpegP95 ms" }, @{ Metric = "backend_ffmpeg"; Min = 1; Label = "FFmpeg backend" }, @{ Metric = "max_seek_ms"; Max = $seekGateValue; Label = "seek <= $seekGate ms" })
-            "player"        = @(@{ Metric = "drops"; Max = $playerMaxDrops; Label = "drops <= $playerMaxDrops" })
-            "player-seek"   = @(@{ Metric = "delta_ms"; Max = ($seekTolerance * 1000); Label = "delta <= $($seekTolerance * 1000) ms" })
-            "av-sync"       = @(@{ Metric = "play_audio_ms"; Max = $avAudioLimit; Label = "audio <= $avAudioLimit ms" }, @{ Metric = "play_video_ms"; Max = $avVideoLimit; Label = "video <= $avVideoLimit ms" })
+
+        $expandTemplate = {
+            param([string]$Text)
+            if ([string]::IsNullOrEmpty($Text)) {
+                return ""
+            }
+            return [regex]::Replace($Text, '\{([A-Za-z0-9_]+)\}', {
+                param($match)
+                $key = $match.Groups[1].Value
+                if (-not $substitutions.ContainsKey($key)) {
+                    throw "the test registry references unknown value '$key'"
+                }
+                return (ConvertTo-InvariantText ([double]$substitutions[$key]))
+            })
         }
-        $timeouts = @{
-            "smoke"         = $smokeTimeout
-            "decode"        = $decodeTimeout
-            "decode-compare"= $decodeCompareTimeout
-            "scrub-mf"      = $scrubTimeout
-            "scrub-ffmpeg"  = $scrubTimeout
-            "player"        = ($playerTimeoutBase + $PlayerSeconds)
-            "player-seek"   = $playerSeekTimeout
-            "av-sync"       = ($avSyncTimeoutBase + $AvSyncSeconds)
-            "export"        = $exportTimeout
+
+        $parseGates = {
+            param([string]$Spec)
+            $parsed = @()
+            foreach ($part in ($Spec -split ';')) {
+                $item = $part.Trim()
+                if ($item -eq "") { continue }
+                $optional = $false
+                if ($item.StartsWith("?")) {
+                    $optional = $true
+                    $item = $item.Substring(1)
+                }
+                $match = [regex]::Match($item, '^([A-Za-z0-9_]+)(>=|=)(.+)$')
+                if (-not $match.Success) {
+                    throw "invalid gate '$item' in the test registry"
+                }
+                $metric = $match.Groups[1].Value
+                $value = [double]($match.Groups[3].Value)
+                if ($optional -and $value -le 0) {
+                    continue
+                }
+                if ($match.Groups[2].Value -eq ">=") {
+                    $parsed += @{ Metric = $metric; Min = $value; Label = ("{0} >= {1}" -f $metric, $value) }
+                } else {
+                    $parsed += @{ Metric = $metric; Max = $value; Label = ("{0} <= {1}" -f $metric, $value) }
+                }
+            }
+            return $parsed
         }
-        $preferredOrder = @("smoke", "decode", "decode-compare", "scrub-mf", "scrub-ffmpeg", "player", "player-seek", "av-sync", "export")
 
         $checks = @()
+        $allowedScopes = @("headless", "app")
+        if ($Headless) {
+            $allowedScopes = @("headless")
+        }
         foreach ($spec in $registry) {
             if (-not [bool]$spec.json) { continue }
+            if ($allowedScopes -notcontains [string]$spec.scope) { continue }
             if ([int]$spec.tier -lt 1 -or [int]$spec.tier -gt $script:tierIndex) { continue }
-            if ($spec.name -eq "shot") { continue }
+            if ([string]$spec.variant_of -ne "") { continue }
             if ($spec.name -eq "cap-project" -and $script:capProjectPath -eq "") { continue }
 
-            $baseArguments = @("--test", [string]$spec.name)
-            if ($Perf) {
-                $baseArguments += "--perf"
-            }
-            $baseArguments += @(& $sourceArgumentsFor ([string]$spec.source))
-            switch ([string]$spec.name) {
-                "scrub" {
-                    $baseArguments += @("--bench-steps", "$benchSteps", "--bench-step-frames", "$benchStepFrames")
-                }
-                "player" {
-                    $baseArguments += @("--player-seconds", $playerSecondsText)
-                }
-                "av-sync" {
-                    $baseArguments += @("--av-sync-seconds", $avSyncSecondsText)
-                }
-            }
-            $names = @($spec.name)
-            if ($variants.ContainsKey($spec.name)) {
-                $names = @($variants[$spec.name] | ForEach-Object { $_.Name })
-            }
+            $rows = @($spec)
+            $rows += @($registry | Where-Object { [string]$_.variant_of -eq [string]$spec.name })
 
-            for ($variantIndex = 0; $variantIndex -lt $names.Count; $variantIndex += 1) {
-                $name = $names[$variantIndex]
-                $checkEnvironment = @{ CAP_SCRUB_DECODER = $null; CAP_EXPORT_BPP = $null }
-                if ($variants.ContainsKey($spec.name)) {
-                    $variantEnvironment = $variants[$spec.name][$variantIndex].Environment
-                    foreach ($key in $variantEnvironment.Keys) {
-                        $checkEnvironment[$key] = $variantEnvironment[$key]
-                    }
+            foreach ($row in $rows) {
+                $checkArguments = @("--test", [string]$spec.name)
+                if ($Perf) {
+                    $checkArguments += "--perf"
                 }
-                if ($name -eq "export" -and $null -ne $exportBppValue) {
+                $checkArguments += @(& $sourceArgumentsFor ([string]$spec.source))
+                $extra = @((& $expandTemplate ([string]$row.args)) -split '\s+' | Where-Object { $_ -ne "" })
+                if ($extra.Count -gt 0) {
+                    $checkArguments += @($extra)
+                }
+
+                $checkEnvironment = @{ CAP_SCRUB_DECODER = $null; CAP_EXPORT_BPP = $null }
+                foreach ($assignment in (([string]$row.variant_env) -split ';')) {
+                    if ($assignment -eq "") { continue }
+                    $split = $assignment.IndexOf("=")
+                    if ($split -lt 1) {
+                        throw "invalid variant environment '$assignment' in the test registry"
+                    }
+                    $checkEnvironment[$assignment.Substring(0, $split)] = $assignment.Substring($split + 1)
+                }
+                if ($row.name -eq "export" -and $null -ne $exportBppValue) {
                     $checkEnvironment["CAP_EXPORT_BPP"] = $exportBppValue
                 }
 
-                $timeout = 300.0
-                if ($timeouts.ContainsKey($name)) { $timeout = [double]$timeouts[$name] }
-
-                $checkArguments = @($baseArguments)
                 $context = @{}
-                if ($Perf -and $gates.ContainsKey($name)) {
-                    $context["Gates"] = $gates[$name]
-                    foreach ($gate in $gates[$name]) {
-                        if ($gate.ContainsKey("Max") -and $null -ne $gate.Max) {
+                $rowGates = @(& $parseGates (& $expandTemplate ([string]$row.gates)))
+                if ($rowGates.Count -gt 0) {
+                    $context["Gates"] = $rowGates
+                }
+                $wallText = & $expandTemplate ([string]$row.wall)
+                if ($wallText -ne "" -and [double]$wallText -gt 0) {
+                    $context["MaxWallSeconds"] = [double]$wallText
+                }
+                if ($Perf) {
+                    foreach ($gate in $rowGates) {
+                        if ($gate.ContainsKey("Max")) {
                             $checkArguments += @("--gate", ("{0}={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Max))))
-                        }
-                        if ($gate.ContainsKey("Min")) {
+                        } else {
                             $checkArguments += @("--gate", ("{0}>={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Min))))
                         }
                     }
                 }
-                if ($name -eq "export") { $context["MaxWallSeconds"] = $exportMaxWall }
 
+                $timeout = [double](& $expandTemplate ([string]$row.timeout))
+                if ($timeout -le 0) {
+                    throw "the test registry gives $($row.name) no timeout"
+                }
                 $checks += [pscustomobject]@{
-                    Name        = $name
-                    Label       = $name
+                    Name        = [string]$row.name
+                    Base        = [string]$spec.name
+                    Desktop     = [bool]$row.desktop
+                    Preferred   = [bool]$row.preferred
                     Arguments   = $checkArguments
                     Timeout     = $timeout
                     Environment = $checkEnvironment
@@ -1008,8 +1061,7 @@ try {
         }
 
         $knownNames = @($script:packageChecks.Keys)
-        $knownNames += @($registry | Where-Object { [bool]$_.json -and $_.name -ne "shot" } | ForEach-Object { $_.name })
-        $knownNames += @("scrub-mf", "scrub-ffmpeg")
+        $knownNames += @($registry | Where-Object { [bool]$_.json -and $allowedScopes -contains [string]$_.scope } | ForEach-Object { $_.name })
         $knownNames = @($knownNames | Select-Object -Unique)
         if ($script:useOnly) {
             foreach ($name in $script:onlyNames) {
@@ -1032,21 +1084,22 @@ try {
 
         if (-not $script:useOnly) {
             if ($script:skipBenchmarks) {
-                $checks = @($checks | Where-Object { $_.Name -ne "scrub-mf" -and $_.Name -ne "scrub-ffmpeg" })
+                $checks = @($checks | Where-Object { $_.Base -ne "scrub" })
             }
         }
 
-        $ordered = @()
-        foreach ($name in $preferredOrder) {
-            $ordered += @($checks | Where-Object { $_.Name -eq $name })
-        }
-        $ordered += @($checks | Where-Object { $preferredOrder -notcontains $_.Name })
+        $ordered = @($checks | Where-Object { $_.Preferred })
+        $ordered += @($checks | Where-Object { -not $_.Preferred })
         $checks = $ordered
 
         $total = $checks.Count
         $index = 1
         foreach ($check in $checks) {
-            Invoke-CapCheck -Name $check.Name -Label $check.Label -Arguments $check.Arguments -TimeoutSeconds $check.Timeout -Environment $check.Environment -Validator $check.Validator -Context $check.Context -Index $index -Total $total
+            if ($check.Desktop -and $desktopLocked) {
+                Add-Result -Check $check.Name -Status "FAIL" -Measured "desktop: locked" -Limit "-" -Seconds $null -Details "the desktop is locked; unlock it and rerun this check"
+            } else {
+                Invoke-CapCheck -Name $check.Name -Label $check.Name -Arguments $check.Arguments -TimeoutSeconds $check.Timeout -Environment $check.Environment -Validator $check.Validator -Context $check.Context -Index $index -Total $total
+            }
             $index += 1
         }
     }

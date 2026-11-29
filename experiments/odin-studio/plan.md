@@ -330,6 +330,51 @@ Landed:
 - `scripts/check-selftest.ps1` tests the runner itself (Windows argument
   quoting, JSON result parsing and suite-summary parsing) and runs as part of a
   full tier 0 pass.
+- Scheduling data now lives in the registry. `TEST_CONFIGS` in
+  `src/harness/harness.odin` carries each case's `window`/`desktop` needs,
+  `preferred` order, timeout, extra args, metric gates, optional wall budget and
+  variant environment; `check.ps1` expands its `{Threshold}` placeholders from
+  `scripts/thresholds.psd1`, matches each row's scope to the binary it was
+  rebuilt against, and runs the `variant_of` rows (the two scrub backends) with
+  their environment. The old `$variants`, `$gates`, `$timeouts`,
+  `$preferredOrder` and per-case `switch` are gone, so adding a case is one
+  spec row, one optional config row and its runner. A locked desktop now fails
+  only the rows marked `desktop`, not the whole tier: `--test shot`, `commands`,
+  `decode`, `decode-compare`, `encode`, `mux`, `scale` and `list-sources` still
+  run on a locked or RDP machine.
+- `--shot` is scheduled and gated (`drag_accepted >= 30`), and
+  `--commands-test` is a new windowless editor case: it opens a fixture or
+  project, drives `editor_split_at_playhead`, `editor_delete_selected`,
+  `editor_undo`, `editor_set_speed`, the trim begin/drag/end session and
+  `editor_save_project`, reopens the saved file and writes a PNG. That covers
+  the editor command wiring that `--edit-test` bypasses by calling `model`
+  directly, and runs without a window.
+- Every app case now prints the JSON contract; `encode`, `mic`, `mux`, `record`,
+  `scale`, `list-sources`, `audio` and `system-audio` moved from ad-hoc prints to
+  `harness` results with metrics. `mux` is self-contained (it generates its WAV)
+  because each scheduled check gets its own `CAP_TEST_DIR`.
+- The audio-master playhead policy moved out of the BUI frame callback into
+  `editor_state.playhead_step` (advance, stop-audio, follow-audio with restart,
+  follow-wall, hold) with 12 table tests over the drain margins, pending start,
+  starvation restart and wall-clock fallback. `editor.odin` now applies the
+  returned action.
+- `recorder/audio_align` (lead frames, pad/trim, mic/system mix, start ms) and
+  `recorder/pacing` (CFR frame counts, encoder tick grid) are pure packages with
+  tests; the WASAPI file and the capture worker call them.
+- Build correctness: `build.ps1` keys `src/lib` to the BUI commit plus patch
+  every time (a submodule bump no longer reuses stale libs), builds CMake under
+  `.build/bui/<key>`, copies libs atomically, serializes the build/copy with a
+  cache lock, and writes build info for the headless binary too.
+  `check.ps1 -SkipBuild` verifies the headless source hashes and compares the
+  recorded BUI key via `build.ps1 -PrintKey`. Unknown CLI arguments exit 2
+  instead of opening the UI, and the two pure suites that leaked (Cap import and
+  settings) now report no leaks, so the default tier-0 loop is quiet.
+- Project, Cap-project and settings JSON now write through
+  `os2.write_entire_file` (non-inheritable handles) instead of
+  `core:os.write_entire_file`. The old handles were inherited by a concurrently
+  spawned thumbnail FFmpeg child, which made the atomic save rename fail with
+  `Permission_Denied` (reproduced as a ~30 % save failure in the new `commands`
+  case).
 - `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 50 ms
   at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
   drops, player fps within 1% of the source, player seek within the
@@ -374,9 +419,15 @@ Remaining:
 - MF hardware/color behavior varies by GPU and driver; the hardware scaler's
   chroma difference at the preview cap is a scrubbing-only trade-off. The
   measured RMSE is in [`docs/performance.md`](docs/performance.md).
-- `os2.process_start` mutates handle inheritance and is not serialized across
-  the recorder, thumbs, export and decode workers. If intermittent pipe/stall
-  issues appear, add a process-spawn lock or use non-inheritable pipes.
+- `os2.process_start` spawns children with handle inheritance turned on
+  (`CreateProcessW(inherit_handles = true)`) and is not serialized across the
+  recorder, thumbs, export and decode workers. Handles opened by `core:os.open`
+  are inheritable by default, so a child can hold an app file until it exits;
+  this made project saves fail with `Permission_Denied` when a thumbnail FFmpeg
+  child was inherited the temp file. JSON writers therefore use
+  `os2.write_entire_file`, whose handles are non-inheritable. If intermittent
+  pipe/stall issues appear, add a process-spawn lock or use non-inheritable
+  pipes.
 - The Cap writer format is underdocumented relative to the Rust reader; keep
   fixtures and an explicit ignored-fields list.
 - Benchmark numbers are laptop-thermal-sensitive; always report build mode and

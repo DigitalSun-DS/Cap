@@ -1141,6 +1141,11 @@ main :: proc() {
 	defer audio_shutdown()
 
 	parsed := cli.parse(os.args)
+	if parsed.unknown != "" {
+		fmt.eprintfln("cli: unknown argument %s", parsed.unknown)
+		fmt.eprintln("run --list-tests for the registry")
+		os.exit(2)
+	}
 	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
 		os.exit(2)
 	}
@@ -1191,7 +1196,7 @@ main :: proc() {
 			return
 		}
 		ui_test_name = parsed.args.name
-		headless_playback = ui_test_name != "smoke" && ui_test_name != "shot"
+		headless_playback = !ui_test_needs_window(ui_test_name)
 	case .Ui:
 	}
 

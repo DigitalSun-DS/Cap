@@ -510,8 +510,8 @@ cap_write_json :: proc(path: string, value: any) -> (ok: bool, err: string) {
 
 	temporary := fmt.aprintf("%s.tmp", path)
 	defer delete(temporary)
-	if !os.write_entire_file(temporary, data) {
-		return false, fmt.tprintf("could not write %s", temporary)
+	if write_err := os2.write_entire_file(temporary, data); write_err != nil {
+		return false, fmt.tprintf("could not write %s: %v", temporary, write_err)
 	}
 	if rename_err := os2.rename(temporary, path); rename_err != nil {
 		_ = os2.remove(temporary)

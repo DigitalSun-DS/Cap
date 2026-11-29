@@ -6,7 +6,9 @@ import "core:time"
 
 import ma "vendor:miniaudio"
 
-AUDIO_SAMPLE_RATE :: 48000
+import "audio_align"
+
+AUDIO_SAMPLE_RATE :: audio_align.AUDIO_SAMPLE_RATE
 AUDIO_CHANNELS :: 1
 AUDIO_MAX_SECONDS :: 10 * 60
 AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * AUDIO_MAX_SECONDS

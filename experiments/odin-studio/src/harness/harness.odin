@@ -78,6 +78,53 @@ Test_Spec :: struct {
 	source:  Test_Source,
 }
 
+Test_Config :: struct {
+	name:        string,
+	window:      bool,
+	desktop:     bool,
+	preferred:   bool,
+	timeout:     string,
+	args:        string,
+	gates:       string,
+	wall:        string,
+	variant_of:  string,
+	variant_env: string,
+}
+
+DEFAULT_TEST_TIMEOUT :: "300"
+
+TEST_CONFIGS := [?]Test_Config {
+	{name = "commands", timeout = "60", preferred = true},
+	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=30"},
+	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}"},
+	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
+	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
+	{name = "scrub", preferred = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
+	{name = "scrub-ffmpeg", preferred = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
+	{name = "player", window = true, desktop = true, preferred = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drops={PlayerMaxDrops}"},
+	{name = "player-seek", window = true, desktop = true, preferred = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
+	{name = "av-sync", window = true, desktop = true, preferred = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs}"},
+	{name = "rate", window = true, desktop = true, timeout = "120"},
+	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}"},
+	{name = "record", desktop = true, timeout = "120"},
+	{name = "encode", timeout = "60"},
+	{name = "mic", timeout = "60"},
+	{name = "mux", timeout = "60"},
+	{name = "audio", timeout = "60"},
+	{name = "system-audio", timeout = "60"},
+	{name = "scale", timeout = "60"},
+	{name = "list-sources", timeout = "60"},
+}
+
+config_for :: proc(name: string) -> (Test_Config, bool) {
+	for config in TEST_CONFIGS {
+		if config.name == name {
+			return config, true
+		}
+	}
+	return {}, false
+}
+
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
 	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
@@ -94,29 +141,33 @@ TEST_SPECS := [?]Test_Spec {
 	{"capture-options", "", .Model, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
 	{"queue", "", .Model, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
 	{"wav", "", .Model, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, .None},
+	{"audio-align", "", .Model, .Package, "src/recorder/audio_align", "odin", "audio offset alignment and mic/system mix", false, .None},
+	{"pacing", "", .Model, .Package, "src/recorder/pacing", "odin", "CFR frame counts and encoder tick scheduling", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
 	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .File_Or_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
-	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", false, .None},
-	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", false, .None},
-	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", false, .None},
-	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", false, .None},
+	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
+	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", true, .None},
+	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", true, .File},
+	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", true, .None},
 	{"smoke", "--smoke", .Hardware, .App, "", "window, GPU", "native window created and rendered", true, .None},
 	{"shot", "--shot", .Hardware, .App, "", "video file or project, GPU", "offscreen render and scrub drag snapshot", true, .File_Or_Project},
+	{"commands", "--commands-test", .Software, .App, "", "video file or project", "windowless editor commands: split, delete, undo, speed, trim, save", true, .File_Or_Project},
 	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, .File},
 	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, .Compare_File},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
+	{"scrub-ffmpeg", "", .Hardware, .App, "", "video file", "scrub drag latency on the FFmpeg fallback", true, .File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
 	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, .File_Or_Project},
 	{"av-sync", "--av-sync-test", .Hardware, .App, "", "window, GPU, audio", "audio master clock through a source cut", true, .File_Or_Project},
 	{"rate", "--rate-test", .Hardware, .App, "", "window, GPU, audio", "speed preset playback rate", true, .File},
-	{"audio", "--audio-test", .Hardware, .App, "", "audio device", "preview audio ring buffer", false, .None},
-	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", false, .None},
-	{"scale", "--scale-test", .Software, .App, "", "none", "window resize scaling", false, .None},
-	{"list-sources", "--list-sources", .Software, .App, "", "desktop", "enumerate capture sources", false, .None},
+	{"audio", "--audio-test", .Hardware, .App, "", "video file, audio device", "preview audio ring buffer", true, .File},
+	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", true, .None},
+	{"scale", "--scale-test", .Software, .App, "", "none", "window resize scaling", true, .None},
+	{"list-sources", "--list-sources", .Software, .App, "", "desktop", "enumerate capture sources", true, .None},
 	{"list-audio-devices", "--list-audio-devices", .Hardware, .App, "", "audio device", "enumerate audio devices", false, .None},
 }
 
@@ -329,17 +380,20 @@ test_scope_name :: proc(scope: Test_Scope) -> string {
 }
 
 test_list :: proc(max_tier := 2) {
-	fmt.println("name             tier  scope     json  needs                 summary")
+	fmt.println("name             tier  scope     json  window desktop  needs                 summary")
 	for spec in TEST_SPECS {
 		if int(spec.tier) > max_tier {
 			continue
 		}
+		config, _ := config_for(spec.name)
 		fmt.printf(
-			"%-16s %d     %-8s  %-4v  %-21s %s\n",
+			"%-16s %d     %-8s  %-4v  %-6v %-7v  %-21s %s\n",
 			spec.name,
 			int(spec.tier),
 			test_scope_name(spec.scope),
 			spec.json,
+			config.window,
+			config.desktop,
 			spec.needs,
 			spec.summary,
 		)
@@ -350,9 +404,8 @@ test_list :: proc(max_tier := 2) {
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
 	fmt.println("source: file, compare_file, cap_project, file_or_project, or none")
-	fmt.println("the runner adds --open or --open-project from the source kind; extra flags are")
-	fmt.println("--player-seconds, --av-sync-seconds, --rate-speed, --bench-steps,")
-	fmt.println("--bench-step-frames, --perf and --gate name=max or name>=min")
+	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
+	fmt.println("arguments, gates and timeouts come from --list-tests --json")
 }
 
 test_source_name :: proc(source: Test_Source) -> string {
@@ -400,6 +453,20 @@ test_list_json :: proc(max_tier := 2) {
 		json_escape(&builder, spec.summary)
 		fmt.sbprintf(&builder, ",\"json\":%v,\"source\":", spec.json)
 		json_escape(&builder, test_source_name(spec.source))
+		config, _ := config_for(spec.name)
+		fmt.sbprintf(&builder, ",\"window\":%v,\"desktop\":%v,\"preferred\":%v", config.window, config.desktop, config.preferred)
+		strings.write_string(&builder, ",\"timeout\":")
+		json_escape(&builder, config.timeout != "" ? config.timeout : DEFAULT_TEST_TIMEOUT)
+		strings.write_string(&builder, ",\"args\":")
+		json_escape(&builder, config.args)
+		strings.write_string(&builder, ",\"gates\":")
+		json_escape(&builder, config.gates)
+		strings.write_string(&builder, ",\"wall\":")
+		json_escape(&builder, config.wall)
+		strings.write_string(&builder, ",\"variant_of\":")
+		json_escape(&builder, config.variant_of)
+		strings.write_string(&builder, ",\"variant_env\":")
+		json_escape(&builder, config.variant_env)
 		strings.write_byte(&builder, '}')
 	}
 	strings.write_byte(&builder, ']')
@@ -424,7 +491,9 @@ test_dir :: proc() -> string {
 	if dir := os.get_env("CAP_TEST_DIR"); dir != "" {
 		return dir
 	}
-	return strings.clone(work_dir())
+	dir := work_dir()
+	defer delete(dir)
+	return strings.clone(dir)
 }
 
 test_path :: proc(name: string) -> string {

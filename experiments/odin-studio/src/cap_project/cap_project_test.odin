@@ -12,10 +12,12 @@ import "core:time"
 import "../model"
 
 test_root :: proc(t: ^testing.T) -> string {
-	base := os.get_env("CAP_TEST_DIR")
-	if base == "" {
-		base = os.get_env("TEMP")
+	env_base := os.get_env("CAP_TEST_DIR")
+	if env_base == "" {
+		env_base = os.get_env("TEMP")
 	}
+	defer delete(env_base)
+	base := env_base
 	if base == "" {
 		base = "."
 	}
@@ -32,7 +34,7 @@ dispose_root :: proc(root: string) {
 }
 
 write_file :: proc(t: ^testing.T, path, text: string) {
-	dir := filepath.dir(path)
+	dir := filepath.dir(path, context.temp_allocator)
 	if dir != "" {
 		_ = os2.make_directory_all(dir)
 	}
@@ -101,7 +103,11 @@ test_resolve_media_handles_relative_and_absolute_paths :: proc(t: ^testing.T) {
 
 	resolved, ok := cap_resolve_media(root, "content/segments/segment-0/display.mp4")
 	testing.expect(t, ok, "a relative media path resolves")
-	testing.expect(t, filepath.clean(resolved) == filepath.clean(display), "the relative path resolves under the project root")
+	testing.expect(
+		t,
+		filepath.clean(resolved, context.temp_allocator) == filepath.clean(display, context.temp_allocator),
+		"the relative path resolves under the project root",
+	)
 
 	_, ok = cap_resolve_media(root, filepath.join([]string{root, "elsewhere.mp4"}, context.temp_allocator) or_else "")
 	testing.expect(t, !ok, "a missing absolute path does not resolve")
@@ -121,9 +127,17 @@ test_project_root_accepts_the_directory_or_meta_file :: proc(t: ^testing.T) {
 	write_file(t, meta_path, "{}")
 
 	detected, ok := cap_project_root(root)
-	testing.expect(t, ok && filepath.clean(detected) == filepath.clean(root), "the project directory roots itself")
+	testing.expect(
+		t,
+		ok && filepath.clean(detected, context.temp_allocator) == filepath.clean(root, context.temp_allocator),
+		"the project directory roots itself",
+	)
 	detected, ok = cap_project_root(meta_path)
-	testing.expect(t, ok && filepath.clean(detected) == filepath.clean(root), "the meta file roots at its directory")
+	testing.expect(
+		t,
+		ok && filepath.clean(detected, context.temp_allocator) == filepath.clean(root, context.temp_allocator),
+		"the meta file roots at its directory",
+	)
 }
 
 @(test)

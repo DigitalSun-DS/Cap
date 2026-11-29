@@ -10,6 +10,9 @@ import "core:time"
 
 import "base:runtime"
 
+import "audio_align"
+import "pacing"
+
 Start_Options :: struct {
 	fps:              int,
 	source:           Source,
@@ -75,10 +78,6 @@ recordings_dir :: proc() -> string {
 	return dir
 }
 
-frames_for_span :: proc(span: time.Duration, fps: int) -> int {
-	return int(time.duration_seconds(span) * f64(max(fps, 1)) + 0.5)
-}
-
 encoder_worker :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
 	q := &session.queue
@@ -110,7 +109,7 @@ encoder_worker :: proc(_: ^thread.Thread) {
 			continue
 		}
 
-		target := frames_for_span(time.tick_since(session.start_tick), session.options.fps)
+		target := pacing.frames_for_span(time.tick_since(session.start_tick), session.options.fps)
 		index, claimed := frame_queue_claim(q, target)
 		if !claimed {
 			if frame_queue_finished(q) {
@@ -169,7 +168,9 @@ capture_worker :: proc(_: ^thread.Thread) {
 	}
 
 	interval := time.Second / time.Duration(max(session.options.fps, 1))
-	last := time.tick_now()
+	interval_ns := time.duration_nanoseconds(interval)
+	base := time.tick_now()
+	last_ns: i64
 	for !sync.atomic_load(&session.stop) {
 		_ = capture_poll(&session.capture, 5)
 
@@ -194,7 +195,12 @@ capture_worker :: proc(_: ^thread.Thread) {
 			break
 		}
 
-		if time.tick_since(last) >= interval {
+		due, next_last_ns := pacing.tick_due(
+			time.duration_nanoseconds(time.tick_since(base)),
+			last_ns,
+			interval_ns,
+		)
+		if due {
 			frame := capture_buffer(&session.capture)
 			if len(frame) == 0 {
 				time.sleep(1 * time.Millisecond)
@@ -207,10 +213,7 @@ capture_worker :: proc(_: ^thread.Thread) {
 			if queued {
 				_ = sync.atomic_add(&session.captured_frames, 1)
 			}
-			last = time.tick_add(last, interval)
-			if time.tick_since(last) >= interval {
-				last = time.tick_now()
-			}
+			last_ns = next_last_ns
 		} else {
 			time.sleep(1 * time.Millisecond)
 		}
@@ -387,7 +390,7 @@ session_stop :: proc() -> (path: string, err: string) {
 	}
 
 	stop_tick := time.tick_now()
-	final_frames := frames_for_span(
+	final_frames := pacing.frames_for_span(
 		time.tick_diff(session.start_tick, stop_tick),
 		session.options.fps,
 	)
@@ -423,8 +426,11 @@ session_stop :: proc() -> (path: string, err: string) {
 	}
 
 	pre_roll_ns := time.duration_nanoseconds(time.tick_diff(session.device_tick, session.start_tick))
-	mic_lead := audio_lead_frames(sync.atomic_load(&session.mic.first_offset_ns), pre_roll_ns)
-	system_lead := audio_lead_frames(
+	mic_lead := audio_align.audio_lead_frames(
+		sync.atomic_load(&session.mic.first_offset_ns),
+		pre_roll_ns,
+	)
+	system_lead := audio_align.audio_lead_frames(
 		sync.atomic_load(&session.system_audio.first_offset_ns),
 		pre_roll_ns,
 	)
@@ -439,10 +445,10 @@ session_stop :: proc() -> (path: string, err: string) {
 	mic_allocated := false
 	system_allocated := false
 	if len(mic_data) > 0 {
-		mic_aligned, mic_allocated = audio_align(mic_data, mic_lead, AUDIO_CHANNELS)
+		mic_aligned, mic_allocated = audio_align.audio_align(mic_data, mic_lead, AUDIO_CHANNELS)
 	}
 	if len(system_data) > 0 {
-		system_aligned, system_allocated = audio_align(
+		system_aligned, system_allocated = audio_align.audio_align(
 			system_data,
 			system_lead,
 			SYSTEM_AUDIO_CHANNELS,
@@ -453,7 +459,7 @@ session_stop :: proc() -> (path: string, err: string) {
 	channels: u16 = AUDIO_CHANNELS
 	mixed: []i16
 	if len(system_aligned) > 1 {
-		mixed = mix_mic_system(
+		mixed = audio_align.mix_mic_system(
 			mic_aligned,
 			system_aligned,
 			max(mic_lead, 0),
@@ -534,8 +540,14 @@ session_stats :: proc() -> Session_Stats {
 		captured_frames = sync.atomic_load(&session.captured_frames),
 		encoded_frames  = sync.atomic_load(&session.encoded_frames),
 		queue_drops     = sync.atomic_load(&session.queue_drops),
-		mic_start_ms    = audio_start_ms(&session.mic.first_offset_ns, pre_roll),
-		system_start_ms = audio_start_ms(&session.system_audio.first_offset_ns, pre_roll),
+		mic_start_ms    = audio_align.audio_start_ms(
+			sync.atomic_load(&session.mic.first_offset_ns),
+			time.duration_nanoseconds(pre_roll),
+		),
+		system_start_ms = audio_align.audio_start_ms(
+			sync.atomic_load(&session.system_audio.first_offset_ns),
+			time.duration_nanoseconds(pre_roll),
+		),
 	}
 }
 

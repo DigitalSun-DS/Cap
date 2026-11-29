@@ -18,6 +18,8 @@ PACKAGES :: [?]string {
 	"src/audio_graph",
 	"src/preview_policy",
 	"src/capture_options",
+	"src/recorder/audio_align",
+	"src/recorder/pacing",
 	"src/recorder/queue",
 	"src/recorder/wav",
 }
