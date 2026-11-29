@@ -445,6 +445,7 @@ editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
 editor_show_video :: proc() {
 	editor_state.scrub_hide(&editor.scrub)
 	editor.scrub_ib = nil
+	decode_release_frame()
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
@@ -453,7 +454,6 @@ editor_show_video :: proc() {
 		bui.BK_geom_set_manager(editor.scrub_frame, bui.BK_GEOM_NONE)
 		bui.BK_node_invalidate(editor.scrub_frame)
 	}
-	decode_display(nil)
 	if player.node != nil {
 		bui.BK_geom_set_manager(player.node, bui.BK_GEOM_PLACE)
 	}
@@ -510,7 +510,6 @@ editor_refresh_thumb :: proc(at: f64) {
 	}
 	editor.last_thumb = index
 	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
-	decode_display(nil)
 }
 
 editor_scrub_width :: proc(src_w, src_h: int) -> int {
@@ -1201,6 +1200,7 @@ editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
 	editor.last_thumb = -1
 	editor.scrub_ib = nil
 	editor.scrub_release = false
+	decode_release_frame()
 }
 
 editor_drag_trim :: proc(x: f32) {
@@ -1684,7 +1684,6 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 				if frame_ib, frame_at, ok := decode_take_source(editor.active_source); ok {
 					editor.scrub_ib = frame_ib
 					editor.scrub_serial += 1
-					decode_display(frame_ib)
 					if !editor.scrub_shown {
 						editor_show_scrub()
 					}
@@ -1972,10 +1971,10 @@ editor_unload :: proc() {
 	editor.did_fit = false
 	editor.last_thumb = -1
 	editor.scrub_ib = nil
+	decode_release_frame()
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 	}
-	decode_display(nil)
 	decode_invalidate(-1)
 	editor_show_video()
 	editor_update_play_button()

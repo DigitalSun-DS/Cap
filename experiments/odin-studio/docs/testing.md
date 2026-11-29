@@ -34,14 +34,19 @@ run without BUI, MSVC, a GPU or a window.
   limit, staged cut and selection fail in milliseconds without a window.
   `src/media` tests the source port and fallback with fakes; `src/ppm` tests
   PPM framing and ARGB packing without a process; `src/audio_ring` tests
-  wrap, zero-fill and starvation without a device. `src/media_ffmpeg` is the
+  wrap, zero-fill and starvation without a device; `src/audio_sink` tests the
+  playback device state machine (open/start/stop, latency and position) with a
+  fake adapter; `src/scrub` scripts a fake `media.Source` for request/cache/
+  prefetch, session reuse, failed-request retry and geometry/backend/EOF
+  handling. `src/media_ffmpeg` is the
   process adapter over `ppm`; its framing and timing tests run directly, and
   the tier-1 rows exercise the process path.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
-  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`); `build.ps1 -Headless`
-  links no `src/lib`. Tier 1 now includes `decode-ffmpeg` (the FFmpeg source
-  port against a fixture) and `player-engine` (the player pump and fallback over
-  that source, with no window or GPU).
+  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`); `build.ps1
+  -Headless` links no `src/lib`. Tier 1 now includes `decode-ffmpeg` (the FFmpeg
+  source port against a fixture), `player-engine` (the player pump and fallback
+  over that source, with no window or GPU) and `scrub-engine` (the scrub cache
+  over the same source, including an open-fallback and a read-fallback case).
 - Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
   `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`) run with
   a locked desktop; rows marked `desktop` need an unlocked interactive desktop.

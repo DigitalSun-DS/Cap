@@ -48,8 +48,9 @@ cut: zero dropped frames at source rate), `--player-seek-test`
 frame count and duration with bounded evictions), `scripts/check.ps1` (full
 serial suite passes on the two-source cut project, including the staged reader,
 second audio session and export),
-`decode-ffmpeg` and `player-engine` (tier 1: FFmpeg source seek/EOF and the
-player pump over the fallback, 40 frames with zero drops and no window),
+`decode-ffmpeg`, `player-engine` and `scrub-engine` (tier 1: FFmpeg source
+seek/EOF, the player pump over the fallback, 40 frames with zero drops and no
+window, and the scrub cache over the same source with open/read fallback),
 and `--export-test` on silent, real-audio and mixed-audio
 sources. The mixed export was checked in its real 2× segment and its silent
 segment. Numbers for every case are in
@@ -361,8 +362,9 @@ Done (9a-2, player half): the FFmpeg preview fallback and the shared source port
 - `src/media` owns the source port, a non-allocating fixed-buffer `Error`, and
   the `Fallback` composite. The composite tries adapters in order, switches on
   a failed open or a read error (not end of stream), keeps the seek position, closes the failed
-  adapter, and disables the primary per file. Nine tier-0 tests cover open,
-  read fallback, end of stream, stickiness, both-fail and close ownership.
+  adapter, and disables the primary per file. Eleven tier-0 tests cover open,
+  read fallback, end of stream, stickiness, both-fail, close ownership and the
+  positioned open/read paths.
 - `src/media_ffmpeg` is the BUI-free FFmpeg source: probe, `fps,scale=w:-2`,
   PPM framing from `image2pipe`, RGB→ARGB packing and CFR PTS from the seek
   frame. The header/framing/packing helpers live in `src/ppm` with tier-0 tests;
@@ -376,18 +378,41 @@ Done (9a-2, player half): the FFmpeg preview fallback and the shared source port
 - New tier-1 rows: `decode-ffmpeg` (5 frames after a seek, 57 frames to EOF)
   and `player-engine` (40 open-fallback frames and 40 read-fallback frames, no
   window or GPU). Both
-  pass in the 8-row tier 1.
+  pass in the 9-row tier 1.
 - `--test player-seek` on a generated H.264 4:4:4 file now presents the exact
   2.900 s frame (delta 0) through the fallback, and `player` still reports
   59.8 fps / 0 drops on the MF path.
 
-Remaining (9a-2, scrub half): `decode.odin` still owns the scrub cache and its
-own MJPEG/`BKImBuf` backend selection. The player's PPM source is not a drop-in
-because the scrub cache stores BUI imbufs decoded from MJPEG. The next slice is a
-`src/scrub` service over `media.Source` that returns raw frames and keeps the
-request/cache/prefetch/fallback decisions; `decode.odin` keeps the imbuf
-conversion and BUI node. Add a fake-source tier-0 suite and one tier-1 row.
-`player_seek`-style fallback coverage is done; scrub fallback coverage is not.
+Done (9a-2, scrub half): the scrub cache is `src/scrub` over `media.Source`.
+
+- `src/scrub` owns requests, the raw ARGB cache (48 frames), the 8-frame
+  prefetch, the 24-frame catch-up window, session reuse, hardware target reads,
+  EOF backoff and geometry/backend-change restarts. A failed request clears the
+  duplicate key so the same frame can be retried. Its source is a `media.Source`,
+  so the tier-0 suite scripts a fake.
+- `media.Source` gained optional `open_at` and `read_at`: `open_at` lets the
+  FFmpeg source spawn at the target instead of opening at 0 and restarting, and
+  `read_at` lets the MF adapter use its held/pending target read and pack only
+  the requested frame. `media.Fallback` implements both, including the
+  disabled-path switch.
+- `mf.read_frame` is now a thin wrapper over `read_frame_sample`;
+  `read_frame_argb` packs only the held sample. `media_ffmpeg` peeks the PPM
+  header for dimensions without consuming the first frame, so a session start is
+  one spawn.
+- `decode.odin` keeps the BUI node, the MF/DXVA adapter, the imbuf conversion
+  (`BK_imbuf_from_argb`) and the thread hooks. It owns the converted imbuf and
+  frees it when the overlay is hidden or the decoder stops.
+- Fifteen tier-0 scrub tests cover request/cache/prefetch, hardware target reads,
+  session reuse and backward seeks, FFmpeg reopen outside the window, open and
+  read failures, failed-request retry, source-filtered takes, invalidate,
+  dedupe, geometry changes after a successful or failed read, backend changes
+  and EOF delivery. The tier-1 `scrub-engine` row runs the FFmpeg source with an
+  open-fallback and a read-fallback.
+- `decode` still measures 7/7 fixture frames. The registered 30 s scrub runs
+  measured 5.4–6.2 ms median / 7.9–11.0 ms p95 on MF with 24–108 ms region seeks
+  (the old PPM path was 15.3–15.7 / 16.6–20.9); the FFmpeg fallback measured
+  32.0–32.1 / 35.9–36.2. `scrub` and `scrub-ffmpeg` pass their p95 and backend
+  gates.
 
 Done (9a-3): the prepared-cut handoff is a port.
 
@@ -407,9 +432,16 @@ Done (9b, ring half): the preview ring is testable without a device.
   partial fills, starvation accumulation and reset.
 - `audio` and `av-sync-cut` pass after the swap (`max_clock_error` unchanged).
 
-Remaining (9b, device half): a sink port over the miniaudio device
-(`open/start/stop/position`) so device start/stop and latency are behind an
-adapter. The ring and position math are already tier 0.
+Done (9b, device half): the playback device is `src/audio_sink`.
+
+- `src/audio_sink` owns open/start/stop/close, the failed latch and reset, the
+  latency default/clamp (`rate/100`, ceiling `rate/10`) and position. Its
+  `Device` proc table has a fake adapter for the eleven tier-0 tests.
+- `preview_audio.odin` keeps only the miniaudio adapter (`Preview_Sink`: config,
+  data callback, device init/uninit) and the settings device-name change; the
+  ring callback, stop, start and position go through the port.
+- `audio` and `av-sync-cut` behavior is unchanged; the port does not touch the
+  ring or the position math.
 
 Done (contracts): process creation and inheritable opens have one owner.
 - `src/child.start_desc` is the only `os2.process_start` site; `decode`,
@@ -439,9 +471,9 @@ mux, offsets, stop) runs tier 1 with synthetic frames.
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row; `--test decode`, `--test player`,
 `--test player-cut` and `--test av-sync` still pass on the hardware machine;
-the sources MF rejects get the FFmpeg preview fallback. The player fallback,
-the prepared-cut handoff and the audio ring meet this; the scrub service and the
-capture session do not.
+the sources MF rejects get the FFmpeg preview fallback. The player fallback, the
+prepared-cut handoff, the audio ring, the scrub service and the audio sink meet
+this; only the optional capture session (9c) remains.
 
 The player half needs a working GPU raster to validate, and the laptop has one:
 `smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero
@@ -485,7 +517,9 @@ odin test src/playback_engine
 odin test src/media
 odin test src/ppm
 odin test src/media_ffmpeg
+odin test src/scrub
 odin test src/audio_ring
+odin test src/audio_sink
 odin test src/child
 
 # fast agent gate: tier 0-1 plus the windowless app rows
@@ -502,6 +536,7 @@ powershell -NoProfile -File experiments/odin-studio/build.ps1 -Headless -Release
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only export-unit
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode-ffmpeg
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player-engine
+powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only scrub-engine
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only decode -DebugBuild
 powershell -NoProfile -File experiments/odin-studio/scripts/check.ps1 -Only player -Perf
 

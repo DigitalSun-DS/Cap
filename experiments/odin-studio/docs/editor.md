@@ -133,36 +133,39 @@ The preview measured 59.9 fps with zero dropped frames over 60 s on the
 1080p60 fixture (frame intervals 16.7/17.2/20.9 ms p50/p95/p99, A/V lag ~8 ms).
 The GPU renderer is required; BUI's CPU raster is not used for playback.
 
-Scrubbing uses a worker-owned exact-frame decoder; the JPEG filmstrip stays for
-trim previews and the timeline, not for the scrub overlay. The drag, exact-frame
-acceptance and release-settlement decisions live in
+Scrubbing uses a `src/scrub` service over the same `media.Source` port; the JPEG
+filmstrip stays for trim previews and the timeline, not for the scrub overlay.
+The drag, exact-frame acceptance and release-settlement decisions live in
 `editor_state.Scrub_Session`; `editor.odin` applies them:
 
 1. the filmstrip is generated per source in the background for trim drags and
    as the first coarse frame when a drag starts;
-2. `decode.odin` keeps one warm Media Foundation source reader per source by
+2. `decode.odin` supplies one warm Media Foundation source reader per source by
    default. A D3D11 device manager enables DXVA, the reader outputs RGB32 at the
-   drawn preview size (capped at 1280x720), and each DXGI surface is copied
-   through a staging texture and decoded into a `BKImBuf` **on the worker**. If
-   MF or DXVA is unavailable, a decoded sample is not DXGI-backed, or
+   drawn preview size (capped at 1280x720), and a target read packs only the
+   requested frame to ARGB through a staging texture; `decode.odin` converts the
+   delivered frame with `BK_imbuf_from_argb` on the worker. If MF or DXVA is
+   unavailable, a decoded sample is not DXGI-backed, or
    `CAP_SCRUB_DECODER=ffmpeg` is set, that source uses one FFmpeg `image2pipe`
    session instead. The MF disable is per file, so a different file retries the
    hardware path;
-3. requests are latest-wins. The MF reader keeps a one-sample look-ahead,
-   converts only the requested frame, caches up to 48 frames by source and frame
-   number, and decodes forward for requests within 20 frames instead of seeking.
-   A decode that was superseded while in flight is still delivered: the UI now
-   shows the newest decoded frame even when the pointer has moved past it, so a
-   fast seek-heavy drag keeps updating instead of freezing until it stops. The
-   FFmpeg fallback prefetches eight frames, caches the same 48, and reuses its
-   stream within 24 frames; only a backward or far jump restarts it;
+3. requests are latest-wins. The MF reader keeps a one-sample look-ahead and
+   packs only the requested frame; `src/scrub` caches up to 48 raw ARGB frames
+   by source and frame number, and a request within 20 frames of the reader
+   position decodes forward instead of seeking. A decode that was superseded
+   while in flight is still delivered: the UI now shows the newest decoded frame
+   even when the pointer has moved past it, so a fast seek-heavy drag keeps
+   updating instead of freezing until it stops. The FFmpeg fallback prefetches
+   eight frames, caches the same 48, and reuses its stream within 24 frames; only
+   a backward or far jump restarts it;
 4. the exact-frame overlay is a custom node that draws the borrowed `BKImBuf`
    through a streaming texture (`BUI_raster_image` with `stream` set). It never
    touches the shared image atlas and never calls `BK_node_set_imbuf`, so a drag
-   frame causes no whole-window relayout and no atlas reset. The decoded frame on
-   screen is pinned in the decode cache so eviction cannot free it. The filmstrip
-   image node stays underneath as the drag-start placeholder but is never
-   alternated with exact frames on the same node (that swap was the flicker);
+   frame causes no whole-window relayout and no atlas reset. The decoder owns the
+   delivered imbuf and frees it when the overlay hides or the decoder stops; the
+   overlay only borrows it. The filmstrip image node stays underneath as the
+   drag-start placeholder but is never alternated with exact frames on the same
+   node (that swap was the flicker);
 5. on release the overlay holds the last exact frame until the player presents
    the seeked frame (250 ms bound), so the pre-drag player frame cannot flash
    before the final position. While the overlay is visible the player node is
@@ -175,19 +178,20 @@ nothing until the decode lands. `CAP_PREVIEW_WIDTH` overrides the 1280x720
 preview decode cap.
 
 Preview audio is separate from the player's video path. `preview_audio.odin`
-opens a miniaudio playback device (48 kHz, stereo, signed 16-bit) and runs one
-FFmpeg graph per playback run, mixing up to three tracks: embedded source
-audio, the Cap microphone track and the Cap system track. Each track gets
-`atempo`, `adelay`, per-track gain and silence fill; the mix is `amix` +
-`apad` + `atrim`. A worker fills a two-second ring buffer per session and the
-device callback consumes the active one. The device position (minus its period
-latency) is the playback master: the editor playhead follows it, while the
-player advances a smooth QPC clock and corrects it toward that position.
-Playback falls back to the same clock when the source has no audio. Contiguous
-clips from the same source at the same speed share one audio session, so those
-cuts are gapless; other cuts prepare the next graph in the inactive session
-slot and swap at the boundary without stopping the device. Device choices are
-enumerated with miniaudio and persisted in `%APPDATA%\CapOdin\settings.json`.
+opens a miniaudio playback device through the `src/audio_sink` port (48 kHz,
+stereo, signed 16-bit) and runs one FFmpeg graph per playback run, mixing up to
+three tracks: embedded source audio, the Cap microphone track and the Cap system
+track. Each track gets `atempo`, `adelay`, per-track gain and silence fill; the
+mix is `amix` + `apad` + `atrim`. A worker fills a two-second ring buffer per
+session and the device callback consumes the active one. The device position
+(minus its period latency, both from the sink port) is the playback master: the
+editor playhead follows it, while the player advances a smooth QPC clock and
+corrects it toward that position. Playback falls back to the same clock when the
+source has no audio. Contiguous clips from the same source at the same speed
+share one audio session, so those cuts are gapless; other cuts prepare the next
+graph in the inactive session slot and swap at the boundary without stopping the
+device. Device choices are enumerated with miniaudio and persisted in
+`%APPDATA%\CapOdin\settings.json`.
 
 `--audio-test` measures the audio clock against wall time. `--av-sync-test`
 plays through the real editor loop and covers play, pause/resume and, when the

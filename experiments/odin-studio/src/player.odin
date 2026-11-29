@@ -129,6 +129,7 @@ mf_reader_info :: proc(data: rawptr) -> media.Info {
 		out_w = int(info.Out_W),
 		out_h = int(info.Out_H),
 		fps = fps,
+		hardware = true,
 	}
 }
 

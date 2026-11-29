@@ -17,6 +17,7 @@ import "../media"
 import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
+import "../scrub"
 import "../thumbs"
 
 run_project :: proc(path: string, keep := false) {
@@ -321,6 +322,96 @@ run_player_engine :: proc(path: string) {
 	harness.test_metric("read_frames", f64(read_frames))
 	_ = harness.test_require(!playback_engine.failed(&late_engine), "the read fallback did not fail")
 	_ = harness.test_require(read_frames >= 10, "the engine presented read-fallback frames")
+	harness.test_end()
+}
+
+run_scrub_engine :: proc(path: string) {
+	harness.test_begin("scrub-engine", .Software)
+	if path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+
+	session: media_ffmpeg.Session
+	defer media_ffmpeg.session_close(&session)
+	unavailable := media.Source {
+		open  = never_open,
+		info  = never_info,
+		seek  = never_seek,
+		read  = never_read,
+		close = never_close,
+	}
+	fallback := media.new_fallback([]media.Source{unavailable, media_ffmpeg.source(&session)})
+	service: scrub.Service
+	scrub.init(&service, media.source(&fallback))
+	defer scrub.shutdown(&service)
+
+	times := [4]f64{0.1, 0.5, 0.9, 0.1}
+	frames := 0
+	width := 0
+	height := 0
+	requests := 0
+	cached := 0
+	for at, index in times {
+		before := scrub.stats(&service).reads
+		scrub.request(&service, 0, path, at, 30, 320)
+		requests += 1
+		if !harness.test_require(scrub.step(&service), "request at %.2f s was not processed", at) {
+			continue
+		}
+		frame, source, _, ok := scrub.take(&service)
+		if !harness.test_require(ok, "frame at %.2f s", at) {
+			continue
+		}
+		after := scrub.stats(&service).reads
+		scrub.release(&service)
+		if !harness.test_require(source == 0, "frame source %d", source) {
+			continue
+		}
+		frames += 1
+		width = frame.width
+		height = frame.height
+		if index == len(times) - 1 && after == before {
+			cached = 1
+		}
+	}
+
+	late_session: media_ffmpeg.Session
+	defer media_ffmpeg.session_close(&late_session)
+	late := media.Source {
+		open  = late_open,
+		info  = late_info,
+		seek  = late_seek,
+		read  = late_read,
+		close = never_close,
+	}
+	late_fallback := media.new_fallback(
+		[]media.Source{late, media_ffmpeg.source(&late_session)},
+	)
+	late_service: scrub.Service
+	scrub.init(&late_service, media.source(&late_fallback))
+	defer scrub.shutdown(&late_service)
+
+	fallback_reads := 0
+	scrub.request(&late_service, 0, path, 0.2, 30, 320)
+	if harness.test_require(scrub.step(&late_service), "the read-fallback request was not processed") {
+		if _, _, _, ok := scrub.take(&late_service); harness.test_require(ok, "the read-fallback frame was not ready") {
+			scrub.release(&late_service)
+			fallback_reads = 1
+		}
+	}
+
+	stats := scrub.stats(&service)
+	harness.test_metric("frames", f64(frames))
+	harness.test_metric("width", f64(width))
+	harness.test_metric("height", f64(height))
+	harness.test_metric("requests", f64(requests))
+	harness.test_metric("reads", f64(stats.reads))
+	harness.test_metric("cached", f64(cached))
+	harness.test_metric("fallback_reads", f64(fallback_reads))
+	_ = harness.test_require(frames == len(times), "every request produced a frame")
+	_ = harness.test_require(stats.requests == len(times), "every request was queued once")
+	_ = harness.test_require(!stats.hardware, "the FFmpeg source is used")
 	harness.test_end()
 }
 

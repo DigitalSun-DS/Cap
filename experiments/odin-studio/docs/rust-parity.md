@@ -85,14 +85,16 @@ The Odin editor therefore:
    previews;
 2. shows the nearest filmstrip thumb as the drag starts, under a separate
    exact-frame overlay;
-3. asks `decode.odin` for the exact frame at the scrub position. The default
+3. asks `src/scrub` for the exact frame at the scrub position. The default
    backend is one warm Media Foundation source reader per source with a D3D11
    device manager (DXVA), RGB32 output at the drawn preview size (up to
    1280x720), staged DXGI readback, a one-sample look-ahead and up to 48 cached
-   frames. If MF or DXVA is unavailable, a sample is not DXGI-backed, or
-   `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one FFmpeg `image2pipe`
-   session with an eight-frame prefetch and a 24-frame catch-up. Requests are
-   latest-wins; an MF decode superseded while in flight is still delivered;
+   raw frames. Only the requested frame is packed to ARGB, and `decode.odin`
+   converts it with `BK_imbuf_from_argb`. If MF or DXVA is unavailable, a sample
+   is not DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one
+   FFmpeg `image2pipe` session with an eight-frame prefetch and a 24-frame
+   catch-up. Requests are latest-wins; an MF decode superseded while in flight is
+   still delivered;
 4. draws each exact frame as soon as it lands with a streaming-texture custom
    node (no shared atlas entry and no whole-window relayout per frame), showing
    the newest frame even when the pointer has moved past it. The filmstrip is

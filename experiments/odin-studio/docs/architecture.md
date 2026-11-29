@@ -84,23 +84,25 @@ queues four decoded frames, advances the clock at clip speed and corrects it
 toward the audio device position. A seek repositions the reader and drains to
 the requested frame off the render thread.
 The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
-a worker-owned exact-frame decoder for scrubbing. During a drag the editor:
+a `src/scrub` service over the same source port for scrubbing. During a drag the
+editor:
 
 1. pauses playback and remembers whether it was playing;
-2. shows the nearest filmstrip thumb and asks the decoder for the exact source
-   frame at the drawn preview size (up to 1280x720); the newest request wins. The
-   default backend is a warm Media Foundation source reader with DXVA hardware
-   decode and a D3D11 staging readback; a bounded cache makes nearby revisits
-   immediate. If MF or DXVA is unavailable, a persistent FFmpeg `image2pipe`
-   session decodes forward instead;
+2. shows the nearest filmstrip thumb and asks the scrub service for the exact
+   source frame at the drawn preview size (up to 1280x720); the newest request
+   wins. The default backend is a warm Media Foundation source reader with DXVA
+   hardware decode and a D3D11 staging readback; a bounded cache of raw ARGB
+   frames makes nearby revisits immediate. `decode.odin` converts the delivered
+   frame to a `BKImBuf` for the overlay. If MF or DXVA is unavailable, a
+   persistent FFmpeg `image2pipe` session decodes forward instead;
 3. draws each decoded frame as soon as it lands, even if the pointer has already
    moved past it: the newest frame is always shown, so a fast drag updates at the
    decode rate instead of freezing until the pointer stops. The exact frame is a
    custom node drawn through a streaming texture, not the shared image atlas, so
    it causes no whole-window relayout and no atlas reset per frame. The filmstrip
    stays underneath as the drag-start placeholder; exact frames are never
-   alternated with thumbnails on the same node. The displayed imbuf is pinned in
-   the cache so eviction cannot free it;
+   alternated with thumbnails on the same node. The decoder owns the converted
+   imbuf and the overlay borrows it;
 4. updates the playhead/labels immediately;
 5. on release holds the last exact frame until one exact `player_show` seek
    presents the final position (250 ms bound), then shows the player again and
@@ -110,17 +112,17 @@ Trimming keeps the filmstrip fallback: a generated strip shows 1–4 thumbs per
 second, and if no strip is ready the trim preview uses a throttled `player_show`
 seek every 100 ms. A one-second GOP keeps the final exact seek short.
 
-Preview audio is the master clock: `preview_audio.odin` keeps a miniaudio
-playback device and streams FFmpeg `s16le` PCM for the active clip into a small
-ring buffer. It starts at the mapped source time, applies the clip speed with an
-`atempo` chain, and stops on pause. Two session slots share the one device.
-Contiguous same-source cuts keep consuming one slot. About 2.5 s before a
-source-changing run ends, the editor fills the inactive slot and stages the next
-MF reader; at the boundary the callback is flipped to the new ring without
-stopping the device and the player worker swaps readers plus the predecoded
-first frame. The player corrects its smooth clock toward the device position
-and snaps only on large jumps (above 150 ms; normal audio callback quantization
-is filtered).
+Preview audio is the master clock: `preview_audio.odin` opens a miniaudio
+playback device through the `src/audio_sink` port and streams FFmpeg `s16le` PCM
+for the active clip into a small ring buffer. It starts at the mapped source
+time, applies the clip speed with an `atempo` chain, and stops on pause. Two
+session slots share the one device. Contiguous same-source cuts keep consuming
+one slot. About 2.5 s before a source-changing run ends, the editor fills the
+inactive slot and stages the next MF reader; at the boundary the callback is
+flipped to the new ring without stopping the device and the player worker swaps
+readers plus the predecoded first frame. The player corrects its smooth clock
+toward the device position and snaps only on large jumps (above 150 ms; normal
+audio callback quantization is filtered).
 
 `--av-sync-test` covers play, pause/resume and that cut. It asserts that the
 audio-clock and video-follow errors stay within the 50 ms limits;
@@ -171,18 +173,20 @@ describes behaviour, caps and the design trade-offs behind them.
   the drawn preview width (up to 1280x720) and the worker reads each DXGI surface
   through a cached staging texture.
   A one-sample look-ahead keeps the next frame decoded, and only the requested
-  frame is converted to PPM/`BKImBuf`; up to 48 frames are cached by source and
-  frame. Requests within 20 frames of the reader position decode forward,
-  otherwise `SetCurrentPosition` seeks to the keyframe before the target. The
-  editor decodes at the drawn preview box, so the common window decodes narrower
-  than the 1280x720 cap. If MF or DXVA is unavailable, the worker falls back to
-  one persistent FFmpeg MJPEG stream per source (`-ss`, 8-frame prefetch,
-  24-frame catch-up, 48-frame cache). A request and a ready condition variable
-  wake the worker and waiter directly, so a cached frame is ready immediately.
-  Drag, region-seek and fallback numbers are in
-  [`performance.md`](performance.md).
-  Preview audio uses a separate miniaudio device and an FFmpeg PCM stream; the
-  two clocks are reconciled periodically rather than sample-locked.
+  target frame is packed to ARGB; `src/scrub` caches up to 48 raw frames by
+  source and frame, and `decode.odin` turns the delivered frame into a `BKImBuf`
+  with `BK_imbuf_from_argb` (no PPM round trip). Requests within 20 frames of the
+  reader position decode forward, otherwise `SetCurrentPosition` seeks to the
+  keyframe before the target. The editor decodes at the drawn preview box, so the
+  common window decodes narrower than the 1280x720 cap. If MF or DXVA is
+  unavailable, the worker falls back to one persistent FFmpeg PPM stream per
+  source (`-ss`, 8-frame prefetch, 24-frame catch-up, 48-frame cache). A request
+  and a ready condition variable wake the worker and waiter directly, so a
+  cached frame is ready immediately. Drag, region-seek and fallback numbers are
+  in [`performance.md`](performance.md).
+  Preview audio uses a separate miniaudio device, opened through `audio_sink`
+  (open/start/stop/position and latency), and an FFmpeg PCM stream; the two
+  clocks are reconciled periodically rather than sample-locked.
 
 ## Configuration
 
@@ -215,6 +219,7 @@ which code can run where.
 
 `src/model`, `src/editor_state`, `src/scene`, `src/player_state`,
 `src/playback_engine`, `src/media`, `src/ppm`, `src/audio_ring`,
+`src/audio_sink`, `src/scrub`,
 `src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_state`, `src/capture_options`, `src/cap_project`,
@@ -228,17 +233,22 @@ consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
 audio-start decision; `preview_audio_state` owns slot selection, activation and
 position math; `audio_graph` owns the preview filter/mix strings shared with
 `export`'s atempo chain; `audio_ring` owns the interleaved sample ring,
-zero-fill and starvation accounting; `capture_options` maps the fps/quality
-dropdowns to recorder options; `scene` is the video counterpart of
+zero-fill and starvation accounting; `audio_sink` owns the playback device
+state machine (open/start/stop, latency clamp and position) over an adapter;
+`scrub` owns the request, raw-frame cache, prefetch, session-reuse and
+EOF/geometry/backend decisions over a `media.Source`; `capture_options` maps the
+fps/quality dropdowns to recorder options; `scene` is the video counterpart of
 `audio_graph` and the compositor boundary. `playback_engine` is the worker
 decision boundary: the open/seek/read pump, queue capacity, skip window, staged
 takeover, clock step and selection. `media` owns the source port and the
 fallback selection; `ppm` owns the PPM header/framing and ARGB packing;
 `media_ffmpeg` is the only FFmpeg source adapter and stays
 free of BUI and win32. `player.odin` keeps only the BUI node, the MF adapter and
-the thread hooks, and `src/child` is the only process-creation site (spawn,
-read, kill, reap); a tier-0 source scan fails a direct `os2.process_start` or a
-`core:os.open` outside the directory reader.
+the thread hooks, `decode.odin` keeps the scrub node, MF adapter and imbuf
+conversion, `preview_audio.odin` keeps the miniaudio adapter over `audio_sink`,
+and `src/child` is the only process-creation site (spawn, read, kill, reap); a
+tier-0 source scan fails a direct `os2.process_start` or a `core:os.open`
+outside the directory reader.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
@@ -302,9 +312,10 @@ verification are described in [`testing.md`](testing.md).
   and exercised at tier 0/1 with fakes and a real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
   restart are tier-0 tested; `editor.odin` only supplies the real callbacks. The
-  remaining gaps are the scrub service (`decode.odin`) behind the same source
-  port, the miniaudio device behind a sink adapter, and the capture session,
-  which still need a tier-2 machine. Plan item 9 tracks them.
+  scrub cache and session decisions are in `src/scrub` (tier-0 fake suite plus
+  `scrub-engine` at tier 1), and the playback device is behind `src/audio_sink`.
+  The remaining gap is the capture session, which still needs a tier-2 machine.
+  Plan item 9 tracks it.
 - Preview/export parity now shares `scene.segments` for the clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check.

@@ -77,43 +77,59 @@ trim_buffer :: proc(session: ^Session, count: int) {
 	resize(&session.buffer, remaining)
 }
 
-read_frame :: proc(session: ^Session, dst: []u32) -> (width, height: int, ok: bool) {
+frame_header :: proc(session: ^Session) -> (header: ppm.Ppm_Header, ok: bool) {
 	for {
-		header, state := ppm.parse_ppm_header(session.buffer[:])
+		value, state := ppm.parse_ppm_header(session.buffer[:])
 		switch state {
 		case .Bad:
 			session.error = media.make_error("FFmpeg source: invalid PPM frame")
-			return 0, 0, false
+			return {}, false
 		case .Need_More:
 			if !read_more(session) {
-				return 0, 0, false
+				return {}, false
 			}
 			continue
 		case .Ok:
-			size := header.width * header.height * 3
-			total := header.offset + size
+			total := value.offset + value.width * value.height * 3
 			if len(session.buffer) < total {
 				if !read_more(session) {
-					return 0, 0, false
+					return {}, false
 				}
 				continue
 			}
-			rgb := session.buffer[header.offset:total]
-			if len(dst) > 0 {
-				if len(dst) < header.width * header.height {
-					session.error = media.make_error(
-						"FFmpeg source: frame %dx%d does not fit the reader buffer",
-						header.width,
-						header.height,
-					)
-					return 0, 0, false
-				}
-				ppm.pack_argb(dst, rgb)
-			}
-			trim_buffer(session, total)
-			return header.width, header.height, true
+			return value, true
 		}
 	}
+}
+
+peek_frame :: proc(session: ^Session) -> (width, height: int, ok: bool) {
+	header, found := frame_header(session)
+	if !found {
+		return 0, 0, false
+	}
+	return header.width, header.height, true
+}
+
+read_frame :: proc(session: ^Session, dst: []u32) -> (width, height: int, ok: bool) {
+	header, found := frame_header(session)
+	if !found {
+		return 0, 0, false
+	}
+	total := header.offset + header.width * header.height * 3
+	rgb := session.buffer[header.offset:total]
+	if len(dst) > 0 {
+		if len(dst) < header.width * header.height {
+			session.error = media.make_error(
+				"FFmpeg source: frame %dx%d does not fit the reader buffer",
+				header.width,
+				header.height,
+			)
+			return 0, 0, false
+		}
+		ppm.pack_argb(dst, rgb)
+	}
+	trim_buffer(session, total)
+	return header.width, header.height, true
 }
 
 spawn :: proc(session: ^Session, seconds: f64) -> bool {
@@ -158,6 +174,10 @@ spawn :: proc(session: ^Session, seconds: f64) -> bool {
 }
 
 session_open :: proc(session: ^Session, path: string, out_w: int) -> (bool, media.Error) {
+	return session_open_at(session, path, out_w, 0)
+}
+
+session_open_at :: proc(session: ^Session, path: string, out_w: int, seconds: f64) -> (bool, media.Error) {
 	session_close(session)
 	_, _, fps, probe_err := ffmpeg.probe_video(path)
 	if probe_err != "" {
@@ -172,12 +192,12 @@ session_open :: proc(session: ^Session, path: string, out_w: int) -> (bool, medi
 	session.rate = preview_policy.rate(rate)
 	session.out_w = max(out_w &~ 1, 2)
 	session.path = strings.clone(path)
-	if !spawn(session, 0) {
+	if !spawn(session, max(seconds, 0)) {
 		error := session.error
 		session_close(session)
 		return false, error
 	}
-	width, height, ok := read_frame(session, nil)
+	width, height, ok := peek_frame(session)
 	if !ok || width <= 0 || height <= 0 {
 		error := session.error.present ? session.error : media.make_error(
 			"FFmpeg source: no frames in %s",
@@ -227,6 +247,17 @@ session_read :: proc(session: ^Session, dst: []u32) -> (pts, dur: i64, ok: bool)
 	return pts, dur, true
 }
 
+session_read_at :: proc(session: ^Session, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	if session.rate <= 0 {
+		return 0, 0, false
+	}
+	start := max(seconds - 0.5 / session.rate - 0.001, 0)
+	if !session_seek(session, start) {
+		return 0, 0, false
+	}
+	return session_read(session, dst)
+}
+
 session_close :: proc(session: ^Session) {
 	child.kill(&session.child)
 	if session.child.process.handle != 0 {
@@ -251,6 +282,10 @@ source_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Erro
 	return session_open(cast(^Session)data, path, int(out_w))
 }
 
+source_open_at :: proc(data: rawptr, path: string, out_w: u32, seconds: f64) -> (bool, media.Error) {
+	return session_open_at(cast(^Session)data, path, int(out_w), seconds)
+}
+
 source_info :: proc(data: rawptr) -> media.Info {
 	return session_info(cast(^Session)data)
 }
@@ -261,6 +296,10 @@ source_seek :: proc(data: rawptr, seconds: f64) -> bool {
 
 source_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	return session_read(cast(^Session)data, dst)
+}
+
+source_read_at :: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	return session_read_at(cast(^Session)data, seconds, dst)
 }
 
 source_eof :: proc(data: rawptr) -> bool {
@@ -276,9 +315,11 @@ source :: proc(session: ^Session) -> media.Source {
 	return {
 		data = rawptr(session),
 		open = source_open,
+		open_at = source_open_at,
 		info = source_info,
 		seek = source_seek,
 		read = source_read,
+		read_at = source_read_at,
 		eof = source_eof,
 		close = source_close,
 	}

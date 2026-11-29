@@ -784,9 +784,24 @@ copy_rgb24 :: proc(r: ^Reader, sample: ^IMFSample) -> bool {
 	return false
 }
 
-read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: bool) {
+sample_duration :: proc(sample: ^IMFSample) -> i64 {
+	duration: i64
+	if sample != nil && succeeded(sample->GetSampleDuration(&duration)) {
+		return duration
+	}
+	return 0
+}
+
+read_frame_sample :: proc(
+	r: ^Reader,
+	target_seconds: f64,
+) -> (
+	sample: ^IMFSample,
+	ts, dur: i64,
+	ok: bool,
+) {
 	if r.reader == nil {
-		return nil, 0, false
+		return nil, 0, 0, false
 	}
 	target := i64(target_seconds * 1e7 + 0.5)
 	if r.duration_100ns > 0 {
@@ -796,10 +811,7 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 
 	if r.held != nil && target >= r.held_ts &&
 	   (r.pending == nil || target < r.pending_ts) {
-		if !copy_rgb24(r, r.held) {
-			return nil, 0, false
-		}
-		return r.rgb[:], r.held_ts, true
+		return r.held, r.held_ts, sample_duration(r.held), true
 	}
 
 	position_frame := i64(-1)
@@ -813,7 +825,7 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 	if r.eos || position_frame < 0 || target_frame < position_frame ||
 	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {
 		if !seek_100ns(r, target) {
-			return nil, 0, false
+			return nil, 0, 0, false
 		}
 	}
 
@@ -828,14 +840,14 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64
-		sample: ^IMFSample
+		frame_sample: ^IMFSample
 		hr := r.reader->ReadSample(
 			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 			0,
 			&stream,
 			&flags,
 			&sample_ts,
-			&sample,
+			&frame_sample,
 		)
 		if !succeeded(hr) {
 			r.error = true
@@ -847,44 +859,78 @@ read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: 
 			break
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
-			release_sample(&sample)
+			release_sample(&frame_sample)
 			r.eos = true
 			break
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
 			if !check_output_size(r) {
-				release_sample(&sample)
+				release_sample(&frame_sample)
 				r.error = true
-				return nil, 0, false
+				return nil, 0, 0, false
 			}
 		}
-		if sample == nil {
+		if frame_sample == nil {
 			continue
 		}
 		actual: i64
-		if !succeeded(sample->GetSampleTime(&actual)) {
-			sample->Release()
+		if !succeeded(frame_sample->GetSampleTime(&actual)) {
+			frame_sample->Release()
 			break
 		}
 		r.position = actual
 		if actual > target {
 			release_sample(&r.pending)
-			r.pending = sample
+			r.pending = frame_sample
 			r.pending_ts = actual
 			break
 		}
 		release_sample(&r.held)
-		r.held = sample
+		r.held = frame_sample
 		r.held_ts = actual
 	}
 
 	if r.held == nil {
+		if r.pending == nil {
+			return nil, 0, 0, false
+		}
+		return r.pending, r.pending_ts, sample_duration(r.pending), true
+	}
+	return r.held, r.held_ts, sample_duration(r.held), true
+}
+
+read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: bool) {
+	sample, frame_ts, _, found := read_frame_sample(r, target_seconds)
+	if !found {
 		return nil, 0, false
 	}
-	if !copy_rgb24(r, r.held) {
+	if !copy_rgb24(r, sample) {
 		return nil, 0, false
 	}
-	return r.rgb[:], r.held_ts, true
+	return r.rgb[:], frame_ts, true
+}
+
+read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	if len(dst) < int(r.out_w) * int(r.out_h) {
+		return 0, 0, false
+	}
+	sample, frame_ts, duration, found := read_frame_sample(r, target_seconds)
+	if !found {
+		return 0, 0, false
+	}
+	switch readback_dxgi(r, sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h), .ARGB) {
+	case .Ok:
+		return frame_ts, duration, true
+	case .Not_Hardware:
+		r.error = true
+		if !r.unsupported {
+			r.unsupported = true
+			fmt.eprintln("scrub decoder: Media Foundation decoder is not DXGI hardware, using FFmpeg")
+		}
+	case .Failed:
+		r.error = true
+	}
+	return 0, 0, false
 }
 
 read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool) {

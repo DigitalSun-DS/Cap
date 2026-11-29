@@ -14,6 +14,7 @@ import ma "vendor:miniaudio"
 
 import "audio_graph"
 import "audio_ring"
+import "audio_sink"
 import "child"
 import "ffmpeg"
 import "preview_audio_state"
@@ -43,20 +44,23 @@ Preview_Audio_Session :: struct {
 	signed_latency: bool,
 }
 
+Preview_Sink :: struct {
+	device:   ma.device,
+	callback: audio_sink.Callback,
+	user:     rawptr,
+}
+
 Preview_Audio :: struct {
-	device:         ma.device,
-	device_ready:   bool,
-	device_running: bool,
-	device_failed:  bool,
-	device_name:    string,
-	latency_frames: u64,
-	sessions:       [2]Preview_Audio_Session,
-	active:         int,
-	pending:        int,
-	mutex:          sync.Mutex,
+	sink:        audio_sink.Port,
+	device_name: string,
+	sessions:    [2]Preview_Audio_Session,
+	active:      int,
+	pending:     int,
+	mutex:       sync.Mutex,
 }
 
 preview_audio: Preview_Audio = {pending = -1}
+preview_sink: Preview_Sink
 
 preview_audio_current :: proc() -> ^Preview_Audio_Session {
 	return &preview_audio.sessions[sync.atomic_load(&preview_audio.active)]
@@ -69,38 +73,43 @@ preview_audio_pending_session :: proc() -> ^Preview_Audio_Session {
 	return &preview_audio.sessions[preview_audio.pending]
 }
 
-preview_audio_callback :: proc "c" (device: ^ma.device, output, _: rawptr, frame_count: u32) {
-	context = runtime.default_context()
-	audio := cast(^Preview_Audio)device.pUserData
-	if audio == nil || output == nil || frame_count == 0 {
-		return
+preview_sink_device :: proc(sink: ^Preview_Sink) -> audio_sink.Device {
+	return {
+		data = rawptr(sink),
+		open = preview_sink_open,
+		start = preview_sink_start,
+		stop = preview_sink_stop,
+		close = preview_sink_close,
+		position = preview_sink_position,
 	}
-	session := &audio.sessions[sync.atomic_load(&audio.active)]
-	if session.ring.frames == 0 {
-		return
-	}
-	out := cast([^]i16)output
-	if !bool(sync.atomic_load(&session.active)) {
-		mem.set(rawptr(out), 0, int(frame_count) * PREVIEW_AUDIO_CHANNELS * 2)
-		return
-	}
-	samples := out[: int(frame_count) * PREVIEW_AUDIO_CHANNELS]
-	_, _ = audio_ring.read_into(&session.ring, samples)
 }
 
-preview_audio_device :: proc() -> bool {
-	if preview_audio.device_ready {
-		return true
+preview_audio_sink :: proc() -> ^audio_sink.Port {
+	port := &preview_audio.sink
+	if port.device.open == nil {
+		port.device = preview_sink_device(&preview_sink)
 	}
-	if preview_audio.device_failed {
-		return false
+	return port
+}
+
+preview_sink_open :: proc(
+	data: rawptr,
+	rate, channels: u32,
+	callback: audio_sink.Callback,
+	user: rawptr,
+) -> (ok: bool, latency_frames: u64) {
+	sink := cast(^Preview_Sink)data
+	if sink == nil {
+		return false, 0
 	}
+	sink.callback = callback
+	sink.user = user
 	config := ma.device_config_init(ma.device_type.playback)
 	config.playback.format = .s16
-	config.playback.channels = PREVIEW_AUDIO_CHANNELS
-	config.sampleRate = PREVIEW_AUDIO_RATE
+	config.playback.channels = channels
+	config.sampleRate = rate
 	config.dataCallback = preview_audio_callback
-	config.pUserData = rawptr(&preview_audio)
+	config.pUserData = data
 	device_id: ma.device_id
 	if id, found := audio_device_id(.Playback, settings.app_settings.output_device); found {
 		device_id = id
@@ -108,41 +117,105 @@ preview_audio_device :: proc() -> bool {
 	} else if settings.app_settings.output_device != "" {
 		fmt.eprintln("preview audio: output device not found, using default:", settings.app_settings.output_device)
 	}
-	result := ma.device_init(audio_context(), &config, &preview_audio.device)
+	result := ma.device_init(audio_context(), &config, &sink.device)
 	if result != .SUCCESS {
 		fmt.eprintln("preview audio: device init failed:", result)
-		preview_audio.device_failed = true
-		preview_audio.device_name = strings.clone(settings.app_settings.output_device)
+		return false, 0
+	}
+	return true,
+		u64(sink.device.playback.internalPeriodSizeInFrames) *
+		u64(max(sink.device.playback.internalPeriods, 1))
+}
+
+preview_sink_start :: proc(data: rawptr) -> bool {
+	sink := cast(^Preview_Sink)data
+	if sink == nil {
 		return false
 	}
-	preview_audio.device_ready = true
-	preview_audio.device_name = strings.clone(settings.app_settings.output_device)
-	latency := u64(preview_audio.device.playback.internalPeriodSizeInFrames) *
-		u64(max(preview_audio.device.playback.internalPeriods, 1))
-	if latency == 0 {
-		latency = PREVIEW_AUDIO_RATE / 100
+	return ma.device_start(&sink.device) == .SUCCESS
+}
+
+preview_sink_stop :: proc(data: rawptr) {
+	sink := cast(^Preview_Sink)data
+	if sink == nil {
+		return
 	}
-	preview_audio.latency_frames = min(latency, PREVIEW_AUDIO_RATE / 10)
-	return true
+	ma.device_stop(&sink.device)
+}
+
+preview_sink_close :: proc(data: rawptr) {
+	sink := cast(^Preview_Sink)data
+	if sink == nil {
+		return
+	}
+	ma.device_uninit(&sink.device)
+}
+
+preview_sink_position :: proc(data: rawptr) -> u64 {
+	_ = data
+	return audio_ring.read_position(&preview_audio_current().ring)
+}
+
+preview_audio_callback :: proc "c" (device: ^ma.device, output, _: rawptr, frame_count: u32) {
+	context = runtime.default_context()
+	sink := cast(^Preview_Sink)device.pUserData
+	if sink == nil || sink.callback == nil || output == nil || frame_count == 0 {
+		return
+	}
+	sink.callback(sink.user, cast([^]i16)output, device.playback.channels, frame_count)
+}
+
+preview_audio_fill :: proc "c" (user: rawptr, output: [^]i16, channels: u32, frames: u32) {
+	context = runtime.default_context()
+	audio := cast(^Preview_Audio)user
+	if audio == nil || output == nil || frames == 0 {
+		return
+	}
+	session := &audio.sessions[sync.atomic_load(&audio.active)]
+	if session.ring.frames == 0 {
+		return
+	}
+	if !bool(sync.atomic_load(&session.active)) {
+		mem.set(rawptr(output), 0, int(frames) * int(channels) * 2)
+		return
+	}
+	samples := output[: int(frames) * int(channels)]
+	_, _ = audio_ring.read_into(&session.ring, samples)
+}
+
+preview_audio_device :: proc() -> bool {
+	port := preview_audio_sink()
+	if port.opened {
+		return true
+	}
+	if port.failed {
+		return false
+	}
+	opened := audio_sink.open(
+		port,
+		PREVIEW_AUDIO_RATE,
+		PREVIEW_AUDIO_CHANNELS,
+		preview_audio_fill,
+		rawptr(&preview_audio),
+	)
+	if opened {
+		preview_audio.device_name = strings.clone(settings.app_settings.output_device)
+	}
+	return opened
 }
 
 preview_audio_refresh_device :: proc() {
-	if preview_audio.device_failed {
-		if preview_audio.device_name != settings.app_settings.output_device {
-			preview_audio.device_failed = false
+	port := preview_audio_sink()
+	if port.failed {
+		audio_sink.reset(port)
+		if preview_audio.device_name != "" {
 			delete(preview_audio.device_name)
 			preview_audio.device_name = ""
 		}
 		return
 	}
-	if preview_audio.device_ready && preview_audio.device_name != settings.app_settings.output_device {
-		if preview_audio.device_running {
-			_ = ma.device_stop(&preview_audio.device)
-			preview_audio.device_running = false
-		}
-		ma.device_uninit(&preview_audio.device)
-		preview_audio.device_ready = false
-		preview_audio.device_failed = false
+	if port.opened && preview_audio.device_name != settings.app_settings.output_device {
+		audio_sink.reset(port)
 		delete(preview_audio.device_name)
 		preview_audio.device_name = ""
 	}
@@ -384,6 +457,7 @@ preview_audio_session_stop_async :: proc(session: ^Preview_Audio_Session) {
 
 preview_audio_stop :: proc() {
 	audio := &preview_audio
+	port := preview_audio_sink()
 	current := preview_audio_current()
 	current_busy := bool(sync.atomic_load(&current.active)) || current.worker != nil ||
 		len(current.tracks) > 0
@@ -391,7 +465,7 @@ preview_audio_stop :: proc() {
 	pending_busy := pending != nil && (pending.worker != nil || len(pending.tracks) > 0)
 	other := &audio.sessions[1 - audio.active]
 	other_busy := other.worker != nil
-	if !current_busy && !pending_busy && !other_busy && !audio.device_running {
+	if !current_busy && !pending_busy && !other_busy && !port.running {
 		return
 	}
 	diag_mark_stage(.Audio_Stop)
@@ -399,7 +473,7 @@ preview_audio_stop :: proc() {
 		"audio_stop entry active=%v worker=%v deviceRunning=%v currentTracks=%d pending=%d",
 		bool(sync.atomic_load(&current.active)),
 		current.worker != nil,
-		audio.device_running,
+		port.running,
 		len(current.tracks),
 		audio.pending,
 	)
@@ -408,15 +482,14 @@ preview_audio_stop :: proc() {
 	if pending != nil {
 		sync.atomic_store(&pending.active, false)
 	}
-	if audio.device_running {
+	if port.running {
 		diag_mark_stage(.Audio_Stop_Device)
 		device_start := time.tick_now()
-		_ = ma.device_stop(&audio.device)
+		audio_sink.stop(port)
 		diag_log(
 			"audio_stop device stopped in %.1f ms",
 			time.duration_milliseconds(time.tick_since(device_start)),
 		)
-		audio.device_running = false
 	}
 	diag_mark_stage(.Audio_Stop_Kill)
 	diag_mark_stage(.Audio_Stop_Join)
@@ -525,7 +598,7 @@ preview_audio_activate_pending :: proc(output_position: f64) -> bool {
 		buffered,
 	)
 	cut_timing_span("audio.activate.swap", swap_start)
-	if preview_audio.device_running {
+	if audio.sink.running {
 		return true
 	}
 	return preview_audio_start_at(output_position)
@@ -640,7 +713,8 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 		cut_timing_mark("audio.start_at unavailable worker=%v failed=%v", audio.worker != nil, bool(sync.atomic_load(&audio.failed)))
 		return false
 	}
-	if preview_audio.device_running {
+	port := preview_audio_sink()
+	if port.running {
 		return true
 	}
 	if !bool(sync.atomic_load(&audio.active)) {
@@ -653,13 +727,12 @@ preview_audio_start_at :: proc(output_position: f64) -> bool {
 	}
 	sync.atomic_store(&audio.active, true)
 	device_start := time.tick_now()
-	if ma.device_start(&preview_audio.device) != .SUCCESS {
+	if !audio_sink.start(port) {
 		fmt.eprintln("preview audio: device start failed")
 		diag_log("audio_start device_start failed")
 		preview_audio_stop()
 		return false
 	}
-	preview_audio.device_running = true
 	diag_log(
 		"audio_start device started in %.1f ms",
 		time.duration_milliseconds(time.tick_since(device_start)),
@@ -674,11 +747,10 @@ preview_audio_buffered_seconds :: proc() -> f64 {
 
 preview_audio_position :: proc() -> f64 {
 	session := preview_audio_current()
-	read := audio_ring.read_position(&session.ring)
 	return preview_audio_state.position(
 		session.base_output,
-		read,
-		preview_audio.latency_frames,
+		audio_sink.position(preview_audio_sink()),
+		preview_audio.sink.latency_frames,
 		session.signed_latency,
 		PREVIEW_AUDIO_RATE,
 	)
@@ -699,10 +771,7 @@ preview_audio_active :: proc() -> bool {
 
 preview_audio_shutdown :: proc() {
 	preview_audio_stop()
-	if preview_audio.device_ready {
-		ma.device_uninit(&preview_audio.device)
-		preview_audio.device_ready = false
-	}
+	audio_sink.close(preview_audio_sink())
 	if preview_audio.device_name != "" {
 		delete(preview_audio.device_name)
 		preview_audio.device_name = ""

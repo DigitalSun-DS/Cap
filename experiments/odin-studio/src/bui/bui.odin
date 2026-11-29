@@ -181,6 +181,7 @@ foreign bui_kit {
 	BK_node_set_image_source :: proc "c" (node: ^BKNode, src: cstring, fit: c.int) ---
 	BK_node_set_imbuf :: proc "c" (node: ^BKNode, ib: ^BKImBuf) ---
 	BK_imbuf_decode :: proc "c" (data: rawptr, len: c.size_t, max_w, max_h: c.int) -> ^BKImBuf ---
+	BK_imbuf_from_argb :: proc "c" (argb: [^]u32, w, h: c.int) -> ^BKImBuf ---
 	BK_imbuf_load :: proc "c" (path: cstring, max_w, max_h: c.int) -> ^BKImBuf ---
 	BK_imbuf_free :: proc "c" (ib: ^BKImBuf) ---
 	BK_imbuf_size :: proc "c" (ib: ^BKImBuf, w, h: ^c.int) -> c.int ---

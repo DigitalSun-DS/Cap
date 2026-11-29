@@ -24,7 +24,7 @@ change the Rust desktop app; it adds a parallel implementation under
     offsets are aligned from their first callbacks.
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
   delete, undo/redo, speed presets, a JPEG filmstrip plus warm MF/DXVA
-  exact-frame scrub frames (FFmpeg fallback), preview audio for embedded tracks,
+  exact-frame scrub cache (FFmpeg fallback), preview audio for embedded tracks,
   zoom/Fit, Play/Pause, project save/open (`.capodin.json`), opening Rust Cap
   project directories (`recording-meta.json` plus an optional
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
@@ -78,17 +78,19 @@ The current MF path stages each DXGI surface through the CPU, so decode costs
 more than Rust's; NV12 texture import is the next step. Sources that MF rejects
 at open or on a read error fall back to the FFmpeg preview source (end of stream
 does not count as a failure): one `image2pipe` PPM stream at the drawn width,
-shared by the player and the tier-1 `decode-ffmpeg` / `player-engine` rows.
+shared by the player and the tier-1 `decode-ffmpeg` / `player-engine` /
+`scrub-engine` rows.
 `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
 device and logs the chosen adapter; `CAP_PLAYER_STAGE=0` disables the second
 staged reader for diagnosis. Output/mic/system devices are enumerated and
 persisted in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
 reader per source with DXVA decode at the drawn preview size (up to 1280x720)
-and a D3D11 staging readback; region seeks are bounded by GOP preroll and DXVA
-setup. A non-DXGI sample or a missing DXVA device is treated as unsupported,
-logged once per file, and that source uses one persistent FFmpeg `image2pipe`
-session; a different file retries the hardware path.
+and a D3D11 staging readback; `src/scrub` caches raw ARGB frames and a target
+read packs only the requested frame, so region seeks are bounded by GOP preroll
+and DXVA setup. A non-DXGI sample or a missing DXVA device is treated as
+unsupported, logged once per file, and that source uses one persistent FFmpeg
+`image2pipe` session; a different file retries the hardware path.
 `CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Frozen scrub, player and
 export measurements live in [`docs/performance.md`](docs/performance.md). Export
 fills missing source audio with silence; transitions, overlays, camera and
@@ -132,7 +134,9 @@ odin test src/playback_engine       # player open/seek/drain, staged cut and clo
 odin test src/media                 # source port, fallback selection and error ownership
 odin test src/ppm                   # PPM header framing and ARGB packing
 odin test src/media_ffmpeg          # PPM framing and frame timing in the process adapter
+odin test src/scrub                 # request/cache/prefetch, session reuse and EOF handling
 odin test src/audio_ring            # ring wrap, zero-fill and starvation accounting
+odin test src/audio_sink            # playback device open/start/stop, latency and position
 odin test src/child                 # child spawn, blocking read, kill and reap
 odin test src/harness              # registry config and metric gates
 
@@ -334,7 +338,9 @@ src/playback_engine/   player open/seek/drain, staged cut and clock decisions, @
 src/media/             source port, fallback selection and non-allocating errors, @(test)
 src/media_ffmpeg/      FFmpeg PPM source adapter (tier 1; no BUI or win32)
 src/ppm/               PPM header framing and ARGB packing, @(test)
+src/scrub/             scrub request, raw ARGB cache, prefetch and session reuse, @(test)
 src/audio_ring/        interleaved preview ring, zero-fill and starvation, @(test)
+src/audio_sink/        preview playback device open/start/stop, latency and position, @(test)
 src/child/             the only process-creation site: spawn, read, kill, @(test)
 src/options/           CAP_* environment parsing and defaults, @(test)
 src/cli/               shared argument parsing and defaults, @(test)
@@ -350,11 +356,11 @@ src/thumbs/            background JPEG filmstrip for trim previews
 src/headless/          tier 1 runners shared by the app and the headless exe
 src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/export_job.odin    background export worker and UI polling
-src/decode.odin        worker-owned exact frame decode and scrub cache
+src/decode.odin        scrub BUI node, MF adapter, imbuf conversion and thread hooks
 src/capture_test.odin  encode, mic, mux and record app runners
 src/rate_test.odin     speed-preset app runner and timer
-src/mf/decode.odin     warm Media Foundation/DXVA reader and staged RGB readback
-src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio
+src/mf/decode.odin     warm Media Foundation/DXVA reader, staged RGB/ARGB readback
+src/preview_audio.odin miniaudio playback of FFmpeg-decoded preview audio over audio_sink
 src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
 src/recorder/queue/    bounded CFR capture queue, @(test)

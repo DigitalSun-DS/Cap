@@ -3,16 +3,26 @@ package media
 import "core:testing"
 
 Fake :: struct {
-	opened:    int,
-	seeks:     int,
-	reads:     int,
-	closed:    int,
-	open_ok:   bool,
-	fail_read: bool,
-	eof:       bool,
-	open_err:  Error,
-	info:      Info,
-	last_seek: f64,
+	opened:          int,
+	seeks:           int,
+	reads:           int,
+	closed:          int,
+	open_ok:         bool,
+	fail_read:       bool,
+	eof:             bool,
+	open_err:        Error,
+	info:            Info,
+	last_seek:       f64,
+	open_at:         int,
+	open_at_seconds: f64,
+	has_open_at:     bool,
+}
+
+fake_open_at :: proc(data: rawptr, path: string, out_w: u32, seconds: f64) -> (bool, Error) {
+	fake := cast(^Fake)data
+	fake.open_at += 1
+	fake.open_at_seconds = seconds
+	return fake_open(data, path, out_w)
 }
 
 fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
@@ -59,7 +69,7 @@ fake_eof :: proc(data: rawptr) -> bool {
 }
 
 fake_source :: proc(fake: ^Fake) -> Source {
-	return {
+	source := Source {
 		data = rawptr(fake),
 		open = fake_open,
 		info = fake_info,
@@ -68,6 +78,10 @@ fake_source :: proc(fake: ^Fake) -> Source {
 		eof = fake_eof,
 		close = fake_close,
 	}
+	if fake.has_open_at {
+		source.open_at = fake_open_at
+	}
+	return source
 }
 
 make_fake :: proc(open_ok: bool, width := 320, height := 180) -> Fake {
@@ -138,6 +152,36 @@ test_both_fail_returns_the_last_error :: proc(t: ^testing.T) {
 	_, _, read_ok := handle.read(handle.data, dst[:])
 	testing.expect(t, !read_ok, "a failed composite reads nothing")
 	close_source(&handle)
+}
+
+@(test)
+test_open_at_prefers_the_positioned_open :: proc(t: ^testing.T) {
+	primary := make_fake(true)
+	primary.has_open_at = true
+	secondary := make_fake(true)
+	fallback := new_fallback([]Source{fake_source(&primary), fake_source(&secondary)})
+	handle := source(&fallback)
+	defer close_source(&handle)
+
+	opened, _ := handle.open_at(handle.data, "a.mp4", 640, 1.25)
+	testing.expect(t, opened, "the positioned open succeeds")
+	testing.expect(t, primary.open_at == 1 && primary.opened == 1, "the primary's positioned open is used")
+	testing.expect(t, primary.open_at_seconds == 1.25, "the positioned open receives the start time")
+	testing.expect(t, primary.seeks == 0, "the positioned open does not seek again")
+	testing.expect(t, secondary.opened == 0, "the secondary is untouched")
+}
+
+@(test)
+test_open_at_falls_back_to_open_and_seek :: proc(t: ^testing.T) {
+	primary := make_fake(true)
+	fallback := new_fallback([]Source{fake_source(&primary)})
+	handle := source(&fallback)
+	defer close_source(&handle)
+
+	opened, _ := handle.open_at(handle.data, "a.mp4", 640, 2.5)
+	testing.expect(t, opened, "the fallback open succeeds")
+	testing.expect(t, primary.opened == 1, "the plain open is used")
+	testing.expect(t, primary.seeks == 1 && primary.last_seek == 2.5, "the start time is applied with a seek")
 }
 
 @(test)

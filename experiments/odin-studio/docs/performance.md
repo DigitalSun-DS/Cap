@@ -30,31 +30,36 @@ favors Odin on pixel work and favors Rust on what is actually measured.
 
 | Path | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
-| Media Foundation + D3D11 (default) | 15.3–15.7 ms | 16.6–20.9 ms | 26–86 ms (median ~53) |
-| FFmpeg `image2pipe` (fallback) | 27.8–28.5 ms | 32.6–35.3 ms | 125–157 ms |
+| Media Foundation + D3D11 (default) | 5.4–6.2 ms | 7.9–11.0 ms | 24–108 ms (first cold 108) |
+| FFmpeg `image2pipe` (fallback) | 32.0–32.1 ms | 35.9–36.2 ms | 166–243 ms |
 | Rust | 11.2 ms | 20.9 ms | 40–88 ms (median 49 ms) |
-| Work per frame | 1280x720 RGB32/NV12, no compositor | 1248x702 RGBA, editor render |
+| Work per frame | 1280x720 ARGB readback, raw cache, direct imbuf | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
-The Odin benchmark issues 156 requests over a warmup and five regions. With
-Media Foundation it creates one reader and performs six seeks; all 150 drag
-steps reuse that reader. The FFmpeg fallback restarts its process six times, once
-per region.
+The Odin benchmark issues 156 requests over a warmup and five regions on the
+30 s fixture. With Media Foundation it creates one reader and reuses it for all
+150 drag steps; each request is a target read (`read_frame_argb`) that packs only
+the requested frame, so a GOP preroll no longer copies every intermediate frame.
+The FFmpeg fallback restarts six times, once per region that leaves the 24-frame
+catch-up window.
 
-The MF seek range includes the first far seek after warmup at ~86 ms, where the
-DXVA decoder initializes; subsequent regions measured 26–72 ms. The five-region
-median is about 53 ms, close to Rust's 49 ms, while the drag is within a few
-milliseconds of Rust's rendered-frame measurement. Treat the first cold seek
+The first MF far seek after warmup measured 108 ms while the DXVA decoder
+initializes; the remaining region seeks measured 24–70 ms. Steady-state drag work
+is now dominated by the 1280x720 ARGB readback, which is why the direct
+`BK_imbuf_from_argb` path roughly halved the drag median against the PPM round
+trip. The FFmpeg path now also copies each cached frame into the raw ARGB cache
+before the imbuf conversion, so its drag median is about 4 ms above the old
+JPEG-to-imbuf path; it stays well inside the 50 ms bar. Treat the first cold seek
 separately from steady-state scrubbing.
 
 Historical: an earlier run at the older 640x360 scrub width measured 3.4 ms
 median and 4.8 ms p95 drag (306 requests, zero misses); that path is superseded
 by the 1280x720 preview cap above. Raising the scrub frame to the preview cap
-costs more per frame because the readback and PPM conversion dominate, but it is
-still under the 60 Hz request interval while the editor holds the previous
-frame. Scrub frames are now sized to the drawn preview box, so the common window
-decodes narrower than the benchmark. `CAP_PREVIEW_WIDTH` overrides the 1280x720
-cap for measurement.
+costs more per frame because the readback dominates, but it is still under the
+60 Hz request interval while the editor holds the previous frame. Scrub frames
+are now sized to the drawn preview box, so the common window decodes narrower
+than the benchmark. `CAP_PREVIEW_WIDTH` overrides the 1280x720 cap for
+measurement.
 
 ### Drag preview cadence
 
@@ -90,15 +95,14 @@ The default backend is one warm `IMFSourceReader` per source:
   plus `Map`. A non-DXGI sample is treated as unsupported: MF logs once, stays
   disabled for that path and the source moves to the FFmpeg stream. There is no
   `Lock2D`/`Lock` CPU copy path;
-- a one-sample look-ahead keeps the next frame decoded, so repeated and
-  one-frame-forward requests do no extra read;
-- the scrub worker converts only the requested frame to PPM and `BK_imbuf`; it
-  does not prefetch conversions, because a 4-frame drag would otherwise convert
-  frames the UI never asks for;
+- a one-sample held/pending pair keeps the next frame decoded, so repeated and
+  one-frame-forward requests do no extra read; a target read (`read_frame_argb`)
+  packs only the requested frame to ARGB, and `src/scrub` caches up to 48 raw
+  frames by source and decoded frame. `decode.odin` converts the delivered frame
+  with `BK_imbuf_from_argb`, so there is no PPM encode/parse step;
 - `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
-  the target are decoded but not copied. Requests within 20 frames of the current
+  the target are decoded but not packed. Requests within 20 frames of the current
   position decode forward instead of seeking;
-- 48 decoded frames are cached by source and requested frame number;
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
 If D3D11 or DXVA is unavailable (RDP, VM, no hardware MFT), or the reader
@@ -146,17 +150,16 @@ one-line fallback. All MF error strings are allocator-owned now.
 
 ### FFmpeg fallback
 
-The fallback is one persistent FFmpeg process per source. It seeks with `-ss` to
-the requested frame, applies
-`fps=<rate>,scale=<width>:720:force_original_aspect_ratio=decrease`, and writes
-concatenated MJPEG frames to stdout. Using a fixed 720-high box keeps rotated
-and portrait sources at the player's 720 px cap instead of a 1280-wide portrait
-frame. The worker prefetches eight frames and caches up to 48;
-requests within 24 frames reuse the stream, and backward or farther jumps restart
-it. The `fps` filter emits frames on its own timebase, so sequential labels equal
-frame numbers; at 60 fps the first JPEG at 16.2 s was byte-identical to the old
-disk batch's `f-972.jpg`. Session starts seek 1 ms before the requested frame so
-a request exactly on the final frame's PTS is not rounded past it.
+The fallback is one persistent FFmpeg process per source, shared with the
+player through `src/media_ffmpeg`. It starts at the requested frame
+(`open_at`/`-ss`), applies `fps=<rate>,scale=<width>:-2`, and writes
+concatenated PPM frames to stdout; the header is peeked for dimensions without
+consuming the first frame, so a session start no longer pays a second spawn.
+Requests within 24 frames reuse the stream and prefetch eight frames; backward or
+farther jumps restart it. The `fps` filter emits frames on its own timebase, so
+sequential labels equal frame numbers. Session starts seek 1 ms before the
+requested frame so a request exactly on the final frame's PTS is not rounded past
+it. The scrub service caches up to 48 raw ARGB frames.
 
 Historical stages remain for context; they were measured on earlier
 implementations and scrub widths, so they are not comparable with the current

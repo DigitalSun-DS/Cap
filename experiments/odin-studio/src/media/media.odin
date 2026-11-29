@@ -17,16 +17,19 @@ Error :: struct {
 Info :: struct {
 	out_w, out_h: int,
 	fps:          f64,
+	hardware:     bool,
 }
 
 Source :: struct {
-	data:  rawptr,
-	open:  proc(data: rawptr, path: string, out_w: u32) -> (ok: bool, err: Error),
-	info:  proc(data: rawptr) -> Info,
-	seek:  proc(data: rawptr, seconds: f64) -> bool,
-	read:  proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
-	eof:   proc(data: rawptr) -> bool,
-	close: proc(data: rawptr),
+	data:    rawptr,
+	open:    proc(data: rawptr, path: string, out_w: u32) -> (ok: bool, err: Error),
+	open_at: proc(data: rawptr, path: string, out_w: u32, seconds: f64) -> (ok: bool, err: Error),
+	info:    proc(data: rawptr) -> Info,
+	seek:    proc(data: rawptr, seconds: f64) -> bool,
+	read:    proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
+	read_at: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool),
+	eof:     proc(data: rawptr) -> bool,
+	close:   proc(data: rawptr),
 }
 
 make_error :: proc(format: string, args: ..any) -> Error {
@@ -79,9 +82,11 @@ source :: proc(fallback: ^Fallback) -> Source {
 	return {
 		data = rawptr(fallback),
 		open = fallback_open,
+		open_at = fallback_open_at,
 		info = fallback_info,
 		seek = fallback_seek,
 		read = fallback_read,
+		read_at = fallback_read_at,
 		eof = fallback_eof,
 		close = fallback_close,
 	}
@@ -135,6 +140,20 @@ fallback_close :: proc(data: rawptr) {
 }
 
 fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
+	return fallback_open_at_position(data, path, out_w, 0, false)
+}
+
+fallback_open_at :: proc(data: rawptr, path: string, out_w: u32, seconds: f64) -> (bool, Error) {
+	return fallback_open_at_position(data, path, out_w, seconds, true)
+}
+
+fallback_open_at_position :: proc(
+	data: rawptr,
+	path: string,
+	out_w: u32,
+	seconds: f64,
+	seek: bool,
+) -> (bool, Error) {
 	fallback := cast(^Fallback)data
 	if fallback == nil {
 		return false, make_error("no preview source")
@@ -143,8 +162,8 @@ fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
 	fallback.last_error = {}
 	fallback.path = strings.clone(path)
 	fallback.out_w = int(out_w)
-	fallback.last_seek = 0
-	fallback.has_seek = false
+	fallback.last_seek = seconds
+	fallback.has_seek = seek
 
 	first := 0
 	if fallback.count > 1 && disabled_for(fallback, path_hash(path)) {
@@ -152,10 +171,20 @@ fallback_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, Error) {
 	}
 	for index in first ..< fallback.count {
 		candidate := fallback.sources[index]
-		if candidate.open == nil {
+		opened, err := false, Error{}
+		if seek && candidate.open_at != nil {
+			opened, err = candidate.open_at(candidate.data, path, out_w, seconds)
+		} else if candidate.open != nil {
+			opened, err = candidate.open(candidate.data, path, out_w)
+			if opened && seek {
+				if candidate.seek == nil || !candidate.seek(candidate.data, seconds) {
+					opened = false
+					err = make_error("could not seek %s", path)
+				}
+			}
+		} else {
 			continue
 		}
-		opened, err := candidate.open(candidate.data, path, out_w)
 		if opened {
 			fallback.active = index
 			return true, {}
@@ -208,8 +237,9 @@ try_next :: proc(fallback: ^Fallback) -> bool {
 			fallback.last_error = err
 			continue
 		}
-		if fallback.has_seek && candidate.seek != nil {
-			if !candidate.seek(candidate.data, fallback.last_seek) {
+		if fallback.has_seek {
+			if candidate.seek == nil ||
+			   !candidate.seek(candidate.data, fallback.last_seek) {
 				if candidate.close != nil {
 					candidate.close(candidate.data)
 				}
@@ -269,6 +299,37 @@ fallback_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	}
 	if read := fallback.sources[fallback.active].read; read != nil {
 		return read(fallback.sources[fallback.active].data, dst)
+	}
+	return 0, 0, false
+}
+
+fallback_read_at :: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return 0, 0, false
+	}
+	fallback.last_seek = seconds
+	fallback.has_seek = true
+	if read_at := fallback.sources[fallback.active].read_at; read_at != nil {
+		pts, dur, ok = read_at(fallback.sources[fallback.active].data, seconds, dst)
+		if ok {
+			return
+		}
+		if eof := fallback.sources[fallback.active].eof; eof != nil &&
+		   eof(fallback.sources[fallback.active].data) {
+			return 0, 0, false
+		}
+	} else {
+		return 0, 0, false
+	}
+	if fallback.active == 0 && fallback.count > 1 && fallback.path != "" {
+		remember_disabled(fallback, path_hash(fallback.path))
+	}
+	if !try_next(fallback) {
+		return 0, 0, false
+	}
+	if read_at := fallback.sources[fallback.active].read_at; read_at != nil {
+		return read_at(fallback.sources[fallback.active].data, seconds, dst)
 	}
 	return 0, 0, false
 }

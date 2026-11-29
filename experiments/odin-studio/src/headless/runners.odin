@@ -47,6 +47,11 @@ player_engine_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
+scrub_engine_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	run_scrub_engine(args.open_path)
+	return .Done
+}
+
 HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"project", project_runner},
 	{"cap-project", cap_project_runner},
@@ -57,6 +62,7 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"edit", edit_runner},
 	{"decode-ffmpeg", decode_ffmpeg_runner},
 	{"player-engine", player_engine_runner},
+	{"scrub-engine", scrub_engine_runner},
 }
 
 runners :: proc() -> []harness.Runner_Entry {

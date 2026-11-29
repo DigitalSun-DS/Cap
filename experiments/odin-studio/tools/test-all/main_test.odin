@@ -4,6 +4,7 @@ import "core:testing"
 
 import "../../src/audio_graph"
 import "../../src/audio_ring"
+import "../../src/audio_sink"
 import "../../src/cap_project"
 import "../../src/capture_options"
 import "../../src/child"
@@ -26,6 +27,7 @@ import "../../src/recorder/pacing"
 import "../../src/recorder/queue"
 import "../../src/recorder/wav"
 import "../../src/scene"
+import "../../src/scrub"
 import "../../src/settings"
 import "../../src/suite"
 import "../../src/testargs"
@@ -33,6 +35,7 @@ import "../../src/testargs"
 SUITE_PATHS :: [?]string {
 	audio_graph.SUITE_PATH,
 	audio_ring.SUITE_PATH,
+	audio_sink.SUITE_PATH,
 	cap_project.SUITE_PATH,
 	capture_options.SUITE_PATH,
 	child.SUITE_PATH,
@@ -55,6 +58,7 @@ SUITE_PATHS :: [?]string {
 	queue.SUITE_PATH,
 	wav.SUITE_PATH,
 	scene.SUITE_PATH,
+	scrub.SUITE_PATH,
 	settings.SUITE_PATH,
 	suite.SUITE_PATH,
 	testargs.SUITE_PATH,
