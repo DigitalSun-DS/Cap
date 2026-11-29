@@ -80,6 +80,7 @@ run_smoke_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 	harness.test_metric("gpu", gpu_ready ? 1 : 0)
 	harness.test_metric("gpu_wait_ms", wait_ms)
 	harness.test_metric("frames", f64(bui.BK_window_frames(win)))
+	_ = harness.test_require(gpu_ready, "the GPU renderer did not attach within %d ms", 5000)
 	fmt.printf(
 		"smoke ok: native window created and rendered, gpu=%v after %.0f ms\n",
 		gpu_ready,

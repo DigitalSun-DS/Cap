@@ -57,11 +57,12 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
   run boundaries, the cut transition and speed presets to `src/editor_state`;
   output-time frame/layer plans and export segments to `src/scene`; player
-  queue selection, draining and stage matching to `src/player_state`; preview
-  audio slot selection, activation and position to `src/preview_audio_state`;
-  export graph decisions to `src/export`. Do not grow decision logic in the app
-  service files (`editor.odin`, `player.odin`, `decode.odin`,
-  `preview_audio.odin`).
+  queue selection, draining and stage matching to `src/player_state`; the
+  player open/seek/read pump, skip window, staged cut and clock step to
+  `src/playback_engine`; preview audio slot selection, activation and position
+  to `src/preview_audio_state`; export graph decisions to `src/export`. Do not
+  grow decision logic in the app service files (`editor.odin`, `player.odin`,
+  `decode.odin`, `preview_audio.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or

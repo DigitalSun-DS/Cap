@@ -126,6 +126,7 @@ odin test src/recorder/queue # bounded capture queue eviction and release
 odin test src/recorder/wav   # WAV header and sample count
 odin test src/recorder/audio_align # mic/system offsets, pad/trim and mixing
 odin test src/recorder/pacing      # CFR frame counts and encoder tick grid
+odin test src/playback_engine       # player open/seek/drain, staged cut and clock decisions
 odin test src/harness              # registry config and metric gates
 
 # fast type check while editing one package, or the whole source tree
@@ -322,6 +323,10 @@ src/model/             pure timeline/project/playback math, @(test) suites
 src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, @(test)
 src/scene/             pure output-time frame plan and layer mapping, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
+src/playback_engine/   player open/seek/drain, staged cut and clock decisions, @(test)
+src/child/             child process spawn, pipe poll and kill helper
+src/playback_engine/   player open/seek/drain, staged cut and clock decisions, @(test)
+src/child/             child process spawn, pipe poll and kill helper
 src/options/           CAP_* environment parsing and defaults, @(test)
 src/cli/               shared argument parsing and defaults, @(test)
 src/history/           undo/redo stack over timeline clips, @(test)

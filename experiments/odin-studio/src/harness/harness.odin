@@ -97,6 +97,8 @@ Test_Config :: struct {
 	variant_of:  string,
 	variant_env: string,
 	perf_scale:  bool,
+	benchmark:   bool,
+	export_bpp:  bool,
 }
 
 DEFAULT_TEST_TIMEOUT :: "300"
@@ -107,8 +109,8 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
-	{name = "scrub", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
-	{name = "scrub-ffmpeg", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
+	{name = "scrub", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
+	{name = "scrub-ffmpeg", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90"},
 	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
@@ -118,13 +120,14 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
-	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}"},
-	{name = "export-perf", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
-	{name = "export-cut", preferred = true, timeout = "120"},
+	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}"},
+	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
+	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
 	{name = "mux", timeout = "60"},
+	{name = "child", timeout = "30"},
 	{name = "audio", timeout = "60"},
 	{name = "system-audio", timeout = "60"},
 	{name = "scale", timeout = "60"},
@@ -154,6 +157,8 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 			config.desktop = config.desktop || row.desktop
 			config.realtime = config.realtime || row.realtime
 			config.preferred = config.preferred || row.preferred
+			config.benchmark = config.benchmark || row.benchmark
+			config.export_bpp = config.export_bpp || row.export_bpp
 			break
 		}
 	}
@@ -165,6 +170,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
 	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan and layer mapping", false, .None},
 	{"player-state", "", .Model, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
+	{"playback-engine", "", .Model, .Package, "src/playback_engine", "odin", "player open/seek/drain, staged cut and clock decisions", false, .None},
 	{"options", "", .Model, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
 	{"cli", "", .Model, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
 	{"ffmpeg", "", .Model, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
@@ -194,6 +200,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
 	{"mic", "--mic-test", .Hardware, .App, "", "microphone", "mic capture to WAV", true, .None},
 	{"mux", "--mux-test", .Software, .App, "", "video file", "AAC mux", true, .File},
+	{"child", "", .Software, .App, "", "process pipes", "child spawn, pipe drain and kill", true, .None},
 	{"record", "--record-test", .Hardware, .App, "", "display or window", "capture session to MP4", true, .None},
 	{"smoke", "--smoke", .Hardware, .App, "", "window, GPU", "native window created and rendered", true, .None},
 	{"shot", "--shot", .Hardware, .App, "", "video file or project, GPU", "offscreen render and scrub drag snapshot", true, .File_Or_Project},

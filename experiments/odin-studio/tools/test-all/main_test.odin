@@ -13,6 +13,7 @@ import "../../src/harness"
 import "../../src/history"
 import "../../src/model"
 import "../../src/options"
+import "../../src/playback_engine"
 import "../../src/player_state"
 import "../../src/preview_audio_state"
 import "../../src/preview_policy"
@@ -37,6 +38,7 @@ SUITE_PATHS :: [?]string {
 	history.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
+	playback_engine.SUITE_PATH,
 	player_state.SUITE_PATH,
 	preview_audio_state.SUITE_PATH,
 	preview_policy.SUITE_PATH,

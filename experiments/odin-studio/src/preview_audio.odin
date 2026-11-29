@@ -13,6 +13,7 @@ import "base:runtime"
 import ma "vendor:miniaudio"
 
 import "audio_graph"
+import "child"
 import "ffmpeg"
 import "preview_audio_state"
 import "preview_policy"
@@ -237,57 +238,39 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 		"-",
 	)
 
-	stdout_r, stdout_w, pipe_err := os2.pipe()
-	if pipe_err != nil {
+	pipe, started, start_err := child.spawn(args[:])
+	if !started {
+		diag_log("audio_worker process start failed: %s", start_err)
+		delete(start_err)
 		sync.atomic_store(&session.failed, true)
 		sync.atomic_store(&session.eof, true)
 		return
 	}
-	defer os2.close(stdout_r)
-
-	process: os2.Process
-	start_err: os2.Error
-	{
-		defer os2.close(stdout_w)
-		process, start_err = os2.process_start({command = args[:], stdout = stdout_w})
-	}
-	if start_err != nil {
-		diag_log("audio_worker process start failed: %v", start_err)
-		sync.atomic_store(&session.failed, true)
-		sync.atomic_store(&session.eof, true)
-		return
-	}
-	diag_log("audio_worker ffmpeg started pid=%d", process.pid)
+	defer child.close(&pipe)
+	diag_log("audio_worker ffmpeg started pid=%d", pipe.process.pid)
 
 	sync.lock(&preview_audio.mutex)
-	session.process = process
+	session.process = pipe.process
 	session.has_process = true
 	should_stop := bool(sync.atomic_load(&session.stop))
 	sync.unlock(&preview_audio.mutex)
 	if should_stop {
-		_ = os2.process_kill(process)
+		child.kill(&pipe)
 	}
 
 	buffer: [16384]u8
 	capacity := u64(PREVIEW_AUDIO_RING_FRAMES)
-	// Poll so stop is not held hostage by a pipe write end inherited elsewhere.
 	for !bool(sync.atomic_load(&session.stop)) {
-		has_data, peek_err := os2.pipe_has_data(stdout_r)
-		if peek_err != nil {
-			diag_log("audio_worker pipe closed: %v", peek_err)
+		has_data, exited := child.poll(&pipe)
+		if exited {
+			diag_log("audio_worker child exited")
 			break
 		}
 		if !has_data {
-			// An inherited write end keeps PeekNamedPipe at 0 bytes after the
-			// child exits, so the exit itself has to end the read loop.
-			if state, wait_err := os2.process_wait(process, 0); wait_err == nil && state.exited {
-				diag_log("audio_worker child exited")
-				break
-			}
 			time.sleep(1 * time.Millisecond)
 			continue
 		}
-		n, read_err := os2.read(stdout_r, buffer[:])
+		n, read_ok := child.read(&pipe, buffer[:])
 		if n > 0 {
 			samples := n / 2
 			frames := samples / PREVIEW_AUDIO_CHANNELS
@@ -314,23 +297,22 @@ preview_audio_worker :: proc(t: ^thread.Thread) {
 				}
 			}
 		}
-		if read_err != nil {
-			diag_log("audio_worker read stopped: %v", read_err)
+		if !read_ok {
+			diag_log("audio_worker read stopped")
 			break
 		}
 	}
 	diag_log("audio_worker loop exit stop=%v", bool(sync.atomic_load(&session.stop)))
 
-	state, wait_err := os2.process_wait(process, 2 * time.Second)
+	state, wait_err := child.wait(&pipe, 2 * time.Second)
 	if wait_err == os2.General_Error.Timeout {
-		diag_log("audio_worker process wait timed out; killing pid=%d", process.pid)
-		_ = os2.process_kill(process)
-		state, wait_err = os2.process_wait(process)
+		diag_log("audio_worker process wait timed out; killing pid=%d", pipe.process.pid)
+		child.kill(&pipe)
+		state, wait_err = child.wait(&pipe)
 	}
 	sync.lock(&preview_audio.mutex)
 	session.has_process = false
 	sync.unlock(&preview_audio.mutex)
-	_ = os2.process_close(process)
 	diag_log(
 		"audio_worker finish exited=%v code=%d err=%v stop=%v",
 		state.exited,

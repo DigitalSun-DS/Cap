@@ -45,14 +45,24 @@ pure_import_lines :: proc(dir: string) -> (lines: [dynamic]string, ok: bool) {
 	if read_err != nil {
 		return nil, false
 	}
+	defer {
+		for entry in entries {
+			delete(entry.fullpath)
+		}
+		delete(entries)
+	}
 
 	lines = make([dynamic]string)
 	for entry in entries {
 		if entry.is_dir || !strings.has_suffix(entry.name, ".odin") {
 			continue
 		}
-		path := filepath.join({dir, entry.name}, context.temp_allocator)
-		data, read_ok := os.read_entire_file(path, context.temp_allocator)
+		path := filepath.join({dir, entry.name}, context.allocator) or_else ""
+		if path == "" {
+			continue
+		}
+		data, read_ok := os.read_entire_file(path, context.allocator)
+		delete(path)
 		if !read_ok {
 			continue
 		}
@@ -74,19 +84,30 @@ pure_import_lines :: proc(dir: string) -> (lines: [dynamic]string, ok: bool) {
 				&lines,
 				strings.concatenate(
 					{entry.name, ": ", rest[start + 1:][:end]},
-					context.temp_allocator,
+					context.allocator,
 				),
 			)
 		}
+		delete(data)
 	}
 	return lines, true
+}
+
+free_import_lines :: proc(lines: [dynamic]string) {
+	for line in lines {
+		delete(line)
+	}
+	delete(lines)
 }
 
 @(test)
 test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
 	root := ""
 	for candidate in ([]string{"src", "../../src"}) {
-		if os.exists(filepath.join({candidate, "testargs"})) {
+		probe := filepath.join({candidate, "testargs"})
+		exists := os.exists(probe)
+		delete(probe)
+		if exists {
 			root = candidate
 			break
 		}
@@ -96,6 +117,7 @@ test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
 	}
 
 	pure := pure_suite_names()
+	defer delete(pure)
 	for name in pure {
 		dir := filepath.join({root, name}, context.temp_allocator)
 		lines, ok := pure_import_lines(dir)
@@ -103,6 +125,7 @@ test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
 			testing.expectf(t, false, "could not read the pure package %s", name)
 			continue
 		}
+		defer free_import_lines(lines)
 		for line in lines {
 			colon := strings.index(line, ": ")
 			import_path := line[colon + 2:]

@@ -2,9 +2,8 @@ package main
 
 import "core:fmt"
 import "core:math"
-import "core:os/os2"
 
-import "export"
+import "child"
 import "ffmpeg"
 import "harness"
 import "mf"
@@ -32,36 +31,26 @@ decode_compare_ffmpeg_frame :: proc(path: string, at: f64, out_w: int) -> (rgb: 
 		"-",
 	}
 
-	read_end, write_end, pipe_err := os2.pipe()
-	if pipe_err != nil {
-		fmt.eprintln("decode-compare: ffmpeg pipe:", pipe_err)
+	pipe, started, start_err := child.spawn(args)
+	if !started {
+		fmt.println("decode-compare: ffmpeg could not start:", start_err)
+		delete(start_err)
 		return nil, false
 	}
-	process: os2.Process
-	{
-		defer os2.close(write_end)
-		process, pipe_err = os2.process_start({command = args, stdout = write_end})
-	}
-	if pipe_err != nil {
-		_ = os2.close(read_end)
-		fmt.eprintln("decode-compare: ffmpeg start:", pipe_err)
-		return nil, false
-	}
+	defer child.close(&pipe)
 
 	pixels: [dynamic]u8
 	chunk: [64 * 1024]u8
 	for {
-		n, read_err := os2.read(read_end, chunk[:])
+		n, read_ok := child.read_blocking(&pipe, chunk[:])
 		if n > 0 {
 			append(&pixels, ..chunk[:n])
 		}
-		if n <= 0 || read_err != nil {
+		if !read_ok {
 			break
 		}
 	}
-	_ = os2.close(read_end)
-	state, wait_err := os2.process_wait(process)
-	_ = os2.process_close(process)
+	state, wait_err := child.wait(&pipe)
 	if wait_err != nil {
 		fmt.eprintln("decode-compare: ffmpeg wait:", wait_err)
 		delete(pixels)
@@ -94,7 +83,7 @@ decode_compare_test :: proc(path: string) {
 	}
 	defer mf.thread_shutdown()
 
-	_, src_w, src_h, _, _, _ := export.probe_media(path)
+	_, src_w, src_h, _, _, _ := ffmpeg.probe_media(path)
 	compare_w := preview_policy.width_for(src_w, src_h, preview_width_cap)
 
 	reader: mf.Reader

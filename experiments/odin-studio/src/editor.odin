@@ -14,7 +14,7 @@ import win32 "core:sys/windows"
 import "bui"
 import "cap_project"
 import "editor_state"
-import "export"
+import "ffmpeg"
 import "history"
 import "model"
 import "preview_policy"
@@ -1676,7 +1676,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 
 editor_load_recording :: proc(path: string, name: string = "") {
 	editor_unload()
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
 		duration = 0
 		width = 0
@@ -1779,7 +1779,7 @@ editor_open_capodin_project :: proc(path: string) {
 		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 {
 			continue
 		}
-		duration, width, height, fps, has_audio, probe_err := export.probe_media(source.path)
+		duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
 		if probe_err != "" {
 			continue
 		}

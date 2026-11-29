@@ -81,8 +81,9 @@ preview grows or shrinks with the window while the timeline keeps its height.
 
 Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
-widget. The node creates its own MF/DXVA reader on a worker thread when a source
-becomes active. `scene.frame_at` maps the output playhead to the active source
+widget. The node supplies the MF/DXVA reader adapter and the frame draw;
+`src/playback_engine` owns the worker, the open/seek/read pump and the frame
+queues. `scene.frame_at` maps the output playhead to the active source
 and layer; `editor_player_target`, `editor_show_time` and `editor_scrub_to`
 consume it instead of re-deriving the mapping. `scene.segments` maps the same
 timeline to clip ranges for export, and a parity test samples both projections at
@@ -208,8 +209,10 @@ unit tested without a GPU. The defaults can be swept from one build:
 `CAP_PLAYER_LEAD_MS` (12), `CAP_PLAYER_STALE_FRAMES` (2.5),
 `CAP_PLAYER_SNAP_MS` (150), `CAP_PLAYER_CORRECTION` (0.08),
 `CAP_PLAYER_LATE_MS` (250), `CAP_PLAYER_REWIND_MS` (500) and
-`CAP_PLAYER_START_BACKOFF_MS` (50). `src/player.odin` keeps the device, thread
-and readback paths; the pure step returns the same clock and queue decisions.
+`CAP_PLAYER_START_BACKOFF_MS` (50). `src/playback_engine` owns the device work
+loop and the reader port, so `odin test src/playback_engine` drives the same
+pump with a scripted reader; `src/player.odin` keeps the MF adapter and the
+readback paths.
 
 ## Project files
 

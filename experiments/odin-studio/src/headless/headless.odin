@@ -10,6 +10,7 @@ import "core:time"
 
 import "../cap_project"
 import "../export"
+import "../ffmpeg"
 import "../harness"
 import "../history"
 import "../model"
@@ -21,7 +22,7 @@ run_project :: proc(path: string, keep := false) {
 		harness.test_abort("pass --open <video>")
 		return
 	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
 		harness.test_abort("probe: %s", probe_err)
 		delete(probe_err)
@@ -68,7 +69,7 @@ run_export :: proc(path: string, name := "export") {
 		harness.test_abort("pass --open <video>")
 		return
 	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
 		harness.test_abort("probe: %s", probe_err)
 		delete(probe_err)
@@ -115,7 +116,7 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 		return
 	}
 
-	out_duration, out_width, out_height, out_fps, out_audio, out_err := export.probe_media(output)
+	out_duration, out_width, out_height, out_fps, out_audio, out_err := ffmpeg.probe_media(output)
 	if !harness.test_require(out_err == "", "output probe: %s", out_err) {
 		harness.test_end()
 		return
@@ -136,7 +137,7 @@ run_edit :: proc(path: string) {
 		harness.test_abort("pass --open <video>")
 		return
 	}
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(path)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
 		harness.test_abort("probe: %s", probe_err)
 		delete(probe_err)
@@ -313,7 +314,7 @@ run_cap_write :: proc(source_path: string) {
 		return
 	}
 
-	duration, width, height, fps, has_audio, probe_err := export.probe_media(source_path)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source_path)
 	if !harness.test_require(probe_err == "", "probe: %s", probe_err) {
 		harness.test_end()
 		return
@@ -458,7 +459,7 @@ run_cap_write :: proc(source_path: string) {
 		[]string{root, "content", "segments", "segment-0", "display.mp4"},
 		context.temp_allocator,
 	) or_else ""
-	media_duration, media_width, media_height, _, _, media_err := export.probe_media(written_media)
+	media_duration, media_width, media_height, _, _, media_err := ffmpeg.probe_media(written_media)
 	if !harness.test_require(media_err == "", "the written media does not probe: %s", media_err) {
 		harness.test_end()
 		return

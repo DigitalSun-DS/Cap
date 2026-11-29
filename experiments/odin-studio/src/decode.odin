@@ -11,7 +11,6 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
-import "export"
 import "ffmpeg"
 import "harness"
 import "mf"
@@ -930,7 +929,7 @@ decode_test :: proc(path: string) {
 	}
 	decode_start()
 	defer decode_stop()
-	_, src_w, src_h, _, _, _ := export.probe_media(path)
+	_, src_w, src_h, _, _, _ := ffmpeg.probe_media(path)
 	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
 	times := [7]f64{0.0, 0.1, 0.2, 0.3, 0.4, 10.0, 0.2}
 	frames := 0

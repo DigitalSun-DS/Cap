@@ -1053,10 +1053,10 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if av_sync_tick(win) {
 		return
 	}
-	if player.seek_pending && !player.playing && win != nil {
+	if player_seek_pending() && !player_playing() && win != nil {
 		player_update()
 		bui.BK_window_render_now(win)
-		if player.seek_pending {
+		if player_seek_pending() {
 			bui.BK_window_timer(win, 16)
 		}
 		return

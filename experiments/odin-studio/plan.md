@@ -319,44 +319,65 @@ machine. State-machine tests cannot catch the class of bug already seen here:
 MF error strings owned by the caller, a capture queue that dropped 896/897
 frames, an inherited handle breaking an atomic save.
 
-Design:
+Done (9a): the player is driven by `src/playback_engine`.
 
-- `src/decoder` owns the port: `Reader {open, info, seek, next, at, close}` plus
-  `Frame` (payload ARGB / RGB24 / JPEG, `bytes`, size, pts, duration) and the
-  backend choice (`pick(force_ffmpeg, mf_disabled)`). Two read shapes are
-  required, not one: the player reads sequentially from a warm reader, while the
-  scrub path asks for an arbitrary frame by time, which MF serves in place and
-  FFmpeg can only serve by restarting the pipe. Implementations: `mf`
-  (hardware), `decoder_ffmpeg` (the image2pipe session now inline in
-  `decode.odin`) and `fake` (scripted frames for tests). A handle must own its
-  implementation on the heap because `player.odin` moves a staged reader into the
-  active one by value. `decode.odin` and `player.odin` consume the port;
-  `Decode_Backend` and the two inline session starts go away, and the player
-  gains the FFmpeg fallback the scrub path already has.
-- `src/audio_device` owns the equivalent port for miniaudio: enumerate, open,
-  start, stop, position, write. `preview_audio` and the recorder consume it.
-- `src/playback_engine` owns the player's slots, queue, staging, clock and
-  worker threads against those ports and a `Clock`; no `bui`, no `mf`.
-  `player.odin` keeps the node draw and wiring.
+- `src/playback_engine` owns the slots, `player_state.Queue`, the
+  open/seek/read pump, the skip window, the staged-reader takeover, the clock
+  step, selection and stats. Its `Reader` is a proc-table handle with a
+  `rawptr` payload, so it is movable without moving the implementation and a
+  fake is a few lines.
+- `src/playback_engine/engine_test.odin` scripts a fake reader and passes an
+  explicit clock. Ten tier-0 tests cover open/seek/read, queue capacity, one
+  seek per rewind, selection drops, the skip window, a staged source cut that
+  does not reopen the incoming source, reader-close ownership across that cut,
+  presenting-slot geometry across differently sized sources, the error-latch
+  reset on replay, and a failed open that clears the pending seek.
+- `player.odin` is now the BUI node, the MF/DXVA adapter, the thread hooks and
+  the `--test` accessors. `main.odin` asks `player_seek_pending()` and
+  `player_playing()` instead of reading the old globals.
+- Porting exposed one real stall: `select` drained the queue but did not wake
+  the worker, so playback presented one frame and stopped. `select_locked` now
+  broadcasts, and `--test player` reports 58.5 fps with zero drops.
+- A second-pass audit fixed the cut invariants: the swap parks the old reader
+  for the next `stage_pump` to close (one owner), resize skips the presenting
+  slot so the draw never uploads a resized buffer at the old geometry, and
+  `play`/`show` clear the error latch while a failed open clears the pending
+  seek.
+- `src/child` now owns child-process spawn, non-blocking poll and kill, with a
+  windowless `child` row. `decode_compare` and preview audio use it; the
+  inherited-handle reason for polling is in one place.
+- Re-ran the full tier-2 suite on the hardware machine: all rows pass,
+  including `smoke` (`gpu=1`), `player`, `player-cut`, `player-seek`,
+  `av-sync-cut` and `audio`.
 
-Done when: a tier-0 test drives the engine through the fake decoder and a
-driven clock and asserts frame order, seek forwarding, drain and the staged
-source-changing cut with no window, GPU or audio device; `--test decode`,
-`--test player`, `--test player-cut` and `--test av-sync` still pass on the
-hardware machine; the 4:4:4 / rotated / HEVC sources that MF rejects get the
-FFmpeg preview fallback.
+Remaining (9a-2): unify the scrub path behind the same `Reader` port and add
+the FFmpeg player fallback. `decode.odin` still owns `Decode_Backend`, the
+image2pipe session and the BUI `BKImBuf` conversion, and the player is still
+MF-only, so the 4:4:4 / rotated / HEVC sources that MF rejects get no preview
+player. That work should keep the engine free of BUI and add a tier-1 (or
+tier-0 with a scripted PPM reader) check for the fallback.
+
+Remaining (9b): move the preview audio ring, underrun accounting and
+slot/position math into a package over a sink port (`open/start/stop/position/
+write`), with the miniaudio device as the adapter. The ring copy and starvation
+logic currently live inside the callback in `preview_audio.odin` and are only
+reachable with a real device.
+
+Remaining (9c, optional): the capture session behind the same source/audio
+ports. The capture queue, pacing, WAV and offset alignment are already pure;
+`capture.odin`, `wgc.odin` and `session.odin` still need DXGI/WGC hardware.
+
+Done when: no worker handoff, staging transition or clock decision is only
+covered by a real-time tier-2 row; `--test decode`, `--test player`,
+`--test player-cut` and `--test av-sync` still pass on the hardware machine;
+the sources MF rejects get the FFmpeg preview fallback.
 
 The player half needs a working GPU raster to validate, and the laptop has one:
-`smoke` reports `gpu=1` after ~0.2 s and `player` presents 144 frames at 59.4 fps
-with zero drops. `smoke` previously sampled `BK_window_gpu` before BUI's
-asynchronous device attach and reported 0 on every machine; it now polls with a
-deadline and writes `gpu`, `gpu_wait_ms` and `frames`, with a `gpu>=1` perf gate
-so a silent CPU fallback fails instead of hiding. Re-run `--test smoke`,
-`--test decode`, `--test player`, `--test player-cut` and `--test av-sync` after
-the port work. One open observation: a windowed row that loses the draw loop
-(a throttled or occluded window) presents nothing and only shows up as low
-frame callbacks, so keep windowed rows serialized and check `calls`/`frames`
-when a playback row fails.
+`smoke` reports `gpu=1` after ~0.2 s, `player` presents at ~59 fps with zero
+drops, and `av-sync-cut` keeps the audio error inside 10 ms. A windowed row that
+loses the draw loop (a throttled or occluded window) presents nothing and only
+shows up as low frame callbacks, so keep windowed rows serialized and check
+`calls`/`frames` when a playback row fails.
 
 ## Risks / open questions
 
@@ -391,6 +412,7 @@ odin test tools/test-all -all-packages
 odin test src/model
 odin test src/editor_state
 odin test src/preview_policy
+odin test src/playback_engine
 
 # fast agent gate: tier 0-1 plus the windowless app rows
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1

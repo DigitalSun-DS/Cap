@@ -1,0 +1,343 @@
+package playback_engine
+
+import "core:testing"
+
+import "../model"
+
+Fake_Frame :: struct {
+	pts, dur: i64,
+}
+
+Fake :: struct {
+	opened:  int,
+	seeks:   int,
+	reads:   int,
+	closed:  int,
+	open_ok: bool,
+	seek_ok: bool,
+	info:    Reader_Info,
+	frames:  [dynamic]Fake_Frame,
+	index:   int,
+	fail:    bool,
+}
+
+fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, string) {
+	fake := cast(^Fake)data
+	fake.opened += 1
+	fake.index = 0
+	_ = path
+	_ = out_w
+	return fake.open_ok, ""
+}
+
+fake_info :: proc(data: rawptr) -> Reader_Info {
+	return (cast(^Fake)data).info
+}
+
+fake_seek :: proc(data: rawptr, seconds: f64) -> bool {
+	fake := cast(^Fake)data
+	fake.seeks += 1
+	if !fake.seek_ok {
+		return false
+	}
+	fake.index = 0
+	for frame, index in fake.frames {
+		if f64(frame.pts) / 1e7 > seconds {
+			break
+		}
+		fake.index = index
+	}
+	return true
+}
+
+fake_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
+	fake := cast(^Fake)data
+	fake.reads += 1
+	if fake.fail || fake.index >= len(fake.frames) {
+		return 0, 0, false
+	}
+	frame := fake.frames[fake.index]
+	fake.index += 1
+	if len(dst) > 0 {
+		dst[0] = u32(frame.pts) ~ 0x5A5A_5A5A
+	}
+	return frame.pts, frame.dur, true
+}
+
+fake_close :: proc(data: rawptr) {
+	(cast(^Fake)data).closed += 1
+}
+
+fake_reader :: proc(fake: ^Fake) -> Reader {
+	return {
+		data = rawptr(fake),
+		open = fake_open,
+		info = fake_info,
+		seek = fake_seek,
+		read = fake_read,
+		close = fake_close,
+	}
+}
+
+make_fake :: proc() -> Fake {
+	return Fake {
+		open_ok = true,
+		seek_ok = true,
+		info = {out_w = 320, out_h = 180, fps = 30},
+	}
+}
+
+make_engine :: proc(active, staged: ^Fake, stage := true) -> Engine {
+	engine: Engine
+	init(
+		&engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		1280,
+		stage,
+		fake_reader(active),
+		fake_reader(staged),
+		{},
+	)
+	return engine
+}
+
+frame :: proc(seconds: f64, dur: f64 = 1.0 / 30.0) -> Fake_Frame {
+	return {pts = i64(seconds * 1e7), dur = i64(dur * 1e7)}
+}
+
+@(test)
+test_open_seeks_reads_and_queues :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+	append(&active.frames, frame(0), frame(0.033))
+
+	play(&engine, "a.mp4", 0, 1, 1920, 1080)
+	result := pump(&engine, false)
+	testing.expect(t, active.opened == 1, "the reader opened once")
+	testing.expect(t, active.seeks == 1, "the start position was seeked once")
+	testing.expect(t, result == .Opened, "the open, seek and first read ran in one pump")
+	testing.expect(t, engine.queue.len == 1, "one frame waits in the queue")
+
+	selected := select(&engine, 0)
+	testing.expect(t, selected, "the queued frame presents")
+	_, _, _, _, presented_ok := presented(&engine)
+	testing.expect(t, presented_ok, "the presented frame is available")
+}
+
+@(test)
+test_queue_stops_reading_when_full :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 12 {
+		append(&active.frames, frame(f64(index) / 30))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	for _ in 0 ..< (SLOTS - 1) {
+		_ = pump(&engine, false)
+	}
+	reads := active.reads
+	_ = pump(&engine, false)
+	testing.expect(t, active.reads == reads, "a full queue does not read another frame")
+	testing.expect(t, engine.queue.len == SLOTS - 1, "the queue is at its read limit")
+}
+
+@(test)
+test_rewind_does_not_restorm_the_seek :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 30 {
+		append(&active.frames, frame(f64(index) / 10))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	_ = update(&engine, 0.1, "a.mp4", 2.5, 1, true)
+	seeks_before := active.seeks
+	_ = update(&engine, 0.2, "a.mp4", 0, 1, false)
+	testing.expect(t, active.seeks == seeks_before, "a rewind requests one seek")
+	_ = update(&engine, 0.3, "a.mp4", 0, 1, false)
+	testing.expect(t, active.seeks == seeks_before, "the stale frame does not request another seek")
+	_ = pump(&engine, false)
+	testing.expect(t, active.seeks == seeks_before + 1, "the worker performs the requested seek once")
+}
+
+@(test)
+test_selection_drops_late_frames :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for value in ([]f64{0, 0.1, 0.5}) {
+		append(&active.frames, frame(value))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	for _ in 0 ..< 3 {
+		_ = pump(&engine, false)
+	}
+	_ = update(&engine, 0.5, "a.mp4", 0.5, 1, false)
+	testing.expect(t, abs(presented_time(&engine) - 0.5) < 1e-6, "the newest frame presents")
+	testing.expect(t, stats(&engine).drops == 2, "the two late frames were dropped")
+}
+
+@(test)
+test_skip_until_discards_the_preseek_frame :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(1.0), frame(1.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 1.0, 1, 320, 180)
+	result := pump(&engine, false)
+	testing.expect(t, result == .Skipped, "the frame before the target is skipped")
+	testing.expect(t, engine.queue.len == 0, "the skipped frame was not queued")
+	_ = pump(&engine, false)
+	testing.expect(t, engine.queue.len == 1, "the frame at the target is queued")
+	_ = update(&engine, 1.0, "a.mp4", 1.0, 1, false)
+	testing.expect(t, abs(presented_time(&engine) - 1.0) < 1e-6, "the target frame presents")
+}
+
+@(test)
+test_stage_switches_without_an_open :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	append(&staged.frames, frame(2.0), frame(2.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	stage(&engine, "b.mp4", 2.0, 320, 180)
+	testing.expect(t, stage_pump(&engine, false), "the next source is staged")
+	testing.expect(t, staged_ready(&engine, "b.mp4", 2.0), "the staged frame matches the request")
+	testing.expect(t, switch_to(&engine, "b.mp4", 2.0, 1, 320, 180), "the switch is accepted")
+	closed_before := active.closed
+	testing.expect(t, pump(&engine, false) == .Switched, "the staged reader is taken over")
+	testing.expect(t, staged.opened == 1 && staged.seeks == 1, "the staged reader opened and seeked once")
+	testing.expect(t, active.opened == 1, "the incoming source is not reopened")
+	testing.expect(t, engine.queue.len == 1, "the staged frame is queued")
+	_ = update(&engine, 2.0, "b.mp4", 2.0, 1, false)
+	testing.expect(t, abs(presented_time(&engine) - 2.0) < 1e-6, "the staged frame presents")
+	testing.expect(t, active.closed == closed_before, "the old active reader is parked, not closed")
+
+	stage(&engine, "c.mp4", 0, 320, 180)
+	_ = stage_pump(&engine, false)
+	testing.expect(t, active.closed == closed_before + 1, "the next stage closes the parked reader")
+	testing.expect(t, active.opened == 2, "the parked cell is reopened for the new source")
+}
+
+@(test)
+test_switch_keeps_the_presenting_slot_geometry :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.info = {out_w = 320, out_h = 180, fps = 30}
+	staged.info = {out_w = 640, out_h = 360, fps = 30}
+	append(&active.frames, frame(0), frame(0.033))
+	append(&staged.frames, frame(2.0), frame(2.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	_ = update(&engine, 0, "a.mp4", 0, 1, false)
+	argb, width, height, _, ok := presented(&engine)
+	testing.expect(t, ok && width == 320 && height == 180, "the first source presents at its own size")
+	testing.expect(t, len(argb) == 320 * 180, "the first buffer matches its size")
+
+	stage(&engine, "b.mp4", 2.0, 640, 360)
+	_ = stage_pump(&engine, false)
+	_ = switch_to(&engine, "b.mp4", 2.0, 1, 640, 360)
+	_ = pump(&engine, false)
+
+	argb, width, height, _, ok = presented(&engine)
+	testing.expect(t, ok && width == 320 && height == 180, "the old frame keeps its geometry across the cut")
+	testing.expect(t, len(argb) == 320 * 180, "the old frame is not resized under the draw")
+
+	_ = update(&engine, 2.0, "b.mp4", 2.0, 1, true)
+	argb, width, height, _, ok = presented(&engine)
+	testing.expect(t, ok && width == 640 && height == 360, "the new source presents at its own size")
+	testing.expect(t, len(argb) == 640 * 360, "the new buffer matches its size")
+}
+
+@(test)
+test_replay_clears_the_error_latch :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.fail = true
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	for _ in 0 ..< 8 {
+		_ = pump(&engine, false)
+	}
+	testing.expect(t, failed(&engine), "eight failures surface an error")
+
+	active.fail = false
+	append(&active.frames, frame(3.0))
+	play(&engine, "a.mp4", 3.0, 1, 320, 180)
+	testing.expect(t, !failed(&engine), "a replay clears the error latch")
+	_ = pump(&engine, false)
+	testing.expect(t, engine.queue.len == 1, "the replay reads again")
+}
+
+@(test)
+test_open_failure_clears_the_seek :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.open_ok = false
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "missing.mp4", 0, 1, 320, 180)
+	testing.expect(t, seek_pending(&engine), "the play request is pending")
+	testing.expect(t, pump(&engine, false) == .Failed, "the open failure is reported")
+	testing.expect(t, !seek_pending(&engine), "a failed open does not leave a pending seek")
+	testing.expect(t, failed(&engine), "the failure surfaces as an error")
+}
+
+@(test)
+test_read_failures_end_the_source :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.fail = true
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	for _ in 0 ..< 8 {
+		_ = pump(&engine, false)
+	}
+	testing.expect(t, engine.source_eof, "the source reports end of stream")
+	testing.expect(t, failed(&engine), "eight failures surface an error")
+	testing.expect(t, engine.queue.len == 0, "no failed read is queued")
+}

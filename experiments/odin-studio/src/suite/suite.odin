@@ -285,7 +285,7 @@ child_environment :: proc(base: []string, row: Row, out_dir: string, export_bpp:
 	for assignment in row.env {
 		append(&env, assignment)
 	}
-	if export_bpp > 0 && (row.name == "export" || row.name == "export-cut") {
+	if export_bpp > 0 && row.export_bpp {
 		append(&env, fmt.tprintf("CAP_EXPORT_BPP=%s", number_text(export_bpp)))
 	}
 	return env[:]

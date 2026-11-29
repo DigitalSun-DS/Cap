@@ -24,12 +24,16 @@ run without BUI, MSVC, a GPU or a window.
   import no `bui`, no `core:sys/windows`, no win32 bindings and no child
   process, so they run on any machine. `src/suite` is the one exception: it
   imports `os2` to spawn rows, and its tests cover only selection, argument
-  construction and result parsing.
+  construction and result parsing. `src/playback_engine` is the first tier-0
+  suite over a driver: it scripts a fake `Reader` and an explicit clock, so the
+  player open/seek/read pump, queue limit, staged cut and selection fail in
+  milliseconds without a window.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`); `build.ps1 -Headless` links no `src/lib`.
 - Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `decode`,
-  `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`) run with a
-  locked desktop; rows marked `desktop` need an unlocked interactive desktop.
+  `decode-compare`, `scrub`, `encode`, `mux`, `child`, `scale`, `list-sources`)
+  run with a locked desktop; rows marked `desktop` need an unlocked interactive
+  desktop.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
   for the exact selection) in about 15 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to

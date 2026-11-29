@@ -123,11 +123,28 @@ test_skip_benchmarks_drops_the_scrub_rows :: proc(t: ^testing.T) {
 	rows, problems := select_rows(Select{tier = 2, skip_benchmarks = true, scopes = .App}, paths, &args)
 	testing.expectf(t, len(problems) == 0, "the remaining tier 2 rows are scheduled: %v", problems)
 	for row in rows {
-		testing.expectf(t, row.base != "scrub", "%s is not a benchmark row", row.name)
+		testing.expectf(t, !row.benchmark, "%s is not a benchmark row", row.name)
 	}
 	kept, kept_problems := select_rows(Select{tier = 2, only = "scrub", skip_benchmarks = true, scopes = .App}, paths, &args)
 	testing.expectf(t, len(kept_problems) == 0, "an explicit scrub selection is kept: %v", kept_problems)
 	testing.expect(t, len(kept) == 1 && kept[0].name == "scrub", "an explicit selection ignores -SkipBenchmarks")
+	testing.expect(t, kept[0].benchmark, "the scrub row carries its benchmark flag")
+}
+
+@(test)
+test_export_rows_own_the_bitrate_option :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, problems := select_rows(Select{tier = 2, scopes = .App}, paths, &args)
+	testing.expectf(t, len(problems) == 0, "the tier 2 rows are scheduled: %v", problems)
+	for row in rows {
+		switch row.name {
+		case "export", "export-cut":
+			testing.expectf(t, row.export_bpp, "%s accepts the export bitrate", row.name)
+		case:
+			testing.expectf(t, !row.export_bpp, "%s must not receive the export bitrate", row.name)
+		}
+	}
 }
 
 @(test)
@@ -172,6 +189,7 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 			append(&gates, player_args[index + 1])
 		}
 	}
+	defer delete(gates)
 	testing.expect(t, perf_flags == 1, "the perf flag is passed once")
 	testing.expect(t, has_gate(gates[:], "drop_pct=2"), "the always-on drop gate is passed")
 	testing.expect(t, has_gate(gates[:], "fps_ratio>=90"), "the always-on fps gate is passed")

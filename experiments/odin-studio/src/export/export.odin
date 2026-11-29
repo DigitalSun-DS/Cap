@@ -1,7 +1,6 @@
 package export
 
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:os/os2"
 import "core:strconv"
@@ -102,14 +101,14 @@ render_controlled :: proc(
 				len(sources),
 			)
 		}
-		if !is_finite(clip.source_in) || !is_finite(clip.source_out) {
+		if !ffmpeg.is_finite(clip.source_in) || !ffmpeg.is_finite(clip.source_out) {
 			return false, fmt.aprintf("clip %d has a non-finite trim range", index)
 		}
 		if clip.source_in < 0 {
 			return false, fmt.aprintf("clip %d starts before zero", index)
 		}
 		span := clip.source_out - clip.source_in
-		if !is_finite(span) || span <= 0 {
+		if !ffmpeg.is_finite(span) || span <= 0 {
 			return false, fmt.aprintf("clip %d has a non-positive source span", index)
 		}
 	}
@@ -136,7 +135,7 @@ render_controlled :: proc(
 		}
 
 		if source.width <= 0 || source.height <= 0 || source.fps <= 0 {
-			width, height, fps, probe_err := probe_video(source.path)
+			width, height, fps, probe_err := ffmpeg.probe_video(source.path)
 			if probe_err != "" {
 				return false, probe_err
 			}
@@ -148,15 +147,15 @@ render_controlled :: proc(
 				source.fps = fps
 			}
 		}
-		if !is_finite(source.duration) || source.duration <= 0 {
-			duration, probe_err := probe_duration(source.path)
+		if !ffmpeg.is_finite(source.duration) || source.duration <= 0 {
+			duration, probe_err := ffmpeg.probe_duration(source.path)
 			if probe_err != "" {
 				return false, probe_err
 			}
 			source.duration = duration
 		}
 		if !source.has_audio {
-			has_audio, probe_err := probe_audio(source.path)
+			has_audio, probe_err := ffmpeg.probe_audio(source.path)
 			if probe_err != "" {
 				return false, probe_err
 			}
@@ -399,7 +398,7 @@ render_controlled :: proc(
 		return false, fmt.aprintf("ffmpeg did not exit")
 	}
 	if state.exit_code != 0 {
-		return false, process_failure("ffmpeg", state.exit_code, tail_buf[:tail_len])
+		return false, ffmpeg.process_failure("ffmpeg", state.exit_code, tail_buf[:tail_len])
 	}
 
 	if !os.exists(output) {
@@ -409,26 +408,6 @@ render_controlled :: proc(
 		return false, fmt.aprintf("ffmpeg created an empty file at %s", output)
 	}
 	return true, ""
-}
-
-probe_media :: proc(
-	path: string,
-) -> (
-	duration: f64,
-	width, height, fps: int,
-	has_audio: bool,
-	err: string,
-) {
-	width, height, fps, err = probe_video(path)
-	if err != "" {
-		return
-	}
-	duration, err = probe_duration(path)
-	if err != "" {
-		return
-	}
-	has_audio, err = probe_audio(path)
-	return
 }
 
 @(private="package")
@@ -443,7 +422,7 @@ write_filter_graph :: proc(
 			strings.write_byte(builder, ';')
 		}
 		speed := segment.speed
-		if !is_finite(speed) || speed <= 0 {
+		if !ffmpeg.is_finite(speed) || speed <= 0 {
 			speed = 1
 		}
 		fmt.sbprintf(
@@ -517,142 +496,6 @@ write_atempo :: proc(builder: ^strings.Builder, speed: f64) {
 }
 
 @(private="package")
-probe_video :: proc(path: string) -> (width, height, fps: int, err: string) {
-	args := []string{
-		ffmpeg.ffprobe_path(),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-select_streams", "v:0",
-		"-show_entries", "stream=width,height,avg_frame_rate",
-		"-of", "csv=p=0",
-		path,
-	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return 0, 0, 0, fmt.aprintf("ffprobe could not start: %v", run_err)
-	}
-	if !state.exited || state.exit_code != 0 {
-		return 0, 0, 0, process_failure("ffprobe", state.exit_code, stderr)
-	}
-
-	text := first_line(stdout)
-	first_comma := strings.index_byte(text, ',')
-	if first_comma < 0 {
-		return 0, 0, 0, fmt.aprintf("ffprobe could not read the video size of %s", path)
-	}
-	parsed_width, width_ok := strconv.parse_int(strings.trim_space(text[:first_comma]), 10)
-
-	rest := text[first_comma + 1:]
-	second_comma := strings.index_byte(rest, ',')
-	height_text := rest
-	rate_text := ""
-	if second_comma >= 0 {
-		height_text = rest[:second_comma]
-		rate_text = rest[second_comma + 1:]
-	}
-
-	parsed_height, height_ok := strconv.parse_int(strings.trim_space(height_text), 10)
-	if !width_ok || !height_ok || parsed_width <= 0 || parsed_height <= 0 {
-		return 0, 0, 0, fmt.aprintf("ffprobe could not read the video size of %s", path)
-	}
-
-	parsed_fps := 0
-	if rate, rate_ok := parse_rate(rate_text); rate_ok {
-		parsed_fps = int(math.round(rate))
-	}
-	return parsed_width, parsed_height, parsed_fps, ""
-}
-
-@(private="package")
-probe_duration :: proc(path: string) -> (duration: f64, err: string) {
-	args := []string{
-		ffmpeg.ffprobe_path(),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
-		path,
-	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return 0, fmt.aprintf("ffprobe could not start: %v", run_err)
-	}
-	if !state.exited || state.exit_code != 0 {
-		return 0, process_failure("ffprobe", state.exit_code, stderr)
-	}
-
-	value, parsed := strconv.parse_f64(first_line(stdout))
-	if !parsed || !is_finite(value) || value <= 0 {
-		return 0, fmt.aprintf("ffprobe could not determine the duration of %s", path)
-	}
-	return value, ""
-}
-
-@(private="package")
-probe_audio :: proc(path: string) -> (has_audio: bool, err: string) {
-	args := []string{
-		ffmpeg.ffprobe_path(),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-select_streams", "a:0",
-		"-show_entries", "stream=index",
-		"-of", "csv=p=0",
-		path,
-	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return false, fmt.aprintf("ffprobe could not start: %v", run_err)
-	}
-	if !state.exited || state.exit_code != 0 {
-		return false, process_failure("ffprobe", state.exit_code, stderr)
-	}
-	return first_line(stdout) != "", ""
-}
-
-@(private="package")
-parse_rate :: proc(text: string) -> (rate: f64, ok: bool) {
-	trimmed := strings.trim_space(text)
-	if slash := strings.index_byte(trimmed, '/'); slash >= 0 {
-		numerator, numerator_ok := strconv.parse_f64(strings.trim_space(trimmed[:slash]))
-		denominator, denominator_ok := strconv.parse_f64(strings.trim_space(trimmed[slash + 1:]))
-		if !numerator_ok || !denominator_ok || denominator == 0 {
-			return 0, false
-		}
-		value := numerator / denominator
-		if !is_finite(value) || value <= 0 {
-			return 0, false
-		}
-		return value, true
-	}
-
-	value, parsed := strconv.parse_f64(trimmed)
-	if !parsed || !is_finite(value) || value <= 0 {
-		return 0, false
-	}
-	return value, true
-}
-
-@(private="package")
-first_line :: proc(data: []byte) -> string {
-	text := strings.trim_space(string(data))
-	if newline := strings.index_byte(text, '\n'); newline >= 0 {
-		return strings.trim_space(text[:newline])
-	}
-	return text
-}
-
-@(private="package")
-is_finite :: proc(value: f64) -> bool {
-	return !math.is_nan(value) && !math.is_inf(value)
-}
-
-@(private="package")
 consume_progress :: proc(
 	data: []byte,
 	line: []u8,
@@ -707,19 +550,4 @@ append_stderr_tail :: proc(tail: []u8, tail_len: int, data: []byte) -> int {
 	copy(tail[:keep], tail[tail_len - keep:tail_len])
 	copy(tail[keep:keep + len(data)], data)
 	return keep + len(data)
-}
-
-@(private="package")
-process_failure :: proc(tool: string, code: int, stderr: []byte) -> string {
-	text := strings.trim_space(string(stderr))
-	if text == "" {
-		return fmt.aprintf("%s exited with code %d", tool, code)
-	}
-	if len(text) > error_tail_limit {
-		text = text[len(text) - error_tail_limit:]
-		if newline := strings.index_byte(text, '\n'); newline >= 0 {
-			text = text[newline + 1:]
-		}
-	}
-	return fmt.aprintf("%s exited with code %d: %s", tool, code, text)
 }

@@ -114,19 +114,3 @@ test_segments_output_duration_sums_speed :: proc(t: ^testing.T) {
 	defer delete(segments)
 	expect_rate(t, segments[len(segments) - 1].output_end, 6.0, "output duration")
 }
-
-@(test)
-test_parse_rate_accepts_fractions_and_numbers :: proc(t: ^testing.T) {
-	rate, ok := parse_rate("30000/1001")
-	testing.expect(t, ok, "a fraction is accepted")
-	expect_rate(t, rate, 30000.0 / 1001.0, "fraction value")
-
-	rate, ok = parse_rate(" 60 ")
-	testing.expect(t, ok, "a plain number is accepted")
-	expect_rate(t, rate, 60, "number value")
-
-	for text in ([]string{"0/1", "1/0", "abc", "-1", ""}) {
-		_, invalid := parse_rate(text)
-		testing.expectf(t, !invalid, "%q is rejected", text)
-	}
-}

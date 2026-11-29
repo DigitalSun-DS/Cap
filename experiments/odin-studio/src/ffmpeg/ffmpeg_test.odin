@@ -67,3 +67,27 @@ test_bitrate_args_clamp_the_floor :: proc(t: ^testing.T) {
 	defer encoder_export_args_destroy(&args)
 	expect_contains(t, args.values[:], "100000", "the minimum bitrate")
 }
+
+@(test)
+test_parse_rate_accepts_fractions_and_numbers :: proc(t: ^testing.T) {
+	rate, ok := parse_rate("30000/1001")
+	testing.expect(t, ok, "a fraction is accepted")
+	testing.expectf(t, abs(rate - 30000.0 / 1001.0) < 1e-6, "fraction value: got %v", rate)
+
+	rate, ok = parse_rate(" 60 ")
+	testing.expect(t, ok, "a plain number is accepted")
+	testing.expectf(t, abs(rate - 60) < 1e-6, "number value: got %v", rate)
+
+	for text in ([]string{"0/1", "1/0", "abc", "-1", ""}) {
+		_, invalid := parse_rate(text)
+		testing.expectf(t, !invalid, "%q is rejected", text)
+	}
+}
+
+@(test)
+test_first_line_trims_the_report :: proc(t: ^testing.T) {
+	report := "  1.5  \nsecond\n"
+	empty := ""
+	testing.expect(t, first_line(transmute([]byte) report) == "1.5", "the first line is trimmed")
+	testing.expect(t, first_line(transmute([]byte) empty) == "", "an empty report has no line")
+}

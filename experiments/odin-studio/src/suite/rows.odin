@@ -43,6 +43,8 @@ Row :: struct {
 	source:     harness.Test_Source,
 	desktop:    bool,
 	preferred:  bool,
+	benchmark:  bool,
+	export_bpp: bool,
 	args:       string,
 	gates:      []harness.Gate,
 	perf_gates: []harness.Gate,
@@ -188,7 +190,7 @@ select_rows :: proc(options: Select, paths: Paths, args: ^testargs.Args) -> (row
 	} else if options.skip_benchmarks {
 		filtered := make([dynamic]Row, 0, len(selection), context.temp_allocator)
 		for row in selection {
-			if row.base != "scrub" {
+			if !row.benchmark {
 				append(&filtered, row)
 			}
 		}
@@ -233,6 +235,8 @@ append_row :: proc(
 		source    = spec.source,
 		desktop   = config.desktop,
 		preferred = config.preferred,
+		benchmark = config.benchmark,
+		export_bpp = config.export_bpp,
 		env       = split_env(config.variant_env),
 	}
 	if expanded, ok := harness.expand_list_text(config.args, args); ok {

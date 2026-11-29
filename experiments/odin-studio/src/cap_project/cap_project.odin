@@ -10,7 +10,6 @@ import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
-import "../export"
 import "../ffmpeg"
 import "../model"
 
@@ -220,11 +219,11 @@ cap_probe_audio_duration :: proc(path: string) -> (duration: f64, ok: bool) {
 }
 
 cap_probe_audio :: proc(path: string) -> (duration: f64, ok: bool) {
-	probed, _, _, _, has_audio, probe_err := export.probe_media(path)
+	probed, _, _, _, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err == "" {
 		return probed, has_audio && probed > 0
 	}
-	// export.probe_media requires a video stream first, so audio-only Cap tracks
+	// ffmpeg.probe_media requires a video stream first, so audio-only Cap tracks
 	// fall back to a duration probe that ffprobe can answer from the container.
 	return cap_probe_audio_duration(path)
 }
@@ -284,7 +283,7 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 		return -1, fmt.tprintf("missing media: %s", missing)
 	}
 
-	duration, width, height, fps, has_audio, _ := export.probe_media(resolved)
+	duration, width, height, fps, has_audio, _ := ffmpeg.probe_media(resolved)
 	if display.fps > 0 {
 		fps = int(display.fps + 0.5)
 	}

@@ -187,9 +187,10 @@ measured 1.4–2.2 % chroma difference is acceptable for scrubbing.
 
 ## Preview playback
 
-The preview is a custom BUI node backed by `src/player.odin`, not `BKVideo`. A
-worker thread reads the active source sequentially through the hardware
-MF/DXVA reader (1280x720 preview cap, ARGB), keeps four decoded frames queued,
+The preview is a custom BUI node backed by `src/player.odin` and
+`src/playback_engine`, not `BKVideo`. A worker thread reads the active source
+sequentially through the hardware MF/DXVA reader (1280x720 preview cap, ARGB),
+keeps four decoded frames queued,
 and the UI selects the newest frame at or before the audio clock plus a 12 ms
 lead. A QPC-based clock advances at playback speed and is corrected toward the
 audio position; large jumps above 150 ms snap, while normal audio callback

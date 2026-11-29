@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:slice"
 import "core:time"
 
-import "export"
+import "ffmpeg"
 import "harness"
 import "preview_policy"
 
@@ -49,7 +49,7 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 		harness.test_abort("pass --open <video>")
 		return
 	}
-	duration, width, height, fps, _, probe_err := export.probe_media(path)
+	duration, width, height, fps, _, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
 		harness.test_abort("probe: %s", probe_err)
 		return
