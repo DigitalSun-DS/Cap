@@ -1,13 +1,15 @@
 package testargs
 
-MAX_GATES :: 16
+SUITE_PATH :: "src/testargs"
 
+MAX_GATES :: 16
 Args :: struct {
 	name:                 string,
 	perf:                 bool,
 	list_all:             bool,
 	open_path:            string,
 	open_project:         string,
+	cap_project:          string,
 	keep_project:         bool,
 	player_seconds:       f64,
 	player_seek:          f64,
@@ -26,6 +28,15 @@ Args :: struct {
 	has_record_area:      bool,
 	gates:                [MAX_GATES]string,
 	gate_count:           int,
+	suite_tier:           int,
+	only:                 string,
+	fixture:              string,
+	skip_benchmarks:      bool,
+	desktop_locked:       bool,
+	suite_out:            string,
+	suite_build:          string,
+	suite_json:           bool,
+	export_bpp:           f64,
 }
 
 defaults :: proc() -> Args {
@@ -39,6 +50,7 @@ defaults :: proc() -> Args {
 		record_seconds    = 1,
 		record_fps        = 30,
 		record_mic        = true,
+		suite_tier        = 2,
 	}
 }
 

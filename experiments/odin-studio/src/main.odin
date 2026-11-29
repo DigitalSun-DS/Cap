@@ -19,6 +19,7 @@ import "mf"
 import "options"
 import "recorder"
 import "settings"
+import "suite"
 
 App :: struct {
 	root:           ^bui.BKNode,
@@ -1191,6 +1192,11 @@ main :: proc() {
 			fmt.eprintln("could not save the system audio device setting")
 		} else {
 			fmt.println("system audio device:", parsed.setting)
+		}
+		return
+	case .Run_Suite:
+		if !suite.run({args = &parsed.args, scopes = .App, exe = os.args[0]}) {
+			os.exit(1)
 		}
 		return
 	case .Run_Test:

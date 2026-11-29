@@ -22,6 +22,8 @@ import "../../src/recorder/queue"
 import "../../src/recorder/wav"
 import "../../src/scene"
 import "../../src/settings"
+import "../../src/suite"
+import "../../src/testargs"
 
 SUITE_PATHS :: [?]string {
 	audio_graph.SUITE_PATH,
@@ -44,6 +46,8 @@ SUITE_PATHS :: [?]string {
 	wav.SUITE_PATH,
 	scene.SUITE_PATH,
 	settings.SUITE_PATH,
+	suite.SUITE_PATH,
+	testargs.SUITE_PATH,
 }
 
 @(test)

@@ -11,6 +11,7 @@ Command :: enum u8 {
 	Ui,
 	List_Tests,
 	Run_Test,
+	Run_Suite,
 	Select_Area,
 	Set_Output,
 	Set_Mic,
@@ -55,6 +56,51 @@ parse :: proc(argv: []string) -> Result {
 			if index + 1 < len(argv) {
 				index += 1
 				result.args.open_project = argv[index]
+			}
+		case "--cap-project":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.cap_project = argv[index]
+			}
+		case "--run-suite":
+			result.command = .Run_Suite
+		case "--suite-tier":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.suite_tier = clamp(int_value(argv[index], 2), 0, 2)
+			}
+		case "--only":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.only = argv[index]
+			}
+		case "--fixture":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.fixture = argv[index]
+			}
+		case "--skip-benchmarks":
+			result.args.skip_benchmarks = true
+		case "--desktop-locked":
+			result.args.desktop_locked = true
+		case "--suite-out":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.suite_out = argv[index]
+			}
+		case "--suite-json":
+			result.args.suite_json = true
+		case "--suite-build":
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.suite_build = argv[index]
+			}
+		case "--export-bpp":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value > 0 {
+					result.args.export_bpp = value
+				}
 			}
 		case "--keep-project":
 			result.args.keep_project = true

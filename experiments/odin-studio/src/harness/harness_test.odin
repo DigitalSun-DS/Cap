@@ -105,6 +105,27 @@ test_realtime_configs_are_hardware_cases :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_perf_scale_rows_replace_their_base :: proc(t: ^testing.T) {
+	count := 0
+	for config in TEST_CONFIGS {
+		if !config.perf_scale {
+			continue
+		}
+		count += 1
+		testing.expectf(t, config.variant_of != "", "perf-scale %q must name its base", config.name)
+		testing.expectf(t, config.perf_gates != "" || config.wall != "", "perf-scale %q must carry a perf gate or a wall budget", config.name)
+		base, known := config_for(config.variant_of)
+		testing.expectf(t, known, "perf-scale %q has no base config", config.name)
+		if known {
+			effective, _ := config_for(config.name)
+			testing.expectf(t, !base.window || effective.window, "perf-scale %q must inherit window", config.name)
+			testing.expectf(t, !base.desktop || effective.desktop, "perf-scale %q must inherit desktop", config.name)
+		}
+	}
+	testing.expect(t, count > 0, "at least one row is a perf-scale variant")
+}
+
+@(test)
 test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 	for config in TEST_CONFIGS {
 		if config.variant_of == "" {
@@ -117,6 +138,6 @@ test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 		if known && variant_known {
 			testing.expectf(t, variant.tier == base.tier && variant.scope == base.scope, "variant %q must match its base tier and scope", config.name)
 		}
-		testing.expectf(t, config.variant_env != "", "variant %q has no environment override", config.name)
+		testing.expectf(t, config.variant_env != "" || config.perf_scale, "variant %q has no environment override", config.name)
 	}
 }

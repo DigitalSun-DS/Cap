@@ -112,7 +112,7 @@ test_registry_scrub_gates_match_the_baseline :: proc(t: ^testing.T) {
 	if len(gates) != 2 {
 		return
 	}
-	testing.expect(t, tests_has_gate(gates, "drag_p95_ms", false, 26.0), "the MF drag ceiling is the baseline")
+	testing.expect(t, tests_has_gate(gates, "drag_p95_ms", false, DEFAULT_THRESHOLDS.mf_drag_p95_ms), "the MF drag ceiling is the baseline")
 	testing.expect(t, tests_has_gate(gates, "backend_mf", true, 1.0), "the MF backend must be used")
 }
 

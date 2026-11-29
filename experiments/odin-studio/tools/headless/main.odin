@@ -8,11 +8,15 @@ import "../../src/ffmpeg"
 import "../../src/harness"
 import "../../src/headless"
 import "../../src/options"
+import "../../src/suite"
 
 validate_registry :: proc() -> bool {
 	ok := true
 	for spec in harness.test_specs() {
 		if spec.scope != .Headless {
+			continue
+		}
+		if config, _ := harness.config_for(spec.name); config.variant_of != "" {
 			continue
 		}
 		found := false
@@ -61,6 +65,10 @@ main :: proc() {
 			fmt.println()
 			fmt.println("this binary runs tier 0-1 only; the app binary covers tier 2")
 		}
+	case .Run_Suite:
+		if !suite.run({args = &parsed.args, scopes = .Headless, exe = os.args[0]}) {
+			os.exit(1)
+		}
 	case .Run_Test:
 		for entry in headless.runners() {
 			if entry.name == parsed.args.name {
@@ -84,7 +92,7 @@ main :: proc() {
 		fmt.eprintln("cap-studio-headless: this command needs the app binary")
 		os.exit(2)
 	case .Ui:
-		fmt.eprintln("cap-studio-headless: pass --test <name> or --list-tests")
+		fmt.eprintln("cap-studio-headless: pass --test <name>, --run-suite or --list-tests")
 		os.exit(2)
 	}
 }

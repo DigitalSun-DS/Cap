@@ -40,6 +40,7 @@ Test_Source :: enum u8 {
 	File_Or_Project,
 	Cut_Project,
 	Tiny_Cut_Project,
+	Tiny_File,
 }
 
 Test_Metric :: struct {
@@ -53,7 +54,7 @@ Test_Result :: struct {
 	ok:      bool,
 	detail:  [1024]u8,
 	detail_len: int,
-	metrics: [16]Test_Metric,
+	metrics: [32]Test_Metric,
 	count:   int,
 	started: time.Tick,
 }
@@ -95,6 +96,7 @@ Test_Config :: struct {
 	wall:        string,
 	variant_of:  string,
 	variant_env: string,
+	perf_scale:  bool,
 }
 
 DEFAULT_TEST_TIMEOUT :: "300"
@@ -102,18 +104,22 @@ DEFAULT_TEST_TIMEOUT :: "300"
 TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5", perf_gates = "drag_accepted>=30"},
-	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}"},
+	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "scrub", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-ffmpeg", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
-	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98"},
+	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90"},
+	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
 	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
-	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50"},
-	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50"},
+	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
+	{name = "av-sync-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync", perf_scale = true},
+	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
+	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
-	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}"},
+	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}"},
+	{name = "export-perf", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
 	{name = "export-cut", preferred = true, timeout = "120"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
@@ -127,12 +133,31 @@ TEST_CONFIGS := [?]Test_Config {
 }
 
 config_for :: proc(name: string) -> (Test_Config, bool) {
-	for config in TEST_CONFIGS {
-		if config.name == name {
-			return config, true
+	config: Test_Config
+	found := false
+	for row in TEST_CONFIGS {
+		if row.name == name {
+			config = row
+			found = true
+			break
 		}
 	}
-	return {}, false
+	if !found {
+		return {}, false
+	}
+	if config.variant_of != "" {
+		for row in TEST_CONFIGS {
+			if row.name != config.variant_of {
+				continue
+			}
+			config.window = config.window || row.window
+			config.desktop = config.desktop || row.desktop
+			config.realtime = config.realtime || row.realtime
+			config.preferred = config.preferred || row.preferred
+			break
+		}
+	}
+	return config, true
 }
 
 TEST_SPECS := [?]Test_Spec {
@@ -148,6 +173,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"settings", "", .Model, .Package, "src/settings", "odin", "settings persistence", false, .None},
 	{"history", "", .Model, .Package, "src/history", "odin", "undo/redo snapshots", false, .None},
 	{"harness", "", .Model, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
+	{"testargs", "", .Model, .Package, "src/testargs", "odin", "test argument defaults and the gate list", false, .None},
+	{"suite", "", .Model, .Package, "src/suite", "odin", "suite row selection, arguments and reporting", false, .None},
 	{"audio-graph", "", .Model, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
 	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, scrub and audio-start policy", false, .None},
 	{"preview-audio-state", "", .Model, .Package, "src/preview_audio_state", "odin", "preview audio slot selection, activation and position", false, .None},
@@ -159,7 +186,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
-	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .File_Or_Project},
+	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .Tiny_File},
+	{"export-perf", "", .Software, .Headless, "", "1080p60 fixture, encoder", "FFmpeg timeline export at acceptance size", true, .File_Or_Project},
 	{"export-cut", "", .Software, .Headless, "", "project with a source-changing cut", "FFmpeg timeline export across sources", true, .Tiny_Cut_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
@@ -175,10 +203,13 @@ TEST_SPECS := [?]Test_Spec {
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
 	{"scrub-ffmpeg", "", .Hardware, .App, "", "video file", "scrub drag latency on the FFmpeg fallback", true, .File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
+	{"player-perf", "", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing at acceptance length", true, .File_Or_Project},
 	{"player-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "preview playback across a source cut", true, .Tiny_Cut_Project},
 	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, .File_Or_Project},
 	{"av-sync", "--av-sync-test", .Hardware, .App, "", "window, GPU, audio", "audio master clock through a source cut", true, .File_Or_Project},
+	{"av-sync-perf", "", .Hardware, .App, "", "window, GPU, audio", "audio master clock at acceptance length", true, .File_Or_Project},
 	{"av-sync-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "audio master clock across a source cut", true, .Cut_Project},
+	{"av-sync-cut-perf", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "audio master clock across a source cut at acceptance length", true, .Cut_Project},
 	{"rate", "--rate-test", .Hardware, .App, "", "window, GPU, audio", "speed preset playback rate", true, .File},
 	{"audio", "--audio-test", .Hardware, .App, "", "video file, audio device", "preview audio ring buffer", true, .File},
 	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", true, .None},
@@ -272,7 +303,7 @@ test_begin :: proc(name: string, tier: Test_Tier) {
 
 test_metric :: proc(name: string, value: f64) {
 	if test_result.count >= len(test_result.metrics) {
-		fmt.eprintf("test_metric: no room for %s\n", name)
+		_ = test_fail("test_metric overflow: %s does not fit", name)
 		return
 	}
 	test_result.metrics[test_result.count] = {name = name, value = value}
@@ -458,6 +489,8 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "cut_project"
 	case .Tiny_Cut_Project:
 		return "tiny_cut_project"
+	case .Tiny_File:
+		return "tiny_file"
 	}
 	return "none"
 }
@@ -566,6 +599,7 @@ test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
 		write_gate_array_json(&builder, perf_gate_rows)
 		strings.write_string(&builder, ",\"wall\":")
 		json_escape(&builder, wall)
+		fmt.sbprintf(&builder, ",\"perf_scale\":%v", config.perf_scale)
 		strings.write_string(&builder, ",\"variant_of\":")
 		json_escape(&builder, config.variant_of)
 		strings.write_string(&builder, ",\"variant_env\":")

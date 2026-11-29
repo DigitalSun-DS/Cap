@@ -40,31 +40,6 @@ function ConvertTo-InvariantText {
     return $Value.ToString($script:checkLibInvariant)
 }
 
-function Convert-GateList {
-    param($Gates)
-    $converted = @()
-    foreach ($gate in @($Gates)) {
-        if ($null -eq $gate) { continue }
-        $metric = [string]$gate.metric
-        $entry = @{ Metric = $metric }
-        $labels = @()
-        if ($null -ne $gate.max) {
-            $value = [double]$gate.max
-            $entry["Max"] = $value
-            $labels += ("{0} <= {1}" -f $metric, (ConvertTo-InvariantText $value))
-        }
-        if ($null -ne $gate.min) {
-            $value = [double]$gate.min
-            $entry["Min"] = $value
-            $labels += ("{0} >= {1}" -f $metric, (ConvertTo-InvariantText $value))
-        }
-        if ($labels.Count -eq 0) { continue }
-        $entry["Label"] = ($labels -join ", ")
-        $converted += $entry
-    }
-    return $converted
-}
-
 function Select-BuildMode {
     param(
         [int]$TierIndex,
@@ -126,14 +101,9 @@ function Read-LogText {
     }
 }
 
-function Find-Match {
-    param([string]$Text, [string]$Pattern)
-    return [regex]::Match($Text, $Pattern, [Text.RegularExpressions.RegexOptions]::Multiline)
-}
-
 function Get-SuiteSummary {
     param([string]$Text)
-    $match = Find-Match $Text 'Finished (\d+) tests? in ([0-9.]+)\s*([^\s.]+)'
+    $match = [regex]::Match($Text, 'Finished (\d+) tests? in ([0-9.]+)\s*([^\s.]+)', [Text.RegularExpressions.RegexOptions]::Multiline)
     if (-not $match.Success) {
         return $null
     }
@@ -158,81 +128,29 @@ function Format-SuiteMeasured {
     return "$($Summary.Count) tests, $([Math]::Round($Summary.Duration, 1)) us"
 }
 
-function New-Validation {
+function Get-BuildSkipProblems {
     param(
-        [bool]$Ok,
-        [string]$Measured,
-        [string]$Limit,
-        [string]$Details = ""
+        [string]$RecordedMode,
+        [string]$RequestedMode,
+        [bool]$BuildInfoPresent,
+        [bool]$HashesMatch,
+        [bool]$BuildKeyPresent,
+        [bool]$BuildKeyMatches,
+        [string]$NewestSource,
+        [bool]$SourceIsNewer
     )
-    return [pscustomobject]@{
-        Ok       = $Ok
-        Measured = $Measured
-        Limit    = $Limit
-        Details  = $Details
+    $stale = @()
+    if ($RecordedMode -ne $RequestedMode) {
+        $stale += "recorded mode '$RecordedMode' does not match the requested $RequestedMode"
     }
-}
-
-function Find-JsonResult {
-    param([string]$Text)
-    foreach ($line in ($Text -split "`r?`n")) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed.StartsWith('{"test":')) {
-            continue
-        }
-        try {
-            return ($trimmed | ConvertFrom-Json)
-        } catch {
-            return $null
-        }
+    if ($BuildInfoPresent -and -not $HashesMatch) {
+        $stale += "the source tree differs from the last build"
     }
-    return $null
-}
-
-function Test-JsonOutput {
-    param([string]$Out, [string]$Err, [hashtable]$Context)
-    $result = Find-JsonResult $Out
-    if ($null -eq $result) {
-        return New-Validation -Ok $false -Measured "no json" -Limit "-" -Details "the app did not print a JSON result line"
+    if ($BuildKeyPresent -and -not $BuildKeyMatches) {
+        $stale += "the BUI library key differs from the last build"
     }
-
-    $problems = @()
-    $measured = @()
-    foreach ($property in $result.metrics.PSObject.Properties) {
-        $value = [double]$property.Value
-        $measured += ("{0}={1:0.###}" -f $property.Name, $value)
+    if ($SourceIsNewer -and $NewestSource -ne "") {
+        $stale += "$NewestSource is newer than the binary"
     }
-    if ($measured.Count -eq 0) {
-        $measured += "ok"
-    }
-
-    $limitText = @()
-    if ($Context.ContainsKey("Gates")) {
-        foreach ($gate in $Context.Gates) {
-            $enabled = $gate.ContainsKey("Min") -or ($gate.ContainsKey("Max") -and $null -ne $gate.Max)
-            if ($enabled) {
-                $limitText += $gate.Label
-            }
-        }
-    }
-    $wallOk = $true
-    if ($Context.ContainsKey("MaxWallSeconds") -and [double]$Context.MaxWallSeconds -gt 0 -and $null -ne $Context.Seconds) {
-        if ([double]$Context.Seconds -gt [double]$Context.MaxWallSeconds) {
-            $problems += "wall $($Context.Seconds) s > $($Context.MaxWallSeconds) s"
-            $wallOk = $false
-        }
-        $limitText += "wall <= $($Context.MaxWallSeconds) s"
-    }
-    if ($limitText.Count -eq 0) {
-        $limitText += "report only"
-    }
-
-    $details = @()
-    if ($null -ne $result.detail -and [string]$result.detail -ne "") {
-        $details += [string]$result.detail
-    }
-    $details += $problems
-
-    $ok = ([bool]$result.ok) -and $wallOk
-    return New-Validation -Ok $ok -Measured ($measured -join ", ") -Limit ($limitText -join ", ") -Details ($details -join "; ")
+    return $stale
 }

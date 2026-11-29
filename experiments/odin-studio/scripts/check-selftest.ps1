@@ -30,21 +30,7 @@ Expect-Equal "a backslash before the closing quote doubles" (ConvertTo-WindowsAr
 
 Expect-Equal "invariant text uses a dot" (ConvertTo-InvariantText 0.125) "0.125"
 Expect-Equal "a rooted path is unchanged" (Resolve-UserPath "C:/a/b" "C:/base") "C:\a\b"
-
-$gates = @(Convert-GateList @(
-    [pscustomobject]@{ metric = "drag_p95_ms"; min = $null; max = 26 },
-    [pscustomobject]@{ metric = "backend_mf"; min = 1; max = $null },
-    [pscustomobject]@{ metric = "report_only"; min = $null; max = $null }
-))
-Expect-Equal "a structured gate list drops unbounded rows" $gates.Count 2
-Expect-Equal "a maximum gate keeps its metric" $gates[0].Metric "drag_p95_ms"
-Expect-Equal "a maximum gate keeps its bound" $gates[0].Max 26
-Expect-Equal "a maximum gate labels in invariant text" $gates[0].Label "drag_p95_ms <= 26"
-Expect-Equal "a minimum gate keeps its bound" $gates[1].Min 1
-Expect-Equal "a minimum gate labels in invariant text" $gates[1].Label "backend_mf >= 1"
-
-$decimalGate = @(Convert-GateList @([pscustomobject]@{ metric = "wall"; min = $null; max = 0.125 }))
-Expect-Equal "a fractional bound labels in invariant text" $decimalGate[0].Label "wall <= 0.125"
+Expect-Equal "a relative path is combined" (Resolve-UserPath "fixtures/a.mp4" "C:/base") "C:\base\fixtures\a.mp4"
 
 $modeRows = @(
     [pscustomobject]@{ name = "commands"; realtime = $false },
@@ -74,46 +60,24 @@ foreach ($modeCase in $modeCases) {
     Expect-Equal $modeCase.Label $mode $modeCase.Expected
 }
 
-$noisy = "stage line`n" + '{"test":"decode","tier":2,"ok":true,"seconds":0.5,"metrics":{"frames":7},"detail":""}' + "`nepilogue"
-$result = Find-JsonResult $noisy
-Expect-True "a noisy line is found" ($null -ne $result)
-Expect-Equal "the test name is parsed" $result.test "decode"
-Expect-Equal "a metric is parsed" $result.metrics.frames 7
+$fresh = @(Get-BuildSkipProblems -RecordedMode "Debug" -RequestedMode "Debug" -BuildInfoPresent $true -HashesMatch $true -BuildKeyPresent $true -BuildKeyMatches $true -NewestSource "main.odin" -SourceIsNewer $false)
+Expect-Equal "a verified binary has no stale problems" $fresh.Count 0
 
-Expect-True "a malformed json line is rejected" ($null -eq (Find-JsonResult '{"test":'))
-Expect-True "no json line is rejected" ($null -eq (Find-JsonResult "plain output"))
-Expect-True "a malformed json line stops the scan" ($null -eq (Find-JsonResult ("`n" + '{"test":' + "`n" + '{"test":"ok","ok":true}')))
+$modeOnly = @(Get-BuildSkipProblems -RecordedMode "Release" -RequestedMode "Debug" -BuildInfoPresent $true -HashesMatch $true -BuildKeyPresent $false -BuildKeyMatches $true -NewestSource "" -SourceIsNewer $false)
+Expect-Equal "a mode mismatch is one problem" $modeOnly.Count 1
+Expect-Equal "a mode mismatch names both modes" $modeOnly[0] "recorded mode 'Release' does not match the requested Debug"
 
-$pass = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Min = 7; Label = ">= 7 frames" }) }
-Expect-True "a passing result is accepted" $pass.Ok
-Expect-Equal "the measured text reports the metric" $pass.Measured "frames=7"
-Expect-Equal "the gate label is reported" $pass.Limit ">= 7 frames"
+$hashes = @(Get-BuildSkipProblems -RecordedMode "Debug" -RequestedMode "Debug" -BuildInfoPresent $true -HashesMatch $false -BuildKeyPresent $false -BuildKeyMatches $true -NewestSource "" -SourceIsNewer $false)
+Expect-Equal "a stale source tree is reported" $hashes[0] "the source tree differs from the last build"
 
-$low = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Min = 8; Label = ">= 8 frames" }) }
-Expect-True "a gate is not enforced by the script" $low.Ok
-Expect-Equal "the gate label is still reported" $low.Limit ">= 8 frames"
+$key = @(Get-BuildSkipProblems -RecordedMode "Debug" -RequestedMode "Debug" -BuildInfoPresent $false -HashesMatch $true -BuildKeyPresent $true -BuildKeyMatches $false -NewestSource "" -SourceIsNewer $false)
+Expect-Equal "a BUI key mismatch is reported" $key[0] "the BUI library key differs from the last build"
 
-$high = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "frames"; Max = 6; Label = "<= 6 frames" }) }
-Expect-True "a maximum gate is not enforced by the script" $high.Ok
+$newer = @(Get-BuildSkipProblems -RecordedMode "Debug" -RequestedMode "Debug" -BuildInfoPresent $true -HashesMatch $true -BuildKeyPresent $true -BuildKeyMatches $true -NewestSource "editor.odin" -SourceIsNewer $true)
+Expect-Equal "a newer source file is reported by name" $newer[0] "editor.odin is newer than the binary"
 
-$missing = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "drops"; Max = 0; Label = "drops <= 0" }) }
-Expect-True "the script accepts metrics the binary did not gate" $missing.Ok
-Expect-Equal "a zero maximum is a real ceiling" $missing.Limit "drops <= 0"
-
-$off = Test-JsonOutput -Out $noisy -Err "" -Context @{ Gates = @(@{ Metric = "seek"; Max = $null; Label = "seek <= 0 ms" }) }
-Expect-True "a null maximum is not enforced by the script" $off.Ok
-Expect-Equal "a null maximum is not reported as a limit" $off.Limit "report only"
-
-$report = Test-JsonOutput -Out $noisy -Err "" -Context @{}
-Expect-True "a report-only case passes" $report.Ok
-Expect-Equal "a report-only case says so" $report.Limit "report only"
-
-$none = Test-JsonOutput -Out "no json here" -Err "" -Context @{}
-Expect-True "a case without json fails" (-not $none.Ok)
-
-$failing = Test-JsonOutput -Out '{"test":"x","tier":2,"ok":false,"seconds":1,"metrics":{},"detail":"boom"}' -Err "" -Context @{}
-Expect-True "an ok=false result fails" (-not $failing.Ok)
-Expect-True "the detail is reported" ($failing.Details -like "*boom*")
+$everything = @(Get-BuildSkipProblems -RecordedMode "Release" -RequestedMode "Debug" -BuildInfoPresent $true -HashesMatch $false -BuildKeyPresent $true -BuildKeyMatches $false -NewestSource "main.odin" -SourceIsNewer $true)
+Expect-Equal "every stale condition is reported" $everything.Count 4
 
 $print = Format-SuiteMeasured (Get-SuiteSummary "Finished 21 tests in 10.2912ms. All tests were successful.")
 Expect-Equal "milliseconds are reported" $print "21 tests, 10.3 ms"

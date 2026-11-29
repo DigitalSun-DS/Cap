@@ -1,0 +1,240 @@
+package suite
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+
+import "../harness"
+import "../testargs"
+
+test_paths :: proc() -> Paths {
+	return resolve_paths("C:/studio", "", "", "")
+}
+
+test_args :: proc() -> testargs.Args {
+	return testargs.defaults()
+}
+
+@(test)
+test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
+	paths := test_paths()
+	testing.expect(t, strings.has_suffix(paths.fixture, "sync-a-1080p60.mp4"), "the default fixture is the 1080p60 sync clip")
+	testing.expect(t, strings.has_suffix(paths.compare_fixture, "bars-1080p60.mp4"), "the compare fixture is next to the default fixture")
+	testing.expect(t, filepath.dir(paths.compare_fixture, context.temp_allocator) == filepath.dir(paths.fixture, context.temp_allocator), "the compare fixture shares the fixture directory")
+	testing.expect(t, strings.has_suffix(paths.tiny_fixture, "tiny-320x180-30.mp4"), "the tiny fixture shares the fixture directory")
+	testing.expect(t, filepath.dir(paths.tiny_fixture, context.temp_allocator) == filepath.dir(paths.fixture, context.temp_allocator), "the tiny fixture is derived from the fixture directory")
+	testing.expect(t, strings.has_suffix(paths.cut_project, "cut-project.capodin.json"), "the cut project is the default one")
+	testing.expect(t, strings.has_suffix(paths.tiny_cut_project, "cut-tiny-project.capodin.json"), "the tiny cut project is the default one")
+	testing.expect(t, paths.open_project == "", "no project is opened by default")
+	testing.expect(t, paths.cap_project == "", "no Cap project is opened by default")
+}
+
+@(test)
+test_fixture_override_moves_the_directory_files :: proc(t: ^testing.T) {
+	paths := resolve_paths("C:/studio", "C:/media/bars.mp4", "", "")
+	testing.expect(t, strings.has_suffix(paths.fixture, "bars.mp4"), "the override is the fixture")
+	testing.expect(t, paths.compare_fixture == paths.fixture, "a custom fixture is its own compare file")
+	testing.expect(t, strings.has_suffix(paths.tiny_fixture, "tiny-320x180-30.mp4"), "the tiny fixture keeps its name")
+	testing.expect(t, strings.has_suffix(filepath.dir(paths.tiny_fixture, context.temp_allocator), "media"), "the tiny fixture follows the override directory")
+	testing.expect(t, strings.has_suffix(paths.cut_project, "cut-project.capodin.json"), "the cut project keeps the default directory")
+}
+
+@(test)
+test_open_project_replaces_the_cut_project :: proc(t: ^testing.T) {
+	paths := resolve_paths("C:/studio", "", "C:/media/two-source.capodin.json", "C:/captures/project")
+	testing.expect(t, strings.has_suffix(paths.open_project, "two-source.capodin.json"), "the open project is resolved")
+	testing.expect(t, paths.cut_project == paths.open_project, "the open project feeds cut_project")
+	testing.expect(t, strings.has_suffix(paths.cap_project, "project"), "the Cap project is resolved")
+}
+
+@(test)
+test_selection_replaces_a_perf_scale_row :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+
+	plain := Select{tier = 2, only = "player", scopes = .App}
+	rows, problems := select_rows(plain, paths, &args)
+	testing.expectf(t, len(problems) == 0, "the functional player row is scheduled: %v", problems)
+	testing.expect(t, len(rows) == 1, "only one player row runs")
+	testing.expect(t, rows[0].name == "player", "the check name is the base name")
+	testing.expect(t, rows[0].args == "--player-seconds 3", "the default row keeps correctness scale")
+	testing.expect(t, len(rows[0].perf_gates) == 0, "the default row carries no acceptance gates")
+
+	perf := Select{tier = 2, only = "player", perf = true, scopes = .App}
+	perf_rows, perf_problems := select_rows(perf, paths, &args)
+	testing.expectf(t, len(perf_problems) == 0, "the measurement row is scheduled: %v", perf_problems)
+	testing.expect(t, len(perf_rows) == 1, "the perf row replaces its base")
+	testing.expect(t, perf_rows[0].name == "player", "the perf row runs under the base name")
+	testing.expect(t, perf_rows[0].args == "--player-seconds 10", "the perf row uses the acceptance length")
+	testing.expect(t, perf_rows[0].desktop, "the perf row inherits the base desktop requirement")
+	testing.expect(t, perf_rows[0].timeout > 0, "the perf row has a timeout")
+}
+
+@(test)
+test_selection_keeps_non_perf_variants :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, problems := select_rows(Select{tier = 2, scopes = .App}, paths, &args)
+	testing.expectf(t, len(problems) == 0, "the tier 2 rows are scheduled: %v", problems)
+	base := -1
+	variant := -1
+	for row, index in rows {
+		if row.name == "scrub" {
+			base = index
+		}
+		if row.name == "scrub-ffmpeg" {
+			variant = index
+		}
+	}
+	testing.expect(t, base >= 0, "the base scrub row is scheduled")
+	testing.expect(t, variant >= 0, "the environment variant is scheduled")
+	if base >= 0 && variant >= 0 {
+		testing.expect(t, rows[base].base == "scrub", "the base row keeps the scrub name")
+		testing.expect(t, rows[variant].base == "scrub", "the variant belongs to the scrub base")
+		testing.expect(t, len(rows[variant].env) == 1 && rows[variant].env[0] == "CAP_SCRUB_DECODER=ffmpeg", "the variant carries its environment")
+	}
+}
+
+@(test)
+test_selection_rejects_an_app_row_for_the_headless_binary :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, problems := select_rows(Select{tier = 2, only = "commands", scopes = .Headless}, paths, &args)
+	testing.expect(t, rows == nil, "no row is scheduled")
+	testing.expect(t, len(problems) == 1, "the selection reports one problem")
+	testing.expectf(t, strings.contains(problems[0], "app row"), "the problem names the scope: %s", problems[0])
+}
+
+@(test)
+test_unknown_only_name_is_reported :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, problems := select_rows(Select{tier = 2, only = "nosuchcase", scopes = .App}, paths, &args)
+	testing.expect(t, rows == nil, "no row is scheduled")
+	testing.expect(t, len(problems) == 1, "the unknown name is reported")
+	testing.expectf(t, strings.contains(problems[0], "nosuchcase"), "the problem names the case: %s", problems[0])
+}
+
+@(test)
+test_skip_benchmarks_drops_the_scrub_rows :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, problems := select_rows(Select{tier = 2, skip_benchmarks = true, scopes = .App}, paths, &args)
+	testing.expectf(t, len(problems) == 0, "the remaining tier 2 rows are scheduled: %v", problems)
+	for row in rows {
+		testing.expectf(t, row.base != "scrub", "%s is not a benchmark row", row.name)
+	}
+	kept, kept_problems := select_rows(Select{tier = 2, only = "scrub", skip_benchmarks = true, scopes = .App}, paths, &args)
+	testing.expectf(t, len(kept_problems) == 0, "an explicit scrub selection is kept: %v", kept_problems)
+	testing.expect(t, len(kept) == 1 && kept[0].name == "scrub", "an explicit selection ignores -SkipBenchmarks")
+}
+
+@(test)
+test_rank_prefers_the_preferred_rows :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+	rows, _ := select_rows(Select{tier = 1, scopes = .Headless}, paths, &args)
+	preferred_seen := false
+	for row in rows {
+		if !row.preferred {
+			preferred_seen = true
+		} else {
+			testing.expectf(t, !preferred_seen, "%s is preferred but scheduled after a non-preferred row", row.name)
+		}
+	}
+}
+
+@(test)
+test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+
+	export_rows, _ := select_rows(Select{tier = 2, only = "export", scopes = .App}, paths, &args)
+	testing.expect(t, len(export_rows) == 1, "the export row is selected")
+	export_args := row_arguments(export_rows[0], paths, false)
+	testing.expect(t, export_args[0] == "--test" && export_args[1] == "export", "the test name comes first")
+	testing.expect(t, export_args[2] == "--open" && export_args[3] == paths.tiny_fixture, "the tiny fixture is opened")
+
+	cut_rows, _ := select_rows(Select{tier = 2, only = "export-cut", scopes = .App}, paths, &args)
+	cut_args := row_arguments(cut_rows[0], paths, false)
+	testing.expect(t, cut_args[2] == "--open-project" && cut_args[3] == paths.tiny_cut_project, "the cut project is opened as a project")
+
+	player_rows, _ := select_rows(Select{tier = 2, only = "player", perf = true, scopes = .App}, paths, &args)
+	player_args := row_arguments(player_rows[0], paths, true)
+	perf_flags := 0
+	gates: [dynamic]string
+	for index in 0 ..< len(player_args) {
+		if player_args[index] == "--perf" {
+			perf_flags += 1
+		}
+		if player_args[index] == "--gate" && index + 1 < len(player_args) {
+			append(&gates, player_args[index + 1])
+		}
+	}
+	testing.expect(t, perf_flags == 1, "the perf flag is passed once")
+	testing.expect(t, has_gate(gates[:], "drop_pct=2"), "the always-on drop gate is passed")
+	testing.expect(t, has_gate(gates[:], "fps_ratio>=90"), "the always-on fps gate is passed")
+	testing.expect(t, has_gate(gates[:], "drops=0"), "the acceptance drop gate is passed")
+	testing.expect(t, has_gate(gates[:], "fps_ratio>=98"), "the acceptance fps gate is passed")
+	interval := number_text(harness.DEFAULT_THRESHOLDS.player_interval_p99_ms)
+	testing.expectf(t, has_gate(gates[:], fmt.tprintf("interval_p99_ms=%s", interval)), "the interval gate is passed")
+	lag := number_text(harness.DEFAULT_THRESHOLDS.player_lag_p95_ms)
+	testing.expectf(t, has_gate(gates[:], fmt.tprintf("lag_p95_ms=%s", lag)), "the lag gate is passed")
+}
+
+@(test)
+test_gate_arguments_use_the_field_operator :: proc(t: ^testing.T) {
+	testing.expect(t, gate_argument({name = "drops", max = 0, has_max = true}) == "drops=0", "a maximum uses =")
+	testing.expect(t, gate_argument({name = "fps_ratio", min = 98, has_min = true}) == "fps_ratio>=98", "a minimum uses >=")
+	testing.expect(t, number_text(26) == "26", "a whole number has no decimals")
+	testing.expect(t, number_text(0.125) == "0.125", "three decimals are kept")
+	testing.expect(t, number_text(0.12) == "0.12", "trailing zeros are trimmed")
+}
+
+@(test)
+test_parse_outcome_reads_the_result_line :: proc(t: ^testing.T) {
+	text := "stage line\n{\"test\":\"decode\",\"tier\":2,\"ok\":true,\"seconds\":0.532,\"metrics\":{\"frames\":7,\"drops\":0},\"detail\":\"all good\"}\nepilogue"
+	outcome, ok := parse_outcome(text)
+	testing.expect(t, ok, "the JSON line is found")
+	testing.expect(t, outcome.ok, "ok is parsed")
+	testing.expect(t, outcome.tier == 2, "the tier is parsed")
+	testing.expect(t, outcome.seconds > 0.53 && outcome.seconds < 0.54, "the case seconds are parsed")
+	testing.expect(t, outcome.count == 2, "both metrics are parsed")
+	testing.expect(t, outcome.metrics[0].name == "drops", "the metrics are sorted by name")
+	testing.expect(t, outcome.metrics[1].value == 7, "the metric value is parsed")
+	testing.expect(t, outcome.detail == "all good", "the detail is parsed")
+	testing.expect(t, format_measured(outcome) == "drops=0, frames=7", "the measured text lists every metric")
+}
+
+@(test)
+test_parse_outcome_rejects_bad_lines :: proc(t: ^testing.T) {
+	_, empty := parse_outcome("plain output")
+	testing.expect(t, !empty, "a missing result line is rejected")
+	_, malformed := parse_outcome("{\"test\":")
+	testing.expect(t, !malformed, "a malformed result line is rejected")
+	_, stopped := parse_outcome("{\"test\":\n{\"test\":\"ok\",\"ok\":true}")
+	testing.expect(t, !stopped, "a malformed result line stops the scan")
+}
+
+@(test)
+test_format_limit_reports_the_registry_gates :: proc(t: ^testing.T) {
+	row := Row {
+		gates      = []harness.Gate{{name = "frames", min = 7, has_min = true}},
+		perf_gates = []harness.Gate{{name = "drops", max = 0, has_max = true}},
+		wall       = 12,
+	}
+	testing.expect(t, format_limit(row, false) == "frames >= 7, wall <= 12 s", "always-on gates and the wall budget are reported")
+	testing.expect(t, format_limit(row, true) == "frames >= 7, drops <= 0, wall <= 12 s", "perf gates join the limit with -Perf")
+	testing.expect(t, format_limit(Row{}, false) == "report only", "a gate-free row reports only")
+}
+
+has_gate :: proc(values: []string, want: string) -> bool {
+	for value in values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
