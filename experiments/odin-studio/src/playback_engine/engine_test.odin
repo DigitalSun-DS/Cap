@@ -253,6 +253,31 @@ test_stage_switches_without_an_open :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_pause_releases_the_parked_reader :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	append(&staged.frames, frame(2.0), frame(2.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	stage(&engine, "b.mp4", 2.0, 320, 180)
+	_ = stage_pump(&engine, false)
+	_ = switch_to(&engine, "b.mp4", 2.0, 1, 320, 180)
+	_ = pump(&engine, false)
+	closed_before := active.closed
+
+	pause(&engine)
+	_ = stage_pump(&engine, false)
+	testing.expect(t, active.closed == closed_before + 1, "pause wakes the stage pump to close the parked reader")
+	testing.expect(t, engine.staged_reader.data == rawptr(&active), "the parked cell stays reusable")
+}
+
+@(test)
 test_switch_keeps_the_presenting_slot_geometry :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()
