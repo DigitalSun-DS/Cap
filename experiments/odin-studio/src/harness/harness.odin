@@ -83,6 +83,7 @@ Test_Config :: struct {
 	window:      bool,
 	desktop:     bool,
 	preferred:   bool,
+	realtime:    bool,
 	timeout:     string,
 	args:        string,
 	gates:       string,
@@ -99,14 +100,14 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
-	{name = "scrub", preferred = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
-	{name = "scrub-ffmpeg", preferred = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
-	{name = "player", window = true, desktop = true, preferred = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drops={PlayerMaxDrops}"},
-	{name = "player-seek", window = true, desktop = true, preferred = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
-	{name = "av-sync", window = true, desktop = true, preferred = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs}"},
-	{name = "rate", window = true, desktop = true, timeout = "120"},
+	{name = "scrub", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
+	{name = "scrub-ffmpeg", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
+	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drops={PlayerMaxDrops}"},
+	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
+	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs}"},
+	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
 	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}"},
-	{name = "record", desktop = true, timeout = "120"},
+	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
 	{name = "mux", timeout = "60"},
@@ -128,6 +129,8 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Model, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
 	{"editor-state", "", .Model, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
+	{"scene", "", .Model, .Package, "src/scene", "odin", "output-time frame plan and layer mapping", false, .None},
+	{"player-state", "", .Model, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
 	{"options", "", .Model, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
 	{"cli", "", .Model, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
 	{"ffmpeg", "", .Model, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
@@ -379,21 +382,37 @@ test_scope_name :: proc(scope: Test_Scope) -> string {
 	return "unknown"
 }
 
-test_list :: proc(max_tier := 2) {
-	fmt.println("name             tier  scope     json  window desktop  needs                 summary")
+test_mode_name :: proc(realtime: bool) -> string {
+	if realtime {
+		return "release"
+	}
+	return "debug"
+}
+
+list_limit :: proc(max_tier: int, all_tiers: bool) -> int {
+	if all_tiers {
+		return int(Test_Tier.Hardware)
+	}
+	return max_tier
+}
+
+test_list :: proc(max_tier := 2, all_tiers := false) {
+	limit := list_limit(max_tier, all_tiers)
+	fmt.println("name             tier  scope     json  window desktop  mode     needs                 summary")
 	for spec in TEST_SPECS {
-		if int(spec.tier) > max_tier {
+		if int(spec.tier) > limit {
 			continue
 		}
 		config, _ := config_for(spec.name)
 		fmt.printf(
-			"%-16s %d     %-8s  %-4v  %-6v %-7v  %-21s %s\n",
+			"%-16s %d     %-8s  %-4v  %-6v %-7v  %-7s  %-21s %s\n",
 			spec.name,
 			int(spec.tier),
 			test_scope_name(spec.scope),
 			spec.json,
 			config.window,
 			config.desktop,
+			test_mode_name(config.realtime),
 			spec.needs,
 			spec.summary,
 		)
@@ -404,6 +423,7 @@ test_list :: proc(max_tier := 2) {
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
 	fmt.println("source: file, compare_file, cap_project, file_or_project, or none")
+	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
 	fmt.println("arguments, gates and timeouts come from --list-tests --json")
 }
@@ -424,7 +444,33 @@ test_source_name :: proc(source: Test_Source) -> string {
 	return "none"
 }
 
-test_list_json :: proc(max_tier := 2) {
+write_gate_list_json :: proc(builder: ^strings.Builder, gates: []Gate) {
+	strings.write_string(builder, ",\"gate_list\":[")
+	for gate, index in gates {
+		if index > 0 {
+			strings.write_byte(builder, ',')
+		}
+		strings.write_string(builder, "{\"metric\":")
+		json_escape(builder, gate.name)
+		strings.write_string(builder, ",\"min\":")
+		if gate.has_min {
+			fmt.sbprintf(builder, "%g", gate.min)
+		} else {
+			strings.write_string(builder, "null")
+		}
+		strings.write_string(builder, ",\"max\":")
+		if gate.has_max {
+			fmt.sbprintf(builder, "%g", gate.max)
+		} else {
+			strings.write_string(builder, "null")
+		}
+		strings.write_byte(builder, '}')
+	}
+	strings.write_byte(builder, ']')
+}
+
+test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
+	limit := list_limit(max_tier, args != nil && args.list_all)
 	builder: strings.Builder
 	strings.builder_init(&builder, context.temp_allocator)
 	defer strings.builder_destroy(&builder)
@@ -432,8 +478,33 @@ test_list_json :: proc(max_tier := 2) {
 	first := true
 	strings.write_byte(&builder, '[')
 	for spec in TEST_SPECS {
-		if int(spec.tier) > max_tier {
+		if int(spec.tier) > limit {
 			continue
+		}
+		config, _ := config_for(spec.name)
+		resolved_args, args_ok := expand_list_text(config.args, args)
+		if !args_ok {
+			fmt.eprintf("registry: %s has an invalid argument placeholder in '%s'\n", spec.name, config.args)
+			return false
+		}
+		gate_rows, gates_ok := expand_gate_list(config.gates, args)
+		if !gates_ok {
+			fmt.eprintf("registry: %s has an invalid gate list '%s'\n", spec.name, config.gates)
+			return false
+		}
+		timeout_spec := config.timeout
+		if timeout_spec == "" {
+			timeout_spec = DEFAULT_TEST_TIMEOUT
+		}
+		timeout, timeout_ok := expand_list_text(timeout_spec, args)
+		if !timeout_ok {
+			fmt.eprintf("registry: %s has an invalid timeout placeholder in '%s'\n", spec.name, timeout_spec)
+			return false
+		}
+		wall, wall_ok := expand_list_text(config.wall, args)
+		if !wall_ok {
+			fmt.eprintf("registry: %s has an invalid wall placeholder in '%s'\n", spec.name, config.wall)
+			return false
 		}
 		if !first {
 			strings.write_byte(&builder, ',')
@@ -453,16 +524,16 @@ test_list_json :: proc(max_tier := 2) {
 		json_escape(&builder, spec.summary)
 		fmt.sbprintf(&builder, ",\"json\":%v,\"source\":", spec.json)
 		json_escape(&builder, test_source_name(spec.source))
-		config, _ := config_for(spec.name)
-		fmt.sbprintf(&builder, ",\"window\":%v,\"desktop\":%v,\"preferred\":%v", config.window, config.desktop, config.preferred)
+		fmt.sbprintf(&builder, ",\"window\":%v,\"desktop\":%v,\"preferred\":%v,\"realtime\":%v", config.window, config.desktop, config.preferred, config.realtime)
 		strings.write_string(&builder, ",\"timeout\":")
-		json_escape(&builder, config.timeout != "" ? config.timeout : DEFAULT_TEST_TIMEOUT)
+		json_escape(&builder, timeout)
 		strings.write_string(&builder, ",\"args\":")
-		json_escape(&builder, config.args)
+		json_escape(&builder, resolved_args)
 		strings.write_string(&builder, ",\"gates\":")
 		json_escape(&builder, config.gates)
+		write_gate_list_json(&builder, gate_rows)
 		strings.write_string(&builder, ",\"wall\":")
-		json_escape(&builder, config.wall)
+		json_escape(&builder, wall)
 		strings.write_string(&builder, ",\"variant_of\":")
 		json_escape(&builder, config.variant_of)
 		strings.write_string(&builder, ",\"variant_env\":")
@@ -472,6 +543,7 @@ test_list_json :: proc(max_tier := 2) {
 	strings.write_byte(&builder, ']')
 
 	fmt.println(strings.to_string(builder))
+	return true
 }
 
 test_specs :: proc() -> []Test_Spec {

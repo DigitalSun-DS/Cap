@@ -18,6 +18,7 @@ import "export"
 import "history"
 import "model"
 import "preview_policy"
+import "scene"
 import "thumbs"
 
 Drag_Mode :: enum {
@@ -89,16 +90,8 @@ Editor :: struct {
 	timeline_draw_w: f32,
 	drag_mode:      Drag_Mode,
 	trim:           editor_state.Trim_Session,
-	drag_was_playing: bool,
-	scrubbing:      bool,
-	scrub_shown:    bool,
+	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
-	scrub_exact:    bool,
-	scrub_exact_time: f64,
-	scrub_exact_source: int,
-	scrub_release:  bool,
-	scrub_release_at: time.Time,
-	scrub_release_time: f64,
 	last_label:     time.Time,
 	last_timeline:  time.Time,
 	last_seek:      time.Time,
@@ -450,9 +443,7 @@ editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
 }
 
 editor_show_video :: proc() {
-	editor.scrub_shown = false
-	editor.scrub_exact = false
-	editor.scrub_release = false
+	editor_state.scrub_hide(&editor.scrub)
 	editor.scrub_ib = nil
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
@@ -476,7 +467,7 @@ editor_show_video :: proc() {
 }
 
 editor_show_scrub :: proc() {
-	editor.scrub_shown = true
+	editor_state.scrub_show(&editor.scrub)
 	if editor.preview != nil {
 		bui.BK_geom_set_manager(editor.preview, bui.BK_GEOM_NONE)
 	}
@@ -497,14 +488,11 @@ editor_show_scrub :: proc() {
 }
 
 editor_scrub_exact_current :: proc(at: f64) -> bool {
-	if !editor.scrub_exact || editor.active_source < 0 || editor.active_source >= len(editor.timeline.sources) {
-		return false
-	}
-	if editor.scrub_exact_source != editor.active_source {
+	if editor.active_source < 0 || editor.active_source >= len(editor.timeline.sources) {
 		return false
 	}
 	fps := f64(editor.timeline.sources[editor.active_source].fps)
-	return scrub_frame_index(at, fps) == scrub_frame_index(editor.scrub_exact_time, fps)
+	return editor_state.scrub_accepts_frame(editor.scrub, editor.active_source, at, fps)
 }
 
 editor_refresh_thumb :: proc(at: f64) {
@@ -618,21 +606,18 @@ editor_sync_playhead :: proc() {
 }
 
 editor_player_target :: proc(path: ^string, source_time: ^f64, speed: ^f64) -> bool {
-	if !editor.playing || len(editor.timeline.clips) == 0 {
+	if !editor.playing {
 		return false
 	}
-	index, at := model.timeline_at(&editor.timeline, editor.playhead)
-	if index < 0 {
+	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
+	if !ok {
 		return false
 	}
-	clip := editor.timeline.clips[index]
-	if clip.source < 0 || clip.source >= len(editor.timeline.sources) {
-		return false
-	}
-	source := &editor.timeline.sources[clip.source]
+	layer := frame.layers[0]
+	source := &editor.timeline.sources[layer.source]
 	path^ = source.path
-	source_time^ = at
-	speed^ = model.clip_speed(clip)
+	source_time^ = layer.source_time
+	speed^ = layer.speed
 	return true
 }
 
@@ -647,7 +632,7 @@ editor_set_active_source :: proc(index: int) {
 	if editor.active_source != index {
 		editor.last_thumb = -1
 		editor.last_seek = {}
-		editor.scrub_exact = false
+		editor_state.scrub_reset_exact(&editor.scrub)
 	}
 	editor.active_source = index
 	editor_media_attach(index)
@@ -662,12 +647,14 @@ editor_show_time :: proc(
 	exact: bool,
 	hold_overlay := false,
 ) -> (clip_index: int, source_time: f64) {
-	clip_index, source_time = model.timeline_at(&editor.timeline, output)
-	if clip_index < 0 {
+	frame, ok := scene.frame_at(&editor.timeline, output)
+	if !ok {
 		return -1, 0
 	}
-	clip := editor.timeline.clips[clip_index]
-	editor_set_active_source(clip.source)
+	layer := frame.layers[0]
+	clip_index = layer.clip
+	source_time = layer.source_time
+	editor_set_active_source(layer.source)
 	editor.active_clip = clip_index
 	editor.playhead = clamp(output, 0, editor_duration())
 	editor.scrub_time = editor.playhead
@@ -676,8 +663,8 @@ editor_show_time :: proc(
 		if !editor.scrubbing && !hold_overlay {
 			editor_show_video()
 		}
-		source := &editor.timeline.sources[clip.source]
-		player_show(source.path, source_time, source.width, source.height)
+		source := &editor.timeline.sources[layer.source]
+		player_show(source.path, layer.source_time, source.width, source.height)
 		editor.last_seek = time.now()
 	}
 	editor_update_labels()
@@ -702,19 +689,19 @@ editor_scrub_to :: proc(x: f32) {
 	if width <= 0 {
 		return
 	}
-	t := clamp(timeline_time_at(x, width), 0, editor_duration())
-	clip_index, source_time := model.timeline_at(&editor.timeline, t)
-	if clip_index < 0 {
+	t := editor_state.scrub_target(timeline_time_at(x, width), editor_duration())
+	frame, ok := scene.frame_at(&editor.timeline, t)
+	if !ok {
 		return
 	}
-	clip := editor.timeline.clips[clip_index]
-	editor_set_active_source(clip.source)
-	editor.active_clip = clip_index
+	layer := frame.layers[0]
+	editor_set_active_source(layer.source)
+	editor.active_clip = layer.clip
 	editor.playhead = t
 	editor.scrub_time = t
 	editor_request_scrub_frame()
-	if !editor_scrub_exact_current(source_time) {
-		editor.scrub_exact = false
+	if !editor_scrub_exact_current(layer.source_time) {
+		editor_state.scrub_reset_exact(&editor.scrub)
 	}
 
 	editor_update_labels()
@@ -725,11 +712,8 @@ editor_begin_scrub :: proc(x: f32) {
 	if len(editor.timeline.clips) == 0 {
 		return
 	}
-	editor.scrubbing = true
-	editor.drag_was_playing = editor.playing
-	editor.scrub_exact = false
-	editor.scrub_release = false
-	if editor.playing {
+	pause := editor_state.scrub_begin(&editor.scrub, editor.playing)
+	if pause {
 		editor_sync_playhead()
 		editor.playing = false
 		editor.audio_pending_start = false
@@ -756,20 +740,12 @@ editor_end_scrub :: proc() {
 	if !editor.scrubbing {
 		return
 	}
-	editor.scrubbing = false
-	hold_overlay := editor.scrub_shown && !editor.drag_was_playing
-	if hold_overlay {
-		editor.scrub_release = true
-		editor.scrub_release_at = time.now()
-	}
-	_, source_time := editor_show_time(editor.playhead, true, hold_overlay)
-	if hold_overlay {
-		editor.scrub_release_time = source_time
-	}
-	if editor.drag_was_playing {
+	_, source_time := model.timeline_at(&editor.timeline, editor.playhead)
+	end := editor_state.scrub_end(&editor.scrub, time.now(), source_time)
+	_, _ = editor_show_time(editor.playhead, true, end.hold)
+	if end.resume {
 		editor_play_from(editor.playhead, true)
 	}
-	editor.drag_was_playing = false
 	editor_update_play_button()
 }
 
@@ -777,23 +753,29 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 	if !editor.scrub_release {
 		return false
 	}
-	if editor.playing {
-		editor_show_video()
-		return false
-	}
 	fps := 30.0
 	if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
 		fps = f64(editor.timeline.sources[editor.active_source].fps)
 	}
-	tolerance := max(1.0 / scrub_rate(fps), 0.01)
-	arrived := player_has_frame() &&
-		abs(player_presented_time() - editor.scrub_release_time) <= tolerance
-	if arrived || player_error() || time.since(editor.scrub_release_at) > 250*time.Millisecond {
+	switch editor_state.scrub_settle(
+		&editor.scrub,
+		time.now(),
+		editor.playing,
+		player_has_frame(),
+		player_presented_time(),
+		fps,
+		player_error(),
+	) {
+	case .Inactive:
+		return false
+	case .Wait:
+		bui.BK_custom_request_frame(node, 16)
+		return true
+	case .Show:
 		editor_show_video()
 		return false
 	}
-	bui.BK_custom_request_frame(node, 16)
-	return true
+	return false
 }
 
 editor_add_audio_track :: proc(
@@ -1672,7 +1654,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	if editor.scrubbing {
 		clip_index, source_time := model.timeline_at(&editor.timeline, editor.scrub_time)
 		if clip_index >= 0 && !editor_scrub_exact_current(source_time) {
-			editor.scrub_exact = false
+			editor_state.scrub_reset_exact(&editor.scrub)
 			if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
 				if frame_ib, frame_at, ok := decode_take_source(editor.active_source); ok {
 					editor.scrub_ib = frame_ib
@@ -1684,9 +1666,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 					if editor.scrub_frame != nil {
 						bui.BK_node_invalidate(editor.scrub_frame)
 					}
-					editor.scrub_exact = true
-					editor.scrub_exact_source = editor.active_source
-					editor.scrub_exact_time = frame_at
+					editor_state.scrub_mark_exact(&editor.scrub, editor.active_source, frame_at)
 				}
 			}
 		}
@@ -1955,7 +1935,7 @@ editor_unload :: proc() {
 	editor.playing = false
 	editor.audio_pending_start = false
 	preview_audio_stop()
-	editor.scrubbing = false
+	editor.scrub = {}
 	editor.drag_mode = .None
 	editor.trim = {}
 	editor.playhead = 0
@@ -1966,7 +1946,6 @@ editor_unload :: proc() {
 	editor.waiting_duration = false
 	editor.did_fit = false
 	editor.last_thumb = -1
-	editor.scrub_exact = false
 	editor.scrub_ib = nil
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)

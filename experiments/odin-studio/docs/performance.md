@@ -372,6 +372,8 @@ $env:CAP_ENCODER="nvenc"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
 
 # one-command serial harness (builds once, writes .build/checks/<timestamp>/)
+# thresholds: src/harness/thresholds.odin; --list-tests --json --all-tiers
+# prints the resolved args, timeouts and structured gate_list
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
 # Rust scrub and export (from apps/desktop-gpui)

@@ -82,14 +82,18 @@ preview grows or shrinks with the window while the timeline keeps its height.
 Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
 widget. The node creates its own MF/DXVA reader on a worker thread when a source
-becomes active.
+becomes active. `scene.frame_at` maps the output playhead to the active source
+and layer; `editor_player_target`, `editor_show_time` and `editor_scrub_to`
+consume it instead of re-deriving the mapping.
 
 Playback:
 
 1. `editor_play_from` starts the player at the mapped source time and prepares
    the audio session.
 2. The worker decodes sequentially into five preallocated slots (one presenting,
-   four queued) at up to 1280x720.
+   four queued) at up to 1280x720. `player_state.Queue` owns the order, free list,
+   presenting slot and drain accounting; the worker only reads and writes the
+   slot buffers.
 3. A QPC clock advances at clip speed and is corrected toward the audio device
    position; large jumps above 150 ms snap, while normal audio callback
    quantization is filtered. The UI selects the newest frame at
@@ -127,7 +131,9 @@ The preview measured 59.9 fps with zero dropped frames over 60 s on the
 The GPU renderer is required; BUI's CPU raster is not used for playback.
 
 Scrubbing uses a worker-owned exact-frame decoder; the JPEG filmstrip stays for
-trim previews and the timeline, not for the scrub overlay:
+trim previews and the timeline, not for the scrub overlay. The drag, exact-frame
+acceptance and release-settlement decisions live in
+`editor_state.Scrub_Session`; `editor.odin` applies them:
 
 1. the filmstrip is generated per source in the background for trim drags and
    as the first coarse frame when a drag starts;
@@ -434,8 +440,10 @@ editor-relevant cases.
 `odin test src/model` covers the pure math, the JSON round-trip (including
 relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/editor_state` covers timeline view math,
-hit testing, trim deltas and presets, plus the trim session and playback cut
-decisions, without a window.
+hit testing, trim deltas and presets, plus the trim/scrub sessions and playback
+cut decisions, without a window. `odin test src/scene` pins the output-time
+layer plan, and `odin test src/player_state` pins queue selection, draining and
+stage matching.
 `odin test src/export` pins the filter graph for normal, speed and missing-audio
 clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
 `src/cap_project`,

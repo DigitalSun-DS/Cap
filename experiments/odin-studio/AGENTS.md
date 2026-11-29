@@ -32,8 +32,9 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   projects and benchmark output. Never commit it.
 - `vendor/bui` is a submodule. Do not edit it by hand. `build.ps1` applies
   `patches/bui-video-rate.patch` when needed; a dirty submodule is expected until
-  immediately before committing. Inside the submodules, their own `AGENTS.md`
-  applies.
+  immediately before committing. To clean it for a commit, run
+  `git -C vendor/bui checkout -- .`; the next build reapplies the patch. Inside
+  the submodule, its own `AGENTS.md` applies.
 - `src/lib/*.lib` are copied build artifacts. Do not edit them; rebuild with
   `build.ps1`.
 - `plan.md` is the milestone and handoff source. `docs/` holds design,
@@ -44,32 +45,42 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 
 - Use the cheapest loop that can fail: package type check, then package unit
   tests, then the app binary. Link the app only for work that needs FFmpeg, a
-  process, a window, a GPU or an audio device.
+  process, a window, a GPU or an audio device. After an edit, run
+  `odin check <package> -no-entry-point` (or `odin check src` for `package
+  main`), then `odin test <package>`, then the lowest tier that can fail.
+  `odin test tools/test-all -all-packages` runs every pure suite;
+  `check.ps1 -Tier 0` adds the registry build and runner self-test.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
   `package main`. Keep pure packages free of win32, BUI and process imports.
-  Use the app-binary harness for integration and hardware behavior. Timeline
-  view math, hit testing, trim deltas, trim sessions, audio run boundaries, the
-  cut transition and speed presets live in `src/editor_state`; add new pure
-  editor logic there, not in `editor.odin`.
+  Use the app-binary harness for integration and hardware behavior. Route new
+  decisions to the matching package: timeline/project/playback math and
+  selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
+  run boundaries, the cut transition and speed presets to `src/editor_state`;
+  output-time frame/layer plans to `src/scene`; player queue selection,
+  draining and stage matching to `src/player_state`; export graph decisions to
+  `src/export`. Do not grow decision logic in the app service files
+  (`editor.odin`, `player.odin`, `decode.odin`, `preview_audio.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
-  `src/lib`), tier 2 window/GPU/audio. Reserve tier 2 for player, decoder,
-  capture and audio changes. Before a windowed tier-2 case, use the windowless
-  editor rows: `-Only commands` drives split/delete/undo/speed/trim/save and
-  writes a PNG, and `-Only shot` covers the scrub overlay. Both run with a
-  locked desktop.
+  `src/lib`), tier 2 window/GPU/audio and app wiring. Use the windowless app
+  rows before a windowed case: `-Only commands` drives
+  split/delete/undo/speed/trim/save, and `-Only shot` covers the scrub overlay;
+  both run with a locked desktop. Reserve the window/GPU/audio cases for player,
+  decoder, capture and audio changes.
 - `scripts/check.ps1` schedules and times out. Assertions belong in the test:
   pass `--gate metric=max` (or `metric>=min`) and let the binary fail itself.
-  Tier 2 defaults to Release because the player, seek, A/V and rate cases are
-  real-time; `-Perf` enables the playback acceptance bars and passes the
-  thresholds from `scripts/thresholds.psd1`. `-DebugBuild` is for functional
-  cases that do not need real-time pacing (smoke, decode, decode compare,
-  export, edit). Tier 2 needs an unlocked desktop; `check.ps1` reports a
-  `desktop: locked` failure and does not run the GPU cases. Use `-Only <name>`
-  to run one case. The runner's own helpers
-  are covered by `scripts/check-selftest.ps1`, which runs as part of a full
-  tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
+  A full tier-2 run builds Release because the player, seek, A/V and rate cases
+  are real-time; `-Perf` enables the playback acceptance bars and passes the
+  thresholds from `src/harness/thresholds.odin`. `-Only` picks Debug for a
+  functional selection (commands, encode, mux, scale, list-sources, decode,
+  decode-compare, shot, smoke) and Release when any selected case is real-time;
+  `-DebugBuild` forces Debug and `-Perf`/`-ReleaseBuild` force Release. Tier 2
+  rows marked `desktop` need an unlocked desktop; `check.ps1` reports a
+  `desktop: locked` failure for them instead of attributing it to the app, and
+  windowless rows still run. Use `-Only <name>` to run one case. The runner's
+  own helpers are covered by `scripts/check-selftest.ps1`, which runs as part of
+  a full tier 0 pass; run it directly after editing `scripts/CheckLib.ps1`.
 - Every converted test prints one JSON result line and exits nonzero on
   failure. Prefer adding a metric over widening a regex. Metric names are the
   harness contract; rename one only with its gate in the same change.
@@ -78,9 +89,10 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `headless` package table for tier 1, the UI table in `src/ui_tests.odin` or
   `src/runners.odin` for the app binary. Scheduling data that only the runner
   needs goes in `TEST_CONFIGS` in the same file (`window`, `desktop`,
-  `preferred`, `timeout`, `args`, `gates`, `wall`, `variant_of`,
-  `variant_env`); use `{ThresholdName}` placeholders resolved from
-  `scripts/thresholds.psd1` and a `?metric=` gate for a threshold that may be
+  `preferred`, `realtime`, `timeout`, `args`, `gates`, `wall`, `variant_of`,
+  `variant_env`); `realtime` marks the cases that need the Release build. Use
+  `{ThresholdName}` placeholders resolved by the registry binary from
+  `src/harness/thresholds.odin` and a `?metric=` gate for a threshold that may be
   zero. A `variant_of` row re-runs its base case with `variant_env` (the scrub
   backends are the example), so do not add per-case branches to `check.ps1`.
   `source` selects the media argument (`file`, `compare_file`, `cap_project`,
@@ -88,18 +100,25 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   <package>`), `headless` (tier 1) or `app` (tier 2); `check.ps1` matches the
   row scope to the binary it built. Mark `desktop` only for a case that needs
   an unlocked desktop; windowless app cases still run when the desktop is
-  locked. `--list-tests --json` is the machine-readable inventory; `check.ps1`
-  derives the `-Only` package list from it and builds `cap-studio-list.exe` on
-  demand. The default tier 0 run uses `tools/test-all`; its `PACKAGES` list is
-  compared with the registry by a `@(test)`, so add a new pure package to both.
+  locked. `--list-tests --json` is the machine-readable inventory and emits
+  resolved `args`, `timeout`, `wall` and a structured `gate_list`; `--all-tiers`
+  makes the tier 0-1 list binary emit every tier. `check.ps1` derives the `-Only`
+  package list from it, builds `cap-studio-list.exe` on demand, and reads the
+  same rows before the app build to choose Debug or Release. The default tier 0
+  run uses `tools/test-all`; its `PACKAGES` list is compared with the registry by
+  a `@(test)`, so add a new pure package to both.
 - Wait on state, never a settle sleep. Await a ready condition, a decoded frame
   or a deadline loop that pumps the window. A new `time.sleep` in a test path
   must be a measured interval, not a settling window.
-- Build with `build.ps1` and `-NoRun` for agent work. Redirect build output to a
-  log; BUI warnings do not belong in the conversation. Check `$LASTEXITCODE`
-  and the exe timestamp before running a probe.
-- Use `-Release` for performance probes. Debug builds are for functional tests
-  only.
+- Build with `build.ps1 -NoRun` for agent work. After `src/lib` exists,
+  `build.ps1 -NoRun -OdinOnly` is the fast Odin-only rebuild; use the full
+  build after a submodule or patch change. Redirect build output to a log; BUI
+  warnings do not belong in the conversation. Check `$LASTEXITCODE` and the exe
+  timestamp before running a probe.
+- Let `check.ps1 -Only` choose Debug or Release. Use `-Release` explicitly only
+  for a deliberate performance probe, `-Perf` for the acceptance gates, and
+  `-DebugBuild` only to force a functional case that would otherwise be Release.
+  Debug builds are not performance evidence.
 - Fixtures are generated by `scripts/fixtures.ps1` and described by the
   manifest. Do not hand-edit either. Regenerate missing fixtures with the
   script.
@@ -112,12 +131,16 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   shared `.build` default. Set all three when two runs share a machine. The
   harness kills only the PID it started. Only performance measurements are
   serialized: never run two benchmarks, or a benchmark and another GPU-heavy
-  run, at the same time.
+  run, at the same time. Concurrent builds assume a stable source tree: a build
+  compiles every file, so serialize app-tier builds or give each agent a
+  worktree while another is editing.
 - `-SkipBuild` verifies the recorded build mode, the recorded BUI library key
   and that the source hashes match the last build (for the headless binary too);
-  it fails instead of silently reusing a stale exe. Use `build.ps1 -Headless`
-  for the tier 0-1 binary; it needs no BUI or MSVC. `build.ps1 -PrintKey` prints
-  the key the next build would record.
+  it fails instead of silently reusing a stale exe. The recorded mode must match
+  the mode `-Only` selects, so a functional selection after a Release build
+  fails rather than reusing it. Use `build.ps1 -Headless` for the tier 0-1
+  binary; it needs no BUI or MSVC. `build.ps1 -PrintKey` prints the key the next
+  build would record.
 - For a playback milestone, include a project with a source-changing cut. The
   default single-fixture run never crosses a source boundary.
 
@@ -142,6 +165,14 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   not add a reader path that bypasses the serialized copy/map section.
 - Each player slot carries its own draw size. Do not draw a frame with the
   previous source's dimensions after a cut between differently sized sources.
+- Output-time layer selection goes through `scene.frame_at`. It returns the
+  layer list for an output time; preview draws those layers. Do not re-derive
+  output→source mapping in `editor.odin` or a compositor. Transitions, camera and
+  overlays add layers and opacity in `scene`; export compositing must consume the
+  same plan (the current FFmpeg fast path is the no-effect case).
+- Player queue order, free slots, presenting slot and drain accounting live in
+  `player_state.Queue`; do not index the slot arrays directly. Staging matches go
+  through `player_state.stage_matches`.
 - Write files with `os2.write_entire_file` (or `core:os.open` with `O_CLOEXEC`).
   `core:os.open` marks the handle inheritable, and `os2.process_start` spawns
   children with `CreateProcessW(inherit_handles = true)`, so a concurrent

@@ -53,9 +53,11 @@ main :: proc() {
 			os.exit(2)
 		}
 		if parsed.json {
-			harness.test_list_json(1)
+			if !harness.test_list_json(1, &parsed.args) {
+				os.exit(2)
+			}
 		} else {
-			harness.test_list(1)
+			harness.test_list(1, parsed.args.list_all)
 			fmt.println()
 			fmt.println("this binary runs tier 0-1 only; the app binary covers tier 2")
 		}

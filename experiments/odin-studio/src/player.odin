@@ -12,9 +12,10 @@ import "base:runtime"
 import "bui"
 import "mf"
 import "model"
+import "player_state"
 import "preview_policy"
 
-PLAYER_SLOTS :: 5
+PLAYER_SLOTS :: player_state.SLOTS
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
 
 playback_config := model.DEFAULT_PLAYBACK_CONFIG
@@ -116,12 +117,7 @@ Player :: struct {
 	reader:      mf.Reader,
 
 	slots:      [PLAYER_SLOTS]Player_Slot,
-	queue:      [PLAYER_SLOTS]int,
-	q_head:     int,
-	q_len:      int,
-	free_slots: [PLAYER_SLOTS]int,
-	free_len:   int,
-	presenting: int,
+	queue:      player_state.Queue,
 
 	presented_pts:   f64,
 	presented_valid: bool,
@@ -187,14 +183,10 @@ player_init :: proc(win: ^bui.BKWindow) {
 	_ = cut_timing_now()
 	player.win = win
 	player.fps = 60
-	player.presenting = -1
+	player.queue = player_state.init()
 	reserve(&player.stat_decode, 8192)
 	reserve(&player.stat_interval, 8192)
 	reserve(&player.stat_lag, 8192)
-	for i in 0 ..< PLAYER_SLOTS {
-		player.free_slots[i] = i
-	}
-	player.free_len = PLAYER_SLOTS
 }
 
 player_attach :: proc(node: ^bui.BKNode) {
@@ -282,24 +274,15 @@ player_shutdown :: proc() {
 	delete(player.stat_interval)
 	delete(player.stat_lag)
 	player = {}
-	player.presenting = -1
+	player.queue = player_state.init()
 }
 
 player_clear_locked :: proc() {
-	for i in 0 ..< player.q_len {
-		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
-		player.free_slots[player.free_len] = index
-		player.free_len += 1
-	}
-	player.q_len = 0
+	player_state.clear_queued(&player.queue)
 }
 
 player_release_presenting_locked :: proc() {
-	if player.presenting >= 0 {
-		player.free_slots[player.free_len] = player.presenting
-		player.free_len += 1
-		player.presenting = -1
-	}
+	player_state.release_presenting(&player.queue)
 }
 
 player_clear :: proc() {
@@ -571,50 +554,31 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 	defer sync.unlock(&player.mutex)
 
 	drops_before := player.stat_drops
-	if player.q_len == 0 {
+	if player.queue.len == 0 {
 		return false
 	}
 	pts: [PLAYER_SLOTS]f64
-	for i in 0 ..< player.q_len {
-		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
+	for i in 0 ..< player.queue.len {
+		index := player.queue.order[(player.queue.head + i) % PLAYER_SLOTS]
 		pts[i] = player.slots[index].pts
 	}
 	selection := model.playback_select(
-		pts[:player.q_len],
+		pts[:player.queue.len],
 		clock,
 		playing,
 		player.frame_duration,
 		player.presented_valid,
 		playback_config,
 	)
-	for _ in 0 ..< selection.dropped {
-		index := player.queue[player.q_head]
-		player.free_slots[player.free_len] = index
-		player.free_len += 1
-		player.q_head = (player.q_head + 1) % PLAYER_SLOTS
-		player.q_len -= 1
-		player.stat_drops += 1
-	}
-	chosen := selection.chosen
-	if chosen < 0 || chosen >= player.q_len {
+	index, drained, applied := player_state.apply_selection(
+		&player.queue,
+		selection.dropped,
+		selection.chosen,
+	)
+	player.stat_drops += u64(drained)
+	if !applied {
 		return false
 	}
-
-	old := player.presenting
-	for i in 0 ..< chosen {
-		index := player.queue[(player.q_head + i) % PLAYER_SLOTS]
-		player.free_slots[player.free_len] = index
-		player.free_len += 1
-		player.stat_drops += 1
-	}
-	index := player.queue[(player.q_head + chosen) % PLAYER_SLOTS]
-	player.q_head = (player.q_head + chosen + 1) % PLAYER_SLOTS
-	player.q_len -= chosen + 1
-	if old >= 0 {
-		player.free_slots[player.free_len] = old
-		player.free_len += 1
-	}
-	player.presenting = index
 	slot := &player.slots[index]
 	player.present_seq += 1
 	slot.seq = player.present_seq
@@ -644,12 +608,16 @@ player_select :: proc(clock: f64, playing: bool) -> bool {
 		player.stat_late += 1
 	}
 	if player.stat_drops - drops_before > 1 {
+		next_pts := f64(0)
+		if queued, found := player_state.oldest(&player.queue); found {
+			next_pts = player.slots[queued].pts
+		}
 		cut_timing_mark(
 			"player.drop_burst n=%d clock=%.3f presented=%.3f next=%.3f",
 			player.stat_drops - drops_before,
 			clock,
 			slot.pts,
-			player.q_len > 0 ? player.slots[player.queue[player.q_head]].pts : 0,
+			next_pts,
 		)
 	}
 	sync.cond_broadcast(&player.cond)
@@ -682,8 +650,8 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 	if player.presented_valid && !player.presented_stale {
 		newest = player.presented_pts
 	}
-	if player.q_len > 0 {
-		last := player.queue[(player.q_head + player.q_len - 1) % PLAYER_SLOTS]
+	if player.queue.len > 0 {
+		last, _ := player_state.newest(&player.queue)
 		newest = max(newest, player.slots[last].pts)
 	}
 	if newest > -1e29 {
@@ -701,9 +669,14 @@ player_follow :: proc(path: string, target: f64, speed: f64) {
 player_staged_ready :: proc(path: string, target: f64) -> bool {
 	sync.lock(&player.mutex)
 	defer sync.unlock(&player.mutex)
-	return player.staged_ready &&
-		player.staged_path == path &&
-		abs(player.staged_target - target) < 0.05
+	return player_state.stage_matches(
+		player.staged_ready,
+		player.staged_path,
+		path,
+		player.staged_target,
+		target,
+		0.05,
+	)
 }
 
 player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
@@ -940,10 +913,10 @@ player_node_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
 	context = runtime.default_context()
 	player.draw_calls += 1
-	if !player.presented_valid || player.presenting < 0 {
+	if !player.presented_valid || player.queue.presenting < 0 {
 		return
 	}
-	slot := &player.slots[player.presenting]
+	slot := &player.slots[player.queue.presenting]
 	if len(slot.argb) == 0 {
 		return
 	}
@@ -991,7 +964,7 @@ player_update :: proc() {
 			player.presented_valid,
 			player.presented_stale,
 			player.presented_pts,
-			player.q_len,
+			player.queue.len,
 			player.clock,
 			editor.audio_pending_start,
 			preview_audio_active(),
@@ -1107,7 +1080,7 @@ player_worker :: proc(t: ^thread.Thread) {
 
 		for !bool(sync.atomic_load(&p.stop)) && !p.request_open && !p.request_seek &&
 		   !p.request_switch &&
-		   (p.source_eof || p.q_len >= PLAYER_SLOTS - 1 || (!p.playing && !p.seek_pending)) {
+		   (p.source_eof || p.queue.len >= PLAYER_SLOTS - 1 || (!p.playing && !p.seek_pending)) {
 			sync.cond_wait(&p.cond, &p.mutex)
 		}
 		if bool(sync.atomic_load(&p.stop)) {
@@ -1149,12 +1122,8 @@ player_worker :: proc(t: ^thread.Thread) {
 				for i in 0 ..< PLAYER_SLOTS {
 					resize(&p.slots[i].argb, p.out_w * p.out_h)
 				}
-				slot_index := -1
-				if p.free_len > 0 {
-					slot_index = p.free_slots[p.free_len - 1]
-					p.free_len -= 1
-				}
-				if slot_index >= 0 {
+				slot_index, has_slot := player_state.take_free(&p.queue)
+				if has_slot {
 					slot_argb := p.slots[slot_index].argb
 					p.slots[slot_index].argb = p.staged_argb
 					p.staged_argb = slot_argb
@@ -1164,8 +1133,7 @@ player_worker :: proc(t: ^thread.Thread) {
 					slot.w = p.out_w
 					slot.h = p.out_h
 					slot.seq = 0
-					p.queue[(p.q_head + p.q_len) % PLAYER_SLOTS] = slot_index
-					p.q_len += 1
+					_ = player_state.push(&p.queue, slot_index)
 					p.frame_duration = slot.dur > 0 ? slot.dur : 1 / max(p.fps, f64(1))
 				}
 				p.staged_ready = false
@@ -1176,7 +1144,7 @@ player_worker :: proc(t: ^thread.Thread) {
 				p.source_open = true
 				sync.atomic_store(&p.source_error, false)
 				p.stat_seeks += 1
-				queued := p.q_len
+				queued := p.queue.len
 				drops := p.stat_drops
 				sync.cond_broadcast(&p.cond)
 				sync.unlock(&p.mutex)
@@ -1205,13 +1173,15 @@ player_worker :: proc(t: ^thread.Thread) {
 			p.request_seek = false
 			p.source_eof = false
 			p.read_failures = 0
-		} else if p.free_len == 0 || p.q_len >= PLAYER_SLOTS - 1 {
+		} else if p.queue.free_len == 0 || p.queue.len >= PLAYER_SLOTS - 1 {
 			sync.unlock(&p.mutex)
 			continue
 		}
-		slot_index := p.free_slots[p.free_len - 1]
-		p.free_len -= 1
+		slot_index, has_slot := player_state.take_free(&p.queue)
 		sync.unlock(&p.mutex)
+		if !has_slot {
+			continue
+		}
 
 		if open_requested {
 			diag_log("player_worker open %s", path)
@@ -1238,8 +1208,7 @@ player_worker :: proc(t: ^thread.Thread) {
 				sync.lock(&p.mutex)
 				p.opening = false
 				sync.atomic_store(&p.source_error, true)
-				p.free_slots[p.free_len] = slot_index
-				p.free_len += 1
+				_ = player_state.release(&p.queue, slot_index)
 				sync.unlock(&p.mutex)
 				continue
 			}
@@ -1251,8 +1220,7 @@ player_worker :: proc(t: ^thread.Thread) {
 				mf.close(&p.reader)
 				delete(path)
 				sync.lock(&p.mutex)
-				p.free_slots[p.free_len] = slot_index
-				p.free_len += 1
+				_ = player_state.release(&p.queue, slot_index)
 				sync.unlock(&p.mutex)
 				continue
 			}
@@ -1288,8 +1256,7 @@ player_worker :: proc(t: ^thread.Thread) {
 				sync.lock(&p.mutex)
 				p.skip_until = -1e30
 				p.seek_pending = false
-				p.free_slots[p.free_len] = slot_index
-				p.free_len += 1
+				_ = player_state.release(&p.queue, slot_index)
 				sync.unlock(&p.mutex)
 				continue
 			}
@@ -1324,8 +1291,7 @@ player_worker :: proc(t: ^thread.Thread) {
 			if p.read_failures >= 8 {
 				sync.atomic_store(&p.source_error, true)
 			}
-			p.free_slots[p.free_len] = slot_index
-			p.free_len += 1
+			_ = player_state.release(&p.queue, slot_index)
 			sync.unlock(&p.mutex)
 			time.sleep(2 * time.Millisecond)
 			continue
@@ -1336,8 +1302,7 @@ player_worker :: proc(t: ^thread.Thread) {
 		pts_seconds := f64(pts) / 1e7
 		if pts_seconds < p.skip_until {
 			sync.lock(&p.mutex)
-			p.free_slots[p.free_len] = slot_index
-			p.free_len += 1
+			_ = player_state.release(&p.queue, slot_index)
 			sync.unlock(&p.mutex)
 			continue
 		}
@@ -1345,8 +1310,7 @@ player_worker :: proc(t: ^thread.Thread) {
 
 		sync.lock(&p.mutex)
 		if p.generation != gen {
-			p.free_slots[p.free_len] = slot_index
-			p.free_len += 1
+			_ = player_state.release(&p.queue, slot_index)
 			sync.unlock(&p.mutex)
 			continue
 		}
@@ -1355,12 +1319,11 @@ player_worker :: proc(t: ^thread.Thread) {
 		slot.dur = dur > 0 ? f64(dur) / 1e7 : 1 / max(p.fps, f64(1))
 		slot.w = p.out_w
 		slot.h = p.out_h
-		p.queue[(p.q_head + p.q_len) % PLAYER_SLOTS] = slot_index
-		p.q_len += 1
+		_ = player_state.push(&p.queue, slot_index)
 		if first_after_control {
 			cut_timing_mark("player.first_queued pts=%.3f", pts_seconds)
 		}
-		p.stat_queue_max = max(p.stat_queue_max, p.q_len)
+		p.stat_queue_max = max(p.stat_queue_max, p.queue.len)
 		sync.cond_broadcast(&p.cond)
 		sync.unlock(&p.mutex)
 	}

@@ -40,6 +40,68 @@ function ConvertTo-InvariantText {
     return $Value.ToString($script:checkLibInvariant)
 }
 
+function Convert-GateList {
+    param($Gates)
+    $converted = @()
+    foreach ($gate in @($Gates)) {
+        if ($null -eq $gate) { continue }
+        $metric = [string]$gate.metric
+        $entry = @{ Metric = $metric }
+        $labels = @()
+        if ($null -ne $gate.max) {
+            $value = [double]$gate.max
+            $entry["Max"] = $value
+            $labels += ("{0} <= {1}" -f $metric, (ConvertTo-InvariantText $value))
+        }
+        if ($null -ne $gate.min) {
+            $value = [double]$gate.min
+            $entry["Min"] = $value
+            $labels += ("{0} >= {1}" -f $metric, (ConvertTo-InvariantText $value))
+        }
+        if ($labels.Count -eq 0) { continue }
+        $entry["Label"] = ($labels -join ", ")
+        $converted += $entry
+    }
+    return $converted
+}
+
+function Select-BuildMode {
+    param(
+        [int]$TierIndex,
+        [bool]$UseOnly,
+        [string[]]$OnlyNames,
+        $Rows,
+        [bool]$DebugBuild,
+        [bool]$ReleaseBuild,
+        [bool]$Perf
+    )
+    if ($DebugBuild) {
+        return "Debug"
+    }
+    if ($ReleaseBuild -or $Perf) {
+        return "Release"
+    }
+    if ($TierIndex -le 1) {
+        return "Debug"
+    }
+    if ($UseOnly) {
+        $names = @($OnlyNames | ForEach-Object { ([string]$_).ToLowerInvariant() })
+        $selected = @()
+        if ($null -ne $Rows) {
+            $selected = @($Rows | Where-Object { $names -contains ([string]$_.name).ToLowerInvariant() })
+        }
+        if ($selected.Count -gt 0) {
+            foreach ($row in $selected) {
+                if ([bool]$row.realtime) {
+                    return "Release"
+                }
+            }
+            return "Debug"
+        }
+    }
+    return "Release"
+}
+
 function Resolve-UserPath {
     param([string]$Path, [string]$Base)
     if ([IO.Path]::IsPathRooted($Path)) {

@@ -11,11 +11,13 @@ import _ "../../src/harness"
 import _ "../../src/history"
 import _ "../../src/model"
 import _ "../../src/options"
+import _ "../../src/player_state"
 import _ "../../src/preview_policy"
 import _ "../../src/recorder/audio_align"
 import _ "../../src/recorder/pacing"
 import _ "../../src/recorder/queue"
 import _ "../../src/recorder/wav"
+import _ "../../src/scene"
 import _ "../../src/settings"
 
 main :: proc() {}

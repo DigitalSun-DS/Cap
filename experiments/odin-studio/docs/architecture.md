@@ -34,22 +34,30 @@ The short version:
 ## Editor architecture
 
 `src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
-pure view, trim-session and cut-transition decisions; `src/editor.odin` owns
-preview, playback and the custom timeline node; `src/export/` renders the same
-ranges. See [`editor.md`](editor.md) for the full model and formulas.
+pure view, trim/scrub sessions and cut-transition decisions; `src/scene` owns the
+output-time frame plan; `src/editor.odin` owns preview, playback and the custom
+timeline node; `src/export/` renders the same ranges. See
+[`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
   sources[]                 path, duration, size, fps, audio flag
   clips[]                   source, source_in, source_out, speed, name
 editor
-  editor_state              view math, hit tests, trim session, run/cut action
-  player                    one active source: MF/DXVA reader, 4-frame queue
+  editor_state              view math, hit tests, trim/scrub session, run/cut action
+  scene.frame_at            output time -> layer list (today one opaque layer)
+  player                    one active source: MF/DXVA reader, player_state queue
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
   Thumb_Set per source      background JPEG filmstrip
   undo/redo                 clip-list snapshots
 ```
+
+`editor_player_target`, `editor_show_time` and `editor_scrub_to` consume
+`scene.frame_at` instead of re-deriving output→source mapping. Today a frame has
+one layer at opacity 1; transitions, camera and overlays extend the same layer
+list, and export compositing must consume that plan instead of duplicating the
+geometry.
 
 The timeline is gapless: a clip's output start is the sum of the previous clip
 durations. A clip's duration is `(source_out - source_in) / speed`, matching the
@@ -184,21 +192,23 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing and trim/cut sessions, preview sizing/scrub/audio-start policy, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
+| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing, trim/scrub sessions, frame plan, player queue, preview sizing/scrub/audio-start policy, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
 | 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
-| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild` for functional cases |
+| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, Debug for a functional `-Only` selection, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild`/`-ReleaseBuild` to force the mode |
 
-`src/model`, `src/editor_state`, `src/options`, `src/cli`, `src/history`,
-`src/ffmpeg`, `src/export`, `src/audio_graph`, `src/preview_policy`,
-`src/capture_options`, `src/cap_project`, `src/settings`, `src/harness`,
-`src/testargs`, `src/thumbs`, `src/headless`, `src/recorder/queue`,
-`src/recorder/wav`, `src/recorder/audio_align` and `src/recorder/pacing` are
-real packages with `@(test)` suites where the code is pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
+`src/model`, `src/editor_state`, `src/scene`, `src/player_state`, `src/options`,
+`src/cli`, `src/history`, `src/ffmpeg`, `src/export`, `src/audio_graph`,
+`src/preview_policy`, `src/capture_options`, `src/cap_project`, `src/settings`,
+`src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
+`src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align` and
+`src/recorder/pacing` are real packages with `@(test)` suites where the code is
+pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
 Media Foundation or miniaudio, and it takes `model.Timeline_Source`/
 `Timeline_Clip` directly instead of mirroring them. `preview_policy` owns the
 preview width, scrub rate/frame key/cache victim and audio-start decision;
 `audio_graph` owns the preview filter/mix strings shared with `export`'s atempo
-chain; `capture_options` maps the fps/quality dropdowns to recorder options.
+chain; `capture_options` maps the fps/quality dropdowns to recorder options;
+`scene` is the video counterpart of `audio_graph` and the compositor boundary.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
@@ -225,12 +235,14 @@ for pass/fail. The registry in `src/harness/harness.odin` drives
 kind for each case, so the inventory and its arguments are not duplicated in
 prose or in the PowerShell script. A second table, `TEST_CONFIGS`, holds only the
 rows that need scheduling data: `window`/`desktop` needs, `preferred` order,
-`timeout`, extra `args`, metric `gates`, an optional `wall` budget and
-`variant_of`/`variant_env`. `--list-tests --json` emits those fields with
-`tier`, `scope`, `package`, `needs`, `summary` and `source` for every row;
-`scope`/`package` are the tier boundary (package, `tools/headless` or app
-binary) and `check.ps1` expands the `{Threshold}` placeholders from
-`scripts/thresholds.psd1`. Entry points, tier contents and the `check.ps1`
+`realtime`, `timeout`, extra `args`, metric `gates`, an optional `wall` budget
+and `variant_of`/`variant_env`; `realtime` is what makes `check.ps1` build
+Release for that case. `--list-tests --json` emits those fields with resolved
+`args`, `timeout`, `wall` and a structured `gate_list`, plus `tier`, `scope`,
+`package`, `needs`, `summary` and `source` for every row; `--all-tiers` makes the
+tier 0-1 binary list every row. `scope`/`package` are the tier boundary (package,
+`tools/headless` or app binary) and the `{Threshold}` placeholders resolve from
+`src/harness/thresholds.odin`. Entry points, tier contents and the `check.ps1`
 schedule are in [`../README.md`](../README.md).
 
 Fixtures come from `scripts/fixtures.ps1` and are described by
@@ -258,12 +270,13 @@ two runs (or two agents) can share a machine.
 - `src/editor.odin`, `src/player.odin`, `src/decode.odin` and
   `src/preview_audio.odin` still mix UI or hardware effects with policy. The
   pure decisions live in `model` (timeline, playback selection and clock),
-  `history` (undo stack), `editor_state` (view, trim, cut transition and the
-  audio-master playhead step), `preview_policy` (sizing, scrub rate/key/victim,
-  audio start), `audio_graph`, `capture_options`, `recorder/audio_align` and
-  `recorder/pacing`; `main` applies them and keeps the BUI wiring. The next
-  seams are the player queue/staging bookkeeping and the scrub session
-  lifecycle.
+  `history` (undo stack), `editor_state` (view, trim/scrub session, cut
+  transition and the audio-master playhead step), `scene` (frame plan),
+  `player_state` (queue selection/draining and stage matching), `preview_policy`
+  (sizing, scrub rate/key/victim, audio start), `audio_graph`,
+  `capture_options`, `recorder/audio_align` and `recorder/pacing`; `main` applies
+  them and keeps the BUI wiring. The next seams are the player staging state and
+  the preview-audio session slots.
 - Preview/export parity still needs the real-media export check; the graph math
   now consumes `model.Timeline` directly, so the old mirrored types cannot drift.
 - GPL/AGPL applies to the whole linked app.

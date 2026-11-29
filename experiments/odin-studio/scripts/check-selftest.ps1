@@ -31,6 +31,49 @@ Expect-Equal "a backslash before the closing quote doubles" (ConvertTo-WindowsAr
 Expect-Equal "invariant text uses a dot" (ConvertTo-InvariantText 0.125) "0.125"
 Expect-Equal "a rooted path is unchanged" (Resolve-UserPath "C:/a/b" "C:/base") "C:\a\b"
 
+$gates = @(Convert-GateList @(
+    [pscustomobject]@{ metric = "drag_p95_ms"; min = $null; max = 26 },
+    [pscustomobject]@{ metric = "backend_mf"; min = 1; max = $null },
+    [pscustomobject]@{ metric = "report_only"; min = $null; max = $null }
+))
+Expect-Equal "a structured gate list drops unbounded rows" $gates.Count 2
+Expect-Equal "a maximum gate keeps its metric" $gates[0].Metric "drag_p95_ms"
+Expect-Equal "a maximum gate keeps its bound" $gates[0].Max 26
+Expect-Equal "a maximum gate labels in invariant text" $gates[0].Label "drag_p95_ms <= 26"
+Expect-Equal "a minimum gate keeps its bound" $gates[1].Min 1
+Expect-Equal "a minimum gate labels in invariant text" $gates[1].Label "backend_mf >= 1"
+
+$decimalGate = @(Convert-GateList @([pscustomobject]@{ metric = "wall"; min = $null; max = 0.125 }))
+Expect-Equal "a fractional bound labels in invariant text" $decimalGate[0].Label "wall <= 0.125"
+
+$modeRows = @(
+    [pscustomobject]@{ name = "commands"; realtime = $false },
+    [pscustomobject]@{ name = "decode"; realtime = $false },
+    [pscustomobject]@{ name = "player"; realtime = $true },
+    [pscustomobject]@{ name = "scrub"; realtime = $true }
+)
+
+$modeCases = @(
+    @{ Label = "tier 0 builds Debug"; TierIndex = 0; UseOnly = $false; OnlyNames = @(); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "tier 1 builds Debug"; TierIndex = 1; UseOnly = $false; OnlyNames = @(); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "full tier 2 builds Release"; TierIndex = 2; UseOnly = $false; OnlyNames = @(); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Release" },
+    @{ Label = "-Only commands builds Debug"; TierIndex = 2; UseOnly = $true; OnlyNames = @("commands"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "-Only decode builds Debug"; TierIndex = 2; UseOnly = $true; OnlyNames = @("decode"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "-Only player builds Release"; TierIndex = 2; UseOnly = $true; OnlyNames = @("player"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Release" },
+    @{ Label = "-Only commands,player builds Release"; TierIndex = 2; UseOnly = $true; OnlyNames = @("commands", "player"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Release" },
+    @{ Label = "-Perf forces Release"; TierIndex = 2; UseOnly = $true; OnlyNames = @("commands"); DebugBuild = $false; ReleaseBuild = $false; Perf = $true; Expected = "Release" },
+    @{ Label = "-ReleaseBuild forces Release"; TierIndex = 2; UseOnly = $true; OnlyNames = @("commands"); DebugBuild = $false; ReleaseBuild = $true; Perf = $false; Expected = "Release" },
+    @{ Label = "-DebugBuild forces Debug"; TierIndex = 2; UseOnly = $true; OnlyNames = @("player"); DebugBuild = $true; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "-Only names match case-insensitively"; TierIndex = 2; UseOnly = $true; OnlyNames = @("COMMANDS"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" },
+    @{ Label = "an unknown -Only name falls back to Release"; TierIndex = 2; UseOnly = $true; OnlyNames = @("nope"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Release" },
+    @{ Label = "an unknown -Only name at tier 1 stays Debug"; TierIndex = 1; UseOnly = $true; OnlyNames = @("nope"); DebugBuild = $false; ReleaseBuild = $false; Perf = $false; Expected = "Debug" }
+)
+
+foreach ($modeCase in $modeCases) {
+    $mode = Select-BuildMode -TierIndex $modeCase.TierIndex -UseOnly $modeCase.UseOnly -OnlyNames $modeCase.OnlyNames -Rows $modeRows -DebugBuild $modeCase.DebugBuild -ReleaseBuild $modeCase.ReleaseBuild -Perf $modeCase.Perf
+    Expect-Equal $modeCase.Label $mode $modeCase.Expected
+}
+
 $noisy = "stage line`n" + '{"test":"decode","tier":2,"ok":true,"seconds":0.5,"metrics":{"frames":7},"detail":""}' + "`nepilogue"
 $result = Find-JsonResult $noisy
 Expect-True "a noisy line is found" ($null -ne $result)

@@ -305,8 +305,9 @@ Landed:
   binary fails itself, so the PowerShell layer only reports the measured value.
   Tier 2 stays in Release because the player, seek, A/V and rate cases are
   real-time; `-Perf` enables the playback acceptance bars and passes
-  `scripts/thresholds.psd1`, and `-DebugBuild` is for functional cases that do
-  not need real-time pacing. App test bodies moved to `src/ui_tests.odin` (one
+  `src/harness/thresholds.odin`, and a functional `-Only` selection builds Debug
+  automatically (`-DebugBuild` forces it). App test bodies moved to
+  `src/ui_tests.odin` (one
   table for smoke/shot/player/seek/A/V/rate), `src/capture_test.odin` and
   `src/rate_test.odin`; `main.odin` only wires them. `history.Stack` owns the
   undo/redo cap and clears redo on a new edit, shared by the editor and the
@@ -333,8 +334,9 @@ Landed:
 - Scheduling data now lives in the registry. `TEST_CONFIGS` in
   `src/harness/harness.odin` carries each case's `window`/`desktop` needs,
   `preferred` order, timeout, extra args, metric gates, optional wall budget and
-  variant environment; `check.ps1` expands its `{Threshold}` placeholders from
-  `scripts/thresholds.psd1`, matches each row's scope to the binary it was
+  variant environment; the binary expands its `{Threshold}` placeholders from
+  `src/harness/thresholds.odin` and emits the resolved args, timeout, wall and a
+  structured `gate_list`; `check.ps1` matches each row's scope to the binary it was
   rebuilt against, and runs the `variant_of` rows (the two scrub backends) with
   their environment. The old `$variants`, `$gates`, `$timeouts`,
   `$preferredOrder` and per-case `switch` are gone, so adding a case is one
@@ -375,7 +377,7 @@ Landed:
   spawned thumbnail FFmpeg child, which made the atomic save rename fail with
   `Permission_Denied` (reproduced as a ~30 % save failure in the new `commands`
   case).
-- `scripts/thresholds.psd1` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 50 ms
+- `src/harness/thresholds.odin` gates MF drag p95 <= 26 ms, FFmpeg drag p95 <= 50 ms
   at the 1280x720 preview cap (the editor decodes at the drawn box), zero player
   drops, player fps within 1% of the source, player seek within the
   test's 100 ms tolerance, and A/V clock/video-follow errors <= 50 ms. The
@@ -398,6 +400,19 @@ Landed:
   The cut project is the regression for that path; the default single-fixture
   run never crosses a source boundary. Numbers are in
   [`docs/performance.md`](docs/performance.md).
+- `check.ps1 -Only` now chooses the build mode from the registry: a functional
+  selection (commands, decode, encode, mux, scale, list-sources, shot, smoke)
+  builds Debug, while any selected `realtime` row (scrub, player, seek, A/V,
+  rate, record) builds Release. `-Perf`/`-ReleaseBuild` force Release and
+  `-DebugBuild` forces Debug. `commands` dropped from ~12 s to ~5 s total.
+- `scripts/thresholds.psd1` is gone. `src/harness/thresholds.odin` owns the
+  baseline numbers, `--list-tests --json` emits resolved `args`/`timeout`/`wall`
+  plus a structured `gate_list`, and `check.ps1` only schedules and reports.
+  `--all-tiers` lets the registry binary see tier 2 before the app is built.
+- The scrub session lives in `editor_state` and the player queue in
+  `player_state`, both with tier-0 tests. `src/scene.frame_at` is the output-time
+  frame plan consumed by preview; transitions, camera and export compositing
+  extend that layer list instead of re-deriving geometry.
 
 Remaining:
 

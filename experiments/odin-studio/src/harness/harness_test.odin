@@ -61,6 +61,24 @@ test_configs_name_registered_specs :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_realtime_configs_are_hardware_cases :: proc(t: ^testing.T) {
+	realtime_count := 0
+	for config in TEST_CONFIGS {
+		if !config.realtime {
+			continue
+		}
+		realtime_count += 1
+		spec, known := test_spec_by_name(config.name)
+		testing.expectf(t, known, "realtime config %q has no registry row", config.name)
+		if known {
+			testing.expectf(t, spec.tier == .Hardware, "realtime config %q must be tier 2", config.name)
+			testing.expectf(t, spec.scope == .App || spec.scope == .Headless, "realtime config %q must be an app or headless case", config.name)
+		}
+	}
+	testing.expect(t, realtime_count > 0, "at least one config is real-time")
+}
+
+@(test)
 test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 	for config in TEST_CONFIGS {
 		if config.variant_of == "" {

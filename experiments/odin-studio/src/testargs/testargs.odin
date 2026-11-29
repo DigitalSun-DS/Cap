@@ -5,6 +5,7 @@ MAX_GATES :: 16
 Args :: struct {
 	name:                 string,
 	perf:                 bool,
+	list_all:             bool,
 	open_path:            string,
 	open_project:         string,
 	keep_project:         bool,

@@ -20,6 +20,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+$modelTimeout = 120
+$buildTimeout = 900
+$baselineCaveat = "Baseline 2026-11-28 generated testsrc2 fixture (i7-9750H / RTX 2060 laptop, Intel UHD 630 default adapter). Ceilings, not targets; re-baseline per machine/GPU. Laptop thermals move scrub p95; run one probe at a time on a Release build."
+$debugPerfCaveat = "Debug builds and tier <= 1 runs are for correctness; perf gates still report and gate but are informational, not authoritative."
+
 $studio = Split-Path -Parent $PSScriptRoot
 $outDir = $env:CAP_BUILD_DIR
 if (-not $outDir) { $outDir = Join-Path $studio ".build" }
@@ -35,7 +40,6 @@ if ($Headless) {
 $buildKeyPath = Join-Path $outDir "cap-studio.buildkey"
 $buildScript = Join-Path $studio "build.ps1"
 $fixturesScript = Join-Path $studio "scripts/fixtures.ps1"
-$thresholdsPath = Join-Path $PSScriptRoot "thresholds.psd1"
 $powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 if (-not (Test-Path -LiteralPath $powershellExe)) {
     $powershellExe = "powershell.exe"
@@ -45,6 +49,28 @@ if (-not (Test-Path -LiteralPath $taskkill)) {
     $taskkill = "taskkill.exe"
 }
 . (Join-Path $PSScriptRoot "CheckLib.ps1")
+
+function Resolve-ToolPath {
+    param([string]$Name, [string]$EnvironmentName, [string]$BundledPath)
+    $override = [Environment]::GetEnvironmentVariable($EnvironmentName, "Process")
+    if (-not [string]::IsNullOrEmpty($override)) {
+        if (Test-Path -LiteralPath $override -PathType Leaf) {
+            return [IO.Path]::GetFullPath($override)
+        }
+        return ""
+    }
+    if (Test-Path -LiteralPath $BundledPath -PathType Leaf) {
+        return [IO.Path]::GetFullPath($BundledPath)
+    }
+    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($null -ne $command) {
+        return $command.Source
+    }
+    return ""
+}
+
+$script:ffmpegPath = Resolve-ToolPath "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
+$script:ffprobePath = Resolve-ToolPath "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
 
 $script:results = New-Object System.Collections.ArrayList
 $script:runFailed = $false
@@ -67,11 +93,9 @@ if ($DebugBuild -and $ReleaseBuild) {
     exit 1
 }
 $script:buildMode = "Debug"
-if ($script:tierIndex -ge 2) { $script:buildMode = "Release" }
-if ($ReleaseBuild -or $Perf) { $script:buildMode = "Release" }
-if ($DebugBuild) { $script:buildMode = "Debug" }
-$script:buildModeForced = [bool]($DebugBuild -or $ReleaseBuild -or $Perf)
-$script:perfInformational = ($script:buildMode -eq "Debug") -or ($script:tierIndex -le 1)
+$script:buildModeReason = "unresolved"
+$script:perfInformational = $false
+$script:registryRows = @()
 
 $script:onlyNames = @()
 $script:useOnly = ($Only -ne "")
@@ -109,7 +133,6 @@ $script:skipBenchmarks = [bool]$SkipBenchmarks
 $script:playerSeconds = $PlayerSeconds
 $script:avSyncSeconds = $AvSyncSeconds
 $script:exportBppText = "default (CQ/CRF)"
-$script:thresholds = $null
 
 function Add-Result {
     param(
@@ -144,7 +167,7 @@ function Resolve-Odin {
     return $odin
 }
 
-function Get-TierZeroChecks {
+function Get-TestRegistry {
     $odin = Resolve-Odin
     if ($odin -eq "") {
         throw "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
@@ -174,13 +197,23 @@ function Get-TierZeroChecks {
             Pop-Location
         }
     }
-    $output = & $listExe --list-tests --json
+    $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
+    $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
+    $output = & $listExe --list-tests --json --all-tiers --player-seconds $playerSecondsText --av-sync-seconds $avSyncSecondsText
     if ($LASTEXITCODE -ne 0 -or $null -eq $output) {
         throw "could not read --list-tests --json from $listExe"
     }
     $rows = ConvertFrom-Json -InputObject ([string]::Join("", @($output)))
+    return $rows
+}
+
+function Get-TierZeroChecks {
+    param($Rows)
+    if ($null -eq $Rows) {
+        $Rows = @(Get-TestRegistry)
+    }
     $checks = [ordered]@{}
-    foreach ($row in $rows) {
+    foreach ($row in @($Rows)) {
         if ([int]$row.tier -eq 0 -and [string]$row.package -ne "") {
             $checks[[string]$row.name] = [string]$row.package
         }
@@ -452,6 +485,12 @@ function Invoke-CapCheck {
     }
     $checkEnvironment["CAP_TEST_DIR"] = (Join-Path $script:runDir $Name)
     $checkEnvironment["CAP_SETTINGS_PATH"] = (Join-Path $script:runDir "$Name/settings.json")
+    if ($script:ffmpegPath -ne "") {
+        $checkEnvironment["CAP_FFMPEG"] = $script:ffmpegPath
+    }
+    if ($script:ffprobePath -ne "") {
+        $checkEnvironment["CAP_FFPROBE"] = $script:ffprobePath
+    }
 
     $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $Arguments -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $checkEnvironment
     if ($run.TimedOut) {
@@ -556,18 +595,14 @@ function Write-Summary {
     $lines += "Tier: $script:tier"
     $lines += "Only: $onlyText"
     $lines += "Build: $buildText"
-    if ($script:buildModeForced) {
-        $lines += "Build mode: $($script:buildMode) (forced)"
-    } else {
-        $lines += "Build mode: $($script:buildMode)"
-    }
+    $lines += "Build mode: $($script:buildMode) ($($script:buildModeReason))"
     if ($Perf) {
         $lines += "Perf gates: enforced in the test binary (acceptance bars + thresholds)"
     } else {
         $lines += "Perf gates: off (pass -Perf to enforce the acceptance bars and thresholds)"
     }
     if ($script:perfInformational -and $Perf) {
-        $lines += "Perf gates: informational only, not authoritative ($($script:thresholds.DebugPerfCaveat))"
+        $lines += "Perf gates: informational only, not authoritative ($debugPerfCaveat)"
     }
     $lines += "Fixture: $script:fixturePath"
     if ($script:compareFixturePath -ne $script:fixturePath) {
@@ -578,7 +613,7 @@ function Write-Summary {
     $lines += "AvSyncSeconds: $script:avSyncSeconds"
     $lines += "ExportBpp: $script:exportBppText"
     $lines += "Benchmarks: $(if ($script:skipBenchmarks) { 'skipped (-SkipBenchmarks)' } else { 'run' })"
-    $lines += "Thresholds: $thresholdsPath"
+    $lines += "Thresholds: registry baseline (src/harness/thresholds.odin)"
     $lines += ""
     $lines += @(Format-ResultTable $script:results)
     $lines += ""
@@ -604,7 +639,7 @@ function Write-Summary {
         }
     }
     $lines += ""
-    $lines += "Caveat: $($script:thresholds.Caveat)"
+    $lines += "Caveat: $baselineCaveat"
     $overall = "PASS"
     if ($script:runFailed) {
         $overall = "FAIL"
@@ -613,60 +648,6 @@ function Write-Summary {
 
     $summaryPath = Join-Path $RunDirectory "summary.txt"
     [IO.File]::WriteAllLines($summaryPath, [string[]]$lines, [Text.Encoding]::UTF8)
-}
-
-$thresholds = $null
-try {
-    $thresholds = Import-PowerShellDataFile -Path $thresholdsPath
-} catch {
-    Write-Host "check.ps1: could not read ${thresholdsPath}: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
-}
-$script:thresholds = $thresholds
-
-function Get-ThresholdValue {
-    param([hashtable]$Table, [string]$Key)
-    if (-not $Table.ContainsKey($Key)) {
-        throw "thresholds.psd1 is missing '$Key'"
-    }
-    return $Table[$Key]
-}
-
-try {
-    $mfP95 = [double](Get-ThresholdValue $thresholds "MfDragP95Ms")
-    $ffmpegP95 = [double](Get-ThresholdValue $thresholds "FfmpegDragP95Ms")
-    $playerMaxDrops = [int](Get-ThresholdValue $thresholds "PlayerMaxDrops")
-    $seekTolerance = [double](Get-ThresholdValue $thresholds "PlayerSeekToleranceSeconds")
-    $avAudioLimit = [double](Get-ThresholdValue $thresholds "AvSyncAudioLimitMs")
-    $avVideoLimit = [double](Get-ThresholdValue $thresholds "AvSyncVideoLimitMs")
-    $seekGate = [double](Get-ThresholdValue $thresholds "ScrubSeekGateMs")
-    $exportMaxWall = [double](Get-ThresholdValue $thresholds "ExportMaxWallSeconds")
-    $benchSteps = [int](Get-ThresholdValue $thresholds "BenchSteps")
-    $benchStepFrames = [int](Get-ThresholdValue $thresholds "BenchStepFrames")
-    $modelTimeout = [double](Get-ThresholdValue $thresholds "ModelTimeoutSeconds")
-    $buildTimeout = [double](Get-ThresholdValue $thresholds "BuildTimeoutSeconds")
-    $smokeTimeout = [double](Get-ThresholdValue $thresholds "SmokeTimeoutSeconds")
-    $decodeTimeout = [double](Get-ThresholdValue $thresholds "DecodeTimeoutSeconds")
-    $decodeCompareTimeout = [double](Get-ThresholdValue $thresholds "DecodeCompareTimeoutSeconds")
-    $scrubTimeout = [double](Get-ThresholdValue $thresholds "ScrubTimeoutSeconds")
-    $playerTimeoutBase = [double](Get-ThresholdValue $thresholds "PlayerTimeoutBaseSeconds")
-    $avSyncTimeoutBase = [double](Get-ThresholdValue $thresholds "AvSyncTimeoutBaseSeconds")
-    $playerSeekTimeout = [double](Get-ThresholdValue $thresholds "PlayerSeekTimeoutSeconds")
-    $exportTimeout = [double](Get-ThresholdValue $thresholds "ExportTimeoutSeconds")
-
-    if ($mfP95 -le 0 -or $ffmpegP95 -le 0) { throw "scrub p95 thresholds must be positive" }
-    if ($playerMaxDrops -lt 0) { throw "PlayerMaxDrops must be zero or greater" }
-    if ($seekTolerance -le 0) { throw "PlayerSeekToleranceSeconds must be positive" }
-    if ($avAudioLimit -le 0 -or $avVideoLimit -le 0) { throw "A/V sync limits must be positive" }
-    if ($seekGate -lt 0 -or $exportMaxWall -lt 0) { throw "optional gates must be zero or greater" }
-    if ($benchSteps -lt 1 -or $benchStepFrames -lt 1) { throw "benchmark steps must be at least one" }
-    $timeouts = @($modelTimeout, $buildTimeout, $smokeTimeout, $decodeTimeout, $decodeCompareTimeout, $scrubTimeout, $playerTimeoutBase, $avSyncTimeoutBase, $playerSeekTimeout, $exportTimeout)
-    foreach ($timeout in $timeouts) {
-        if ($timeout -le 0) { throw "all harness timeouts must be positive" }
-    }
-} catch {
-    Write-Host "check.ps1: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
 }
 
 if ($PlayerSeconds -le 0) {
@@ -698,7 +679,8 @@ New-Item -ItemType Directory -Force -Path $script:runDir | Out-Null
 
 $packageListError = ""
 try {
-    $script:packageChecks = Get-TierZeroChecks
+    $script:registryRows = @(Get-TestRegistry)
+    $script:packageChecks = Get-TierZeroChecks -Rows $script:registryRows
 } catch {
     $packageListError = $_.Exception.Message
 }
@@ -707,6 +689,26 @@ if ($packageListError -ne "") {
     Write-Host "check.ps1: $packageListError" -ForegroundColor Red
     exit 1
 }
+
+$script:buildMode = Select-BuildMode -TierIndex $script:tierIndex -UseOnly $script:useOnly -OnlyNames $script:onlyNames -Rows $script:registryRows -DebugBuild ([bool]$DebugBuild) -ReleaseBuild ([bool]$ReleaseBuild) -Perf ([bool]$Perf)
+$script:onlyRealtime = $false
+if ($script:useOnly) {
+    $script:onlyRealtime = @($script:registryRows | Where-Object { $script:onlyNames -contains ([string]$_.name).ToLowerInvariant() -and [bool]$_.realtime }).Count -gt 0
+}
+if ($DebugBuild) {
+    $script:buildModeReason = "forced by -DebugBuild"
+} elseif ($ReleaseBuild) {
+    $script:buildModeReason = "forced by -ReleaseBuild"
+} elseif ($Perf) {
+    $script:buildModeReason = "forced by -Perf"
+} elseif ($script:useOnly -and $script:onlyRealtime) {
+    $script:buildModeReason = "auto: real-time -Only selection"
+} elseif ($script:useOnly) {
+    $script:buildModeReason = "auto: functional -Only selection"
+} else {
+    $script:buildModeReason = "auto: tier $($script:tierIndex)"
+}
+$script:perfInformational = ($script:buildMode -eq "Debug") -or ($script:tierIndex -le 1)
 $script:packageChecks["packages"] = "tools/test-all"
 $appOnlyNames = @($script:onlyNames | Where-Object { -not $script:packageChecks.Contains($_) })
 if ($script:useOnly) {
@@ -856,9 +858,9 @@ try {
             }
         } else {
             if ($script:buildMode -eq "Release") {
-                Write-Host "Building Release (build.ps1 -Release -NoRun) ..."
+                Write-Host "Building Release ($($script:buildModeReason); build.ps1 -Release -NoRun) ..."
             } else {
-                Write-Host "Building Debug (build.ps1 -NoRun) ..."
+                Write-Host "Building Debug ($($script:buildModeReason); build.ps1 -NoRun) ..."
             }
             $buildOut = Join-Path $script:runDir "build.out.log"
             $buildErr = Join-Path $script:runDir "build.err.log"
@@ -896,14 +898,7 @@ try {
     }
 
     if ($canRun -and -not $script:modelOnly) {
-        $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
-        $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
-
-        $registryOutput = & $exe --list-tests --json
-        if ($LASTEXITCODE -ne 0 -or $null -eq $registryOutput) {
-            throw "could not read --list-tests --json from $exe"
-        }
-        $registry = ConvertFrom-Json -InputObject ([string]::Join("", @($registryOutput)))
+        $registry = $script:registryRows
 
         if ($script:skipBenchmarks) {
             Write-Host "Skipping the two scrub benchmarks (-SkipBenchmarks)."
@@ -927,63 +922,6 @@ try {
             }
         }
 
-        $substitutions = @{
-            PlayerSeconds        = $playerSecondsText
-            AvSyncSeconds        = $avSyncSecondsText
-            PlayerTimeoutSeconds = ConvertTo-InvariantText ($playerTimeoutBase + $PlayerSeconds)
-            AvSyncTimeoutSeconds = ConvertTo-InvariantText ($avSyncTimeoutBase + $AvSyncSeconds)
-            PlayerSeekDeltaMs    = ConvertTo-InvariantText ($seekTolerance * 1000)
-        }
-        foreach ($key in $thresholds.Keys) {
-            if (-not $substitutions.ContainsKey($key)) {
-                $substitutions[$key] = $thresholds[$key]
-            }
-        }
-
-        $expandTemplate = {
-            param([string]$Text)
-            if ([string]::IsNullOrEmpty($Text)) {
-                return ""
-            }
-            return [regex]::Replace($Text, '\{([A-Za-z0-9_]+)\}', {
-                param($match)
-                $key = $match.Groups[1].Value
-                if (-not $substitutions.ContainsKey($key)) {
-                    throw "the test registry references unknown value '$key'"
-                }
-                return (ConvertTo-InvariantText ([double]$substitutions[$key]))
-            })
-        }
-
-        $parseGates = {
-            param([string]$Spec)
-            $parsed = @()
-            foreach ($part in ($Spec -split ';')) {
-                $item = $part.Trim()
-                if ($item -eq "") { continue }
-                $optional = $false
-                if ($item.StartsWith("?")) {
-                    $optional = $true
-                    $item = $item.Substring(1)
-                }
-                $match = [regex]::Match($item, '^([A-Za-z0-9_]+)(>=|=)(.+)$')
-                if (-not $match.Success) {
-                    throw "invalid gate '$item' in the test registry"
-                }
-                $metric = $match.Groups[1].Value
-                $value = [double]($match.Groups[3].Value)
-                if ($optional -and $value -le 0) {
-                    continue
-                }
-                if ($match.Groups[2].Value -eq ">=") {
-                    $parsed += @{ Metric = $metric; Min = $value; Label = ("{0} >= {1}" -f $metric, $value) }
-                } else {
-                    $parsed += @{ Metric = $metric; Max = $value; Label = ("{0} <= {1}" -f $metric, $value) }
-                }
-            }
-            return $parsed
-        }
-
         $checks = @()
         $allowedScopes = @("headless", "app")
         if ($Headless) {
@@ -1005,7 +943,7 @@ try {
                     $checkArguments += "--perf"
                 }
                 $checkArguments += @(& $sourceArgumentsFor ([string]$spec.source))
-                $extra = @((& $expandTemplate ([string]$row.args)) -split '\s+' | Where-Object { $_ -ne "" })
+                $extra = @(([string]$row.args) -split '\s+' | Where-Object { $_ -ne "" })
                 if ($extra.Count -gt 0) {
                     $checkArguments += @($extra)
                 }
@@ -1024,11 +962,11 @@ try {
                 }
 
                 $context = @{}
-                $rowGates = @(& $parseGates (& $expandTemplate ([string]$row.gates)))
+                $rowGates = @(Convert-GateList $row.gate_list)
                 if ($rowGates.Count -gt 0) {
                     $context["Gates"] = $rowGates
                 }
-                $wallText = & $expandTemplate ([string]$row.wall)
+                $wallText = [string]$row.wall
                 if ($wallText -ne "" -and [double]$wallText -gt 0) {
                     $context["MaxWallSeconds"] = [double]$wallText
                 }
@@ -1042,7 +980,7 @@ try {
                     }
                 }
 
-                $timeout = [double](& $expandTemplate ([string]$row.timeout))
+                $timeout = [double]([string]$row.timeout)
                 if ($timeout -le 0) {
                     throw "the test registry gives $($row.name) no timeout"
                 }

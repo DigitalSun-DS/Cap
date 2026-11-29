@@ -42,6 +42,8 @@ parse :: proc(argv: []string) -> Result {
 			result.json = true
 		case "--perf":
 			result.args.perf = true
+		case "--all-tiers":
+			result.args.list_all = true
 		case "--open":
 			if index + 1 < len(argv) {
 				index += 1

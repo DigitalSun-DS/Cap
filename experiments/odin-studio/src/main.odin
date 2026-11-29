@@ -1165,9 +1165,11 @@ main :: proc() {
 			os.exit(2)
 		}
 		if parsed.json {
-			harness.test_list_json()
+			if !harness.test_list_json(2, &parsed.args) {
+				os.exit(2)
+			}
 		} else {
-			harness.test_list()
+			harness.test_list(2, parsed.args.list_all)
 		}
 		return
 	case .Set_Output:

@@ -7,6 +7,8 @@ import "../../src/harness"
 PACKAGES :: [?]string {
 	"src/model",
 	"src/editor_state",
+	"src/scene",
+	"src/player_state",
 	"src/options",
 	"src/cli",
 	"src/ffmpeg",

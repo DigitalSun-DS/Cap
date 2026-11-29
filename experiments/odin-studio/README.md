@@ -40,23 +40,27 @@ change the Rust desktop app; it adds a parallel implementation under
   default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests` prints the registry with
-  tier/scope/window/desktop/needs/source/summary; `--list-tests --json` adds
-  `scope`, `package`, `source`, `window`, `desktop`, `preferred`, `timeout`,
-  `args`, `gates`, `wall`, `variant_of` and `variant_env` on every row, and
+  tier/scope/window/desktop/mode/needs/source/summary; `--list-tests --json` adds
+  `scope`, `package`, `source`, `window`, `desktop`, `preferred`, `realtime`,
+  resolved `timeout`, `args`, raw `gates`, a structured `gate_list`, `wall`,
+  `variant_of` and `variant_env` on every row, and
   `--test <name>` runs one case. The registry's `source` kind selects the media argument
   (`--open <fixture>`, `--open <compare fixture>`, `--open <cap project>`, the
-  selected project, or none) and all numeric defaults live in `src/testargs`, so
+  selected project, or none) and numeric defaults live in `src/testargs` and
+  `src/harness/thresholds.odin`, so
   a new case is one row plus its runner. Per-case scheduling data lives in the
   same registry: `timeout`, extra `args`, `gates`, an optional `wall` budget and
-  `desktop`/`window` needs; `scripts/check.ps1` expands the `{Threshold}`
-  placeholders from `scripts/thresholds.psd1` and passes `--gate` only with
-  `-Perf`. A `variant_of` row runs the base case with `variant_env`, so the two
-  scrub backends are data, not script branches. `--gate name=max` and
+  `desktop`/`window` needs; the binary resolves the `{Threshold}`
+  placeholders from `src/harness/thresholds.odin` and `scripts/check.ps1` passes
+  `--gate` only with `-Perf`. `--all-tiers` makes the tier 0-1 list binary
+  emit every tier. A `variant_of` row runs the base case with `variant_env`, so
+  the two scrub backends are data, not script branches. `--gate name=max` and
   `--gate name>=min` assert named metrics inside the test binary. Tier 0 rows
   run as `odin test <package>`, tier 1 rows in `tools/headless` and tier 2 rows
   in the app binary; the scheduler matches the row scope to the binary. Pure
   suites also run as packages: `odin test src/model`,
-  `odin test src/editor_state`, `odin test src/options`, `odin test src/cli`,
+  `odin test src/editor_state`, `odin test src/scene`,
+  `odin test src/player_state`, `odin test src/options`, `odin test src/cli`,
   `odin test src/ffmpeg`, `odin test src/export`, `odin test src/audio_graph`,
   `odin test src/capture_options`, `odin test src/preview_policy`,
   `odin test src/recorder/audio_align` and `odin test src/recorder/pacing` need
@@ -264,11 +268,14 @@ the software checks: export, project, Cap write, thumbnails, Cap import and
 edit. Tier 2 builds the app and runs the hardware suite serially: smoke, decode,
 decode compare, scrub MF, scrub FFmpeg (`CAP_SCRUB_DECODER=ffmpeg`), player,
 player seek, A/V sync and export. Tier 0/1 default to Debug; tier 2 defaults to
-Release because the player, seek, A/V and rate cases are real-time. Correctness
+Release because the player, seek, A/V and rate cases are real-time. A `-Only`
+selection of functional app cases (commands, encode, mux, scale, list-sources,
+decode, decode-compare, shot, smoke) builds Debug automatically, while a
+selection that includes a real-time case builds Release; `-Perf`/`-ReleaseBuild`
+force Release and `-DebugBuild` forces Debug. Correctness
 holds in every run; `-Perf` additionally enables the playback acceptance bars
-and the numeric thresholds from `scripts/thresholds.psd1`. Use `-DebugBuild`
-for quick functional runs of the non-real-time cases (smoke, decode, decode
-compare, export, project, edit). Tier 2 needs an unlocked interactive desktop;
+and the numeric thresholds from `src/harness/thresholds.odin`. Tier 2 needs an
+unlocked interactive desktop;
 the runner reports `desktop: locked` and skips the GPU cases instead of
 attributing the failure to the app. Every child has
 a timeout and its own `CAP_TEST_DIR` / `CAP_SETTINGS_PATH`; only the started PID
@@ -276,8 +283,9 @@ tree is killed, so two agents can run concurrently in different worktrees. Logs
 and `summary.txt` are written under `.build/checks/<timestamp>/`. Every
 converted test prints one JSON result line; gates are passed to the test binary
 as `--gate name=max` / `--gate name>=min`, so the assertion lives in the test
-and the script only reports the measured value. The machine/thermal caveat
-lives in `scripts/thresholds.psd1`.
+and the script only reports the measured value. The numeric baseline lives in
+`src/harness/thresholds.odin`; the machine/thermal caveat is a `check.ps1`
+constant.
 `scripts/check-selftest.ps1` tests the runner itself — Windows argument quoting,
 JSON result parsing and suite-summary parsing — and runs as part of a full
 tier 0 pass.
@@ -290,8 +298,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 0
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only packages
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only export-unit
 
-# one functional app case in Debug (real-time cases need Release)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only decode -DebugBuild
+# one functional app case: -Only picks the Debug build automatically
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only decode
 
 # one app case with the Release build and its metric gates
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
@@ -364,7 +372,9 @@ src/editor.odin        preview, timeline, playback, scrub coordination
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
-src/editor_state/      view math, hit testing, trim session, cut transitions, @(test)
+src/editor_state/      view math, hit testing, trim/scrub sessions, cut transitions, @(test)
+src/scene/             pure output-time frame plan and layer mapping, @(test)
+src/player_state/      pure player queue selection, draining and stage matching, @(test)
 src/options/           CAP_* environment parsing and defaults, @(test)
 src/cli/               shared argument parsing and defaults, @(test)
 src/history/           undo/redo stack over timeline clips, @(test)
