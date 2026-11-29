@@ -5,6 +5,8 @@ import "core:strconv"
 import "../harness"
 import "../testargs"
 
+SUITE_PATH :: "src/cli"
+
 Command :: enum u8 {
 	Ui,
 	List_Tests,

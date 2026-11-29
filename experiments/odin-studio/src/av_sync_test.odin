@@ -84,9 +84,10 @@ run_video_sync_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 	perf: bool,
+	name := "av-sync",
 ) {
 	av_sync_perf = perf
-	harness.test_begin("av-sync", .Hardware)
+	harness.test_begin(name, .Hardware)
 	if path == "" && project_path == "" {
 		harness.test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()

@@ -156,11 +156,3 @@ test_clear_and_release_presenting_restore_all_slots :: proc(t: ^testing.T) {
 	testing.expect(t, queue.free_len == SLOTS, "every slot is free again")
 	testing.expect(t, valid(&queue), "the cleared queue is valid")
 }
-
-@(test)
-test_stage_matches_path_and_target :: proc(t: ^testing.T) {
-	testing.expect(t, stage_matches(true, "a.mp4", "a.mp4", 2, 2.01, 0.05), "a ready stage within tolerance matches")
-	testing.expect(t, !stage_matches(false, "a.mp4", "a.mp4", 2, 2, 0.05), "an unready stage does not match")
-	testing.expect(t, !stage_matches(true, "a.mp4", "b.mp4", 2, 2, 0.05), "a different path does not match")
-	testing.expect(t, !stage_matches(true, "a.mp4", "a.mp4", 2, 2.2, 0.05), "a target outside tolerance does not match")
-}

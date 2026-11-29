@@ -66,6 +66,7 @@ function Copy-BuiLibCache {
         Copy-Item -LiteralPath (Join-Path $Dir $name) -Destination $temporary -Force
         Move-Item -LiteralPath $temporary -Destination (Join-Path $libDir $name) -Force
     }
+    Set-Content -LiteralPath (Join-Path $libDir ".bui-key") -Value $cacheKey -Encoding ASCII
 }
 
 function Save-BuiLibCache {
@@ -170,13 +171,23 @@ if (-not $OdinOnly) {
         Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-elseif (-not (Test-Path (Join-Path $libDir "bui_kit.lib"))) {
-    if (Test-BuiLibCache $cacheDir) {
-        Copy-BuiLibCache $cacheDir
-        Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
+else {
+    if (-not (Test-Path (Join-Path $libDir "bui_kit.lib"))) {
+        if (Test-BuiLibCache $cacheDir) {
+            Copy-BuiLibCache $cacheDir
+            Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
+        }
+        else {
+            throw "-OdinOnly needs src/lib/bui_kit.lib; run build.ps1 -BuildOnly once first."
+        }
     }
-    else {
-        throw "-OdinOnly needs src/lib/bui_kit.lib; run build.ps1 -BuildOnly once first."
+    $buiKeyPath = Join-Path $libDir ".bui-key"
+    $stamp = $null
+    if (Test-Path -LiteralPath $buiKeyPath) {
+        $stamp = (Get-Content -LiteralPath $buiKeyPath -Raw).Trim()
+    }
+    if ($stamp -ne $cacheKey) {
+        throw "src/lib is stale for this BUI commit/patch; run build.ps1 -NoRun (without -OdinOnly)"
     }
 }
 

@@ -61,6 +61,32 @@ test_configs_name_registered_specs :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_app_specs_have_a_config :: proc(t: ^testing.T) {
+	for spec in TEST_SPECS {
+		if spec.scope != .App {
+			continue
+		}
+		_, found := config_for(spec.name)
+		testing.expectf(t, found, "app case %q has no TEST_CONFIGS row", spec.name)
+	}
+}
+
+@(test)
+test_spec_names_and_flags_are_unique :: proc(t: ^testing.T) {
+	for spec, index in TEST_SPECS {
+		for other, other_index in TEST_SPECS {
+			if index == other_index {
+				continue
+			}
+			testing.expectf(t, spec.name != other.name, "duplicate spec name %q", spec.name)
+			if spec.flag != "" {
+				testing.expectf(t, spec.flag != other.flag, "duplicate spec flag %q", spec.flag)
+			}
+		}
+	}
+}
+
+@(test)
 test_realtime_configs_are_hardware_cases :: proc(t: ^testing.T) {
 	realtime_count := 0
 	for config in TEST_CONFIGS {

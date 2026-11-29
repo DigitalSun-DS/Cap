@@ -436,6 +436,37 @@ function Invoke-SelfCheck {
     Add-Result -Check "selftest" -Status "PASS" -Measured "runner helpers" -Limit "-" -Seconds $run.Seconds
 }
 
+function Test-FixtureHashes {
+    param([string[]]$FixturePaths)
+    $manifestPath = Join-Path $studio "scripts/fixtures.manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        return
+    }
+    $manifest = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $manifestPath -Raw)
+    $entries = @{}
+    foreach ($entry in @($manifest.fixtures)) {
+        $entries[[string]$entry.name] = $entry
+    }
+    foreach ($path in $FixturePaths) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            continue
+        }
+        $name = Split-Path -Leaf $path
+        if (-not $entries.ContainsKey($name)) {
+            continue
+        }
+        $entry = $entries[$name]
+        $item = Get-Item -LiteralPath $path
+        if ([int64]$item.Length -ne [int64]$entry.bytes) {
+            throw "fixture $name is $($item.Length) bytes, manifest says $($entry.bytes); run scripts/fixtures.ps1 -Force"
+        }
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne [string]$entry.sha256) {
+            throw "fixture $name hash $hash does not match the manifest; run scripts/fixtures.ps1 -Force"
+        }
+    }
+}
+
 function Initialize-Fixtures {
     param([string[]]$FixturePaths)
     $missing = @($FixturePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
@@ -444,8 +475,12 @@ function Initialize-Fixtures {
     }
     $generatedFixtures = @(
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-320x180-30.mp4")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-b-320x180-30.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4"))
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-b-1080p60.mp4")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-project.capodin.json")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json"))
     )
     if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($FixturePaths[0])) {
         throw "fixture not found: $($missing -join ', ') (only generated fixtures are created automatically)"
@@ -597,12 +632,13 @@ function Write-Summary {
     $lines += "Build: $buildText"
     $lines += "Build mode: $($script:buildMode) ($($script:buildModeReason))"
     if ($Perf) {
-        $lines += "Perf gates: enforced in the test binary (acceptance bars + thresholds)"
+        if ($script:perfInformational) {
+            $lines += "Gates: always gates enforced; perf gates informational only, not authoritative ($debugPerfCaveat)"
+        } else {
+            $lines += "Gates: always gates enforced; perf gates enforced (acceptance bars + thresholds)"
+        }
     } else {
-        $lines += "Perf gates: off (pass -Perf to enforce the acceptance bars and thresholds)"
-    }
-    if ($script:perfInformational -and $Perf) {
-        $lines += "Perf gates: informational only, not authoritative ($debugPerfCaveat)"
+        $lines += "Gates: always gates enforced; perf gates off (pass -Perf to enforce the acceptance bars and thresholds)"
     }
     $lines += "Fixture: $script:fixturePath"
     if ($script:compareFixturePath -ne $script:fixturePath) {
@@ -749,13 +785,50 @@ $script:compareFixturePath = $script:fixturePath
 if ([IO.Path]::GetFullPath($script:fixturePath) -eq $defaultFixturePath) {
     $script:compareFixturePath = Join-Path (Split-Path -Parent $script:fixturePath) "bars-1080p60.mp4"
 }
+$fixtureDir = Split-Path -Parent $script:fixturePath
+$defaultFixtureDir = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures"))
+$isDefaultFixtureDir = [string]::Equals([IO.Path]::GetFullPath($fixtureDir), $defaultFixtureDir, [StringComparison]::OrdinalIgnoreCase)
+$script:cutProjectPath = Join-Path $defaultFixtureDir "cut-project.capodin.json"
+if ($script:openProjectPath -ne "") {
+    $script:cutProjectPath = $script:openProjectPath
+}
+$script:tinyCutProjectPath = Join-Path $defaultFixtureDir "cut-tiny-project.capodin.json"
 if (-not $script:modelOnly) {
+    $selectedNeedsCut = $false
+    $selectedNeedsTinyCut = $false
+    $selectedNeedsCompare = $false
+    foreach ($row in @($script:registryRows)) {
+        if (-not [bool]$row.json) { continue }
+        if ([string]$row.scope -eq "package") { continue }
+        if ($Headless -and [string]$row.scope -ne "headless") { continue }
+        if ([int]$row.tier -lt 1 -or [int]$row.tier -gt $script:tierIndex) { continue }
+        if ($script:useOnly -and -not ($script:onlyNames -contains ([string]$row.name).ToLowerInvariant())) { continue }
+        if ([string]$row.variant_of -ne "") { continue }
+        switch ([string]$row.source) {
+            "cut_project" { $selectedNeedsCut = $true }
+            "tiny_cut_project" { $selectedNeedsTinyCut = $true }
+            "compare_file" { $selectedNeedsCompare = $true }
+        }
+    }
     $requiredFixtures = @($script:fixturePath)
-    if ($script:tierIndex -ge 2 -and $script:compareFixturePath -ne $script:fixturePath) {
+    if ($selectedNeedsTinyCut) {
+        $requiredFixtures += @(
+            $script:tinyCutProjectPath,
+            (Join-Path $defaultFixtureDir "tiny-b-320x180-30.mp4")
+        )
+    }
+    if ($selectedNeedsCompare -and $script:compareFixturePath -ne $script:fixturePath) {
         $requiredFixtures += $script:compareFixturePath
+    }
+    if ($selectedNeedsCut) {
+        $requiredFixtures += $script:cutProjectPath
+        if ($script:openProjectPath -eq "") {
+            $requiredFixtures += (Join-Path $defaultFixtureDir "sync-b-1080p60.mp4")
+        }
     }
     try {
         Initialize-Fixtures $requiredFixtures
+        Test-FixtureHashes $requiredFixtures
     } catch {
         $preflightErrors += $_.Exception.Message
     }
@@ -918,6 +991,8 @@ try {
                 "compare_file" { return @("--open", $script:compareFixturePath) }
                 "cap_project" { return @("--open", $script:capProjectPath) }
                 "file_or_project" { return $sourceArguments }
+                "cut_project" { return @("--open-project", $script:cutProjectPath) }
+                "tiny_cut_project" { return @("--open-project", $script:tinyCutProjectPath) }
                 default { return @() }
             }
         }
@@ -938,6 +1013,16 @@ try {
             $rows += @($registry | Where-Object { [string]$_.variant_of -eq [string]$spec.name })
 
             foreach ($row in $rows) {
+                $sourceKind = [string]$spec.source
+                $sourceProject = ""
+                if ($sourceKind -eq "cut_project") {
+                    $sourceProject = $script:cutProjectPath
+                } elseif ($sourceKind -eq "tiny_cut_project") {
+                    $sourceProject = $script:tinyCutProjectPath
+                }
+                if ($sourceProject -ne "" -and -not (Test-Path -LiteralPath $sourceProject -PathType Leaf)) {
+                    continue
+                }
                 $checkArguments = @("--test", [string]$spec.name)
                 if ($Perf) {
                     $checkArguments += "--perf"
@@ -957,26 +1042,29 @@ try {
                     }
                     $checkEnvironment[$assignment.Substring(0, $split)] = $assignment.Substring($split + 1)
                 }
-                if ($row.name -eq "export" -and $null -ne $exportBppValue) {
+                if (($spec.name -eq "export" -or $spec.name -eq "export-cut") -and $null -ne $exportBppValue) {
                     $checkEnvironment["CAP_EXPORT_BPP"] = $exportBppValue
                 }
 
                 $context = @{}
                 $rowGates = @(Convert-GateList $row.gate_list)
-                if ($rowGates.Count -gt 0) {
-                    $context["Gates"] = $rowGates
+                $perfGates = @(Convert-GateList $row.perf_gate_list)
+                $passGates = @($rowGates)
+                if ($Perf) {
+                    $passGates += $perfGates
+                }
+                if ($passGates.Count -gt 0) {
+                    $context["Gates"] = $passGates
                 }
                 $wallText = [string]$row.wall
                 if ($wallText -ne "" -and [double]$wallText -gt 0) {
                     $context["MaxWallSeconds"] = [double]$wallText
                 }
-                if ($Perf) {
-                    foreach ($gate in $rowGates) {
-                        if ($gate.ContainsKey("Max")) {
-                            $checkArguments += @("--gate", ("{0}={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Max))))
-                        } else {
-                            $checkArguments += @("--gate", ("{0}>={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Min))))
-                        }
+                foreach ($gate in $passGates) {
+                    if ($gate.ContainsKey("Max")) {
+                        $checkArguments += @("--gate", ("{0}={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Max))))
+                    } else {
+                        $checkArguments += @("--gate", ("{0}>={1}" -f $gate.Metric, (ConvertTo-InvariantText ([double]$gate.Min))))
                     }
                 }
 

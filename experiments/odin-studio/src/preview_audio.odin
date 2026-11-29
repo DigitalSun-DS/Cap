@@ -14,6 +14,7 @@ import ma "vendor:miniaudio"
 
 import "audio_graph"
 import "ffmpeg"
+import "preview_audio_state"
 import "preview_policy"
 import "settings"
 
@@ -511,7 +512,10 @@ preview_audio_prepare :: proc(
 	if !preview_audio_device() {
 		return false
 	}
-	slot := 1 - preview_audio.active
+	slot, slot_ok := preview_audio_state.inactive_slot(preview_audio.active)
+	if !slot_ok {
+		return false
+	}
 	preview_audio_session_stop(&preview_audio.sessions[slot])
 	if !preview_audio_session_begin(
 		&preview_audio.sessions[slot],
@@ -541,14 +545,21 @@ preview_audio_pending_ready :: proc() -> bool {
 preview_audio_activate_pending :: proc(output_position: f64) -> bool {
 	audio := &preview_audio
 	pending := preview_audio_pending_session()
-	if pending == nil || pending.worker == nil {
+	if pending == nil {
 		return false
 	}
 	pending_index := preview_audio.pending
 	buffered := f64(
 		sync.atomic_load(&pending.write_frame) - sync.atomic_load(&pending.read_frame),
 	) / PREVIEW_AUDIO_RATE
-	if buffered <= 0.01 && !bool(sync.atomic_load(&pending.eof)) {
+	_, next_index, activation_ok := preview_audio_state.activate(
+		sync.atomic_load(&audio.active),
+		pending_index,
+		pending.worker != nil,
+		buffered,
+		bool(sync.atomic_load(&pending.eof)),
+	)
+	if !activation_ok {
 		return false
 	}
 	current := preview_audio_current()
@@ -557,7 +568,7 @@ preview_audio_activate_pending :: proc(output_position: f64) -> bool {
 	pending.signed_latency = true
 	sync.atomic_store(&pending.active, true)
 	swap_start := time.tick_now()
-	sync.atomic_store(&audio.active, pending_index)
+	sync.atomic_store(&audio.active, next_index)
 	audio.pending = -1
 	sync.atomic_store(&current.active, false)
 	preview_audio_session_stop_async(current)
@@ -732,16 +743,13 @@ preview_audio_buffered_seconds :: proc() -> f64 {
 preview_audio_position :: proc() -> f64 {
 	session := preview_audio_current()
 	read := sync.atomic_load(&session.read_frame)
-	if session.signed_latency {
-		return session.base_output +
-			(f64(read) - f64(preview_audio.latency_frames)) / PREVIEW_AUDIO_RATE
-	}
-	if read > preview_audio.latency_frames {
-		read -= preview_audio.latency_frames
-	} else {
-		read = 0
-	}
-	return session.base_output + f64(read) / PREVIEW_AUDIO_RATE
+	return preview_audio_state.position(
+		session.base_output,
+		read,
+		preview_audio.latency_frames,
+		session.signed_latency,
+		PREVIEW_AUDIO_RATE,
+	)
 }
 
 preview_audio_starved_seconds :: proc() -> f64 {

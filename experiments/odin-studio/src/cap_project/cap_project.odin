@@ -14,6 +14,8 @@ import "../export"
 import "../ffmpeg"
 import "../model"
 
+SUITE_PATH :: "src/cap_project"
+
 CAP_META_FILE :: "recording-meta.json"
 CAP_CONFIG_FILE :: "project-config.json"
 CAP_NAME_MAX_BYTES :: 100

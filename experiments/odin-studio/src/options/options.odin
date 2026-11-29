@@ -6,6 +6,8 @@ import "core:strings"
 
 import "../model"
 
+SUITE_PATH :: "src/options"
+
 Options :: struct {
 	ffmpeg:          string,
 	ffprobe:         string,

@@ -26,6 +26,8 @@ test_registry_templates_expand :: proc(t: ^testing.T) {
 		testing.expectf(t, args_ok, "%s has an unknown argument placeholder", config.name)
 		_, gates_ok := expand_gate_list(config.gates, &args)
 		testing.expectf(t, gates_ok, "%s has an unknown gate placeholder", config.name)
+		_, perf_gates_ok := expand_gate_list(config.perf_gates, &args)
+		testing.expectf(t, perf_gates_ok, "%s has an unknown perf gate placeholder", config.name)
 		timeout := config.timeout
 		if timeout == "" {
 			timeout = DEFAULT_TEST_TIMEOUT
@@ -101,7 +103,7 @@ test_gate_list_skips_zero_optional_gates :: proc(t: ^testing.T) {
 test_registry_scrub_gates_match_the_baseline :: proc(t: ^testing.T) {
 	args := testargs.defaults()
 	config, _ := config_for("scrub")
-	gates, ok := expand_gate_list(config.gates, &args)
+	gates, ok := expand_gate_list(config.perf_gates, &args)
 	testing.expect(t, ok, "the scrub gates expand")
 	if !ok {
 		return

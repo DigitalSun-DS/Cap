@@ -2,32 +2,52 @@ package main
 
 import "core:testing"
 
+import "../../src/audio_graph"
+import "../../src/cap_project"
+import "../../src/capture_options"
+import "../../src/cli"
+import "../../src/editor_state"
+import "../../src/export"
+import "../../src/ffmpeg"
 import "../../src/harness"
+import "../../src/history"
+import "../../src/model"
+import "../../src/options"
+import "../../src/player_state"
+import "../../src/preview_audio_state"
+import "../../src/preview_policy"
+import "../../src/recorder/audio_align"
+import "../../src/recorder/pacing"
+import "../../src/recorder/queue"
+import "../../src/recorder/wav"
+import "../../src/scene"
+import "../../src/settings"
 
-PACKAGES :: [?]string {
-	"src/model",
-	"src/editor_state",
-	"src/scene",
-	"src/player_state",
-	"src/options",
-	"src/cli",
-	"src/ffmpeg",
-	"src/export",
-	"src/cap_project",
-	"src/settings",
-	"src/history",
-	"src/harness",
-	"src/audio_graph",
-	"src/preview_policy",
-	"src/capture_options",
-	"src/recorder/audio_align",
-	"src/recorder/pacing",
-	"src/recorder/queue",
-	"src/recorder/wav",
+SUITE_PATHS :: [?]string {
+	audio_graph.SUITE_PATH,
+	cap_project.SUITE_PATH,
+	capture_options.SUITE_PATH,
+	cli.SUITE_PATH,
+	editor_state.SUITE_PATH,
+	export.SUITE_PATH,
+	ffmpeg.SUITE_PATH,
+	harness.SUITE_PATH,
+	history.SUITE_PATH,
+	model.SUITE_PATH,
+	options.SUITE_PATH,
+	player_state.SUITE_PATH,
+	preview_audio_state.SUITE_PATH,
+	preview_policy.SUITE_PATH,
+	audio_align.SUITE_PATH,
+	pacing.SUITE_PATH,
+	queue.SUITE_PATH,
+	wav.SUITE_PATH,
+	scene.SUITE_PATH,
+	settings.SUITE_PATH,
 }
 
 @(test)
-test_packages_covers_every_registered_suite :: proc(t: ^testing.T) {
+test_suite_paths_cover_every_registered_suite :: proc(t: ^testing.T) {
 	registered := 0
 	for spec in harness.test_specs() {
 		if spec.scope != .Package {
@@ -35,7 +55,7 @@ test_packages_covers_every_registered_suite :: proc(t: ^testing.T) {
 		}
 		registered += 1
 		found := false
-		for path in PACKAGES {
+		for path in SUITE_PATHS {
 			if path == spec.package_path {
 				found = true
 				break
@@ -43,5 +63,17 @@ test_packages_covers_every_registered_suite :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, found, "the aggregate inventory is missing %s", spec.package_path)
 	}
-	testing.expectf(t, len(PACKAGES) == registered, "the aggregate lists %d packages but the registry has %d", len(PACKAGES), registered)
+	testing.expectf(t, len(SUITE_PATHS) == registered, "the aggregate lists %d packages but the registry has %d", len(SUITE_PATHS), registered)
+}
+
+@(test)
+test_suite_paths_are_unique :: proc(t: ^testing.T) {
+	for path, index in SUITE_PATHS {
+		for other, other_index in SUITE_PATHS {
+			if index == other_index {
+				continue
+			}
+			testing.expectf(t, path != other, "duplicate suite path %q", path)
+		}
+	}
 }

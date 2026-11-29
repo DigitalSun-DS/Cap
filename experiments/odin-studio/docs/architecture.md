@@ -35,9 +35,10 @@ The short version:
 
 `src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
 pure view, trim/scrub sessions and cut-transition decisions; `src/scene` owns the
-output-time frame plan; `src/editor.odin` owns preview, playback and the custom
-timeline node; `src/export/` renders the same ranges. See
-[`editor.md`](editor.md) for the full model and formulas.
+output-time frame plan and the export segment projection; `src/editor.odin` owns
+preview, playback and the custom timeline node; `src/export/` consumes
+`scene.segments` for the same ranges. See [`editor.md`](editor.md) for the full
+model and formulas.
 
 ```
 Timeline
@@ -46,6 +47,7 @@ Timeline
 editor
   editor_state              view math, hit tests, trim/scrub session, run/cut action
   scene.frame_at            output time -> layer list (today one opaque layer)
+  scene.segments            timeline -> clip ranges consumed by export
   player                    one active source: MF/DXVA reader, player_state queue
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
@@ -54,10 +56,12 @@ editor
 ```
 
 `editor_player_target`, `editor_show_time` and `editor_scrub_to` consume
-`scene.frame_at` instead of re-deriving output→source mapping. Today a frame has
-one layer at opacity 1; transitions, camera and overlays extend the same layer
-list, and export compositing must consume that plan instead of duplicating the
-geometry.
+`scene.frame_at` instead of re-deriving output→source mapping. Export consumes
+`scene.segments`, which derives the same output→source mapping for clip ranges;
+a parity test samples both projections at segment boundaries and midpoints.
+Today a frame has one layer at opacity 1; transitions, camera and overlays extend
+the same layer list and the segment/effect model, and export compositing must
+consume that plan instead of duplicating the geometry.
 
 The timeline is gapless: a clip's output start is the sum of the previous clip
 durations. A clip's duration is `(source_out - source_in) / speed`, matching the
@@ -180,9 +184,10 @@ site, one default and one test surface (`odin test src/options`); changing a
 `CAP_*` variable takes effect on the next start. `src/cli` holds the shared
 command-line parsing used by the app and `tools/headless`; `src/testargs` holds
 the defaults and the `--gate` list so the harness and the CLI share one type.
-Gate assertions run inside the test binary: `check.ps1` passes
-`--gate metric=max` (or `metric>=min`) and reports the measured value, and the
-registry's `source` kind supplies the media argument instead of a per-case
+Gate assertions run inside the test binary: `check.ps1` passes always
+`--gate metric=max` (or `metric>=min`) values, adds `perf_gates` with `-Perf`,
+and reports the measured value; the registry's `source` kind supplies the media
+argument instead of a per-case
 argument template.
 
 ## Test architecture
@@ -192,35 +197,39 @@ can fail, instead of linking the whole app for every change.
 
 | Tier | Entry point | Scope | Cost |
 |---|---|---|---|
-| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing, trim/scrub sessions, frame plan, player queue, preview sizing/scrub/audio-start policy, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
-| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
-| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, Debug for a functional `-Only` selection, `-Perf` for the acceptance bars and numeric gates, `-DebugBuild`/`-ReleaseBuild` to force the mode |
+| 0 | `check.ps1 -Tier 0` (one `odin test tools/test-all -all-packages`) | timeline, project JSON, playback selection, editor view math, hit testing, trim/scrub sessions, frame plan and export segments, player queue and staging, preview sizing/scrub/audio-start policy, preview audio slots/position, audio graph strings, capture presets, environment and CLI parsing, encoder args, export graph, Cap import/write, settings, undo/redo, capture queue, WAV | ~3 s total, no app binary (includes the registry build and the runner self-test) |
+| 1 | `check.ps1 -Tier 1 -Headless` (runs in `tools/headless`) | packages + export, export-cut, project, Cap write, thumbnails, Cap import and edit against real media | ~8 s, no BUI/MSVC |
+| 2 | `check.ps1` (runs in the app binary) | window, DXVA decode, playback and source-cut playback, audio, editor commands | serial; GPU/audio-bound; needs an unlocked desktop only for the `desktop` rows, Release by default, Debug for a functional `-Only` selection, always-on correctness gates plus `-Perf` acceptance bars, `-DebugBuild`/`-ReleaseBuild` to force the mode |
 
 `src/model`, `src/editor_state`, `src/scene`, `src/player_state`, `src/options`,
 `src/cli`, `src/history`, `src/ffmpeg`, `src/export`, `src/audio_graph`,
-`src/preview_policy`, `src/capture_options`, `src/cap_project`, `src/settings`,
-`src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
-`src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align` and
-`src/recorder/pacing` are real packages with `@(test)` suites where the code is
-pure. `export` imports `ffmpeg` and `model` only, so it never links BUI, DXGI,
-Media Foundation or miniaudio, and it takes `model.Timeline_Source`/
-`Timeline_Clip` directly instead of mirroring them. `preview_policy` owns the
-preview width, scrub rate/frame key/cache victim and audio-start decision;
-`audio_graph` owns the preview filter/mix strings shared with `export`'s atempo
-chain; `capture_options` maps the fps/quality dropdowns to recorder options;
-`scene` is the video counterpart of `audio_graph` and the compositor boundary.
+`src/preview_policy`, `src/preview_audio_state`, `src/capture_options`,
+`src/cap_project`, `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`,
+`src/headless`, `src/recorder/queue`, `src/recorder/wav`,
+`src/recorder/audio_align` and `src/recorder/pacing` are real packages with
+`@(test)` suites where the code is pure. `export` imports `audio_graph`, `ffmpeg`,
+`model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
+consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
+`preview_policy` owns the preview width, scrub rate/frame key/cache victim and
+audio-start decision; `preview_audio_state` owns slot selection, activation and
+position math; `audio_graph` owns the preview filter/mix strings shared with
+`export`'s atempo chain; `capture_options` maps the fps/quality dropdowns to
+recorder options; `scene` is the video counterpart of `audio_graph` and the
+compositor boundary.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
 runs on a clean checkout with only Odin and FFmpeg. `tools/test-all` imports
-every pure package and `check.ps1` runs it with `-all-packages`, so tier 0 pays
-one build and one process instead of one per package. Odin has no incremental
-compilation, so these boundaries are also build boundaries: package tests and
-the headless build never pay the full app link; the shipped app still links
-everything reachable from `src/main.odin`. The aggregate runs every pure suite
-in one process with a shared `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`; suites use
-distinct filenames, and `-Only <package>` restores per-package isolation when a
-collision is suspected.
+every pure package, collects each package's `SUITE_PATH`, and `check.ps1` runs
+it with `-all-packages`, so tier 0 pays one build and one process instead of one
+per package. The imports are compile-time sentinels: a missing import or a
+missing registry row fails the suite instead of silently skipping tests. Odin has
+no incremental compilation, so these boundaries are also build boundaries:
+package tests and the headless build never pay the full app link; the shipped app
+still links everything reachable from `src/main.odin`. The aggregate runs every
+pure suite in one process with a shared `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`;
+suites use distinct filenames, do not mutate package globals, and
+`-Only <package>` restores per-package isolation when a collision is suspected.
 
 Every converted headless test prints one JSON line:
 
@@ -230,15 +239,16 @@ Every converted headless test prints one JSON line:
 
 and exits nonzero on failure. `scripts/check.ps1` schedules tests and applies
 timeouts; the test binary applies the `--gate` assertions and is authoritative
-for pass/fail. The registry in `src/harness/harness.odin` drives
+for pass/fail. Always-on `gates` are applied to every run; `perf_gates` are
+passed only with `-Perf`. The registry in `src/harness/harness.odin` drives
 `--list-tests`, `--test`, the tier-0 package inventory and the media `source`
 kind for each case, so the inventory and its arguments are not duplicated in
 prose or in the PowerShell script. A second table, `TEST_CONFIGS`, holds only the
 rows that need scheduling data: `window`/`desktop` needs, `preferred` order,
-`realtime`, `timeout`, extra `args`, metric `gates`, an optional `wall` budget
-and `variant_of`/`variant_env`; `realtime` is what makes `check.ps1` build
+`realtime`, `timeout`, extra `args`, `gates`/`perf_gates`, an optional `wall`
+budget and `variant_of`/`variant_env`; `realtime` is what makes `check.ps1` build
 Release for that case. `--list-tests --json` emits those fields with resolved
-`args`, `timeout`, `wall` and a structured `gate_list`, plus `tier`, `scope`,
+`args`, `timeout`, `wall`, structured `gate_list` and `perf_gate_list`, plus `tier`, `scope`,
 `package`, `needs`, `summary` and `source` for every row; `--all-tiers` makes the
 tier 0-1 binary list every row. `scope`/`package` are the tier boundary (package,
 `tools/headless` or app binary) and the `{Threshold}` placeholders resolve from
@@ -250,8 +260,12 @@ Fixtures come from `scripts/fixtures.ps1` and are described by
 without B-frames to match the capture encoder.
 `bars-1080p60.mp4` is low-frequency content for the MF-vs-FFmpeg comparison,
 because dense test patterns overstate chroma-scaling differences.
-`CAP_TEST_DIR` and `CAP_SETTINGS_PATH` isolate artifacts and device settings so
-two runs (or two agents) can share a machine.
+`cut-project.capodin.json` is the 1080p source-cut regression;
+`cut-tiny-project.capodin.json` is the fast 3 s cut used by `player-cut` and
+`export-cut`. `check.ps1` verifies required fixture sizes and SHA-256 hashes
+against the manifest before a run; `fixtures.ps1 -Verify` does the same plus
+media probes. `CAP_TEST_DIR` and `CAP_SETTINGS_PATH` isolate artifacts and device
+settings so two runs (or two agents) can share a machine.
 
 ## Risks
 
@@ -268,15 +282,16 @@ two runs (or two agents) can share a machine.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - `src/editor.odin`, `src/player.odin`, `src/decode.odin` and
-  `src/preview_audio.odin` still mix UI or hardware effects with policy. The
-  pure decisions live in `model` (timeline, playback selection and clock),
-  `history` (undo stack), `editor_state` (view, trim/scrub session, cut
-  transition and the audio-master playhead step), `scene` (frame plan),
-  `player_state` (queue selection/draining and stage matching), `preview_policy`
-  (sizing, scrub rate/key/victim, audio start), `audio_graph`,
-  `capture_options`, `recorder/audio_align` and `recorder/pacing`; `main` applies
-  them and keeps the BUI wiring. The next seams are the player staging state and
-  the preview-audio session slots.
-- Preview/export parity still needs the real-media export check; the graph math
-  now consumes `model.Timeline` directly, so the old mirrored types cannot drift.
+  `src/preview_audio.odin` still contain UI or hardware effects, but the policy
+  decisions live in `model` (timeline, playback selection and clock), `history`
+  (undo stack), `editor_state` (view, trim/scrub session, cut transition and the
+  audio-master playhead step), `scene` (frame plan and export segments),
+  `player_state` (queue selection/draining and staging matches), `preview_policy`
+  (sizing, scrub rate/key/victim, audio start), `preview_audio_state` (slot
+  selection, activation and position), `audio_graph`, `capture_options`,
+  `recorder/audio_align` and `recorder/pacing`; `main` applies them and keeps the
+  BUI wiring.
+- Preview/export parity now shares `scene.segments` for the clip-range mapping,
+  so the old mirrored types cannot drift; pixel parity for transitions, camera
+  and overlays still needs the compositor and a real-media export check.
 - GPL/AGPL applies to the whole linked app.

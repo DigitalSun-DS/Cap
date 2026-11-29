@@ -6,6 +6,8 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 
+SUITE_PATH :: "src/ffmpeg"
+
 Encoder_Kind :: enum u8 {
 	Auto,
 	NVENC,

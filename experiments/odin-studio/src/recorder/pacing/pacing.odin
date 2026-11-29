@@ -2,6 +2,8 @@ package pacing
 
 import "core:time"
 
+SUITE_PATH :: "src/recorder/pacing"
+
 frames_for_span :: proc(span: time.Duration, fps: int) -> int {
 	return int(time.duration_seconds(span) * f64(max(fps, 1)) + 0.5)
 }

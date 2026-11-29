@@ -4,6 +4,8 @@ import "core:strings"
 
 import "../model"
 
+SUITE_PATH :: "src/history"
+
 MAX_SNAPSHOTS :: 64
 
 Snapshot :: struct {

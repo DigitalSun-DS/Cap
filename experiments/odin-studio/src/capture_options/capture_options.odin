@@ -1,5 +1,7 @@
 package capture_options
 
+SUITE_PATH :: "src/capture_options"
+
 FPS_VALUES :: [3]int{30, 60, 120}
 MAX_HEIGHTS :: [3]int{1080, 1440, 2160}
 

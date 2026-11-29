@@ -2,6 +2,8 @@ package wav
 
 import "core:os"
 
+SUITE_PATH :: "src/recorder/wav"
+
 put_tag :: proc(buf: []u8, offset: int, tag: string) {
 	for i in 0 ..< 4 {
 		buf[offset + i] = tag[i]

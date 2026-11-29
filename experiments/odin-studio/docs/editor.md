@@ -1,8 +1,8 @@
 # Editor and timeline
 
 The editor is a local, single-source-of-truth timeline in `src/model/timeline.odin`
-with the UI, preview and playback in `src/editor.odin`. Export uses the same
-clip ranges through `src/export/`.
+with the UI, preview and playback in `src/editor.odin`. Export consumes the
+shared output→source projection in `src/scene/` (`scene.segments`).
 
 ## Model
 
@@ -84,7 +84,9 @@ preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
 widget. The node creates its own MF/DXVA reader on a worker thread when a source
 becomes active. `scene.frame_at` maps the output playhead to the active source
 and layer; `editor_player_target`, `editor_show_time` and `editor_scrub_to`
-consume it instead of re-deriving the mapping.
+consume it instead of re-deriving the mapping. `scene.segments` maps the same
+timeline to clip ranges for export, and a parity test samples both projections at
+segment boundaries and midpoints.
 
 Playback:
 
@@ -393,8 +395,9 @@ source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
-`src/export/` renders the timeline with one FFmpeg `filter_complex`. It opens one
-input per clip and builds:
+`src/export/` renders the timeline with one FFmpeg `filter_complex`. It takes the
+clip ranges from `scene.segments` (the same projection preview samples with
+`frame_at`), opens one input per segment and builds:
 
 ```text
 [k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
@@ -430,7 +433,9 @@ so the export always has an AAC track.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a
-deliberate first export slice. Partially written files remain if FFmpeg fails.
+deliberate first export slice. The shared `scene.segments` projection keeps the
+output→source mapping aligned with preview; transitions, camera and overlays
+still need the compositor. Partially written files remain if FFmpeg fails.
 
 ## Headless checks
 
@@ -442,8 +447,9 @@ relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/editor_state` covers timeline view math,
 hit testing, trim deltas and presets, plus the trim/scrub sessions and playback
 cut decisions, without a window. `odin test src/scene` pins the output-time
-layer plan, and `odin test src/player_state` pins queue selection, draining and
-stage matching.
+layer plan and export segments, `odin test src/player_state` pins queue
+selection, draining and stage matching, and `odin test src/preview_audio_state`
+pins audio slot activation and position.
 `odin test src/export` pins the filter graph for normal, speed and missing-audio
 clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
 `src/cap_project`,

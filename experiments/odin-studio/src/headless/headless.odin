@@ -62,8 +62,8 @@ run_project :: proc(path: string, keep := false) {
 	harness.test_end()
 }
 
-run_export :: proc(path: string) {
-	harness.test_begin("export", .Software)
+run_export :: proc(path: string, name := "export") {
+	harness.test_begin(name, .Software)
 	if path == "" {
 		harness.test_abort("pass --open <video>")
 		return
@@ -87,8 +87,8 @@ run_export :: proc(path: string) {
 	export_timeline(&timeline)
 }
 
-run_export_project :: proc(path: string) {
-	harness.test_begin("export", .Software)
+run_export_project :: proc(path: string, name := "export") {
+	harness.test_begin(name, .Software)
 	timeline, name, loaded, load_err := model.project_load(path)
 	if !harness.test_require(loaded, "project: %s", load_err) {
 		harness.test_end()

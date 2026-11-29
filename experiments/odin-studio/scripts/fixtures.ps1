@@ -48,7 +48,9 @@ $videoFixtures = @(
     }
 )
 $copyFixture = "sync-b-1080p60.mp4"
+$tinyCopyFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
+$tinyProjectFixture = "cut-tiny-project.capodin.json"
 
 function Resolve-UserPath {
     param([string]$Path, [string]$Base)
@@ -225,6 +227,74 @@ function Add-ProbeProblems {
     }
 }
 
+function Add-ProjectProblems {
+    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems)
+    try {
+        $project = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
+        $sources = @($project.sources)
+        $clips = @($project.clips)
+        if ([int]$project.version -ne 1) {
+            [void]$Problems.Add("$Name version is $($project.version), expected 1")
+        }
+        if ($sources.Count -eq 0) {
+            [void]$Problems.Add("$Name has no sources")
+        }
+        foreach ($source in $sources) {
+            $relative = [string]$source.path
+            if ([string]::IsNullOrWhiteSpace($relative)) {
+                [void]$Problems.Add("$Name has a source without a path")
+                continue
+            }
+            $resolved = Resolve-UserPath $relative (Split-Path -Parent $Path)
+            if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                [void]$Problems.Add("$Name references missing media: $relative")
+            }
+        }
+        if ($clips.Count -eq 0) {
+            [void]$Problems.Add("$Name has no clips")
+        }
+        foreach ($clip in $clips) {
+            $segment = [int]$clip.recordingSegment
+            if ($segment -lt 0 -or $segment -ge $sources.Count) {
+                [void]$Problems.Add("$Name has a clip for missing source $segment")
+            }
+        }
+        Write-Output ([string]::Format($invariant, "fixture: {0} {1} clips {2} sources {3} bytes {4}", $Name, $clips.Count, $sources.Count, (Get-Item -LiteralPath $Path).Length, $Path))
+    } catch {
+        [void]$Problems.Add("$Name does not parse: $($_.Exception.Message)")
+    }
+}
+
+function Add-ManifestProblems {
+    param([string]$ManifestPath, [string]$Dir, [System.Collections.ArrayList]$Problems)
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        [void]$Problems.Add("missing manifest: $ManifestPath")
+        return
+    }
+    try {
+        $manifest = (Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json)
+    } catch {
+        [void]$Problems.Add("manifest does not parse: $($_.Exception.Message)")
+        return
+    }
+    foreach ($entry in @($manifest.fixtures)) {
+        $name = [string]$entry.name
+        $path = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            [void]$Problems.Add("missing fixture: $path")
+            continue
+        }
+        $length = (Get-Item -LiteralPath $path).Length
+        if ($length -ne [long]$entry.bytes) {
+            [void]$Problems.Add(("{0} size {1} bytes, manifest says {2}" -f $name, $length, $entry.bytes))
+        }
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne [string]$entry.sha256) {
+            [void]$Problems.Add(("{0} sha256 {1}, manifest says {2}" -f $name, $hash, $entry.sha256))
+        }
+    }
+}
+
 function New-CutProject {
     $sources = @()
     foreach ($name in @("sync-a-1080p60.mp4", "sync-b-1080p60.mp4")) {
@@ -245,6 +315,32 @@ function New-CutProject {
     $project = [ordered]@{
         version = 1
         name = "cut-project"
+        sources = $sources
+        clips = $clips
+    }
+    return ($project | ConvertTo-Json -Depth 6)
+}
+
+function New-TinyCutProject {
+    $sources = @()
+    foreach ($name in @("tiny-320x180-30.mp4", $tinyCopyFixture)) {
+        $sources += [ordered]@{
+            path = $name
+            duration = 2
+            width = 320
+            height = 180
+            fps = 30
+            hasAudio = $true
+        }
+    }
+    $clips = @(
+        [ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 1; name = "same-source" },
+        [ordered]@{ recordingSegment = 0; timescale = 1; start = 1; end = 2; name = "same-source-boundary" },
+        [ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 1; name = "source-change" }
+    )
+    $project = [ordered]@{
+        version = 1
+        name = "cut-tiny-project"
         sources = $sources
         clips = $clips
     }
@@ -305,45 +401,43 @@ if ($Verify) {
         }
     }
 
+    $tinyCopyPath = Join-Path $fixtureDir $tinyCopyFixture
+    if (-not (Test-Path -LiteralPath $tinyCopyPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $tinyCopyPath")
+    } else {
+        try {
+            $tinyCopyProbe = Get-MediaProbe $tinyCopyPath
+            Add-ProbeProblems $tinyCopyFixture $tinyCopyProbe $videoFixtures[0] $problems
+            Write-Output ([string]::Format(
+                    $invariant,
+                    "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+                    $tinyCopyFixture,
+                    $tinyCopyProbe["duration"],
+                    $tinyCopyProbe["width"],
+                    $tinyCopyProbe["height"],
+                    $tinyCopyProbe["fps"],
+                    (Get-Item -LiteralPath $tinyCopyPath).Length,
+                    $tinyCopyPath))
+        } catch {
+            [void]$problems.Add("$tinyCopyFixture could not be probed: $($_.Exception.Message)")
+        }
+    }
+
     $projectPath = Join-Path $fixtureDir $projectFixture
     if (-not (Test-Path -LiteralPath $projectPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $projectPath")
     } else {
-        try {
-            $project = (Get-Content -LiteralPath $projectPath -Raw | ConvertFrom-Json)
-            $sources = @($project.sources)
-            $clips = @($project.clips)
-            if ([int]$project.version -ne 1) {
-                [void]$problems.Add("$projectFixture version is $($project.version), expected 1")
-            }
-            if ($sources.Count -eq 0) {
-                [void]$problems.Add("$projectFixture has no sources")
-            }
-            foreach ($source in $sources) {
-                $relative = [string]$source.path
-                if ([string]::IsNullOrWhiteSpace($relative)) {
-                    [void]$problems.Add("$projectFixture has a source without a path")
-                    continue
-                }
-                $resolved = Resolve-UserPath $relative (Split-Path -Parent $projectPath)
-                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
-                    [void]$problems.Add("$projectFixture references missing media: $relative")
-                }
-            }
-            if ($clips.Count -eq 0) {
-                [void]$problems.Add("$projectFixture has no clips")
-            }
-            foreach ($clip in $clips) {
-                $segment = [int]$clip.recordingSegment
-                if ($segment -lt 0 -or $segment -ge $sources.Count) {
-                    [void]$problems.Add("$projectFixture has a clip for missing source $segment")
-                }
-            }
-            Write-Output ([string]::Format($invariant, "fixture: {0} {1} clips {2} sources {3} bytes {4}", $projectFixture, $clips.Count, $sources.Count, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
-        } catch {
-            [void]$problems.Add("$projectFixture does not parse: $($_.Exception.Message)")
-        }
+        Add-ProjectProblems $projectFixture $projectPath $problems
     }
+
+    $tinyProjectPath = Join-Path $fixtureDir $tinyProjectFixture
+    if (-not (Test-Path -LiteralPath $tinyProjectPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $tinyProjectPath")
+    } else {
+        Add-ProjectProblems $tinyProjectFixture $tinyProjectPath $problems
+    }
+
+    Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems
 
     if ($problems.Count -gt 0) {
         foreach ($problem in $problems) {
@@ -383,6 +477,16 @@ if ((Test-Path -LiteralPath $copyPath -PathType Leaf) -and -not $Force) {
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $copyFixture, (Get-Item -LiteralPath $copyPath).Length, $copyPath))
 }
 
+$tinySourcePath = Join-Path $fixtureDir $videoFixtures[0]["name"]
+$tinyCopyPath = Join-Path $fixtureDir $tinyCopyFixture
+$tinyCopyCommand = "Copy-Item -LiteralPath " + (ConvertTo-QuotedArgument $tinySourcePath) + " -Destination " + (ConvertTo-QuotedArgument $tinyCopyPath) + " -Force"
+if ((Test-Path -LiteralPath $tinyCopyPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $tinyCopyFixture exists, skipped (use -Force to regenerate) $tinyCopyPath"
+} else {
+    Copy-Item -LiteralPath $tinySourcePath -Destination $tinyCopyPath -Force
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $tinyCopyFixture, (Get-Item -LiteralPath $tinyCopyPath).Length, $tinyCopyPath))
+}
+
 $projectPath = Join-Path $fixtureDir $projectFixture
 if ((Test-Path -LiteralPath $projectPath -PathType Leaf) -and -not $Force) {
     Write-Output "fixture: $projectFixture exists, skipped (use -Force to regenerate) $projectPath"
@@ -390,6 +494,15 @@ if ((Test-Path -LiteralPath $projectPath -PathType Leaf) -and -not $Force) {
     $projectJson = New-CutProject
     Write-TextFile $projectPath ($projectJson + [Environment]::NewLine)
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $projectFixture, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
+}
+
+$tinyProjectPath = Join-Path $fixtureDir $tinyProjectFixture
+if ((Test-Path -LiteralPath $tinyProjectPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $tinyProjectFixture exists, skipped (use -Force to regenerate) $tinyProjectPath"
+} else {
+    $tinyProjectJson = New-TinyCutProject
+    Write-TextFile $tinyProjectPath ($tinyProjectJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $tinyProjectFixture, (Get-Item -LiteralPath $tinyProjectPath).Length, $tinyProjectPath))
 }
 
 $manifestFixtures = New-Object System.Collections.ArrayList
@@ -440,6 +553,27 @@ Write-Output ([string]::Format(
         $copyProbe["fps"],
         (Get-Item -LiteralPath $copyPath).Length,
         $copyPath))
+$tinyCopyProbe = Get-MediaProbe $tinyCopyPath
+[void]$manifestFixtures.Add([ordered]@{
+        name = $tinyCopyFixture
+        bytes = (Get-Item -LiteralPath $tinyCopyPath).Length
+        sha256 = (Get-FileHash -LiteralPath $tinyCopyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        duration = $tinyCopyProbe["duration"]
+        width = $tinyCopyProbe["width"]
+        height = $tinyCopyProbe["height"]
+        fps = $tinyCopyProbe["fps"]
+        command = ConvertTo-PortableCommand $tinyCopyCommand
+    })
+Write-Output ([string]::Format(
+        $invariant,
+        "fixture: {0} {1:N3}s {2}x{3} @{4:N2}fps {5} bytes {6}",
+        $tinyCopyFixture,
+        $tinyCopyProbe["duration"],
+        $tinyCopyProbe["width"],
+        $tinyCopyProbe["height"],
+        $tinyCopyProbe["fps"],
+        (Get-Item -LiteralPath $tinyCopyPath).Length,
+        $tinyCopyPath))
 [void]$manifestFixtures.Add([ordered]@{
         name = $projectFixture
         bytes = (Get-Item -LiteralPath $projectPath).Length
@@ -447,6 +581,13 @@ Write-Output ([string]::Format(
         command = "scripts/fixtures.ps1 New-CutProject"
     })
 Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $projectFixture, (Get-Item -LiteralPath $projectPath).Length, $projectPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $tinyProjectFixture
+        bytes = (Get-Item -LiteralPath $tinyProjectPath).Length
+        sha256 = (Get-FileHash -LiteralPath $tinyProjectPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-TinyCutProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $tinyProjectFixture, (Get-Item -LiteralPath $tinyProjectPath).Length, $tinyProjectPath))
 
 $generator = $PSCommandPath
 if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {

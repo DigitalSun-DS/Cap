@@ -675,7 +675,7 @@ player_staged_ready :: proc(path: string, target: f64) -> bool {
 		path,
 		player.staged_target,
 		target,
-		0.05,
+		player_state.STAGE_TOLERANCE,
 	)
 }
 
@@ -685,16 +685,28 @@ player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
 	}
 	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
 	sync.lock(&player.mutex)
-	if player.staged_ready && player.staged_path == path &&
-	   abs(player.staged_target - target) < 0.05 {
+	if player_state.stage_matches(
+		player.staged_ready,
+		player.staged_path,
+		path,
+		player.staged_target,
+		target,
+		player_state.STAGE_TOLERANCE,
+	) {
 		sync.unlock(&player.mutex)
 		return
 	}
 	sync.unlock(&player.mutex)
 
 	sync.lock(&player.stage_mutex)
-	if player.stage_request && player.stage_request_path == path &&
-	   abs(player.stage_request_target - target) < 0.05 {
+	if player_state.stage_request_matches(
+		player.stage_request,
+		player.stage_request_path,
+		path,
+		player.stage_request_target,
+		target,
+		player_state.STAGE_TOLERANCE,
+	) {
 		sync.unlock(&player.stage_mutex)
 		return
 	}
@@ -732,8 +744,14 @@ player_stage_cancel :: proc() {
 
 player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: int) -> bool {
 	sync.lock(&player.mutex)
-	if !player.staged_ready || player.staged_path != path ||
-	   abs(player.staged_target - source_time) > 0.05 {
+	if !player_state.stage_matches(
+		player.staged_ready,
+		player.staged_path,
+		path,
+		player.staged_target,
+		source_time,
+		player_state.STAGE_TOLERANCE,
+	) {
 		sync.unlock(&player.mutex)
 		return false
 	}

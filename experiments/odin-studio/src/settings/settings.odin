@@ -7,6 +7,8 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 
+SUITE_PATH :: "src/settings"
+
 App_Settings :: struct {
 	output_device: string `json:"outputDevice"`,
 	mic_device:    string `json:"micDevice"`,

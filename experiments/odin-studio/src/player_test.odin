@@ -144,9 +144,10 @@ run_player_test :: proc(
 	path, project_path: string,
 	seconds: f64,
 	perf: bool,
+	name := "player",
 ) {
-	player_test_perf = perf
-	harness.test_begin("player", .Hardware)
+	player_test_perf = perf && name != "player-cut"
+	harness.test_begin(name, .Hardware)
 	if path == "" && project_path == "" {
 		harness.test_abort("needs --open <video> or --open-project <project>")
 		bui.BK_window_quit()
@@ -261,12 +262,23 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 				stats.lag[1] <= 33 &&
 				stats.drops == 0
 		}
+		fps_ratio := 0.0
+		if expected_fps > 0 {
+			fps_ratio = fps / expected_fps * 100
+		}
+		presented := f64(stats.frames)
+		dropped := f64(stats.drops)
+		drop_pct := dropped / max(presented + dropped, 1) * 100
 		harness.test_metric("fps", fps)
 		harness.test_metric("expected_fps", expected_fps)
-		harness.test_metric("frames", f64(stats.frames))
-		harness.test_metric("drops", f64(stats.drops))
+		harness.test_metric("fps_ratio", fps_ratio)
+		harness.test_metric("frames", presented)
+		harness.test_metric("drops", dropped)
+		harness.test_metric("drop_pct", drop_pct)
 		harness.test_metric("interval_p99_ms", stats.interval[2])
 		harness.test_metric("lag_p95_ms", stats.lag[1])
+		harness.test_metric("active_clip", f64(editor.active_clip))
+		harness.test_metric("clips", f64(len(editor.timeline.clips)))
 		if passed {
 			fmt.println("player-test ok")
 		} else if player_test_perf {

@@ -1,5 +1,7 @@
 package player_state
 
+SUITE_PATH :: "src/player_state"
+
 SLOTS :: 5
 
 Queue :: struct {
@@ -158,12 +160,4 @@ valid :: proc(queue: ^Queue) -> bool {
 		occupied += 1
 	}
 	return occupied == SLOTS
-}
-
-stage_matches :: proc(
-	ready: bool,
-	staged_path, path: string,
-	staged_target, target, tolerance: f64,
-) -> bool {
-	return ready && staged_path == path && abs(staged_target - target) < tolerance
 }

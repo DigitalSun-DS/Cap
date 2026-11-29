@@ -295,14 +295,15 @@ Landed:
   runs a single suite); tier 1 runs in `tools/headless`; tier 2 runs in the app
   binary. The script builds a small `cap-studio-list.exe` from `tools/headless`
   on first use and derives the `-Only` package list from each row's `package`
-  field. The default tier 0 run uses `tools/test-all`, whose `PACKAGES` list a
-  `@(test)` compares with the registry. It builds once (`-SkipBuild` verifies the
+  field. The default tier 0 run uses `tools/test-all`, whose imported
+  `SUITE_PATH` constants a `@(test)` compares with the registry. It builds once (`-SkipBuild` verifies the
   recorded mode and source freshness) and runs the tier in order strictly one at
   a time, with per-check `CAP_TEST_DIR`/`CAP_SETTINGS_PATH`, timeouts and no
   machine-wide process kill.
 - Test arguments and gates have one home. `src/testargs` owns the defaults and
-  the `--gate` list; `check.ps1` passes `--gate metric=max` (or `>=min`) and the
-  binary fails itself, so the PowerShell layer only reports the measured value.
+  the `--gate` list; `check.ps1` passes always-on `gates` as `--gate metric=max`
+  (or `>=min`), adds `perf_gates` with `-Perf`, and the binary fails itself, so
+  the PowerShell layer only reports the measured value.
   Tier 2 stays in Release because the player, seek, A/V and rate cases are
   real-time; `-Perf` enables the playback acceptance bars and passes
   `src/harness/thresholds.odin`, and a functional `-Only` selection builds Debug
@@ -336,7 +337,7 @@ Landed:
   `preferred` order, timeout, extra args, metric gates, optional wall budget and
   variant environment; the binary expands its `{Threshold}` placeholders from
   `src/harness/thresholds.odin` and emits the resolved args, timeout, wall and a
-  structured `gate_list`; `check.ps1` matches each row's scope to the binary it was
+  structured `gate_list` (plus `perf_gate_list`); `check.ps1` matches each row's scope to the binary it was
   rebuilt against, and runs the `variant_of` rows (the two scrub backends) with
   their environment. The old `$variants`, `$gates`, `$timeouts`,
   `$preferredOrder` and per-case `switch` are gone, so adding a case is one
@@ -407,20 +408,37 @@ Landed:
   `-DebugBuild` forces Debug. `commands` dropped from ~12 s to ~5 s total.
 - `scripts/thresholds.psd1` is gone. `src/harness/thresholds.odin` owns the
   baseline numbers, `--list-tests --json` emits resolved `args`/`timeout`/`wall`
-  plus a structured `gate_list`, and `check.ps1` only schedules and reports.
-  `--all-tiers` lets the registry binary see tier 2 before the app is built.
-- The scrub session lives in `editor_state` and the player queue in
-  `player_state`, both with tier-0 tests. `src/scene.frame_at` is the output-time
-  frame plan consumed by preview; transitions, camera and export compositing
-  extend that layer list instead of re-deriving geometry.
+  plus structured `gate_list`/`perf_gate_list`, and `check.ps1` only schedules
+  and reports. Always-on `gates` apply to every run; `perf_gates` apply with
+  `-Perf`. `--all-tiers` lets the registry binary see tier 2 before the app is
+  built.
+- The scrub session lives in `editor_state`, the player queue and staging
+  matches in `player_state`, and preview-audio slot/activation/position in
+  `preview_audio_state`, all with tier-0 tests. `src/scene.frame_at` is the
+  output-time frame plan consumed by preview and `scene.segments` is the shared
+  clip-range projection consumed by export; a parity test samples both at segment
+  boundaries and midpoints.
+- The default suite now includes source-cut coverage: `av-sync-cut` (1080p cut
+  project), `player-cut` (fast tiny cut project) and `export-cut` (tier 1). The
+  always-on gates catch coarse drop/frame-rate/A/V/drag regressions without
+  `-Perf`. A full `check.ps1 -SkipBuild -SkipBenchmarks` run passes on
+  2026-11-28 across all tier 0-2 rows; `-Perf` player and av-sync-cut pass. The
+  scrub p95 perf bar is thermal-sensitive (27.0 ms, then 22.1 ms on an immediate
+  rerun); the always-gated non-Perf default is stable.
+- Test-infrastructure hardening: `tools/test-all` references each suite's
+  `SUITE_PATH` so a missing import is a compile error; `check.ps1` verifies
+  required fixture sizes/hashes against the manifest; `-OdinOnly` refuses a
+  stale `src/lib` via `.bui-key`; `scripts/quick.ps1` is the fast tier 0-1 plus
+  windowless-app gate.
 
 Remaining:
 
-- Push the tier-2 hardware suite into a CI lane on a machine with a desktop,
-  DXVA and an audio device. Tier 0 needs only Odin; tier 1 needs Odin and FFmpeg
-  and now runs without BUI (`build.ps1 -Headless`, `check.ps1 -Tier 1
-  -Headless`), because `export`, `cap_project`, `thumbs` and the shared tier-1
-  runners are BUI-free packages.
+- Keep the tier-2 hardware suite on a local machine with a desktop, DXVA and an
+  audio device; there is deliberately no GitHub CI. Tier 0 needs only Odin;
+  tier 1 needs Odin and FFmpeg and runs without BUI (`build.ps1 -Headless`,
+  `check.ps1 -Tier 1 -Headless`), because `export`, `cap_project`, `thumbs` and
+  the shared tier-1 runners are BUI-free packages. Run the local fast gate with
+  `scripts/quick.ps1`.
 
 ### 8. Packaging and docs
 
@@ -462,6 +480,9 @@ odin test tools/test-all -all-packages
 odin test src/model
 odin test src/editor_state
 odin test src/preview_policy
+
+# fast agent gate: tier 0-1 plus the windowless app rows
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1
 
 # release build
 powershell -NoProfile -File experiments/odin-studio/build.ps1 -Release -NoRun

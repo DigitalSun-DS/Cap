@@ -8,6 +8,8 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 
+SUITE_PATH :: "src/model"
+
 MIN_CLIP_SECONDS :: 0.1
 PROJECT_VERSION :: 1
 

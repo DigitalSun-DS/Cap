@@ -20,9 +20,9 @@ cap_write_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 
 export_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	if args.open_project != "" {
-		run_export_project(args.open_project)
+		run_export_project(args.open_project, args.name)
 	} else {
-		run_export(args.open_path)
+		run_export(args.open_path, args.name)
 	}
 	return .Done
 }
@@ -42,6 +42,7 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"cap-project", cap_project_runner},
 	{"cap-write", cap_write_runner},
 	{"export", export_runner},
+	{"export-cut", export_runner},
 	{"thumbs", thumbs_runner},
 	{"edit", edit_runner},
 }

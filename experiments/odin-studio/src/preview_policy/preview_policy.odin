@@ -2,6 +2,8 @@ package preview_policy
 
 import "core:math"
 
+SUITE_PATH :: "src/preview_policy"
+
 PREVIEW_WIDTH :: 1280
 PREVIEW_MAX_HEIGHT :: 720
 

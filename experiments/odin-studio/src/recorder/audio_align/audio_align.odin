@@ -1,5 +1,7 @@
 package audio_align
 
+SUITE_PATH :: "src/recorder/audio_align"
+
 AUDIO_SAMPLE_RATE :: 48000
 SYSTEM_AUDIO_CHANNELS :: 2
 

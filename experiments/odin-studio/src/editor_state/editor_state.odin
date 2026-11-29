@@ -4,6 +4,8 @@ import "core:math"
 
 import "../model"
 
+SUITE_PATH :: "src/editor_state"
+
 TIMELINE_INSET :: f32(10)
 TRIM_HANDLE_PIXELS :: f32(10)
 MIN_VIEW_SECONDS :: 0.25

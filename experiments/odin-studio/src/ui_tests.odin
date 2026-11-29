@@ -29,8 +29,10 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"shot", run_shot_test},
 	{"commands", ui_commands_test},
 	{"player", ui_player_test},
+	{"player-cut", ui_player_test},
 	{"player-seek", ui_player_seek_test},
 	{"av-sync", ui_av_sync_test},
+	{"av-sync-cut", ui_av_sync_test},
 	{"rate", ui_rate_test},
 }
 
@@ -78,7 +80,7 @@ run_smoke_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 }
 
 ui_player_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
-	run_player_test(win, args.open_path, args.open_project, args.player_seconds, args.perf)
+	run_player_test(win, args.open_path, args.open_project, args.player_seconds, args.perf, args.name)
 }
 
 ui_player_seek_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
@@ -86,7 +88,7 @@ ui_player_seek_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 }
 
 ui_av_sync_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
-	run_video_sync_test(win, args.open_path, args.open_project, args.av_sync_seconds, args.perf)
+	run_video_sync_test(win, args.open_path, args.open_project, args.av_sync_seconds, args.perf, args.name)
 }
 
 ui_rate_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {

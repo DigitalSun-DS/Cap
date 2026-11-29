@@ -95,3 +95,107 @@ test_invalid_source_is_rejected :: proc(t: ^testing.T) {
 	_, ok := frame_at(&timeline, 0)
 	testing.expect(t, !ok, "a clip with an invalid source has no frame")
 }
+
+expect_close :: proc(t: ^testing.T, actual, expected: f64, label: string) {
+	testing.expectf(t, abs(actual - expected) < 1e-6, "%s: got %v, want %v", label, actual, expected)
+}
+
+@(test)
+test_segments_match_frame_at :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	first := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	second := model.timeline_add_source(&timeline, "b.mp4", 20, 1280, 720, 30, false)
+	_ = model.timeline_add_clip(&timeline, first, 1, 5, 1)
+	_ = model.timeline_add_clip(&timeline, second, 2, 6, 2)
+
+	projected, ok := segments(&timeline)
+	testing.expect(t, ok, "a valid timeline projects segments")
+	defer delete(projected)
+	testing.expect(t, len(projected) == 2, "one segment per clip")
+
+	first_segment := projected[0]
+	testing.expect(t, first_segment.clip == 0, "the first segment is the first clip")
+	testing.expect(t, first_segment.source == 0, "the first segment uses the first source")
+	expect_close(t, first_segment.source_in, 1, "first source in")
+	expect_close(t, first_segment.source_out, 5, "first source out")
+	expect_close(t, first_segment.speed, 1, "first speed")
+	expect_close(t, first_segment.output_start, 0, "first output start")
+	expect_close(t, first_segment.output_end, 4, "first output end")
+	testing.expect(t, first_segment.has_audio, "the first source has audio")
+
+	second_segment := projected[1]
+	testing.expect(t, second_segment.clip == 1, "the second segment is the second clip")
+	testing.expect(t, second_segment.source == 1, "the second segment uses the second source")
+	expect_close(t, second_segment.source_in, 2, "second source in")
+	expect_close(t, second_segment.source_out, 6, "second source out")
+	expect_close(t, second_segment.speed, 2, "second speed")
+	expect_close(t, second_segment.output_start, 4, "second output start")
+	expect_close(t, second_segment.output_end, 6, "second output end")
+	testing.expect(t, !second_segment.has_audio, "the second source has no audio")
+
+	for segment in projected {
+		samples := []f64{
+			segment.output_start,
+			(segment.output_start + segment.output_end) / 2,
+			segment.output_end - 1e-6,
+		}
+		for sample in samples {
+			frame, frame_ok := frame_at(&timeline, sample)
+			testing.expectf(t, frame_ok, "segment %d has a frame at %.6f", segment.clip, sample)
+			layer := frame.layers[0]
+			testing.expectf(
+				t,
+				layer.clip == segment.clip,
+				"segment %d draws clip %d at %.6f, got %d",
+				segment.clip,
+				segment.clip,
+				sample,
+				layer.clip,
+			)
+			testing.expectf(
+				t,
+				layer.source == segment.source,
+				"segment %d draws source %d at %.6f, got %d",
+				segment.clip,
+				segment.source,
+				sample,
+				layer.source,
+			)
+			expected := segment.source_in + (sample - segment.output_start) * segment.speed
+			testing.expectf(
+				t,
+				abs(layer.source_time - expected) < 1e-6,
+				"segment %d source time at %.6f: got %v, want %v",
+				segment.clip,
+				sample,
+				layer.source_time,
+				expected,
+			)
+		}
+	}
+}
+
+@(test)
+test_segments_reject_invalid_input :: proc(t: ^testing.T) {
+	empty: model.Timeline
+	empty_segments, empty_ok := segments(&empty)
+	testing.expect(t, !empty_ok, "an empty timeline has no segments")
+	testing.expect(t, len(empty_segments) == 0, "an empty timeline allocates nothing")
+
+	invalid_source: model.Timeline
+	defer model.timeline_clear(&invalid_source)
+	_ = model.timeline_add_source(&invalid_source, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_clip(&invalid_source, 4, 0, 1, 1)
+	invalid_segments, invalid_ok := segments(&invalid_source)
+	testing.expect(t, !invalid_ok, "a clip with an invalid source has no segments")
+	testing.expect(t, len(invalid_segments) == 0, "an invalid source allocates nothing")
+
+	zero_span: model.Timeline
+	defer model.timeline_clear(&zero_span)
+	_ = model.timeline_add_source(&zero_span, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_clip(&zero_span, 0, 2, 2, 1)
+	zero_segments, zero_ok := segments(&zero_span)
+	testing.expect(t, !zero_ok, "a clip with no source span has no segments")
+	testing.expect(t, len(zero_segments) == 0, "a zero span allocates nothing")
+}

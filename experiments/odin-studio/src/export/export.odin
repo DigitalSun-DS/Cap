@@ -12,6 +12,9 @@ import "core:time"
 import "../audio_graph"
 import "../ffmpeg"
 import "../model"
+import "../scene"
+
+SUITE_PATH :: "src/export"
 
 @(private="package")
 error_tail_limit :: 500
@@ -193,12 +196,25 @@ render_controlled :: proc(
 		return false, fmt.aprintf("the first clip's source is too small to export")
 	}
 
+	view_sources := make([dynamic]model.Timeline_Source, len(resolved), context.allocator)
+	defer delete(view_sources)
+	copy(view_sources[:], resolved)
+	view_clips := make([dynamic]model.Timeline_Clip, len(clips), context.allocator)
+	defer delete(view_clips)
+	copy(view_clips[:], clips)
+
+	segments, segments_ok := scene.segments(&model.Timeline{sources = view_sources, clips = view_clips})
+	defer delete(segments)
+	if !segments_ok {
+		return false, fmt.aprintf("the timeline has no exportable segments")
+	}
+
 	filter_builder := strings.builder_make()
 	defer strings.builder_destroy(&filter_builder)
-	write_filter_graph(&filter_builder, clips, resolved[:], out_width, out_height)
+	write_filter_graph(&filter_builder, segments, resolved[:], out_width, out_height)
 	filter := strings.to_string(filter_builder)
 
-	total_duration := clips_output_duration(clips)
+	total_duration := segments[len(segments) - 1].output_end
 
 	args: [dynamic]string
 	defer delete(args)
@@ -212,8 +228,8 @@ render_controlled :: proc(
 		"pipe:1",
 		"-nostats",
 	)
-	for clip in clips {
-		append(&args, "-i", resolved[clip.source].path)
+	for segment in segments {
+		append(&args, "-i", resolved[segment.source].path)
 	}
 	append(&args, "-filter_complex", filter)
 	append(&args, "-map", "[vout]", "-map", "[aout]")
@@ -418,15 +434,15 @@ probe_media :: proc(
 @(private="package")
 write_filter_graph :: proc(
 	builder: ^strings.Builder,
-	clips: []model.Timeline_Clip,
+	segments: []scene.Segment,
 	sources: []model.Timeline_Source,
 	width, height: int,
 ) {
-	for clip, index in clips {
+	for segment, index in segments {
 		if index > 0 {
 			strings.write_byte(builder, ';')
 		}
-		speed := model.clip_speed(clip)
+		speed := segment.speed
 		if !is_finite(speed) || speed <= 0 {
 			speed = 1
 		}
@@ -434,8 +450,8 @@ write_filter_graph :: proc(
 			builder,
 			"[%d:v]trim=start=%.6f:end=%.6f,setpts=",
 			index,
-			clip.source_in,
-			clip.source_out,
+			segment.source_in,
+			segment.source_out,
 		)
 		if speed == 1 {
 			strings.write_string(builder, "PTS-STARTPTS")
@@ -453,18 +469,18 @@ write_filter_graph :: proc(
 		)
 
 		strings.write_byte(builder, ';')
-		if sources[clip.source].has_audio {
+		if sources[segment.source].has_audio {
 			fmt.sbprintf(
 				builder,
 				"[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
 				index,
-				clip.source_in,
-				clip.source_out,
+				segment.source_in,
+				segment.source_out,
 			)
 			write_atempo(builder, speed)
 			fmt.sbprintf(builder, "[a%d]", index)
 		} else {
-			duration := (clip.source_out - clip.source_in) / max(speed, 0.0001)
+			duration := (segment.source_out - segment.source_in) / max(speed, 0.0001)
 			fmt.sbprintf(
 				builder,
 				"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d]",
@@ -475,11 +491,11 @@ write_filter_graph :: proc(
 	}
 
 	strings.write_byte(builder, ';')
-	for index in 0 ..< len(clips) {
+	for index in 0 ..< len(segments) {
 		fmt.sbprintf(builder, "[v%d]", index)
 		fmt.sbprintf(builder, "[a%d]", index)
 	}
-	fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(clips))
+	fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(segments))
 }
 
 @(private="package")
@@ -634,15 +650,6 @@ first_line :: proc(data: []byte) -> string {
 @(private="package")
 is_finite :: proc(value: f64) -> bool {
 	return !math.is_nan(value) && !math.is_inf(value)
-}
-
-@(private="package")
-clips_output_duration :: proc(clips: []model.Timeline_Clip) -> f64 {
-	total := 0.0
-	for clip in clips {
-		total += (clip.source_out - clip.source_in) / model.clip_speed(clip)
-	}
-	return total
 }
 
 @(private="package")

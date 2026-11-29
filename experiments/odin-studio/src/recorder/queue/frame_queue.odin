@@ -2,6 +2,8 @@ package queue
 
 import "core:sync"
 
+SUITE_PATH :: "src/recorder/queue"
+
 CAPTURE_QUEUE_SLOTS   :: 4
 CAPTURE_QUEUE_BUFFERS :: CAPTURE_QUEUE_SLOTS + 2
 

@@ -10,6 +10,8 @@ import "core:time"
 
 import "../testargs"
 
+SUITE_PATH :: "src/harness"
+
 work_dir :: proc() -> string {
 	dir := filepath.dir(os.args[0])
 	if dir == "" {
@@ -36,6 +38,8 @@ Test_Source :: enum u8 {
 	Compare_File,
 	Cap_Project,
 	File_Or_Project,
+	Cut_Project,
+	Tiny_Cut_Project,
 }
 
 Test_Metric :: struct {
@@ -87,6 +91,7 @@ Test_Config :: struct {
 	timeout:     string,
 	args:        string,
 	gates:       string,
+	perf_gates:  string,
 	wall:        string,
 	variant_of:  string,
 	variant_env: string,
@@ -96,17 +101,20 @@ DEFAULT_TEST_TIMEOUT :: "300"
 
 TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true},
-	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=30"},
+	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5", perf_gates = "drag_accepted>=30"},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
-	{name = "scrub", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
-	{name = "scrub-ffmpeg", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
-	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drops={PlayerMaxDrops}"},
+	{name = "scrub", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
+	{name = "scrub-ffmpeg", preferred = true, realtime = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
+	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98"},
+	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
 	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
-	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs}"},
+	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50"},
+	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50"},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
 	{name = "export", preferred = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}"},
+	{name = "export-cut", preferred = true, timeout = "120"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
@@ -115,6 +123,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "system-audio", timeout = "60"},
 	{name = "scale", timeout = "60"},
 	{name = "list-sources", timeout = "60"},
+	{name = "list-audio-devices", timeout = "60"},
 }
 
 config_for :: proc(name: string) -> (Test_Config, bool) {
@@ -141,6 +150,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"harness", "", .Model, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
 	{"audio-graph", "", .Model, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
 	{"preview-policy", "", .Model, .Package, "src/preview_policy", "odin", "preview sizing, scrub and audio-start policy", false, .None},
+	{"preview-audio-state", "", .Model, .Package, "src/preview_audio_state", "odin", "preview audio slot selection, activation and position", false, .None},
 	{"capture-options", "", .Model, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
 	{"queue", "", .Model, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
 	{"wav", "", .Model, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, .None},
@@ -150,6 +160,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
 	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .File_Or_Project},
+	{"export-cut", "", .Software, .Headless, "", "project with a source-changing cut", "FFmpeg timeline export across sources", true, .Tiny_Cut_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
 	{"encode", "--encode-test", .Software, .App, "", "encoder", "raw BGRA pipe encode", true, .None},
@@ -164,8 +175,10 @@ TEST_SPECS := [?]Test_Spec {
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
 	{"scrub-ffmpeg", "", .Hardware, .App, "", "video file", "scrub drag latency on the FFmpeg fallback", true, .File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
+	{"player-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "preview playback across a source cut", true, .Tiny_Cut_Project},
 	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, .File_Or_Project},
 	{"av-sync", "--av-sync-test", .Hardware, .App, "", "window, GPU, audio", "audio master clock through a source cut", true, .File_Or_Project},
+	{"av-sync-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "audio master clock across a source cut", true, .Cut_Project},
 	{"rate", "--rate-test", .Hardware, .App, "", "window, GPU, audio", "speed preset playback rate", true, .File},
 	{"audio", "--audio-test", .Hardware, .App, "", "video file, audio device", "preview audio ring buffer", true, .File},
 	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", true, .None},
@@ -422,8 +435,9 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, cap_project, file_or_project, or none")
+	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
+	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
 	fmt.println("arguments, gates and timeouts come from --list-tests --json")
 }
@@ -440,12 +454,16 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "cap_project"
 	case .File_Or_Project:
 		return "file_or_project"
+	case .Cut_Project:
+		return "cut_project"
+	case .Tiny_Cut_Project:
+		return "tiny_cut_project"
 	}
 	return "none"
 }
 
-write_gate_list_json :: proc(builder: ^strings.Builder, gates: []Gate) {
-	strings.write_string(builder, ",\"gate_list\":[")
+write_gate_array_json :: proc(builder: ^strings.Builder, gates: []Gate) {
+	strings.write_byte(builder, '[')
 	for gate, index in gates {
 		if index > 0 {
 			strings.write_byte(builder, ',')
@@ -469,6 +487,11 @@ write_gate_list_json :: proc(builder: ^strings.Builder, gates: []Gate) {
 	strings.write_byte(builder, ']')
 }
 
+write_gate_list_json :: proc(builder: ^strings.Builder, gates: []Gate) {
+	strings.write_string(builder, ",\"gate_list\":")
+	write_gate_array_json(builder, gates)
+}
+
 test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
 	limit := list_limit(max_tier, args != nil && args.list_all)
 	builder: strings.Builder
@@ -490,6 +513,11 @@ test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
 		gate_rows, gates_ok := expand_gate_list(config.gates, args)
 		if !gates_ok {
 			fmt.eprintf("registry: %s has an invalid gate list '%s'\n", spec.name, config.gates)
+			return false
+		}
+		perf_gate_rows, perf_gates_ok := expand_gate_list(config.perf_gates, args)
+		if !perf_gates_ok {
+			fmt.eprintf("registry: %s has an invalid perf gate list '%s'\n", spec.name, config.perf_gates)
 			return false
 		}
 		timeout_spec := config.timeout
@@ -532,6 +560,10 @@ test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
 		strings.write_string(&builder, ",\"gates\":")
 		json_escape(&builder, config.gates)
 		write_gate_list_json(&builder, gate_rows)
+		strings.write_string(&builder, ",\"perf_gates\":")
+		json_escape(&builder, config.perf_gates)
+		strings.write_string(&builder, ",\"perf_gate_list\":")
+		write_gate_array_json(&builder, perf_gate_rows)
 		strings.write_string(&builder, ",\"wall\":")
 		json_escape(&builder, wall)
 		strings.write_string(&builder, ",\"variant_of\":")

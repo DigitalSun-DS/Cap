@@ -42,10 +42,26 @@
                          "command":  "Copy-Item -LiteralPath .\\.build\\fixtures\\sync-a-1080p60.mp4 -Destination .\\.build\\fixtures\\sync-b-1080p60.mp4 -Force"
                      },
                      {
+                         "name":  "tiny-b-320x180-30.mp4",
+                         "bytes":  75754,
+                         "sha256":  "26d0e47fbf652a8a7f1cb6898312c205637efcdaad246ef73f25b6e49f69c742",
+                         "duration":  2,
+                         "width":  320,
+                         "height":  180,
+                         "fps":  30,
+                         "command":  "Copy-Item -LiteralPath .\\.build\\fixtures\\tiny-320x180-30.mp4 -Destination .\\.build\\fixtures\\tiny-b-320x180-30.mp4 -Force"
+                     },
+                     {
                          "name":  "cut-project.capodin.json",
                          "bytes":  1488,
                          "sha256":  "3b0896daa9f01b97e265c20980d8f9e842f91d195f838c1f2e142a7bf467fd67",
                          "command":  "scripts/fixtures.ps1 New-CutProject"
+                     },
+                     {
+                         "name":  "cut-tiny-project.capodin.json",
+                         "bytes":  1494,
+                         "sha256":  "6f571962479867e3ef4f11dc95f5a549a657afd0ee66c7eca300f1838a8a0f9b",
+                         "command":  "scripts/fixtures.ps1 New-TinyCutProject"
                      }
                  ]
 }

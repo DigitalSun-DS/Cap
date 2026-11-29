@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 
+SUITE_PATH :: "src/audio_graph"
+
 RATE :: 48000
 
 Track :: struct {
