@@ -133,8 +133,16 @@ list_sources_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 list_audio_devices_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	harness.test_begin("list-audio-devices", .Hardware)
 	playback, capture := list_audio_devices()
 	fmt.printf("playback: %d capture: %d\n", playback, capture)
+	if playback == 0 {
+		harness.test_skip("no audio device")
+		return .Done
+	}
+	harness.test_metric("playback", f64(playback))
+	harness.test_metric("capture", f64(capture))
+	harness.test_end()
 	return .Done
 }
 

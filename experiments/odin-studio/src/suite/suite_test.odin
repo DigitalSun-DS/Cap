@@ -286,3 +286,15 @@ has_gate :: proc(values: []string, want: string) -> bool {
 	return false
 }
 
+@(test)
+test_skip_count_counts_only_skipped_rows :: proc(t: ^testing.T) {
+	results := []Row_Result {
+		{status = .Pass},
+		{status = .Skip},
+		{status = .Fail},
+		{status = .Skip},
+	}
+	testing.expect(t, skip_count(results) == 2, "only skipped rows are counted")
+	testing.expect(t, skip_count(nil) == 0, "no rows means no skips")
+}
+

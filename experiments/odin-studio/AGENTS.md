@@ -191,7 +191,10 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   through `player_state.stage_matches`.
 - Player, pending audio start, play anchor and restart backoff live in
   `editor_state.Transport`; do not add another copy on `editor` or read them from
-  `player.odin` directly.
+  `player.odin` directly. Pending audio start is decided once per editor tick by
+  `editor_state.pending_audio_due` (over `model.audio_start_due`); the player
+  receives `player_hold_clock` and exposes `player_target`, `player_has_frame`
+  and `player_presented_time` as observations instead of owning that policy.
 - The export rows assert content, not only the container: keep `out_luma`,
   `rmse_src`, the cut `ab_diff` and `audio_db` in the default rows, and keep
   `tiny-b` visibly different from `tiny` so a source change is observable.

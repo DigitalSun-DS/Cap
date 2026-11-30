@@ -13,7 +13,9 @@ test_empty_child_is_safe :: proc(t: ^testing.T) {
 	has_data, exited := poll(&empty)
 	testing.expect(t, !has_data && exited, "an empty child reports no stream")
 	close(&empty)
-	testing.expect(t, true, "closing an empty child is idempotent")
+	testing.expect(t, empty.process.handle == 0, "closing an empty child leaves no process handle")
+	close(&empty)
+	testing.expect(t, empty.process.handle == 0, "closing an empty child twice keeps the process handle clear")
 }
 
 @(test)

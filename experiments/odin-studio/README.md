@@ -353,15 +353,15 @@ src/ui_tests.odin      app-scope UI test table (smoke, shot, player, A/V, rate)
 src/editor.odin        preview, timeline, playback, scrub coordination
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
-src/model/             pure timeline/project/playback math, @(test) suites
+src/model/             pure timeline/project/playback math and the audio-start gate, @(test) suites
 src/editor_state/      view math, hit testing, input->action mapping, trim/scrub sessions, cut transitions, transport, @(test)
 src/app_actions/       source picker, selection clamps and capture status, @(test)
 src/job/               background job lifecycle and autosave policy, @(test)
 src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
-src/playback_engine/   player pump, staged cut, clock and audio-start decisions, @(test)
+src/playback_engine/   player pump, staged cut and clock, @(test)
 src/media/             source port, fallback selection and non-allocating errors, @(test)
-src/media_ffmpeg/      FFmpeg PPM source adapter (tier 1; no BUI or win32)
+src/media_ffmpeg/      FFmpeg PPM source adapter (tier 0 unit suite and tier 1; no BUI or win32), @(test)
 src/ppm/               PPM header framing and ARGB packing, @(test)
 src/scrub/             scrub request, raw ARGB cache, prefetch and session reuse, @(test)
 src/audio_ring/        interleaved preview ring, zero-fill and starvation, @(test)

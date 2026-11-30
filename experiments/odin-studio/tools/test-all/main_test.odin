@@ -17,6 +17,7 @@ import "../../src/harness"
 import "../../src/history"
 import "../../src/job"
 import "../../src/media"
+import "../../src/media_ffmpeg"
 import "../../src/model"
 import "../../src/options"
 import "../../src/playback_engine"
@@ -54,6 +55,7 @@ SUITE_PATHS :: [?]string {
 	history.SUITE_PATH,
 	job.SUITE_PATH,
 	media.SUITE_PATH,
+	media_ffmpeg.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
 	playback_engine.SUITE_PATH,

@@ -1,4 +1,4 @@
-package playback_engine
+package model
 
 Audio_Start :: struct {
 	pts_tolerance: f64,

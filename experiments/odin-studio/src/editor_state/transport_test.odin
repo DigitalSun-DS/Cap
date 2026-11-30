@@ -3,6 +3,8 @@ package editor_state
 import "core:testing"
 import "core:time"
 
+import "../model"
+
 transport_time :: proc(seconds: f64) -> time.Time {
 	return time.time_add(time.Time{}, time.Duration(seconds * f64(time.Second)))
 }
@@ -72,21 +74,33 @@ test_transport_audio_began_clears_pending_only :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_transport_pending_is_overdue_after_the_timeout :: proc(t: ^testing.T) {
+test_pending_audio_due_follows_the_start_policy :: proc(t: ^testing.T) {
 	transport: Transport
-	start := transport_time(5)
-	transport_start(&transport, 0, start, true)
+	transport_start(&transport, 0, transport_time(5), true)
 
-	testing.expect(t, !transport_pending_overdue(&transport, transport_time(5.4), PENDING_AUDIO_TIMEOUT), "below the timeout waits")
-	testing.expect(t, transport_pending_overdue(&transport, transport_time(5.6), PENDING_AUDIO_TIMEOUT), "above the timeout gives up")
-	testing.expect(t, transport.pending_audio_start, "the query does not clear the flag")
+	input := Audio_Start_Input {
+		presented_valid = true,
+		presented_pts   = 4.0,
+		target          = 4.0,
+		buffered        = model.AUDIO_START.prebuffer,
+		elapsed         = 0.1,
+	}
+	testing.expect(t, pending_audio_due(&transport, input), "a presented frame with a prebuffer starts")
+
+	input.presented_valid = false
+	input.elapsed = 0.1
+	testing.expect(t, !pending_audio_due(&transport, input), "no presented frame waits")
+
+	input.elapsed = model.AUDIO_START.max_wait + 0.01
+	testing.expect(t, pending_audio_due(&transport, input), "the max wait starts without a frame")
+
+	transport_audio_began(&transport)
+	testing.expect(t, !pending_audio_due(&transport, input), "no pending start means no due start")
 }
 
 @(test)
-test_transport_pending_is_never_overdue_without_a_pending_start :: proc(t: ^testing.T) {
-	transport: Transport
-	transport_start(&transport, 0, transport_time(1), false)
-	testing.expect(t, !transport_pending_overdue(&transport, transport_time(60), PENDING_AUDIO_TIMEOUT), "no pending start means no timeout")
+test_pending_audio_due_ignores_an_unrelated_transport :: proc(t: ^testing.T) {
+	testing.expect(t, !pending_audio_due(nil, Audio_Start_Input{}), "a nil transport never starts audio")
 }
 
 @(test)

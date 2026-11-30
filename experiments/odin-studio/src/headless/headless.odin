@@ -716,6 +716,7 @@ run_cap_write :: proc(source_path: string) {
 	media_readable := false
 	mic_present := false
 	mic_path_ok := !has_audio
+	placed_media := ""
 	if len(meta.segments) == 1 {
 		display := meta.segments[0].display
 		media_relative =
@@ -724,6 +725,9 @@ run_cap_write :: proc(source_path: string) {
 			abs(display.start_time) < 1e-9
 		resolved, found := cap_project.cap_resolve_media(root, display.path)
 		media_readable = found && os.is_file(resolved)
+		if found {
+			placed_media = resolved
+		}
 		if mic, has_mic := meta.segments[0].mic.?; has_mic {
 			mic_present = true
 			mic_path_ok = mic.path == display.path && abs(mic.start_time) < 1e-9
@@ -736,19 +740,58 @@ run_cap_write :: proc(source_path: string) {
 	loaded, name, load_ok, load_err := cap_project.cap_project_load(root)
 	defer model.timeline_clear(&loaded)
 	defer delete(name)
-	if !harness.test_require(load_ok, "reload: %s", load_err) {
+	if !harness.test_require(load_ok, "load: %s", load_err) {
 		harness.test_end()
 		return
 	}
 	_ = harness.test_require(
-		len(loaded.clips) == 2 &&
-		abs(loaded.clips[0].source_in) < 1e-9 &&
-		abs(loaded.clips[0].source_out - first_out) < 1e-9 &&
-		abs(loaded.clips[1].source_in - second_in) < 1e-9 &&
-		abs(loaded.clips[1].source_out - second_out) < 1e-9 &&
-		loaded.clips[0].name == "" &&
-		loaded.clips[1].name == "tail",
-		"the written project does not reload with the same ranges",
+		len(loaded.sources) == 1,
+		"sources: expected 1 source, got %d",
+		len(loaded.sources),
+	)
+	loaded_media := ""
+	if len(loaded.sources) == 1 {
+		resolved, found := cap_project.cap_resolve_media(root, loaded.sources[0].path)
+		if found {
+			loaded_media = resolved
+		}
+	}
+	_ = harness.test_require(
+		loaded_media != "" && placed_media != "" && strings.equal_fold(loaded_media, placed_media),
+		"sources.path: %s does not resolve to the written source",
+		(len(loaded.sources) == 1 ? loaded.sources[0].path : ""),
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2,
+		"clips: expected 2 clips, got %d",
+		len(loaded.clips),
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && abs(loaded.clips[0].source_in) < 1e-9,
+		"clips[0].source_in: expected 0",
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && abs(loaded.clips[0].source_out - first_out) < 1e-9,
+		"clips[0].source_out: expected %.6f",
+		first_out,
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && abs(loaded.clips[1].source_in - second_in) < 1e-9,
+		"clips[1].source_in: expected %.6f",
+		second_in,
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && abs(loaded.clips[1].source_out - second_out) < 1e-9,
+		"clips[1].source_out: expected %.6f",
+		second_out,
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && loaded.clips[0].name == "",
+		"clips[0].name: expected an empty name",
+	)
+	_ = harness.test_require(
+		len(loaded.clips) == 2 && loaded.clips[1].name == "tail",
+		"clips[1].name: expected \"tail\"",
 	)
 
 	written_media := filepath.join(

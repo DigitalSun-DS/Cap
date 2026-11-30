@@ -7,7 +7,6 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
-import "editor_state"
 import "media"
 import "media_ffmpeg"
 import "mf"
@@ -82,6 +81,7 @@ Player :: struct {
 	draw_calls: u64,
 	reader_cells: [2]^Player_Cell,
 	initialized: bool,
+	hold_clock: bool,
 }
 
 player: Player
@@ -414,6 +414,14 @@ player_now :: proc() -> f64 {
 	return time.duration_seconds(time.tick_since(player.tick_origin))
 }
 
+player_target :: proc() -> f64 {
+	return playback_engine.paused_target(&player.engine)
+}
+
+player_hold_clock :: proc(hold: bool) {
+	player.hold_clock = hold
+}
+
 player_update :: proc() {
 	if !player.initialized {
 		return
@@ -426,7 +434,7 @@ player_update :: proc() {
 			playback_engine.presented_stale(&player.engine),
 			player_presented_time(),
 			playback_engine.clock_time(&player.engine),
-			editor.transport.pending_audio_start,
+			player.hold_clock,
 			preview_audio_active(),
 		)
 	}
@@ -465,7 +473,7 @@ player_update :: proc() {
 				path,
 				target,
 				speed,
-				editor.transport.pending_audio_start,
+				player.hold_clock,
 			)
 		}
 	} else {
@@ -473,39 +481,6 @@ player_update :: proc() {
 	}
 	if selected && player.node != nil {
 		bui.BK_node_invalidate(player.node)
-	}
-	if playing {
-		if editor.transport.pending_audio_start && preview_audio_eof() &&
-		   preview_audio_buffered_seconds() <= 0 {
-			editor_state.transport_audio_began(&editor.transport)
-		}
-		if editor.transport.pending_audio_start {
-			elapsed := editor_state.transport_elapsed(&editor.transport, time.now())
-			ready := playback_engine.audio_start_due(
-				player_has_frame(),
-				player_presented_time(),
-				playback_engine.paused_target(&player.engine),
-				preview_audio_buffered_seconds(),
-				elapsed,
-				preview_audio_eof(),
-				playback_engine.AUDIO_START,
-			)
-			if ready {
-				if preview_audio_start_at(editor.playhead) ||
-				   elapsed > playback_engine.AUDIO_START.max_wait {
-					editor_state.transport_audio_began(&editor.transport)
-				}
-			}
-		}
-		if time.since(editor.last_label) > 100 * time.Millisecond {
-			editor_update_labels()
-		}
-		if time.since(editor.last_timeline) > 16 * time.Millisecond {
-			editor.last_timeline = time.now()
-			if editor.timeline_node != nil {
-				bui.BK_node_invalidate(editor.timeline_node)
-			}
-		}
 	}
 }
 

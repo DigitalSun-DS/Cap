@@ -53,6 +53,8 @@ av_sync_calls_start: u64
 
 av_sync_play_audio_ms: f64
 av_sync_play_video_ms: f64
+av_sync_play_attempted: bool
+av_sync_play_measured: bool
 av_sync_pause_audio_ms: f64
 av_sync_pause_video_ms: f64
 av_sync_cut_audio_ms: f64
@@ -125,6 +127,8 @@ av_sync_reset_results :: proc() {
 	av_sync_cut_audio_ms = 0
 	av_sync_cut_video_ms = 0
 	av_sync_cut_gap_ms = 0
+	av_sync_play_attempted = false
+	av_sync_play_measured = false
 	av_sync_pause_attempted = false
 	av_sync_pause_measured = false
 	av_sync_cut_measured = false
@@ -134,6 +138,9 @@ av_sync_reset_results :: proc() {
 
 av_sync_begin_phase :: proc(phase: AV_Sync_Phase, now: time.Time) {
 	av_sync_phase = phase
+	if phase == .Play {
+		av_sync_play_attempted = true
+	}
 	av_sync_phase_started = now
 	av_sync_audio_anchored = false
 	av_sync_audio_anchor_time = {}
@@ -291,6 +298,9 @@ av_sync_finish :: proc(win: ^bui.BKWindow, reason: string) {
 	if av_sync_pause_attempted && !av_sync_pause_measured {
 		av_sync_set_fail("the pause phase did not measure after the settle window")
 	}
+	if av_sync_play_attempted && !av_sync_play_measured {
+		av_sync_set_fail("the play phase did not measure after the settle window")
+	}
 	if av_sync_cut_valid {
 		if av_sync_cut_change == (time.Time{}) {
 			av_sync_set_fail("the cut phase did not reach the source boundary")
@@ -414,7 +424,9 @@ av_sync_tick :: proc(win: ^bui.BKWindow) -> bool {
 		if preview_audio_active() {
 			av_sync_audio_seen = true
 		}
-		_ = av_sync_sample(now, &av_sync_play_audio_ms, &av_sync_play_video_ms)
+		if av_sync_sample(now, &av_sync_play_audio_ms, &av_sync_play_video_ms) {
+			av_sync_play_measured = true
+		}
 		if !av_sync_audio_seen && time.since(av_sync_started) > time.Second {
 			av_sync_finish(win, "the source has no usable audio")
 			return true

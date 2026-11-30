@@ -251,17 +251,19 @@ which code can run where.
 `src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
-`src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
+`src/settings`, `src/harness`, `src/testargs`, `src/media_ffmpeg`,
 `src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
 `src/recorder/pacing`, `src/recorder/session_state`,
 `src/recorder/session_engine` and `src/recorder/loop` are
-real packages with `@(test)` suites where the code is pure; `src/render_check` is
-pure image comparison. Background work has one lifecycle: `src/job` owns the
+real packages with `@(test)` suites beside the code; `src/render_check` is
+pure image comparison. `src/thumbs` and `src/headless` are BUI-free but have no
+`@(test)`. Background work has one lifecycle: `src/job` owns the
 start/finish/take-once state, the cancel latch, owned output/error strings, the
 elapsed clock and the autosave policy; `export_job.odin` keeps the export thread,
-the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`. `export` imports `audio_graph`, `ffmpeg`,
-`model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
-consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
+the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
+`export` reaches FFmpeg only through `ffmpeg` and `child`, so it never links
+BUI, DXGI, Media Foundation or miniaudio, and it consumes
+`model.Timeline`/`scene.Segment` directly instead of mirroring them.
 `preview_policy` owns the preview width, rate and frame index; `preview_audio_engine`
 owns the two session slots, the step-driven FFmpeg reader pump, prepare/activate,
 stop and position math; `recorder/loop` owns the capture/encoder pacing, queue
@@ -354,7 +356,8 @@ verification are described in [`testing.md`](testing.md).
   handoff and the playback transport's pending-start/anchor/restart state),
   `scene` (frame plan,
   audio track mapping and export segments), `playback_engine` (player pump,
-  queue, skip window, staged takeover, selection and audio-start gate),
+  queue, skip window, staged takeover and selection), `editor_state`
+  (the pending audio-start gate over `model.audio_start_due`),
   `player_state` (queue selection/draining and staging matches),
   `preview_policy` (sizing, rate and frame index), `preview_audio_engine`
   (session slots, step-driven FFmpeg reader pump, activation and position),

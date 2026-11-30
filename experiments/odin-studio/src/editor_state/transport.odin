@@ -2,7 +2,7 @@ package editor_state
 
 import "core:time"
 
-PENDING_AUDIO_TIMEOUT :: 0.5
+import "../model"
 
 Transport :: struct {
 	playing:             bool,
@@ -51,10 +51,26 @@ transport_mark_restart :: proc(transport: ^Transport, now: time.Time) {
 	transport.last_audio_restart = now
 }
 
-transport_pending_overdue :: proc(
-	transport: ^Transport,
-	now: time.Time,
-	timeout: f64,
-) -> bool {
-	return transport.pending_audio_start && transport_elapsed(transport, now) > timeout
+Audio_Start_Input :: struct {
+	presented_valid: bool,
+	presented_pts:   f64,
+	target:          f64,
+	buffered:        f64,
+	elapsed:         f64,
+	eof:             bool,
+}
+
+pending_audio_due :: proc(transport: ^Transport, input: Audio_Start_Input) -> bool {
+	if transport == nil || !transport.pending_audio_start {
+		return false
+	}
+	return model.audio_start_due(
+		input.presented_valid,
+		input.presented_pts,
+		input.target,
+		input.buffered,
+		input.elapsed,
+		input.eof,
+		model.AUDIO_START,
+	)
 }

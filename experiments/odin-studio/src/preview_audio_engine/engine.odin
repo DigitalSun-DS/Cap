@@ -11,14 +11,14 @@ import "base:runtime"
 import "../audio_graph"
 import "../audio_ring"
 import "../audio_sink"
-import "../playback_engine"
+import "../model"
 
 SUITE_PATH :: "src/preview_audio_engine"
 
 RATE :: audio_graph.RATE
 CHANNELS :: audio_ring.CHANNELS
 DEFAULT_RING_FRAMES :: 96000
-PREBUFFER :: playback_engine.AUDIO_START.prebuffer
+PREBUFFER :: model.AUDIO_START.prebuffer
 PREBUFFER_WAIT :: 700 * time.Millisecond
 MANUAL_PUMP_LIMIT :: 4096
 READ_CHUNK :: 16384

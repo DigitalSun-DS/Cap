@@ -206,3 +206,21 @@ test_audio_without_a_position_falls_back_to_the_wall_clock :: proc(t: ^testing.T
 		expect_step(t, "audio without a position", input, .Follow_Wall, c.want, false)
 	}
 }
+
+@(test)
+test_playhead_sample_prefers_audio_then_the_wall_anchor :: proc(t: ^testing.T) {
+	position, ok := playhead_sample(true, true, 4, 2, 1, 0.5, 10)
+	testing.expect(t, ok && abs(position - 4) < 1e-9, "an audio position wins")
+
+	position, ok = playhead_sample(true, true, 0, 2, 1, 0.5, 10)
+	testing.expect(t, ok && abs(position - 1.5) < 1e-9, "no audio position falls back to the anchor")
+
+	position, ok = playhead_sample(true, false, 0, 0, 30, 1, 10)
+	testing.expect(t, ok && abs(position - 10) < 1e-9, "the wall sample clamps to the duration")
+
+	position, ok = playhead_sample(true, true, 4, 6, 1, 0.5, 10)
+	testing.expect(t, ok && abs(position - 6) < 1e-9, "the audio sample clamps to the lower bound")
+
+	_, ok = playhead_sample(false, false, 4, 0, 1, 0.5, 10)
+	testing.expect(t, !ok, "a paused transport with no audio has no sample")
+}

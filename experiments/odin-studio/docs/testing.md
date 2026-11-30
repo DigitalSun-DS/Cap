@@ -7,7 +7,8 @@ rationale. Do not restate the mechanics below in those files.
 
 Goal: an agent validates the cheapest thing that can fail. Odin has no
 incremental compilation, so package boundaries are not a build-time
-optimisation: the whole app type-checks in ~1 s and links in ~1.5 s. The
+optimisation: the whole app type-checks in ~0.3 s and a Debug build including
+the script and source hashing takes ~3 s on the reference machine. The
 boundaries exist so logic can live in a package with `@(test)` and so a lane can
 run without BUI, MSVC, a GPU or a window.
 
@@ -40,11 +41,11 @@ run without BUI, MSVC, a GPU or a window.
   prefetch, session reuse, failed-request retry and geometry/backend/EOF
   handling; `src/preview_audio_engine` scripts a fake audio reader and a fake
   sink for play/prebuffer, prepare/activate, stop/join, position and spawn
-  failure. `src/media_ffmpeg` is the
-  process adapter over `ppm`; its framing and timing tests run directly, and
-  the tier-1 rows exercise the process path. `src/recorder/session_state` plans
-  a capture session's start and stop (fps clamp, output size, audio trim and
-  channel choice, note precedence) without a device, thread or process.
+  failure. `src/media_ffmpeg` is a registered tier-0 suite over `ppm` (PPM
+  framing, reads and end of stream); the tier-1 rows exercise the process path.
+  `src/recorder/session_state` plans a capture session's start and stop (fps
+  clamp, output size, audio trim and channel choice, note precedence) without a
+  device, thread or process.
   `src/recorder/session_engine` runs that start/stop sequence over ports: the
   capture handshake and timeout, encoder and loop setup, audio start, ordered
   partial-release on failure, path naming, audio alignment and mux/rename
@@ -74,14 +75,15 @@ run without BUI, MSVC, a GPU or a window.
   scene plan names at the same time: `rmse_src` is the worst difference,
   `ab_diff` compares the first and last sample so a cut between two sources
   cannot silently export one of them, `out_luma` catches a black render and
-  `audio_db` catches a silent mix.
+  `audio_db` catches a silent mix. The `cap-project` row only runs with
+  `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
+  writer→reader round trip from the video fixture.
 - Tier 2 is the app binary. Windowless rows (`commands`, `lifecycle`, `ui`,
   `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`, `mux`,
   `scale`, `list-sources`, `audio`, `mic`, `system-audio`,
-  `list-audio-devices`) run with a locked
-  desktop; rows
-  marked `desktop` need an unlocked interactive desktop. `audio`, `mic` and
-  `system-audio` still need a real device, and report `SKIP` instead of a
+  `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
+  unlocked interactive desktop. `audio`, `mic`, `system-audio` and
+  `list-audio-devices` still need a real device, and report `SKIP` instead of a
   failure when the device is missing. `lifecycle` opens and unloads a project
   repeatedly after a warmup and gates on live media, player, scrub and
   thumbnail resources returning to zero. `ui` dispatches real clicks and
@@ -89,7 +91,9 @@ run without BUI, MSVC, a GPU or a window.
   capture source, and the device dropdowns against an isolated settings file.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
   `lifecycle`, `ui`, `shot`, `render`, `encode`, `mux`, `scale`,
-  `list-sources`) in about 24 s. Use it before a windowed run.
+  `list-sources`) in about 24 s. It passes `-DenySkips` to the windowless app
+  invocation, so a row that skips there fails the quick gate. Use it before a
+  windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
@@ -184,13 +188,16 @@ reports; it does not decide pass/fail.
 A missing device produces `SKIP`, not `PASS` or `FAIL`: the runner calls
 `test_skip` before any measurement and the suite reports the reason. A skip
 never satisfies a gate (gates are not evaluated, and the row has no metrics),
-and the summary still prints `Overall: PASS` while the row stays visible.
-`--deny-skips` turns every skip into a failure, for a machine that is expected
-to have the hardware; `check.ps1 -Perf` passes it, so an acceptance run cannot
-pass on a missing device or a window that never drew. A windowed row whose
-frame callbacks stay below the drawing rate with nothing presented reports the
-same skip (`window_not_drawing`), instead of a decode failure an agent has to
-interpret from `calls`.
+and the summary still prints `Overall: PASS` while the row stays visible; a
+non-zero skip count is appended as `Overall: PASS (n skipped)` in the console
+and `summary.txt`. `--deny-skips` turns every skip into a failure, for a machine
+that is expected to have the hardware; `check.ps1 -Perf` and
+`check.ps1 -DenySkips` pass it, so an acceptance run or a gate that expects the
+hardware cannot pass on a missing device or a window that never drew. A skip
+after a recorded failure reports the failure instead of hiding it. A windowed
+row whose frame callbacks stay below the drawing rate with nothing presented
+reports the same skip (`window_not_drawing`), instead of a decode failure an
+agent has to interpret from `calls`.
 
 ## Adding a case
 
@@ -231,10 +238,11 @@ scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do not
 contend), `check.ps1` takes the same kind of per-build-dir lock while it builds
 and reads the registry binary, `check.ps1` takes a fixture-directory lock while
 it generates missing fixtures, and `check.ps1 -Perf` takes one fixed
-machine-wide lock. They fail fast with an agent-specific message; pass
-`-LockWait <seconds>` to wait instead. The registry lock waits up to 120 s by
-default, because its build is a single link and failing a launcher there is
-never useful.
+machine-wide lock. The build locks and the perf lock fail fast with an
+agent-specific message; pass `-LockWait <seconds>` to wait instead, and
+`check.ps1` forwards it to `build.ps1`. The registry/check lock and the fixture
+lock wait up to 120 s regardless, because the registry build is a single link
+and failing a launcher there is never useful.
 Tier 0/1 headless builds take the same per-build-dir `build-` lock as the app
 build, so the registry refresh and a concurrent `build.ps1 -Headless` cannot
 write the same binary. Concurrent builds still assume a stable source tree;
@@ -267,8 +275,10 @@ restores per-package isolation when a collision is suspected.
   Release, a functional selection builds Debug. `-Perf` and `-ReleaseBuild`
   force Release, `-DebugBuild` forces Debug. Debug builds are not performance
   evidence.
-- `-LockWait <seconds>` makes an app build or a `-Perf` run wait for the lock
-  instead of failing fast; the default is 0 (fail with a message).
+- `-LockWait <seconds>` makes `build.ps1`, the app build `check.ps1` starts, or a
+  `-Perf` run wait for the lock instead of failing fast; the default is 0 (fail
+  with a message). The registry/check and fixture locks wait up to 120 s
+  regardless.
 - `check.ps1 -UpdateGoldens` sets `CAP_UPDATE_GOLDENS=1` for the run, so the
   `render` row rewrites `goldens/render/*.png` instead of comparing. Commit the
   changed PNGs with the scene change.

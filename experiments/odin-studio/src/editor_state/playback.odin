@@ -69,3 +69,17 @@ playhead_step :: proc(input: Playhead_Input) -> Playhead_Step {
 	}
 	return {action = .Follow_Wall, playhead = clamp(output, 0, input.duration)}
 }
+
+playhead_sample :: proc(
+	playing: bool,
+	audio_active: bool,
+	audio_position, lower, anchor, elapsed, duration: f64,
+) -> (playhead: f64, ok: bool) {
+	if audio_active && audio_position > 0 {
+		return clamp(audio_position, lower, duration), true
+	}
+	if playing {
+		return clamp(anchor + elapsed, 0, duration), true
+	}
+	return 0, false
+}

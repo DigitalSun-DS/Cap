@@ -150,7 +150,12 @@ run :: proc(config: Config) -> bool {
 		}
 		fmt.println()
 		fmt.printf("Summary: %s\n", summary_path)
-		fmt.printf("Overall: %s\n", ok ? "PASS" : "FAIL")
+		skips := skip_count(results[:])
+		if skips > 0 {
+			fmt.printf("Overall: %s (%d skipped)\n", ok ? "PASS" : "FAIL", skips)
+		} else {
+			fmt.printf("Overall: %s\n", ok ? "PASS" : "FAIL")
+		}
 	}
 	return ok
 }

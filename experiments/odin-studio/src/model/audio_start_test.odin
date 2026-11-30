@@ -1,4 +1,4 @@
-package playback_engine
+package model
 
 import "core:testing"
 

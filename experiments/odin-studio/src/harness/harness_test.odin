@@ -124,11 +124,17 @@ test_perf_scale_rows_replace_their_base :: proc(t: ^testing.T) {
 		}
 		count += 1
 		testing.expectf(t, config.variant_of != "", "perf-scale %q must name its base", config.name)
-		testing.expectf(t, config.perf_gates != "" || config.wall != "", "perf-scale %q must carry a perf gate or a wall budget", config.name)
+		effective, effective_known := config_for(config.name)
+		testing.expectf(t, effective_known, "perf-scale %q has no effective config", config.name)
+		testing.expectf(
+			t,
+			effective.gates != "" || effective.perf_gates != "",
+			"perf-scale %q must carry a gate",
+			config.name,
+		)
 		base, known := config_for(config.variant_of)
 		testing.expectf(t, known, "perf-scale %q has no base config", config.name)
 		if known {
-			effective, _ := config_for(config.name)
 			testing.expectf(t, !base.window || effective.window, "perf-scale %q must inherit window", config.name)
 			testing.expectf(t, !base.desktop || effective.desktop, "perf-scale %q must inherit desktop", config.name)
 		}
@@ -150,6 +156,29 @@ test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 			testing.expectf(t, variant.tier == base.tier && variant.scope == base.scope, "variant %q must match its base tier and scope", config.name)
 		}
 		testing.expectf(t, config.variant_env != "" || config.perf_scale, "variant %q has no environment override", config.name)
+	}
+}
+
+@(test)
+test_variants_inherit_their_base_gates :: proc(t: ^testing.T) {
+	for config in TEST_CONFIGS {
+		if config.variant_of == "" {
+			continue
+		}
+		base, known := config_for(config.variant_of)
+		if !known {
+			continue
+		}
+		effective, effective_known := config_for(config.name)
+		if !effective_known {
+			continue
+		}
+		if base.gates != "" {
+			testing.expectf(t, effective.gates != "", "variant %q loses the base correctness gates", config.name)
+		}
+		if base.perf_gates != "" {
+			testing.expectf(t, effective.perf_gates != "", "variant %q loses the base perf gates", config.name)
+		}
 	}
 }
 

@@ -13,6 +13,7 @@ param(
     [switch]$DebugBuild,
     [switch]$ReleaseBuild,
     [switch]$Perf,
+    [switch]$DenySkips,
     [switch]$Headless,
     [switch]$UpdateGoldens,
     [string]$Only = "",
@@ -533,6 +534,7 @@ while (Test-Path -LiteralPath $script:runDir) {
     $suffix += 1
 }
 New-Item -ItemType Directory -Force -Path $script:runDir | Out-Null
+Write-Host "run dir: $script:runDir"
 
 try {
     $script:registryRows = @(Get-TestRegistry)
@@ -773,6 +775,7 @@ if ($canRun -and -not $script:modelOnly) {
         if ($script:buildMode -eq "Release") {
             $buildArguments += "-Release"
         }
+        $buildArguments += @("-LockWait", [string]$LockWait)
         $buildArguments += "-NoRun"
         $buildRun = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments $buildArguments -WorkingDirectory $studio -TimeoutSeconds $buildTimeout -StdOutPath $buildOut -StdErrPath $buildErr -Environment $null
         if ($buildRun.TimedOut) {
@@ -821,6 +824,8 @@ if ($canRun -and -not $script:modelOnly) {
     }
     if ($Perf) {
         $suiteArguments += "--perf"
+    }
+    if ($Perf -or $DenySkips) {
         $suiteArguments += "--deny-skips"
     }
     if ($SkipBenchmarks) {

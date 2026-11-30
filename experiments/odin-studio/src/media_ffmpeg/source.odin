@@ -10,6 +10,8 @@ import "../media"
 import "../ppm"
 import "../preview_policy"
 
+SUITE_PATH :: "src/media_ffmpeg"
+
 READ_CHUNK :: 256 * 1024
 
 Session :: struct {

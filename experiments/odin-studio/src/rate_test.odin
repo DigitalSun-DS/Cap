@@ -10,6 +10,9 @@ import "model"
 rate_test_active: bool
 rate_test_started: bool
 rate_test_start: time.Time
+rate_test_ref_time: time.Time
+rate_test_ref_video: f64
+rate_test_ref_valid: bool
 rate_test_samples: int
 rate_test_calls_start: u64
 
@@ -38,6 +41,9 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 	rate_test_active = true
 	rate_test_started = false
 	rate_test_start = time.now()
+	rate_test_ref_time = {}
+	rate_test_ref_video = 0
+	rate_test_ref_valid = false
 	rate_test_calls_start = player.frame_calls
 	rate_test_samples = 0
 	bui.BK_window_timer(win, 100)
@@ -55,6 +61,11 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 	}
 	if elapsed >= time.Duration(rate_test_samples + 1) * 500 * time.Millisecond {
 		rate_test_samples += 1
+		if !rate_test_ref_valid && rate_test_started {
+			rate_test_ref_time = time.now()
+			rate_test_ref_video = video_time
+			rate_test_ref_valid = true
+		}
 		fmt.println(
 			"rate-test t",
 			f64(elapsed) / f64(time.Second),
@@ -80,10 +91,23 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			bui.BK_window_quit()
 			return true
 		}
+		speed := model.clip_speed(editor.timeline.clips[0])
+		wall_s := rate_test_ref_valid ? time.duration_seconds(time.since(rate_test_ref_time)) : 0
+		expected_s := speed * wall_s
+		rate_ratio := 0.0
+		if rate_test_ref_valid && expected_s > 0.001 {
+			rate_ratio = (video_time - rate_test_ref_video) / expected_s
+		}
 		harness.test_metric("samples", f64(rate_test_samples))
 		harness.test_metric("video_s", video_time)
 		harness.test_metric("playhead_s", editor.playhead)
-		harness.test_metric("speed", model.clip_speed(editor.timeline.clips[0]))
+		harness.test_metric("speed", speed)
+		harness.test_metric("wall_s", wall_s)
+		harness.test_metric("expected_s", expected_s)
+		harness.test_metric("rate_ratio", rate_ratio)
+		if !rate_test_ref_valid {
+			_ = harness.test_fail("the rate window did not measure")
+		}
 		if !rate_test_started || !player_has_frame() {
 			_ = harness.test_fail("playback did not present a frame")
 		}

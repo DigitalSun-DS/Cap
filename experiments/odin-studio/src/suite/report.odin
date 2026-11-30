@@ -287,12 +287,27 @@ write_summary :: proc(path: string, header: Summary, results: []Row_Result, cave
 	}
 	line(&builder, "")
 	line(&builder, fmt.tprintf("Caveat: %s", caveat))
-	line(&builder, fmt.tprintf("Overall: %s", ok ? "PASS" : "FAIL"))
+	skips := skip_count(results)
+	if skips > 0 {
+		line(&builder, fmt.tprintf("Overall: %s (%d skipped)", ok ? "PASS" : "FAIL", skips))
+	} else {
+		line(&builder, fmt.tprintf("Overall: %s", ok ? "PASS" : "FAIL"))
+	}
 
 	text := strings.to_string(builder)
 	if err := os2.write_entire_file_from_string(path, text); err != nil {
 		fmt.eprintfln("suite: could not write %s: %v", path, err)
 	}
+}
+
+skip_count :: proc(results: []Row_Result) -> int {
+	count := 0
+	for result in results {
+		if result.status == .Skip {
+			count += 1
+		}
+	}
+	return count
 }
 
 log_names :: proc(dir: string) -> []string {

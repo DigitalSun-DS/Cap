@@ -123,7 +123,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "av-sync-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync", perf_scale = true},
 	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
-	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120"},
+	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120", gates = "rate_ratio>=0.8;rate_ratio=1.25"},
 	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", gates = "out_luma>=0.02;rmse_src=0.05;audio_db>=-45"},
 	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
 	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
@@ -136,11 +136,11 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
 	{name = "mux", timeout = "60"},
-	{name = "audio", timeout = "60"},
+	{name = "audio", timeout = "60", gates = "max_clock_error_ms=100;buffered_s>=0.001"},
 	{name = "system-audio", timeout = "60"},
 	{name = "scale", timeout = "60"},
 	{name = "list-sources", timeout = "60"},
-	{name = "list-audio-devices", timeout = "60"},
+	{name = "list-audio-devices", timeout = "60", gates = "playback>=1"},
 }
 
 config_for :: proc(name: string) -> (Test_Config, bool) {
@@ -167,6 +167,14 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 			config.preferred = config.preferred || row.preferred
 			config.benchmark = config.benchmark || row.benchmark
 			config.export_bpp = config.export_bpp || row.export_bpp
+			// A perf-scale row replaces its base row, so it must keep the base
+			// correctness gates instead of running them only in the default lane.
+			if config.gates == "" {
+				config.gates = row.gates
+			}
+			if config.perf_gates == "" {
+				config.perf_gates = row.perf_gates
+			}
 			break
 		}
 	}
@@ -335,6 +343,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"session-state", "", .Pure, .Package, "src/recorder/session_state", "odin", "capture start/stop planning, output size and notes", false, .None},
 	{"loop", "", .Pure, .Package, "src/recorder/loop", "odin", "capture and encoder pacing, eviction and frame repeat", false, .None},
 	{"render-check", "", .Pure, .Package, "src/render_check", "odin", "RGBA image comparison and diff images", false, .None},
+	{"media-ffmpeg", "", .Pure, .Package, "src/media_ffmpeg", "odin", "FFmpeg PPM source framing, reads and end of stream", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
@@ -375,7 +384,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", true, .None},
 	{"scale", "--scale-test", .Software, .App, "", "none", "window resize scaling", true, .None},
 	{"list-sources", "--list-sources", .Software, .App, "", "desktop", "enumerate capture sources", true, .None},
-	{"list-audio-devices", "--list-audio-devices", .Hardware, .App, "", "audio device", "enumerate audio devices", false, .None},
+	{"list-audio-devices", "--list-audio-devices", .Hardware, .App, "", "audio device", "enumerate audio devices", true, .None},
 }
 
 MAX_GATES :: 16
@@ -594,6 +603,10 @@ apply_gates :: proc(result: ^Test_Result, gate_list: []Gate) -> bool {
 
 test_skip :: proc(reason: string) {
 	if !test_active {
+		return
+	}
+	if !test_result.ok {
+		_ = test_end()
 		return
 	}
 	test_result.skipped = true

@@ -193,6 +193,17 @@ Landed in this pass:
 - Launcher friction: fixture-generation lock, one headless registry binary per
   build dir, registry-derived `packages` alias, and scrub width in
   `src/preview_policy`.
+- Trust in green: a `variant_of` row inherits its base correctness gates, so
+  `export-perf` asserts content instead of only exiting 0; `rate`, `audio` and
+  `list-audio-devices` carry gates; `av-sync` fails an unmeasured play phase;
+  `test_skip` cannot erase a prior failure; `src/media_ffmpeg` is a tier-0
+  suite; `cap-write` asserts the writer→reader round trip; `list-audio-devices`
+  emits a result; `check.ps1 -DenySkips` (used by `quick.ps1` for the windowless
+  rows) and the run-directory print.
+- Pending audio start has one owner: `editor_state.pending_audio_due` over
+  `model.audio_start_due`, applied by the editor tick. `player.odin` holds its
+  clock through `player_hold_clock` and exposes `player_target`/frame
+  observations instead of reading or writing `editor_state.Transport`.
 
 Remaining:
 
