@@ -159,20 +159,35 @@ typo fails at `odin test src/harness` instead of at run time.
 
 ## Benchmarks and baselines
 
-`scripts/bench.ps1` is the benchmark loop. It builds once, runs the selected
-cases `-Repeat` times, and prints median/min/max per metric with the delta from
-`benchmarks/baseline.json`. For `scrub` it defaults to `-Target bench`, so it
-builds `cap-studio-bench.exe` (about 5 s) instead of the suite host; pass
-`-Target suite` to exercise the app row and its registry ceilings. Each pass
-appends a record to
-`.build/bench/results.jsonl`, so a later session can read the history instead of
-re-running the whole comparison. `-Save` writes a baseline for the selected
-cases (machine, fixture SHA-256, build mode, `-Env` set, tolerance); `-Baseline`
-fails when a metric regresses past `-Tolerance` percent (30 % default;
-`-TailTolerance`, 60 % default, for `*_p95_ms` / `*_p99_ms`, which move with
-laptop thermals). A baseline is per
-machine, fixture hash and env set: changing any of them prints a warning and the
-delta is advisory.
+`scripts/bench.ps1` is the benchmark loop. It runs the selected cases `-Repeat`
+times, appends each pass to `.build/bench/results.jsonl`, then gives the pass
+`results.json` files to `cap-studio-headless --bench-report`. Comparison is on by
+default; a missing baseline or an identity mismatch fails with an actionable
+message. `-NoBaseline` is the measurement-only probe, and `-Save` merges the
+selected cases into `benchmarks/baseline.json` without dropping unrelated cases.
+
+For `scrub` it defaults to `-Target bench`, so it builds `cap-studio-bench.exe`
+(about 5 s) instead of the suite host; pass `-Target suite` to exercise the app
+row and its registry ceilings. The two runners are different cases
+(`scrub/bench` and `scrub/app`) and never compare against each other; give the
+app case its own `-Save` baseline or run it with `-NoBaseline`.
+
+`src/bench_report` owns the comparison contract. Its metric table gives each
+metric a direction (`lower`, `higher`, `none`), a tolerance class (`percent`,
+`tail`, `absolute`), an optional per-metric percentage or absolute floor, and an
+absolute-value flag for signed metrics such as `lag_p95_ms`. `--list-metrics`
+prints the table. A value inside the baseline's observed `[min, max]` is noise;
+outside it, a regression must exceed both the relative tolerance and the floor.
+A missing compared metric fails; a new metric is recorded with a warning until
+it gets a spec.
+
+A baseline case records its identity: machine, git revision and dirty state,
+Odin version, fixture path and SHA-256, resolved `args`, the effective `CAP_*`
+set, runner, build mode and backend, plus `repeats` and a
+`{median, min, max, count}` per metric. A different fixture hash, args, env set,
+backend or runner makes the case incomparable instead of producing a misleading
+delta; a different machine only warns. This is why `-Save` must follow a
+deliberate change in the scale or environment.
 
 The registry ceilings remain the acceptance bar; the baseline answers "did this
 change help or regress". Keep both: a fast absolute ceiling catches a broken
@@ -275,9 +290,12 @@ agent has to interpret from `calls`.
    says so, and tier 0's `-check` fails on a stale file.
 5. Add the export ceiling to `src/harness/thresholds.odin` only if it is a
    number, not a boolean.
-6. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
+6. For a metric a baseline should compare, add its direction, tolerance class
+   and floor to `src/bench_report/metrics.odin`. An unclassified metric is
+   recorded but not compared.
+7. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
    then regenerate with `scripts/fixtures.ps1`.
-7. If it renders a scene, add the scene to `src/render_test.odin`, record the
+8. If it renders a scene, add the scene to `src/render_test.odin`, record the
    golden with `check.ps1 -Only render -UpdateGoldens`, and add its `_pct` and
    `_max_delta` gates to the `render` config.
 
@@ -334,7 +352,9 @@ restores per-package isolation when a collision is suspected.
   `src/lib`.
 - `build.ps1 -Bench` builds `cap-studio-bench.exe` over `tools/bench` with
   `-o:speed`, no BUI, MSVC or `src/lib`, and records `Release` in
-  `cap-studio-bench.mode`. It is the fast scrub-benchmark target.
+  `cap-studio-bench.mode` plus the source hashes in
+  `cap-studio-bench.buildinfo`; `scripts/bench.ps1 -SkipBuild` verifies both. It
+  is the fast scrub-benchmark target.
 - `build.ps1 -PrintKey` prints the BUI library key the next build would record.
 - `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes) and
   `cap-studio.buildkey` next to the binary.
@@ -409,8 +429,8 @@ device and camera behaviour still needs the hardware tiers.
 every numeric metric at full precision, so a benchmark result does not have to
 be recovered from the case log. `results.json` is the machine-readable contract
 for `scripts/bench.ps1`: each row has `status`, `wall_seconds`, `seconds`,
-`measured`, `limit`, `details`, `metrics` and `log`, and the document carries
-`machine`, `started`, `build`, `fixture` and `compare_fixture`.
+`measured`, `limit`, `details`, `args`, `env`, `metrics` and `log`, and the
+document carries `machine`, `started`, `build`, `fixture` and `compare_fixture`.
 `smoke` is the GPU check: `gpu`, `gpu_wait_ms` and `frames` show whether BUI's
 D3D11 raster attached, and `-Perf` gates `gpu>=1`. A windowed playback row that
 reports few frame callbacks presented nothing because its window was throttled,
@@ -468,9 +488,12 @@ self-tests, fixture generation and hash verification, desktop-lock detection,
 the named-mutex locks, build invocation and the facts for the stale verdict. It
 asks `--check-plan` for the mode and required fixtures, asks `--check-stale` to
 judge the recorded build, then calls `--run-suite` and passes its exit code
-through.
+through. `scripts/bench.ps1` follows the same split: it runs the passes and
+passes their `results.json` paths and identity to `--bench-report`; aggregation,
+comparison and baseline merge live in `src/bench_report`.
 
 `scripts/check-selftest.ps1` tests the remaining PowerShell helpers (argument
-quoting, path and flag helpers, suite summary parsing and the named locks) and
+quoting, path and flag helpers, suite summary parsing and the named locks), plus
+a synthetic save/compare/probe round trip through `--bench-report`, and
 runs `scripts/affected.ps1 -SelfTest`. It runs as part of a full tier 0 pass;
 run it directly after editing `scripts/CheckLib.ps1`.

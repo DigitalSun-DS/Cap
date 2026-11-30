@@ -17,6 +17,10 @@ validate_registry :: proc() -> bool {
 main :: proc() {
 	defer harness.test_finish_process()
 
+	if bench_report_main(os.args[1:]) {
+		return
+	}
+
 	if planner_main(os.args[1:]) {
 		return
 	}

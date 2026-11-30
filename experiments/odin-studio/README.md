@@ -303,11 +303,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only de
 # one app case with the Release build and its metric gates
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
 
-# benchmark loop: repeat, baseline and record one case (one build)
+# benchmark loop: repeat, compare with the baseline, record the history
 # scrub defaults to the BUI-free cap-studio-bench target; -Target suite runs the app row
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -Baseline
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Target suite -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Save
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -NoBaseline
+# the app row is a separate scrub/app case; -Save gives it its own baseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Target suite -Repeat 3 -NoBaseline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
 
 # packages + software checks, no BUI and no window (~10 s)
@@ -379,7 +381,7 @@ scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-su
 scripts/check-selftest.ps1  launcher helpers: quoting, summaries and the named locks
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
 scripts/affected.ps1   maps changed paths to the cheapest checks
-scripts/bench.ps1      benchmark loop: repeats, baseline delta and results.jsonl
+scripts/bench.ps1      benchmark loop: repeats, comparison and results.jsonl
 scripts/bench/         one-off probes: export CPU/RSS and SSIM/PSNR
 benchmarks/            committed per-machine baseline and re-baseline notes
 src/main.odin          app shell, source picker, recording actions
@@ -399,6 +401,7 @@ src/testargs/          shared CLI/test argument defaults and gate list
 src/project_io/        open kind, recording names, Cap folder targets, source metadata fill
 src/runplan/           build-mode selection, -Only validation, fixture needs, staleness
 src/suite/             --run-suite: row selection, child spawn, timeout and report
+src/bench_report/      benchmark metric contract, aggregation, comparison and baseline merge
 src/headless/          tier 1 runners shared by the app and the headless exe
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 src/thumbs/            background JPEG filmstrip for trim previews

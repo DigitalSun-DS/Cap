@@ -138,6 +138,8 @@ if ($Bench) {
         if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
 
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio-bench.mode") -Value "Release" -Encoding ASCII
+        $benchHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/bench"))
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio-bench.buildinfo") -Value ($benchHashes -join "`n") -Encoding ASCII
         Write-Host "bench: $benchExe"
     }
     finally {

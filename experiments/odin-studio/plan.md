@@ -196,6 +196,36 @@ Remaining:
 - A direct `CreateProcessW` in `src/child` would close the thread handle the
   Odin `os2` API leaks; only worth it if handle counts become a real limit.
 
+### 11. Benchmark comparison contract
+
+Goal: make `scripts/bench.ps1` answer "did this regress" for every row it can
+run, with the measurement identity recorded and the comparison logic tested.
+
+Done:
+
+- `src/bench_report` owns the metric table (direction, tolerance class and
+  absolute floor), pass aggregation, identity matching, comparison and baseline
+  merge. `tools/headless` exposes `--bench-report` and `--list-metrics`.
+- `scripts/bench.ps1` is a launcher: comparison is on by default, `-NoBaseline`
+  is the measurement-only probe, and `-Save` merges by case identity instead of
+  replacing the whole file. `-SkipBuild` verifies the bench build hashes.
+- Each `results.json` row carries its resolved `args` and variant `env`; scrub
+  rows report the measured output size and source configuration. The baseline
+  records git revision, dirty state, Odin version, fixture hash, env, args,
+  runner, backend and min/max/count.
+- The committed baseline is regenerated at schema v2, and the comparison is
+  covered by `src/bench_report` unit tests plus the synthetic report test in
+  `scripts/check-selftest.ps1`.
+
+Remaining after this milestone:
+
+- Resolve the runner per row (`bench`, `headless`, `app`) and route
+  `scripts/affected.ps1` bench commands from the registry.
+- Split correctness scale from acceptance scale; add `-Quick` and A/B
+  interleave for tuning.
+- Add CPU/RSS metrics and cover export, player-engine and record-engine in the
+  baseline set.
+
 ## Risks / open questions
 
 - MF hardware/colour behaviour varies by GPU and driver; the measured RMSE is in

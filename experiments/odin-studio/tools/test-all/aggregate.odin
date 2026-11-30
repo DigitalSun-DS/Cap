@@ -5,6 +5,7 @@ import "../../src/app_actions"
 import "../../src/audio_graph"
 import "../../src/audio_ring"
 import "../../src/audio_sink"
+import "../../src/bench_report"
 import "../../src/cap_project"
 import "../../src/capture_geometry"
 import "../../src/capture_options"
@@ -48,6 +49,7 @@ SUITE_PATHS := [?]string {
 	audio_graph.SUITE_PATH,
 	audio_ring.SUITE_PATH,
 	audio_sink.SUITE_PATH,
+	bench_report.SUITE_PATH,
 	cap_project.SUITE_PATH,
 	capture_geometry.SUITE_PATH,
 	capture_options.SUITE_PATH,

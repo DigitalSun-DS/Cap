@@ -331,6 +331,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `audio_graph` | preview audio filter and mix graph strings |
 | `audio_ring` | preview sample ring, zero-fill and starvation |
 | `audio_sink` | playback device port: open, start, stop, latency and position |
+| `bench_report` | benchmark metric contract, aggregation, comparison and baseline merge |
 | `bui` | hand-written Odin binding over the BUI kit C API (subset) |
 | `cap_project` | Cap project read/write, path remap and non-destructive save |
 | `capture_geometry` | capture rect, crop, display overlap and RGBA fit |

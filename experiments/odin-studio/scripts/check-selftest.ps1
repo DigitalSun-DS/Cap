@@ -97,6 +97,66 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "ok  the affected-files oracle passes its self-test"
 }
 
+$studio = Split-Path -Parent $PSScriptRoot
+$headlessExe = Join-Path $studio ".build/cap-studio-headless.exe"
+if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
+    Write-Host "ok  the benchmark report test is skipped (no cap-studio-headless.exe)"
+} else {
+    $reportDir = Join-Path $studio ".build/selftest-bench"
+    try {
+        if (Test-Path -LiteralPath $reportDir) {
+            Remove-Item -LiteralPath $reportDir -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force $reportDir | Out-Null
+        $pass1 = Join-Path $reportDir "pass1.json"
+        $pass2 = Join-Path $reportDir "pass2.json"
+        $baseline = Join-Path $reportDir "baseline.json"
+        $fixture = Join-Path $reportDir "selftest.mp4"
+        $pass1Text = @'
+{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_median_ms":5.0,"drag_p95_ms":8.0,"max_seek_ms":80.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
+'@
+        $pass2Text = @'
+{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_median_ms":8.0,"drag_p95_ms":9.0,"max_seek_ms":82.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
+'@
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($pass1, $pass1Text, $utf8)
+        [IO.File]::WriteAllText($pass2, $pass2Text, $utf8)
+        [IO.File]::WriteAllText($fixture, "selftest", $utf8)
+        $identity = @(
+            "--machine", "selftest",
+            "--fixture", $fixture,
+            "--fixture-sha256", "selftest",
+            "--fixture-bytes", "8",
+            "--runner", "bench",
+            "--updated", "2026-11-30T00:00:00Z"
+        )
+        $saveOutput = @(& $headlessExe --bench-report --results $pass1 --baseline $baseline --save @identity 2>&1)
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $baseline -PathType Leaf)) {
+            [void]$failures.Add("the benchmark report could not save a baseline: $($saveOutput -join ' ')")
+        } else {
+            Write-Host "ok  the benchmark report saves a baseline"
+        }
+        $failOutput = @(& $headlessExe --bench-report --results $pass2 --baseline $baseline @identity 2>&1)
+        if ($LASTEXITCODE -eq 0) {
+            [void]$failures.Add("a 60% regression did not fail the benchmark report")
+        } elseif (($failOutput -join " ") -notmatch "REGRESSED") {
+            [void]$failures.Add("a regression did not print REGRESSED: $($failOutput -join ' ')")
+        } else {
+            Write-Host "ok  the benchmark report fails a regression"
+        }
+        $probeOutput = @(& $headlessExe --bench-report --results $pass2 --no-baseline @identity 2>&1)
+        if ($LASTEXITCODE -ne 0 -or ($probeOutput -join " ") -notmatch "Result: PASS") {
+            [void]$failures.Add("the benchmark report probe mode did not pass: $($probeOutput -join ' ')")
+        } else {
+            Write-Host "ok  the benchmark report probe mode skips the baseline"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $reportDir) {
+            Remove-Item -LiteralPath $reportDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if ($failures.Count -gt 0) {
     Write-Host ""
     Write-Host "check-selftest: $($failures.Count) failure(s)" -ForegroundColor Red

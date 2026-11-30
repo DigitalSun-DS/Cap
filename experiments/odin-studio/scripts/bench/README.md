@@ -12,5 +12,6 @@ their inputs as parameters, so run them from any directory.
   it when an export tuning change trades size or quality for speed.
   `-FFmpeg <path>` and `-Files <names>` override the defaults.
 
-For repeatable row timings use `scripts/bench.ps1`, which drives `check.ps1
--Perf`, aggregates repeats and compares against `benchmarks/baseline.json`.
+For repeatable row timings use `scripts/bench.ps1`, which runs the selected rows,
+aggregates repeats and hands the passes to `cap-studio-headless --bench-report`
+for the comparison against `benchmarks/baseline.json`.

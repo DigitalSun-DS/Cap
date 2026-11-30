@@ -4,20 +4,19 @@ param(
     [ValidateRange(1, 100)]
     [int]$Repeat = 3,
     [switch]$Save,
-    [switch]$Baseline,
+    [switch]$NoBaseline,
     [double]$Tolerance = 30,
     [double]$TailTolerance = 60,
-    [string[]]$SkipMetric = @(),
     [string]$Fixture = "",
     [string[]]$Env = @(),
     [ValidateSet("auto", "suite", "bench")]
     [string]$Target = "auto",
     [int]$BenchSteps = 60,
     [int]$BenchStepFrames = 4,
-    [switch]$Build,
     [switch]$SkipBuild,
     [int]$LockWait = 0,
     [string]$Out = "",
+    [string]$Label = "",
     [switch]$Json
 )
 
@@ -28,6 +27,8 @@ $ErrorActionPreference = "Stop"
 
 $studio = Split-Path -Parent $PSScriptRoot
 $checkScript = Join-Path $PSScriptRoot "check.ps1"
+$buildScript = Join-Path $studio "build.ps1"
+$fixturesScript = Join-Path $PSScriptRoot "fixtures.ps1"
 $baselinePath = Join-Path $studio "benchmarks/baseline.json"
 if ($Out -ne "") {
     $benchDir = Resolve-UserPath $Out $studio
@@ -35,81 +36,24 @@ if ($Out -ne "") {
     $benchDir = Join-Path $studio ".build/bench"
 }
 $jsonlPath = Join-Path $benchDir "results.jsonl"
-$invariant = [Globalization.CultureInfo]::InvariantCulture
-
-$defaultSkipMetrics = @(
-    "max_seek_ms",
-    "requests",
-    "restarts",
-    "seeks",
-    "backend_mf",
-    "backend_ffmpeg",
-    "drag_steps",
-    "drag_accepted",
-    "frames",
-    "clips",
-    "active_clip",
-    "width",
-    "height",
-    "audio",
-    "fps",
-    "expected_fps",
-    "read_frames",
-    "presents"
-)
-$skipMetrics = @($defaultSkipMetrics + $SkipMetric |
-        ForEach-Object { ([string]$_).Trim() } |
-        Where-Object { $_ -ne "" })
+$buildRoot = $env:CAP_BUILD_DIR
+if (-not $buildRoot) {
+    $buildRoot = Join-Path $studio ".build"
+} else {
+    $buildRoot = Resolve-UserPath $buildRoot $studio
+}
+$headlessExe = Join-Path $buildRoot "cap-studio-headless.exe"
+$benchExe = Join-Path $buildRoot "cap-studio-bench.exe"
 $powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 if (-not (Test-Path -LiteralPath $powershellExe)) {
     $powershellExe = "powershell.exe"
 }
+$utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Stop-Bench {
     param([string]$Message)
     Write-Host "bench.ps1: $Message" -ForegroundColor Red
     exit 1
-}
-
-function Format-BenchNumber {
-    param([double]$Value)
-    return $Value.ToString("0.###", $invariant)
-}
-
-function Format-BenchDelta {
-    param([double]$Value)
-    return $Value.ToString("0.#", $invariant)
-}
-
-function Get-Median {
-    param([double[]]$Values)
-    if ($Values.Count -eq 0) {
-        return 0
-    }
-    $sorted = [double[]]($Values | Sort-Object)
-    $count = $sorted.Count
-    if ($count % 2 -eq 1) {
-        return $sorted[($count - 1) / 2]
-    }
-    return ($sorted[$count / 2 - 1] + $sorted[$count / 2]) / 2
-}
-
-function ConvertTo-MetricNumber {
-    param($Value)
-    if ($null -eq $Value) {
-        return $null
-    }
-    if ($Value -is [bool]) {
-        return $null
-    }
-    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal] -or $Value -is [single]) {
-        return [double]$Value
-    }
-    $parsed = 0.0
-    if ([double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, $invariant, [ref]$parsed)) {
-        return $parsed
-    }
-    return $null
 }
 
 function Get-Sha256 {
@@ -118,22 +62,6 @@ function Get-Sha256 {
         return ""
     }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-
-function Get-BaselineValue {
-    param($Cases, [string]$Row, [string]$Metric)
-    if ($null -eq $Cases) {
-        return $null
-    }
-    $rowProperty = $Cases.PSObject.Properties[$Row]
-    if ($null -eq $rowProperty) {
-        return $null
-    }
-    $metricProperty = $rowProperty.Value.PSObject.Properties[$Metric]
-    if ($null -eq $metricProperty) {
-        return $null
-    }
-    return [double]$metricProperty.Value
 }
 
 function Get-NewestResultsPath {
@@ -149,6 +77,125 @@ function Get-NewestResultsPath {
         return ""
     }
     return $newest.FullName
+}
+
+function Get-GitText {
+    param([string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = @(& git -C $studio @Arguments 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            return @()
+        }
+        return @($output | Where-Object { $_ -ne "" })
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+function Get-OdinVersion {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $command = Get-Command odin -ErrorAction SilentlyContinue
+        if ($null -eq $command) {
+            return ""
+        }
+        $output = @(& $command.Source version 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $output.Count -eq 0) {
+            return ""
+        }
+        $text = ([string]$output[0]).Trim()
+        $marker = " version "
+        $index = $text.IndexOf($marker)
+        if ($index -ge 0) {
+            return $text.Substring($index + $marker.Length)
+        }
+        return $text
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+function Get-IdentityEnv {
+    param($Overrides)
+    $result = [ordered]@{}
+    foreach ($entry in [Environment]::GetEnvironmentVariables("Process").GetEnumerator()) {
+        $name = [string]$entry.Key
+        if ($name -notlike "CAP_*") { continue }
+        if ($name -eq "CAP_TEST_DIR" -or $name -eq "CAP_SETTINGS_PATH" -or $name -eq "CAP_BUILD_DIR") { continue }
+        $result[$name] = [string]$entry.Value
+    }
+    foreach ($name in $Overrides.Keys) {
+        $result[$name] = [string]$Overrides[$name]
+    }
+    return $result
+}
+
+function Get-SourceHashes {
+    param([string[]]$Paths)
+    $files = @()
+    foreach ($path in $Paths) {
+        $files += @(Get-ChildItem -Recurse -File -Filter *.odin -Path $path)
+    }
+    return @($files | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
+}
+
+function Assert-BenchBinary {
+    if (-not (Test-Path -LiteralPath $benchExe -PathType Leaf)) {
+        Stop-Bench "no $benchExe; run without -SkipBuild"
+    }
+    $modePath = Join-Path $buildRoot "cap-studio-bench.mode"
+    if (-not (Test-Path -LiteralPath $modePath)) {
+        Stop-Bench "the benchmark binary has no recorded mode; rebuild without -SkipBuild"
+    }
+    if ((Get-Content -LiteralPath $modePath -Raw).Trim() -ne "Release") {
+        Stop-Bench "the benchmark binary is not a Release build; rebuild without -SkipBuild"
+    }
+    $infoPath = Join-Path $buildRoot "cap-studio-bench.buildinfo"
+    if (-not (Test-Path -LiteralPath $infoPath)) {
+        Stop-Bench "the benchmark binary has no build info; rebuild without -SkipBuild"
+    }
+    $expected = @(Get-Content -LiteralPath $infoPath | Where-Object { $_ -ne "" })
+    $current = @(Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/bench")))
+    if (($expected -join ",") -ne ($current -join ",")) {
+        Stop-Bench "the benchmark binary is stale; rebuild without -SkipBuild"
+    }
+}
+
+function Ensure-Headless {
+    $infoPath = Join-Path $buildRoot "cap-studio-headless.buildinfo"
+    if ((Test-Path -LiteralPath $headlessExe -PathType Leaf) -and (Test-Path -LiteralPath $infoPath -PathType Leaf)) {
+        $expected = @(Get-Content -LiteralPath $infoPath | Where-Object { $_ -ne "" })
+        $current = @(Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/headless")))
+        if (($expected -join ",") -eq ($current -join ",")) {
+            return
+        }
+    }
+    $logPath = Join-Path $benchDir "report-build.log"
+    New-Item -ItemType Directory -Force $benchDir | Out-Null
+    $arguments = @(
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        $buildScript,
+        "-Headless",
+        "-NoRun",
+        "-LockWait",
+        [string]$LockWait
+    )
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $powershellExe @arguments *> $logPath
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Bench "build.ps1 -Headless failed; see $logPath"
+        }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 function Invoke-BenchPass {
@@ -178,16 +225,11 @@ function Invoke-BenchPass {
             [Environment]::SetEnvironmentVariable($name, $parsedEnv[$name], "Process")
         }
 
-        $checkOutRoot = $env:CAP_BUILD_DIR
-        if (-not $checkOutRoot) {
-            $checkOutRoot = Join-Path $studio ".build"
-        }
+        $checkOutRoot = $buildRoot
         $started = Get-Date
         $resultsPath = ""
         $exitCode = 1
         if ($UseBenchTarget) {
-            $buildRoot = Resolve-UserPath $checkOutRoot $studio
-            $benchExe = Join-Path $buildRoot "cap-studio-bench.exe"
             $benchFixture = if ($Fixture -ne "") { Resolve-UserPath $Fixture $studio } else { Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4" }
             if (-not $SkipThisBuild) {
                 $buildOut = Join-Path $passRoot "build.out.log"
@@ -197,7 +239,7 @@ function Invoke-BenchPass {
                     "-ExecutionPolicy",
                     "Bypass",
                     "-File",
-                    (Join-Path $studio "build.ps1"),
+                    $buildScript,
                     "-Bench",
                     "-LockWait",
                     [string]$LockWait
@@ -209,9 +251,17 @@ function Invoke-BenchPass {
                 if ($buildProcess.ExitCode -ne 0) {
                     throw "build.ps1 -Bench exited $($buildProcess.ExitCode); see $buildErr"
                 }
+            } else {
+                Assert-BenchBinary
             }
             if (-not (Test-Path -LiteralPath $benchExe -PathType Leaf)) {
                 throw "no $benchExe; run build.ps1 -Bench or drop -SkipBuild"
+            }
+            if (-not (Test-Path -LiteralPath $benchFixture -PathType Leaf)) {
+                & $powershellExe -NoProfile -ExecutionPolicy Bypass -File $fixturesScript | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $benchFixture -PathType Leaf)) {
+                    throw "the fixture is missing: $benchFixture; run scripts/fixtures.ps1"
+                }
             }
             $benchArguments = @(
                 "--open",
@@ -259,11 +309,12 @@ function Invoke-BenchPass {
                             measured     = ""
                             limit        = "baseline"
                             details      = [string]$outcome.detail
+                            args         = "--bench-steps $BenchSteps --bench-step-frames $BenchStepFrames"
+                            env          = @{}
                             metrics      = $outcome.metrics
                             log          = $stdoutPath
                         })
                 }
-                $utf8 = New-Object System.Text.UTF8Encoding($false)
                 [IO.File]::WriteAllText($resultsPath, (($document | ConvertTo-Json -Depth 8) + "`n"), $utf8)
             }
         } else {
@@ -325,11 +376,48 @@ function Invoke-BenchPass {
     }
 }
 
-if ($Build -and $SkipBuild) {
-    Stop-Bench "use only one of -Build and -SkipBuild"
+function Write-BenchHistory {
+    param($Passes, $IdentityEnv, [string]$Machine, [string]$Runner, [string]$GitRev, [bool]$GitDirty, [string]$FixturePath)
+    New-Item -ItemType Directory -Force $benchDir | Out-Null
+    foreach ($pass in $Passes) {
+        $entry = [ordered]@{
+            timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            pass      = $pass.Index
+            machine   = $Machine
+            build     = $(if ($null -ne $pass.Result) { [string]$pass.Result.build } else { "" })
+            fixture   = $FixturePath
+            runner    = $Runner
+            label     = $Label
+            git_rev   = $GitRev
+            git_dirty = $GitDirty
+            env       = $IdentityEnv
+            exit      = $pass.ExitCode
+            run_dir   = $(if ($pass.ResultsPath -ne "") { Split-Path -Parent $pass.ResultsPath } else { "" })
+            cases     = [ordered]@{}
+        }
+        if ($null -ne $pass.Result) {
+            foreach ($row in @($pass.Result.rows)) {
+                $metrics = [ordered]@{}
+                if ($null -ne $row.metrics) {
+                    foreach ($property in $row.metrics.PSObject.Properties) {
+                        $metrics[$property.Name] = $property.Value
+                    }
+                }
+                $entry.cases[[string]$row.name] = $metrics
+            }
+        }
+        [IO.File]::AppendAllText($jsonlPath, (($entry | ConvertTo-Json -Depth 8 -Compress) + "`n"), $utf8)
+    }
+}
+
+if ($NoBaseline -and $Save) {
+    Stop-Bench "use only one of -NoBaseline and -Save"
 }
 if ($Tolerance -lt 0) {
     Stop-Bench "-Tolerance must not be negative"
+}
+if ($TailTolerance -lt 0) {
+    Stop-Bench "-TailTolerance must not be negative"
 }
 if ($LockWait -lt 0) {
     Stop-Bench "-LockWait must not be negative"
@@ -348,6 +436,7 @@ $useBenchTarget = $Target -eq "bench" -or ($Target -eq "auto" -and $scrubOnly)
 if ($useBenchTarget -and -not $scrubOnly) {
     Stop-Bench "-Target $Target only runs the scrub case; pass -Target suite for different rows"
 }
+$runner = $(if ($useBenchTarget) { "bench" } else { "app" })
 
 $parsedEnv = [ordered]@{}
 foreach ($entry in $Env) {
@@ -362,7 +451,22 @@ foreach ($entry in $Env) {
     }
     $parsedEnv[$key] = $value
 }
-$envKey = (($parsedEnv.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ";")
+$identityEnv = Get-IdentityEnv $parsedEnv
+
+$machine = $env:COMPUTERNAME
+$gitRev = (@(Get-GitText @("rev-parse", "--short", "HEAD")) | Select-Object -First 1)
+if ($null -eq $gitRev) { $gitRev = "" }
+$gitStatus = @(Get-GitText @("status", "--porcelain"))
+$gitDirty = ($gitStatus.Count -gt 0)
+$odinVersion = Get-OdinVersion
+
+$benchFixture = if ($Fixture -ne "") { Resolve-UserPath $Fixture $studio } else { Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4" }
+$fixturePath = $benchFixture
+$fixtureSha = Get-Sha256 $fixturePath
+$fixtureBytes = 0
+if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
+    $fixtureBytes = (Get-Item -LiteralPath $fixturePath).Length
+}
 
 New-Item -ItemType Directory -Force $benchDir | Out-Null
 
@@ -379,7 +483,7 @@ try {
         $skipThisBuild = $SkipBuild -or ($index -gt 1)
         if (-not $Json) {
             if ($index -eq 1 -and -not $SkipBuild) {
-                Write-Host "bench: pass $index/$Repeat ($caseList, build+perf)"
+                Write-Host "bench: pass $index/$Repeat ($caseList, build+run)"
             } else {
                 Write-Host "bench: pass $index/$Repeat ($caseList, -SkipBuild)"
             }
@@ -387,357 +491,83 @@ try {
         $pass = Invoke-BenchPass -Index $index -SkipThisBuild $skipThisBuild -UseBenchTarget $useBenchTarget
         $passes.Add($pass)
         if ($pass.ResultsPath -eq "") {
-            Write-Host "bench: pass $index produced no results.json; see $($pass.ErrorLog)" -ForegroundColor Red
+            Stop-Bench "pass $index produced no results.json; see $($pass.ErrorLog)"
+        }
+        if ($pass.Result -and $pass.Result.fixture) {
+            $fixturePath = [string]$pass.Result.fixture
         }
     }
 } finally {
     Exit-StudioLock $perfLock
 }
 
-$caseMetrics = [ordered]@{}
-$limits = [ordered]@{}
-$buildLabel = ""
-$machine = $env:COMPUTERNAME
-$fixturePath = ""
-foreach ($pass in $passes) {
-    if ($null -ne $pass.Result) {
-        if ($buildLabel -eq "") {
-            $buildLabel = [string]$pass.Result.build
-        }
-        if ($pass.Result.machine) {
-            $machine = [string]$pass.Result.machine
-        }
-        if ($pass.Result.fixture) {
-            $fixturePath = [string]$pass.Result.fixture
-        }
-        foreach ($row in @($pass.Result.rows)) {
-            $rowName = [string]$row.name
-            if (-not $caseMetrics.Contains($rowName)) {
-                $caseMetrics[$rowName] = [ordered]@{}
-            }
-            if (-not $limits.Contains($rowName)) {
-                $limits[$rowName] = [string]$row.limit
-            }
-            if ($null -eq $row.metrics) {
-                continue
-            }
-            foreach ($property in $row.metrics.PSObject.Properties) {
-                $value = ConvertTo-MetricNumber $property.Value
-                if ($null -eq $value) {
-                    continue
-                }
-                if (-not $caseMetrics[$rowName].Contains($property.Name)) {
-                    $caseMetrics[$rowName][$property.Name] = New-Object System.Collections.Generic.List[double]
-                }
-                $caseMetrics[$rowName][$property.Name].Add($value)
-            }
-        }
-    }
+$fixtureSha = Get-Sha256 $fixturePath
+$fixtureBytes = 0
+if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
+    $fixtureBytes = (Get-Item -LiteralPath $fixturePath).Length
 }
 
-$loadedBaseline = $null
-if ($Baseline) {
-    if (-not (Test-Path -LiteralPath $baselinePath -PathType Leaf)) {
-        Stop-Bench "no baseline at $baselinePath; run bench.ps1 -Save first"
-    }
-    $loadedBaseline = Get-Content -LiteralPath $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not $PSBoundParameters.ContainsKey("Tolerance") -and $null -ne $loadedBaseline.tolerance_pct) {
-        $Tolerance = [double]$loadedBaseline.tolerance_pct
-    }
-    if (-not $PSBoundParameters.ContainsKey("TailTolerance") -and $null -ne $loadedBaseline.tail_tolerance_pct) {
-        $TailTolerance = [double]$loadedBaseline.tail_tolerance_pct
-    }
-}
-
-$jsonlLines = New-Object System.Collections.Generic.List[string]
-foreach ($pass in $passes) {
-    $entry = [ordered]@{
-        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        pass      = $pass.Index
-        machine   = $(if ($null -ne $pass.Result) { [string]$pass.Result.machine } else { $env:COMPUTERNAME })
-        build     = $(if ($null -ne $pass.Result) { [string]$pass.Result.build } else { "" })
-        fixture   = $(if ($null -ne $pass.Result) { [string]$pass.Result.fixture } else { "" })
-        env       = $parsedEnv
-        exit      = $pass.ExitCode
-        run_dir   = $(if ($pass.ResultsPath -ne "") { Split-Path -Parent $pass.ResultsPath } else { "" })
-        cases     = [ordered]@{}
-    }
-    if ($null -ne $pass.Result) {
-        foreach ($row in @($pass.Result.rows)) {
-            $rowName = [string]$row.name
-            $metrics = [ordered]@{}
-            if ($null -ne $row.metrics) {
-                foreach ($property in $row.metrics.PSObject.Properties) {
-                    $value = ConvertTo-MetricNumber $property.Value
-                    if ($null -ne $value) {
-                        $metrics[$property.Name] = $value
-                    }
-                }
-            }
-            $entry.cases[$rowName] = $metrics
-        }
-    }
-    $jsonlLines.Add(($entry | ConvertTo-Json -Depth 8 -Compress))
-}
-$utf8 = New-Object System.Text.UTF8Encoding($false)
-foreach ($line in $jsonlLines) {
-    [IO.File]::AppendAllText($jsonlPath, $line + "`n", $utf8)
-}
-
-$aggregated = [ordered]@{}
-foreach ($rowName in $caseMetrics.Keys) {
-    $metricRows = [ordered]@{}
-    foreach ($metricName in ($caseMetrics[$rowName].Keys | Sort-Object)) {
-        $values = $caseMetrics[$rowName][$metricName]
-        $sorted = [double[]]($values | Sort-Object)
-        $metricRows[$metricName] = [pscustomobject]@{
-            Median = Get-Median $sorted
-            Min    = $sorted[0]
-            Max    = $sorted[$sorted.Count - 1]
-            Count  = $sorted.Count
-        }
-    }
-    $aggregated[$rowName] = $metricRows
-}
+Write-BenchHistory -Passes $passes -IdentityEnv $identityEnv -Machine $machine -Runner $runner -GitRev $gitRev -GitDirty $gitDirty -FixturePath $fixturePath
 
 if ($Save) {
-    $baselineDir = Split-Path -Parent $baselinePath
-    New-Item -ItemType Directory -Force $baselineDir | Out-Null
-    $casesObject = [ordered]@{}
-    foreach ($rowName in $aggregated.Keys) {
-        $metricsObject = [ordered]@{}
-        foreach ($metricName in $aggregated[$rowName].Keys) {
-            $metricsObject[$metricName] = [Math]::Round($aggregated[$rowName][$metricName].Median, 6)
+    foreach ($pass in $passes) {
+        if ($pass.ExitCode -ne 0) {
+            Stop-Bench "pass $($pass.Index) failed (exit $($pass.ExitCode)); refusing to save a baseline"
         }
-        $casesObject[$rowName] = $metricsObject
-    }
-    $payload = [ordered]@{
-        machine        = $env:COMPUTERNAME
-        updated        = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        fixture        = $fixturePath
-        fixture_sha256 = (Get-Sha256 $fixturePath)
-        build          = $buildLabel
-        env            = $envKey
-        tolerance_pct  = $Tolerance
-        tail_tolerance_pct = $TailTolerance
-        cases          = $casesObject
-    }
-    $baselineJson = $payload | ConvertTo-Json -Depth 10
-    [IO.File]::WriteAllText($baselinePath, $baselineJson + "`n", $utf8)
-}
-
-$warnings = New-Object System.Collections.Generic.List[string]
-$failures = New-Object System.Collections.Generic.List[string]
-$missingBaseline = New-Object System.Collections.Generic.List[string]
-$currentFixtureHash = Get-Sha256 $fixturePath
-$comparisonIsAdvisory = $false
-$lagMetricsCompared = New-Object System.Collections.Generic.List[string]
-if ($Baseline) {
-    $machineMatches = ([string]$loadedBaseline.machine -eq $env:COMPUTERNAME)
-    if (-not $machineMatches) {
-        $warnings.Add("baseline machine is '$($loadedBaseline.machine)', not '$env:COMPUTERNAME'; deltas are advisory")
-    }
-    $hashMatches = ($currentFixtureHash -ne "" -and [string]$loadedBaseline.fixture_sha256 -eq $currentFixtureHash)
-    if (-not $hashMatches) {
-        if ($currentFixtureHash -eq "") {
-            $warnings.Add("could not hash the current fixture '$fixturePath'; deltas are advisory")
-        } else {
-            $warnings.Add("fixture_sha256 differs from the baseline; deltas are advisory")
-        }
-    }
-    $envMatches = ([string]$loadedBaseline.env -eq $envKey)
-    if (-not $envMatches) {
-        $warnings.Add(("baseline env is '{0}', not '{1}'; deltas are advisory" -f [string]$loadedBaseline.env, $envKey))
-    }
-    $comparisonIsAdvisory = -not ($machineMatches -and $hashMatches -and $envMatches)
-}
-
-$tableRows = New-Object System.Collections.Generic.List[object]
-foreach ($rowName in $aggregated.Keys) {
-    foreach ($metricName in $aggregated[$rowName].Keys) {
-        $stats = $aggregated[$rowName][$metricName]
-        $baselineValue = $null
-        $delta = $null
-        $comparisonSkipped = $false
-        if ($Baseline) {
-            $baselineValue = Get-BaselineValue -Cases $loadedBaseline.cases -Row $rowName -Metric $metricName
-            if ($skipMetrics -contains $metricName) {
-                $comparisonSkipped = $true
-            } elseif ($null -eq $baselineValue) {
-                $missingBaseline.Add("$rowName/$metricName")
-            } else {
-                $currentValue = $stats.Median
-                $previousValue = $baselineValue
-                if ($metricName.EndsWith("lag_p95_ms")) {
-                    $currentValue = [Math]::Abs($currentValue)
-                    $previousValue = [Math]::Abs($previousValue)
-                    $lagMetricsCompared.Add($metricName)
-                }
-                if ($previousValue -ne 0) {
-                    $delta = ($currentValue - $previousValue) / $previousValue * 100.0
-                }
-                $metricTolerance = $Tolerance
-                if ($metricName.EndsWith("_p95_ms") -or $metricName.EndsWith("_p99_ms")) {
-                    $metricTolerance = $TailTolerance
-                }
-                if ($null -ne $delta -and $delta -gt $metricTolerance) {
-                    $message = ("$rowName/$metricName regressed {0}% (median {1} vs baseline {2}; allowed {3}%)" -f (Format-BenchDelta $delta), (Format-BenchNumber $stats.Median), (Format-BenchNumber $baselineValue), (Format-BenchDelta $metricTolerance))
-                    if ($comparisonIsAdvisory) {
-                        $warnings.Add("advisory: $message")
-                    } else {
-                        $failures.Add($message)
-                    }
-                }
-            }
-        }
-        $tableRows.Add([pscustomobject]@{
-                Case     = $rowName
-                Metric   = $metricName
-                Median   = $stats.Median
-                Min      = $stats.Min
-                Max      = $stats.Max
-                Baseline = $baselineValue
-                Delta    = $delta
-                Skipped  = ($skipMetrics -contains $metricName)
-                Limit    = $limits[$rowName]
-            })
     }
 }
 
-$table = New-Object System.Collections.Generic.List[object]
-if (-not $Json) {
-    $headers = @("CASE", "METRIC", "MEDIAN", "MIN", "MAX")
-    if ($Baseline) {
-        $headers += @("BASELINE", "DELTA%")
-    }
-    $headers += "LIMIT"
-    $table.Add($headers)
-    foreach ($entry in $tableRows) {
-        $line = @(
-            $entry.Case,
-            $entry.Metric,
-            (Format-BenchNumber $entry.Median),
-            (Format-BenchNumber $entry.Min),
-            (Format-BenchNumber $entry.Max)
-        )
-        if ($Baseline) {
-            if ($null -eq $entry.Baseline) {
-                if ($entry.Skipped) {
-                    $line += @("-", "skip")
-                } else {
-                    $line += @("-", "n/a")
-                }
-            } else {
-                $line += (Format-BenchNumber $entry.Baseline)
-                if ($entry.Skipped) {
-                    $line += "skip"
-                } elseif ($null -eq $entry.Delta) {
-                    $line += "n/a"
-                } else {
-                    $line += (Format-BenchDelta $entry.Delta)
-                }
-            }
-        }
-        $line += $entry.Limit
-        $table.Add($line)
-    }
+Ensure-Headless
 
-    $widths = @()
-    $columnCount = ($table[0] | Measure-Object).Count
-    for ($column = 0; $column -lt $columnCount; $column += 1) {
-        $width = 0
-        foreach ($line in $table) {
-            $text = [string]$line[$column]
-            if ($text.Length -gt $width) {
-                $width = $text.Length
-            }
-        }
-        $widths += $width
-    }
-    foreach ($line in $table) {
-        $cells = @()
-        for ($column = 0; $column -lt $columnCount; $column += 1) {
-            $cells += ([string]$line[$column]).PadRight($widths[$column])
-        }
-        Write-Host (($cells -join "  ").TrimEnd())
-    }
+$reportArgs = @("--bench-report")
+foreach ($pass in $passes) {
+    $reportArgs += @("--results", $pass.ResultsPath)
+}
+$reportArgs += @("--baseline", $baselinePath)
+$reportArgs += @("--machine", $machine)
+$reportArgs += @("--runner", $runner)
+$reportArgs += @("--updated", (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"))
+$reportArgs += @("--fixture", $fixturePath)
+if ($fixtureSha -ne "") {
+    $reportArgs += @("--fixture-sha256", $fixtureSha)
+}
+$reportArgs += @("--fixture-bytes", [string]$fixtureBytes)
+if ($gitRev -ne "") {
+    $reportArgs += @("--git-rev", $gitRev)
+}
+$reportArgs += @("--git-dirty", $(if ($gitDirty) { "true" } else { "false" }))
+if ($odinVersion -ne "") {
+    $reportArgs += @("--odin-version", $odinVersion)
+}
+foreach ($name in $identityEnv.Keys) {
+    $reportArgs += @("--env", ("{0}={1}" -f $name, $identityEnv[$name]))
+}
+if ($PSBoundParameters.ContainsKey("Tolerance")) {
+    $reportArgs += @("--tolerance", (ConvertTo-InvariantText $Tolerance))
+}
+if ($PSBoundParameters.ContainsKey("TailTolerance")) {
+    $reportArgs += @("--tail-tolerance", (ConvertTo-InvariantText $TailTolerance))
+}
+if ($Save) {
+    $reportArgs += "--save"
+}
+if ($NoBaseline) {
+    $reportArgs += "--no-baseline"
+}
+if ($Json) {
+    $reportArgs += "--json"
 }
 
+& $headlessExe @reportArgs
+$reportExit = $LASTEXITCODE
+$passFailed = $false
 foreach ($pass in $passes) {
     if ($pass.ExitCode -ne 0) {
-        $failures.Add("pass $($pass.Index) exited $($pass.ExitCode); see $($pass.ResultsPath)")
+        $passFailed = $true
+        Write-Host "bench: pass $($pass.Index) exited $($pass.ExitCode); see $($pass.ResultsPath)" -ForegroundColor Red
     }
 }
-if ($aggregated.Count -eq 0) {
-    $failures.Add("no numeric metrics were measured")
-}
-
-if (-not $Json) {
-    if ($Baseline) {
-        Write-Host ("bench: comparison skips {0} (printed and stored)" -f ($skipMetrics -join ", "))
-        if ($lagMetricsCompared.Count -gt 0) {
-            Write-Host ("bench: {0} deltas compare absolute values (negative = video ahead of the audio clock)" -f (($lagMetricsCompared | Select-Object -Unique) -join ", "))
-        }
-        if ($comparisonIsAdvisory) {
-            Write-Host "bench: deltas are advisory on a different machine or fixture; only a matching baseline fails" -ForegroundColor Yellow
-        }
-    }
-    if ($Baseline -and $missingBaseline.Count -gt 0) {
-        Write-Host ("bench: no baseline for {0} (not a failure)" -f ($missingBaseline -join ", ")) -ForegroundColor Yellow
-    }
-    foreach ($warning in $warnings) {
-        Write-Host "bench: warning: $warning" -ForegroundColor Yellow
-    }
-    Write-Host "bench: jsonl  $jsonlPath"
-    Write-Host "bench: baseline $baselinePath"
-    if ($Save) {
-        Write-Host "bench: saved baseline for $($aggregated.Keys -join ', ')"
-    }
-    if ($failures.Count -gt 0) {
-        foreach ($failure in $failures) {
-            Write-Host "bench: $failure" -ForegroundColor Red
-        }
-        Write-Host "Result: FAIL" -ForegroundColor Red
-        exit 1
-    }
-    Write-Host "Result: PASS" -ForegroundColor Green
-    exit 0
-}
-
-$summaryCases = [ordered]@{}
-foreach ($entry in $tableRows) {
-    if (-not $summaryCases.Contains($entry.Case)) {
-        $summaryCases[$entry.Case] = [ordered]@{}
-    }
-    $summaryCases[$entry.Case][$entry.Metric] = [ordered]@{
-        median   = $entry.Median
-        min      = $entry.Min
-        max      = $entry.Max
-        baseline = $entry.Baseline
-        delta    = $entry.Delta
-        skipped  = $entry.Skipped
-        limit    = $entry.Limit
-    }
-}
-$summary = [ordered]@{
-    overall            = $(if ($failures.Count -gt 0) { "FAIL" } else { "PASS" })
-    machine            = $machine
-    build              = $buildLabel
-    fixture            = $fixturePath
-    env                = $envKey
-    repeats            = $Repeat
-    tolerance          = $Tolerance
-    tail_tolerance     = $TailTolerance
-    advisory           = $comparisonIsAdvisory
-    skipped_metrics    = @($skipMetrics)
-    cases              = $summaryCases
-    jsonl     = $jsonlPath
-    baseline  = $baselinePath
-    warnings  = @($warnings)
-    failures  = @($failures)
-}
-Write-Output ($summary | ConvertTo-Json -Depth 8)
-if ($failures.Count -gt 0) {
+if ($passFailed -and $reportExit -eq 0) {
     exit 1
 }
-exit 0
+exit $reportExit

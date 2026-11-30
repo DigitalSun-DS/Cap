@@ -32,6 +32,25 @@ region_start :: proc(last_frame, frames: int, fraction: f64) -> int {
 	return min(int(f64(last_frame) * fraction), last_frame - frames)
 }
 
+Frame_Size :: struct {
+	width:  int,
+	height: int,
+}
+
+output_height :: proc(width, src_w, src_h: int) -> int {
+	if width <= 0 || src_w <= 0 || src_h <= 0 {
+		return 0
+	}
+	return max(((width * src_h) / src_w) &~ 1, 2)
+}
+
+output_size :: proc(measured: Frame_Size, out_w, src_w, src_h: int) -> Frame_Size {
+	if measured.width > 0 && measured.height > 0 {
+		return measured
+	}
+	return {out_w, output_height(out_w, src_w, src_h)}
+}
+
 backend_name :: proc(stats: scrub.Stats) -> string {
 	if stats.has_session {
 		return stats.hardware ? "mf" : "ffmpeg"
@@ -49,7 +68,7 @@ wait_frame :: proc(
 	fps: f64,
 	last_frame: int,
 	out_w: int,
-) -> (milliseconds: f64, ok: bool) {
+) -> (milliseconds: f64, size: Frame_Size, ok: bool) {
 	started := time.now()
 	expected := f64(frame) / fps
 	request_at := min(expected + 0.5 / fps, f64(last_frame) / fps)
@@ -59,16 +78,17 @@ wait_frame :: proc(
 		if !scrub.wait(service, 20 * time.Second) {
 			break
 		}
-		_, source, ready_at, ready := scrub.take(service)
+		taken, source, ready_at, ready := scrub.take(service)
 		if ready && source == 0 && abs(ready_at - expected) <= 0.75 / fps {
 			elapsed := time.duration_milliseconds(time.since(started))
+			size = {taken.width, taken.height}
 			scrub.release(service)
-			return elapsed, true
+			return elapsed, size, true
 		}
 		scrub.release(service)
 	}
 	fmt.eprintln("bench_wait_frame missed", frame, "at", expected)
-	return 0, false
+	return 0, {}, false
 }
 
 run :: proc(
@@ -89,19 +109,23 @@ run :: proc(
 		harness.test_abort("a %d-frame drag does not fit in this %.2fs source", frames, duration)
 		return
 	}
-	if _, warm := wait_frame(service, path, 0, rate, last_frame, out_w); !warm {
+	_, measured_size, warm := wait_frame(service, path, 0, rate, last_frame, out_w)
+	if !warm {
 		harness.test_abort("the first frame did not decode")
 		return
 	}
+	out := output_size(measured_size, out_w, width, height)
 
 	fmt.printf(
-		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d\n",
+		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d outW=%d outH=%d\n",
 		width,
 		height,
 		int(rate),
 		duration,
 		steps,
 		step_frames,
+		out.width,
+		out.height,
 	)
 
 	drag: [dynamic]f64
@@ -109,7 +133,7 @@ run :: proc(
 	max_seek := 0.0
 	for fraction in REGION_FRACTIONS {
 		start := region_start(last_frame, frames, fraction)
-		seek_ms, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
+		seek_ms, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
 		if !seek_ok {
 			harness.test_abort("a region seek did not decode")
 			return
@@ -119,7 +143,7 @@ run :: proc(
 		defer delete(region)
 		for step in 1 ..= steps {
 			frame := start + step * step_frames
-			ms, ok := wait_frame(service, path, frame, rate, last_frame, out_w)
+			ms, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w)
 			if !ok {
 				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
@@ -150,6 +174,13 @@ run :: proc(
 	harness.test_metric("seeks", f64(stats.seeks))
 	harness.test_metric("backend_mf", backend == "mf" ? 1 : 0)
 	harness.test_metric("backend_ffmpeg", backend == "ffmpeg" ? 1 : 0)
+	harness.test_metric("source_width", f64(width))
+	harness.test_metric("source_height", f64(height))
+	harness.test_metric("source_fps", fps)
+	harness.test_metric("out_width", f64(out.width))
+	harness.test_metric("out_height", f64(out.height))
+	harness.test_metric("steps", f64(steps))
+	harness.test_metric("step_frames", f64(step_frames))
 	fmt.printf(
 		"scrub-benchmark dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
 		median,

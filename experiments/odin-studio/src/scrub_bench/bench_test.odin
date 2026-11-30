@@ -46,3 +46,23 @@ test_region_starts_leave_room_for_the_drag :: proc(t: ^testing.T) {
 		testing.expectf(t, start + frames <= last_frame, "fraction %v runs past the source", fraction)
 	}
 }
+
+@(test)
+test_output_height :: proc(t: ^testing.T) {
+	testing.expect_value(t, output_height(640, 1920, 1080), 360)
+	testing.expect_value(t, output_height(720, 1920, 1080), 404)
+	testing.expect_value(t, output_height(720, 1080, 1920), 1280)
+	testing.expect_value(t, output_height(641, 1920, 1080), 360)
+	testing.expect_value(t, output_height(0, 1920, 1080), 0)
+	testing.expect_value(t, output_height(640, 0, 1080), 0)
+	testing.expect_value(t, output_height(640, 1920, 0), 0)
+}
+
+@(test)
+test_output_size_prefers_the_measured_frame :: proc(t: ^testing.T) {
+	measured := Frame_Size{1280, 720}
+	testing.expect_value(t, output_size(measured, 640, 1920, 1080), measured)
+	testing.expect_value(t, output_size(Frame_Size{}, 640, 1920, 1080), Frame_Size{640, 360})
+	testing.expect_value(t, output_size(Frame_Size{640, 0}, 640, 1920, 1080), Frame_Size{640, 360})
+	testing.expect_value(t, output_size(Frame_Size{}, 720, 1080, 1920), Frame_Size{720, 1280})
+}

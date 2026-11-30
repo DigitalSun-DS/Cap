@@ -37,6 +37,8 @@ Status :: enum {
 Row_Result :: struct {
 	name:        string,
 	base:        string,
+	args:        string,
+	env:         []string,
 	tier:        int,
 	status:      Status,
 	elapsed:     f64,
@@ -148,6 +150,24 @@ sort_names :: proc(metrics: []Metric) {
 	sort.bubble_sort_proc(metrics, proc(a, b: Metric) -> int {
 		return strings.compare(a.name, b.name)
 	})
+}
+
+Env_Pair :: struct {
+	key:   string,
+	value: string,
+}
+
+env_pairs :: proc(env: []string) -> []Env_Pair {
+	pairs := make([dynamic]Env_Pair, 0, len(env), context.temp_allocator)
+	for entry in env {
+		if key, value, ok := split_assignment(entry); ok {
+			append(&pairs, Env_Pair{key = key, value = value})
+		}
+	}
+	sort.bubble_sort_proc(pairs[:], proc(a, b: Env_Pair) -> int {
+		return strings.compare(a.key, b.key)
+	})
+	return pairs[:]
 }
 
 format_measured :: proc(outcome: Outcome) -> string {
@@ -421,6 +441,19 @@ write_json :: proc(builder: ^strings.Builder, header: Summary, results: []Row_Re
 		harness.json_escape(builder, result.limit)
 		strings.write_string(builder, ",\"details\":")
 		harness.json_escape(builder, result.details)
+		strings.write_string(builder, ",\"args\":")
+		harness.json_escape(builder, result.args)
+		strings.write_string(builder, ",\"env\":{")
+		pairs := env_pairs(result.env)
+		for pair, pair_index in pairs {
+			if pair_index > 0 {
+				strings.write_byte(builder, ',')
+			}
+			harness.json_escape(builder, pair.key)
+			strings.write_byte(builder, ':')
+			harness.json_escape(builder, pair.value)
+		}
+		strings.write_string(builder, "}")
 		strings.write_string(builder, ",\"metrics\":{")
 		if result.has_outcome {
 			for metric_index in 0 ..< result.outcome.count {

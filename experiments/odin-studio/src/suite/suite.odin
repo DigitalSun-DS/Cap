@@ -103,6 +103,8 @@ run :: proc(config: Config) -> bool {
 			result = {
 				name     = row.name,
 				base     = row.base,
+				args     = row.args,
+				env      = row.env,
 				tier     = int(row.tier),
 				status   = .Fail,
 				measured = "desktop: locked",
@@ -189,6 +191,8 @@ run_row :: proc(
 	result := Row_Result {
 		name  = row.name,
 		base  = row.base,
+		args  = row.args,
+		env   = row.env,
 		tier  = int(row.tier),
 		limit = format_limit(row, perf),
 	}

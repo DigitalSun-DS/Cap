@@ -91,6 +91,7 @@ $appRows = [ordered]@{
 }
 
 $tierZeroPrefixes = @(
+    "src/bench_report/",
     "src/harness/",
     "src/testargs/",
     "tools/",

@@ -8,15 +8,18 @@ comparison.
 
 ## Benchmark loop
 
-`scripts/bench.ps1` is the reproducible loop: build once, run a case
-`-Repeat` times, print median/min/max with the delta from
-`benchmarks/baseline.json`, and append each pass to
-`.build/bench/results.jsonl`. `-Save` records a baseline (machine, fixture
-SHA-256, build mode, env set, tolerance) and `-Baseline` fails a regression past
-the tolerance (tail metrics use the wider `-TailTolerance`). For `scrub` it
-defaults to the BUI-free `cap-studio-bench.exe`; `-Target suite` runs the app
-row. Every suite run also writes `results.json` next to `summary.txt`, so a
-single case can be compared without a second benchmark.
+`scripts/bench.ps1` is the reproducible loop: run a case `-Repeat` times, append
+each pass to `.build/bench/results.jsonl`, then report the median/min/max and the
+delta from `benchmarks/baseline.json`. Comparison is on by default and fails on
+a regression; `-NoBaseline` is a measurement-only probe. `-Save` merges the
+selected cases into the baseline (machine, git revision, fixture SHA-256, build
+mode, env set, args, backend and tolerance), preserving unrelated cases. For
+`scrub` it defaults to the BUI-free `cap-studio-bench.exe`; `-Target suite` runs
+the app row as a separate `scrub/app` case, so save its own baseline or use
+`-NoBaseline`. Every suite run also writes `results.json` next to `summary.txt`, so
+a single case can be compared without a second benchmark. The comparison itself
+lives in `src/bench_report`, not in PowerShell; its metric table is printed by
+`cap-studio-headless --list-metrics`.
 
 The tables below were measured before the generated fixtures existed; they use
 a 32.433 s real capture kept outside the repo and are not reproducible from a
@@ -442,9 +445,10 @@ $env:CAP_ENCODER="nvenc"
 # prints the resolved args, timeouts and structured gate_list
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
-# benchmark loop: build once, repeat, compare with benchmarks/baseline.json
+# benchmark loop: repeat, compare with benchmarks/baseline.json, record the history
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -Baseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Save
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -NoBaseline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
 
 # Rust scrub and export (from apps/desktop-gpui)

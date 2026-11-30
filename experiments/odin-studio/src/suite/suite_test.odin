@@ -298,3 +298,33 @@ test_skip_count_counts_only_skipped_rows :: proc(t: ^testing.T) {
 	testing.expect(t, skip_count(nil) == 0, "no rows means no skips")
 }
 
+@(test)
+test_write_json_records_the_row_identity :: proc(t: ^testing.T) {
+	header := Summary{out_dir = "C:/run", fixture = "C:/media/sync.mp4"}
+	results := []Row_Result {
+		{
+			name   = "scrub",
+			base   = "scrub",
+			status = .Pass,
+			args   = "--bench-steps 40 --bench-step-frames 30 --open C:/media/sync.mp4",
+			env    = []string{"CAP_SCRUB_DECODER=ffmpeg", "CAP_TAG=left=right"},
+		},
+		{name = "decode", base = "decode", status = .Pass},
+	}
+	builder := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&builder)
+	write_json(&builder, header, results, true)
+	text := strings.to_string(builder)
+	testing.expect(
+		t,
+		strings.contains(text, "\"args\":\"--bench-steps 40 --bench-step-frames 30 --open C:/media/sync.mp4\""),
+		"the resolved args are recorded",
+	)
+	testing.expect(
+		t,
+		strings.contains(text, "\"env\":{\"CAP_SCRUB_DECODER\":\"ffmpeg\",\"CAP_TAG\":\"left=right\"}"),
+		"the env is a sorted object split at the first =",
+	)
+	testing.expect(t, strings.contains(text, "\"env\":{}"), "an empty env writes an empty object")
+}
+
