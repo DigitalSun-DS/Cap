@@ -6,6 +6,7 @@ param(
     [switch]$Release,
     [switch]$OdinOnly,
     [switch]$Headless,
+    [switch]$Bench,
     [switch]$Suite,
     [switch]$PrintKey,
     [int]$LockWait = 0
@@ -122,6 +123,30 @@ if ($Headless) {
     exit 0
 }
 
+if ($Bench) {
+    $benchExe = Join-Path $outDir "cap-studio-bench.exe"
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    $buildLock = Enter-StudioLock -Name ("build-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds $LockWait
+    if ($null -eq $buildLock) {
+        Write-Host "build.ps1: another agent is building in this build directory ($outDir)." -ForegroundColor Red
+        Write-Host "Wait for it to finish, pass -LockWait <seconds>, or set a separate CAP_BUILD_DIR for this agent." -ForegroundColor Yellow
+        exit 1
+    }
+    Push-Location $studio
+    try {
+        & $odin build tools/bench "-out:$benchExe" -o:speed
+        if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
+
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio-bench.mode") -Value "Release" -Encoding ASCII
+        Write-Host "bench: $benchExe"
+    }
+    finally {
+        Pop-Location
+        Exit-StudioLock $buildLock
+    }
+    exit 0
+}
+
 if (-not $OdinOnly) {
     $cmake = "C:\Program Files\CMake\bin\cmake.exe"
     if (-not (Test-Path $cmake)) {
@@ -224,6 +249,7 @@ if ($Release) {
     $odinArgs += "-debug"
 }
 
+New-Item -ItemType Directory -Force $outDir | Out-Null
 $buildLock = Enter-StudioLock -Name ("build-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds $LockWait
 if ($null -eq $buildLock) {
     Write-Host "build.ps1: another agent is building in this build directory ($outDir)." -ForegroundColor Red

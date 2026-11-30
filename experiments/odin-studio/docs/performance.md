@@ -6,6 +6,24 @@ measurements, not a benchmark suite. They compare the current Odin Studio
 pipeline with the Rust editor on one machine and one fixture. Treat the numbers as a starting point for profiling, not as a language
 comparison.
 
+## Benchmark loop
+
+`scripts/bench.ps1` is the reproducible loop: build once, run a case
+`-Repeat` times, print median/min/max with the delta from
+`benchmarks/baseline.json`, and append each pass to
+`.build/bench/results.jsonl`. `-Save` records a baseline (machine, fixture
+SHA-256, build mode, env set, tolerance) and `-Baseline` fails a regression past
+the tolerance (tail metrics use the wider `-TailTolerance`). For `scrub` it
+defaults to the BUI-free `cap-studio-bench.exe`; `-Target suite` runs the app
+row. Every suite run also writes `results.json` next to `summary.txt`, so a
+single case can be compared without a second benchmark.
+
+The tables below were measured before the generated fixtures existed; they use
+a 32.433 s real capture kept outside the repo and are not reproducible from a
+clean checkout. Use them for the pipeline comparison and the caveats, and use
+`bench.ps1` for regression decisions. Any number quoted from a run should name
+the fixture and build mode.
+
 ## Environment and fixture
 
 - Windows 11 Home 26200, Intel i7-9750H (6 cores / 12 threads), NVIDIA RTX 2060
@@ -36,8 +54,11 @@ favors Odin on pixel work and favors Rust on what is actually measured.
 | Work per frame | 1280x720 ARGB readback, raw cache, direct imbuf | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
-The Odin benchmark issues 156 requests over a warmup and five regions on the
-30 s fixture. With Media Foundation it creates one reader and reuses it for all
+The historical rows issue 156 requests (30 steps across five regions) on the
+30 s fixture; the `scrub-perf` acceptance row uses 60 steps (306 requests). Both
+the app row and the BUI-free `cap-studio-bench` target time request →
+`scrub.take`, so the `BK_imbuf_from_argb` conversion is outside the measured
+interval; `build.ps1 -Bench` builds that target in about 5 s. With Media Foundation it creates one reader and reuses it for all
 150 drag steps; each request is a target read (`read_frame_argb`) that packs only
 the requested frame, so a GOP preroll no longer copies every intermediate frame.
 The FFmpeg fallback restarts six times, once per region that leaves the 24-frame
@@ -75,6 +96,12 @@ the 32 s fixture:
 |---|---:|---:|---:|---:|
 | Medium (8-frame steps) | 200 over 3.1 s | 164 | ~53/s | 0.9 ms |
 | Fast seek-bound (36-frame steps) | 60 over 0.93 s | 14 | ~15/s | 0.9 ms |
+
+The harness `shot` row now reports `drag_latency_median_ms`,
+`drag_latency_p95_ms` and `drag_updates_per_s` from request to exact frame in the
+windowless UI loop, so a frozen preview fails without opening a window. The
+table above remains the real-window cadence measurement and is not comparable to
+the harness row.
 
 The fast row is decode-bound: each 1 s GOP seek plus 36-frame preroll costs
 about 66 ms. The exact-frame overlay is a custom node drawn through a streaming
@@ -366,6 +393,11 @@ output was valid. CPU and RSS were sampled externally at 100 ms, so the short
 Odin runs are approximate; Rust's longer runs are more stable. The export table
 is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 
+The `export` and `export-perf` rows now report `wall_s`, `file_bytes` and
+`bitrate_mbps`; `export-perf` also gates process wall at 30 s. The measured
+value is the render call, not the whole process, so the row stays comparable
+with the table above.
+
 The tier-1 content gates use the tiny fixtures at 320x180 in a debug build:
 `export` measured `out_luma` 0.480, `rmse_src` 0.0062 and `audio_db` -24.1 dB;
 `export-cut` measured `ab_diff` 0.579 across the testsrc2-to-SMPTE-bars change,
@@ -380,13 +412,18 @@ have the same size.
 # Odin, release build
 powershell -NoProfile -File .\build.ps1 -Release -NoRun
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\display.mp4"
+
+# BUI-free scrub benchmark target (about 5 s to build)
+powershell -NoProfile -File .\build.ps1 -Bench
+.\.build\cap-studio-bench.exe --open .build/fixtures/sync-a-1080p60.mp4 --bench-steps 60 --bench-step-frames 4
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\display.mp4"
 $env:CAP_MF_ADAPTER="1"  # second DXGI adapter; restart for a different index
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\display.mp4"
 Remove-Item Env:CAP_MF_ADAPTER
-.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
+# 60 steps matches scrub-perf; the historical table rows used 30
+.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 60 --bench-step-frames 4
 $env:CAP_SCRUB_DECODER="ffmpeg"  # force the fallback for comparison
-.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 30 --bench-step-frames 4
+.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 60 --bench-step-frames 4
 Remove-Item Env:CAP_SCRUB_DECODER
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\audio-or-video.mp4"
 .\.build\cap-studio.exe --av-sync-test --open "C:\path\to\video-with-audio.mp4" --av-sync-seconds 60
@@ -404,6 +441,11 @@ $env:CAP_ENCODER="nvenc"
 # thresholds: src/harness/thresholds.odin; --list-tests --json --all-tiers
 # prints the resolved args, timeouts and structured gate_list
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
+
+# benchmark loop: build once, repeat, compare with benchmarks/baseline.json
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -Baseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
 
 # Rust scrub and export (from apps/desktop-gpui)
 cargo build --release --example scrub-benchmark --example export-benchmark

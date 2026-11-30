@@ -152,5 +152,5 @@ Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
 Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
 `src/recorder/source.odin`, `src/recorder/session.odin`,
 `src/recorder/encoder.odin`, `src/area_select.odin`, `src/model/timeline.odin`,
-`src/cap_project/cap_project.odin`, `src/editor.odin`, `src/export/export.odin`,
+`src/cap_project/cap_project.odin`, `src/editor*.odin`, `src/export/export.odin`,
 `src/export_job.odin`, `src/thumbs/thumbs.odin`.

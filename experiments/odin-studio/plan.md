@@ -19,7 +19,9 @@ milestone and handoff record. Design rationale is in `docs/`.
 
 Frozen scrub, player and export measurements live in
 [`docs/performance.md`](docs/performance.md). The MF path is the default and the
-FFmpeg PPM stream is the fallback. The hardware scaler differs from FFmpeg in
+FFmpeg PPM stream is the fallback. `scripts/bench.ps1` is the regression loop
+(`results.jsonl` plus `benchmarks/baseline.json`), and `build.ps1 -Bench` builds
+the BUI-free scrub target in about 5 s for decoder iteration. The hardware scaler differs from FFmpeg in
 chroma upsampling; the export comparison is a pipeline comparison, not a
 language result. Quality and SSIM caveats are in the performance doc.
 
@@ -59,10 +61,9 @@ Numbers are in [`docs/performance.md`](docs/performance.md).
 
 ### 1. Harden the MF scrub backend
 
-Done: hardware-only MF (no CPU readback), per-file fallback, `--decode-compare`,
-the 300-seek case, HEVC/4:4:4/4:2:2 fallback, `CAP_MF_ADAPTER`, the rotated
-fixture, filmstrip/exact-frame behaviour, and the 1280×720 decode cap. Numbers
-and caveats are in [`docs/performance.md`](performance.md); feature status is in
+Done: the hardware-only MF path with per-file fallback, the 300-seek case and
+the 1280×720 cap. Numbers and caveats are in
+[`docs/performance.md`](performance.md); feature status is in
 [`README.md`](README.md).
 
 Remaining:
@@ -78,12 +79,8 @@ regression at the played-back preview size.
 
 ### 2. Preview playback: audio master clock, devices and player
 
-Done: audio device clock authority, smooth video clock with large-jump snap,
-play start against the first frame, contiguous-cut session reuse, staged reader
-and prepared audio at a source cut, stale-frame handling on backward starts,
-scrub overlay containment, pipe-safe audio stop, multi-track Cap mixing,
-device enumeration/persistence, and the `--av-sync-test` phases. Feature status
-is in [`README.md`](README.md).
+Done: the audio-mastered clock, prepared contiguous and source-changing cuts,
+and the `--av-sync-test` phases. Feature status is in [`README.md`](README.md).
 
 Remaining:
 
@@ -98,9 +95,8 @@ and a clip boundary; devices survive restart; Cap tracks are audible.
 
 ### 3. Bounded capture queue and system-audio timestamps
 
-Done: the bounded queue, dedicated encoder worker, CFR tick claim, repeat,
-eviction, `CAP_RECORD_ENCODER_STALL_MS`, first-sample QPC offsets, pad/trim
-mixing, and the shared system-audio device picker. The 30 s stall row is in
+Done: the bounded queue with a dedicated encoder worker, CFR claim/repeat/
+eviction and first-sample audio offsets. The stall row is in
 [`docs/performance.md`](performance.md).
 
 Remaining:
@@ -137,34 +133,31 @@ tracks, and plays the same mix.
 
 ### 7. Regression and performance automation
 
-Landed: the tiered loop in [`docs/testing.md`](testing.md). The registry is the
-only case inventory; gates are asserted inside the binary; tier 0 runs every
-pure suite in one build; tier 1 runs software cases with no BUI or MSVC; tier 2
-is the hardware suite. `scripts/quick.ps1` is the fast gate,
-`scripts/check-selftest.ps1` covers the runner, `-SkipBuild` refuses a stale
-binary, and `-Only` picks Debug or Release from the registry. Parallel agents
-are supported with build-directory, registry, fixture and perf locks. The
-export rows carry content gates (`out_luma`, `rmse_src`, `ab_diff`,
-`audio_db`). Windowed rows now report `window not drawing` as a skip instead of
-a decode failure, and `check.ps1 -Perf` passes `--deny-skips` so acceptance
-cannot pass without the hardware.
+Done: the tiered loop, the `SUITE_ENABLED` suite host, the generated aggregate,
+`src/runplan` and the `scripts/affected.ps1` mapping. [`docs/testing.md`](testing.md)
+owns the mechanics and [`docs/architecture.md`](docs/architecture.md#where-decisions-live)
+the ownership.
 
-Landed in the agent-loop pass: the suite host is a `-define:SUITE=true` build
-and a plain app build has no test surface (`src/build_config.odin`), with the
-kind recorded in `.build/cap-studio.defines` so `-SkipBuild` rejects the wrong
-binary; `tools/gen-aggregate` generates `tools/test-all/aggregate.odin` from the
-registry and `-check` fails drift; `src/runplan` owns build-mode selection,
-`-Only` validation, fixture needs and the stale verdict, served by
-`cap-studio-headless --check-plan` / `--check-stale`; `src/project_io` owns the
-project open kind, naming and source-metadata fill; and `scripts/affected.ps1`
-maps changed paths to the cheapest checks with a registry-validated self-test.
+The benchmark loop writes `results.json` and a full-precision metrics block,
+runs the acceptance scale by default (`scrub-perf` at 60 steps, 60 s player,
+12 s A/V), and `scripts/bench.ps1` adds repeats, `benchmarks/baseline.json`,
+deltas and `.build/bench/results.jsonl`. Export also reports wall time, file
+size and bitrate against a wall ceiling.
 
 Remaining:
-
+- A committed capture-like benchmark fixture. The loop currently uses the
+  generated, hashed `sync-a-1080p60.mp4`; the real-recording tables remain
+  historical until a screen-content clip is committed or generated.
+- Capture performance gates. The `record` row reports captured/encoded/drops,
+  but the queue behaviour is gated only by the synthetic `record-engine`.
+- Presented frame latency. `shot` now reports request-to-exact-frame latency in
+  the windowless UI loop; request-to-presented remains a windowed measurement.
 - The release app still compiles suite-named files because Odin cannot
   conditionally import; only the dispatch and runner tables are gated. Full
   exclusion needs the app as an importable package with a thin `main`, which is
-  a separate milestone, not a test-loop tweak.
+  a separate milestone, not a test-loop tweak. `#+build` tags and file suffixes
+  select OS/arch only, and a `when SUITE_ENABLED` file body still needs its
+  unconditional imports, so neither replaces the separate suite host.
 - Keep the tier-2 hardware suite on a local machine with a desktop, DXVA and an
   audio device; there is deliberately no GitHub CI.
 
@@ -177,12 +170,10 @@ Remaining:
 
 ### 9. Device ports and a testable playback engine
 
-Done (9a–9e): `playback_engine`, the `media` source port and FFmpeg fallback,
-`src/scrub` over `media.Source`, the prepared-cut `Handoff` port, the preview
-ring and `audio_sink`, `preview_audio_engine`, `scene.audio_at`,
-`recorder/session_state`, `recorder/loop`, `recorder/session_engine`,
-`editor_state.Transport`, `editor_state.tick_plan` and `src/child` as the only
-spawn site with `run_capture`.
+Done (9a–9e): the device ports and the testable player, scrub, preview-audio
+and recorder engines; the routing table in
+[`docs/architecture.md`](docs/architecture.md#where-decisions-live) names each
+owner.
 
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row. The player, scrub, preview audio, capture
@@ -192,59 +183,9 @@ ordering now is not.
 
 ### 10. Architecture-review follow-ups
 
-Landed in this pass:
-
-- `src/recorder/session_engine`: the recorder start/stop sequence, handshake
-  timeout, ordered partial release, path naming, alignment and mux/rename
-  cleanup are tier 0 over a fake port table; `session.odin` is adapters only.
-- `src/app_actions`: the capture source picker and status decisions are tier 0;
-  `src/ui_dispatch_test.odin` drives the real windowless UI dispatch (toggles,
-  record guards, device dropdowns) as the `ui` row.
-- `src/job`: the background job lifecycle and autosave policy are tier 0;
-  `export_job.odin` delegates to it and `editor_autosave_tick` asks
-  `job.autosave_due`.
-- `lifecycle` row: repeated open/unload after a warmup, gated on live media,
-  player, scrub and thumbnail resources returning to zero; it found and fixed
-  the `ffprobe` process-handle leak (`child.run_capture`).
-- Window-not-drawing classification in the player, A/V and rate rows; `-Perf`
-  now denies skips.
-- Launcher friction: fixture-generation lock, one headless registry binary per
-  build dir, registry-derived `packages` alias, and scrub width in
-  `src/preview_policy`.
-- Trust in green: a `variant_of` row inherits its base correctness gates, so
-  `export-perf` asserts content instead of only exiting 0; `rate`, `audio` and
-  `list-audio-devices` carry gates; `av-sync` fails an unmeasured play phase;
-  `test_skip` cannot erase a prior failure; `src/media_ffmpeg` is a tier-0
-  suite; `cap-write` asserts the writer→reader round trip; `list-audio-devices`
-  emits a result; `check.ps1 -DenySkips` (used by `quick.ps1` for the windowless
-  rows) and the run-directory print.
-- Pending audio start has one owner: `editor_state.pending_audio_due` over
-  `model.audio_start_due`, applied by the editor tick. `player.odin` holds its
-  clock through `player_hold_clock` and exposes `player_target`/frame
-  observations instead of reading or writing `editor_state.Transport`.
-- `editor_state.tick_plan` plans the playing tick (pause reason, prepare,
-  audio start, playhead step and cut selection) over observations; the app
-  applies the plan. The pause/prepare/start/cut ordering now runs at tier 0.
-- `src/capture_geometry` owns the rect, crop, display-overlap and RGBA-fit
-  decisions; `recorder/source.odin`, `recorder/capture.odin`,
-  `recorder/wgc.odin` and `area_select.odin` adapt to it. The old app-tier
-  `scale` row is gone because its only assertion is now a tier-0 test.
-- `src/mf/format` owns the frame index, PAR output size, size check and row
-  packing; `mf/decode.odin` keeps the COM/D3D adapter.
-- The tier-0 lane now runs `odin -vet` over `src` and `tools/headless` (with
-  `-vet-unused-procedures` for `package main`), so dead procs, unused imports
-  and shadowed locals fail the cheapest lane. First run removed six dead procs
-  from the app package.
-- `export-ui`: the export command decision (`command`, `default_name`,
-  `output_path`) is tier 0 in `src/export`, the native dialog is the only
-  adapter, and a windowless row drives the real button through an empty
-  timeline, a rejected path, a cancel and a completed export. The cancel leg
-  found that a killed FFmpeg left a corrupt file at the destination; export now
-  writes `<output>.partial.mp4` and renames it into place, so a cancel leaves
-  neither file. `commands` also covers the save-to-known-path branch, so only
-  the native file dialog itself is untested.
-- `editor_reset` owns the document/interaction reset; the render scenes and
-  `editor_unload` both call it instead of two hand-written field lists.
+The landed items are the ownership rows in
+[`docs/architecture.md`](docs/architecture.md#where-decisions-live) and the rows
+in [`docs/testing.md`](testing.md); this file keeps only the open questions.
 
 Remaining:
 
@@ -273,47 +214,18 @@ Remaining:
 
 ## Commands
 
-The full catalogue is in [`README.md`](README.md). Handoff commands:
+The command catalogue is in [`README.md`](README.md); the loop and row
+semantics are in [`docs/testing.md`](testing.md). Two commands are specific to
+picking up a handoff:
 
 ```powershell
 cd experiments/odin-studio
 
-# cheapest checks for the changed files
+# cheapest checks for the changed files; run this first
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/affected.ps1
 
-# pure suites, one build
+# every pure suite in one build, without the launcher
 odin test tools/test-all -all-packages
-odin test src/recorder/session_engine
-odin test src/job
-odin test src/app_actions
-
-# regenerate the tier-0 aggregate after adding a package row
-odin run tools/gen-aggregate
-
-# fast agent gate: tier 0-1 plus the windowless app rows
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1
-
-# one windowless app row
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only ui
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only export-ui
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only lifecycle
-
-# one hardware case with its gates
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only player -Perf
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only record
-
-# full serial suite (Release correctness; add -Perf for the gates)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -SkipBuild
-
-# type check while editing
-odin check src
-odin check src/recorder/session_engine -no-entry-point
-
-# build
-powershell -NoProfile -File build.ps1 -NoRun
-powershell -NoProfile -File build.ps1 -NoRun -OdinOnly
-powershell -NoProfile -File build.ps1 -NoRun -Suite
-powershell -NoProfile -File build.ps1 -Headless -Release
 ```
 
 ## References

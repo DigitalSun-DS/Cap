@@ -1,0 +1,48 @@
+package scrub_bench
+
+import "core:testing"
+
+@(test)
+test_percentile :: proc(t: ^testing.T) {
+	values := []f64{1, 2, 3, 4, 5}
+	testing.expect_value(t, percentile(values, 0), 1)
+	testing.expect_value(t, percentile(values, 0.5), 3)
+	testing.expect_value(t, percentile(values, 0.95), 5)
+	testing.expect_value(t, percentile(values, 1), 5)
+	testing.expect_value(t, percentile(values[:1], 0.5), 1)
+	testing.expect_value(t, percentile(nil, 0.5), 0)
+}
+
+@(test)
+test_drag_frames :: proc(t: ^testing.T) {
+	testing.expect_value(t, drag_frames(30, 4), 120)
+	testing.expect_value(t, drag_frames(10, 4), 40)
+	testing.expect_value(t, drag_frames(1, 1), 1)
+}
+
+@(test)
+test_drag_fits :: proc(t: ^testing.T) {
+	testing.expect(t, drag_fits(299, 120), "a short drag fits a long source")
+	testing.expect(t, drag_fits(120, 120), "a drag exactly as long as the source fits")
+	testing.expect(t, !drag_fits(119, 120), "a drag one frame too long does not fit")
+}
+
+@(test)
+test_region_start :: proc(t: ^testing.T) {
+	testing.expect_value(t, region_start(299, 40, 0.02), 5)
+	testing.expect_value(t, region_start(299, 40, 0.17), 50)
+	testing.expect_value(t, region_start(299, 40, 0.5), 149)
+	testing.expect_value(t, region_start(299, 40, 0.83), 248)
+	testing.expect_value(t, region_start(299, 40, 0.98), 259)
+}
+
+@(test)
+test_region_starts_leave_room_for_the_drag :: proc(t: ^testing.T) {
+	last_frame := 1000
+	frames := 64
+	for fraction in REGION_FRACTIONS {
+		start := region_start(last_frame, frames, fraction)
+		testing.expectf(t, start >= 0, "fraction %v starts before the source", fraction)
+		testing.expectf(t, start + frames <= last_frame, "fraction %v runs past the source", fraction)
+	}
+}

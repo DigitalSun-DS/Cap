@@ -61,6 +61,7 @@ Summary :: struct {
 	project:         string,
 	benchmarks:      string,
 	out_dir:         string,
+	results_path:    string,
 }
 
 parse_outcome :: proc(text: string) -> (Outcome, bool) {
@@ -233,6 +234,28 @@ table_lines :: proc(results: []Row_Result) -> []string {
 	return lines[:]
 }
 
+metrics_lines :: proc(results: []Row_Result) -> []string {
+	lines := make([dynamic]string, 0, len(results) + 1, context.temp_allocator)
+	has_metrics := false
+	for result in results {
+		if result.has_outcome && result.outcome.count > 0 {
+			has_metrics = true
+			break
+		}
+	}
+	if !has_metrics {
+		return lines[:]
+	}
+	append(&lines, "Metrics:")
+	for result in results {
+		if !result.has_outcome || result.outcome.count == 0 {
+			continue
+		}
+		append(&lines, fmt.tprintf("  %s: %s", result.name, format_measured(result.outcome)))
+	}
+	return lines[:]
+}
+
 write_summary :: proc(path: string, header: Summary, results: []Row_Result, caveat: string, ok: bool) {
 	builder := strings.builder_make(context.temp_allocator)
 	defer strings.builder_destroy(&builder)
@@ -264,6 +287,13 @@ write_summary :: proc(path: string, header: Summary, results: []Row_Result, cave
 		line(&builder, row)
 	}
 	line(&builder, "")
+	metrics := metrics_lines(results)
+	for metric_line in metrics {
+		line(&builder, metric_line)
+	}
+	if len(metrics) > 0 {
+		line(&builder, "")
+	}
 	line(&builder, "Details:")
 	details := 0
 	for result in results {
@@ -286,6 +316,9 @@ write_summary :: proc(path: string, header: Summary, results: []Row_Result, cave
 		line(&builder, fmt.tprintf("  %s", name))
 	}
 	line(&builder, "")
+	if header.results_path != "" {
+		line(&builder, fmt.tprintf("Results: %s", header.results_path))
+	}
 	line(&builder, fmt.tprintf("Caveat: %s", caveat))
 	skips := skip_count(results)
 	if skips > 0 {
@@ -343,6 +376,20 @@ write_json :: proc(builder: ^strings.Builder, header: Summary, results: []Row_Re
 	fmt.sbprintf(builder, "%d", header.tier)
 	strings.write_string(builder, ",\"fixture\":")
 	harness.json_escape(builder, header.fixture)
+	strings.write_string(builder, ",\"compare_fixture\":")
+	harness.json_escape(builder, header.compare_fixture)
+	strings.write_string(builder, ",\"machine\":")
+	harness.json_escape(builder, header.machine)
+	strings.write_string(builder, ",\"started\":")
+	harness.json_escape(builder, header.started)
+	strings.write_string(builder, ",\"build\":")
+	harness.json_escape(builder, header.build)
+	strings.write_string(builder, ",\"only\":")
+	harness.json_escape(builder, header.only)
+	strings.write_string(builder, ",\"gates\":")
+	harness.json_escape(builder, header.gates)
+	strings.write_string(builder, ",\"project\":")
+	harness.json_escape(builder, header.project)
 	strings.write_string(builder, ",\"rows\":[")
 	for result, index in results {
 		if index > 0 {

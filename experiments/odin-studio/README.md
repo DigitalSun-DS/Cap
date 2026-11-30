@@ -178,6 +178,9 @@ powershell -NoProfile -File build.ps1 -NoRun -Suite
 # optimized build for performance probes
 powershell -NoProfile -File build.ps1 -Release -NoRun
 
+# BUI-free scrub benchmark target (about 5 s, no src/lib or MSVC)
+powershell -NoProfile -File build.ps1 -Bench
+
 # rebuild only the Odin package after the BUI libs exist (fast inner loop;
 # refuses a src/lib whose .bui-key does not match the current BUI commit/patch)
 powershell -NoProfile -File build.ps1 -Release -NoRun -OdinOnly
@@ -300,6 +303,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only de
 # one app case with the Release build and its metric gates
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
 
+# benchmark loop: repeat, baseline and record one case (one build)
+# scrub defaults to the BUI-free cap-studio-bench target; -Target suite runs the app row
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -Baseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Target suite -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
+
 # packages + software checks, no BUI and no window (~10 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1 -Headless
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tier 1
@@ -369,11 +379,18 @@ scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-su
 scripts/check-selftest.ps1  launcher helpers: quoting, summaries and the named locks
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
 scripts/affected.ps1   maps changed paths to the cheapest checks
+scripts/bench.ps1      benchmark loop: repeats, baseline delta and results.jsonl
+scripts/bench/         one-off probes: export CPU/RSS and SSIM/PSNR
+benchmarks/            committed per-machine baseline and re-baseline notes
 src/main.odin          app shell, source picker, recording actions
 src/build_config.odin  SUITE_ENABLED: gates the app's test-suite surface
-src/editor.odin        preview, timeline, playback, scrub coordination
+src/editor.odin             editor state types, globals, init/reset and unload
+src/editor_timeline.odin    timeline draw/events, view math, speed, trim/edit/undo, labels
+src/editor_transport.odin   play/pause/seek/scrub flow, audio handoff, playing tick
+src/editor_media.odin       media load/attach, thumbs, preview/scrub overlay and requests
+src/editor_project.odin     open/save/autosave (Cap and .capodin), probe and load
 src/export_job.odin    background export worker and UI polling
-src/decode.odin        scrub BUI node, MF adapter, imbuf conversion and thread hooks
+src/decode.odin        scrub BUI node, imbuf conversion and thread hooks
 src/preview_audio.odin miniaudio device adapter and app wrappers over preview_audio_engine
 src/area_select.odin   full-screen layered area selector
 src/*_test.odin        app-scope windowless runners (commands, ui, export-ui, lifecycle, shot)
@@ -386,12 +403,15 @@ src/headless/          tier 1 runners shared by the app and the headless exe
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 src/thumbs/            background JPEG filmstrip for trim previews
 src/mf/                Media Foundation/DXVA reader; mf/format is the pure part
+src/scrub_bench/       benchmark regions, percentiles and the request-to-frame loop
+src/scrub_source/      MF/FFmpeg scrub cell and its media.Source adapters
 src/recorder/          capture adapters and session; loop/, queue/, session_engine/,
                        session_state/, wav/, audio_align/ and pacing/ are the pure parts
 src/render.odin        offscreen raster capture and PNG I/O
 src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
 goldens/render/        committed baseline PNGs for the render row
 tools/headless/        tier 0-1 entry point, no BUI or win32
+tools/bench/           BUI-free scrub benchmark entry point
 tools/gen-aggregate/   regenerates tools/test-all/aggregate.odin from the registry
 tools/test-all/        one -all-packages build of every pure suite
 vendor/bui             BUI, pinned v0.5.1

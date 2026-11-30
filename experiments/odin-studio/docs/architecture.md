@@ -51,9 +51,15 @@ plan (pause reason, prepare candidate, audio start, playhead step and cut
 selection); `src/scene` owns the
 output-time frame plan and the export segment projection; `src/app_actions` owns
 the capture source picker (mode, selection clamps, refresh identity and
-missing-source status); `src/editor.odin` owns preview, playback and the custom
-timeline node; `src/export/` consumes `scene.segments` for the same ranges. See
-[`editor.md`](editor.md) for the full model and formulas.
+missing-source status); `src/editor.odin` holds the editor state types, globals,
+`editor_reset` and the unload lifecycle; `src/editor_timeline.odin` the custom
+timeline node, its events and view math, trim/split/speed edits and undo/redo;
+`src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
+handoff and the playing tick; `src/editor_media.odin` media load and attach,
+filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
+`src/editor_project.odin` project open/save/autosave (`.capodin.json` and Cap)
+plus the probe and load; `src/export/` consumes `scene.segments` for the same
+ranges. See [`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
@@ -87,7 +93,7 @@ the same layer list and the segment/effect model, and export compositing must
 consume that plan instead of duplicating the geometry. `scene.audio_at` is the
 audio sibling: it maps an output run to the embedded, Cap microphone and Cap
 system tracks with their start, span, delay and gain. Preview audio and future
-export track mixing consume that one projection; `editor.odin` no longer builds
+export track mixing consume that one projection; `editor*.odin` no longer builds
 tracks.
 
 The timeline is gapless: a clip's output start is the sum of the previous clip
@@ -315,7 +321,7 @@ verification are described in [`testing.md`](testing.md).
 ## Where decisions live
 
 This table is the routing source of truth for the experiment: a policy change
-goes to the package that owns it, and an app file (`editor.odin`, `player.odin`,
+goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`,
 `decode.odin`, `preview_audio.odin`, `main.odin`, `session.odin`,
 `export_job.odin`) keeps adapters and wiring only.
 
@@ -362,6 +368,8 @@ goes to the package that owns it, and an app file (`editor.odin`, `player.odin`,
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | output-time frame plan, audio track mapping and export segments |
 | `scrub` | scrub request, cache, prefetch and session reuse |
+| `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
+| `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |
 | `settings` | settings persistence and `CAP_SETTINGS_PATH` |
 | `suite` | `--run-suite`: row selection, child spawn, timeout and report |
 | `testargs` | test argument defaults and the gate list |
@@ -409,7 +417,8 @@ PowerShell process, and a helper process would add a second failure mode.
   `lifecycle` row gates application-owned resources rather than total handles.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
-- `src/editor.odin`, `src/playback_engine`, `src/decode.odin` and
+- The `src/editor*.odin` app files (editor state, timeline, transport, media and
+  project wiring), `src/playback_engine`, `src/decode.odin` and
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions are in the packages routed in
   [Where decisions live](#where-decisions-live); `main` applies them and keeps
@@ -417,7 +426,7 @@ PowerShell process, and a helper process would add a second failure mode.
   behind `media`/`playback_engine` and exercised at tier 0/1 with fakes and a
   real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
-  restart are tier-0 tested; `editor.odin` only supplies the real callbacks. The
+  restart are tier-0 tested; the editor files only supply the real callbacks. The
   scrub cache and session decisions are in `src/scrub` (tier-0 fake suite plus
   `scrub-engine` at tier 1), the playback device is behind `src/audio_sink`, and
   the preview audio pump is in `src/preview_audio_engine` (tier-0 fakes plus

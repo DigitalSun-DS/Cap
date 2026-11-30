@@ -1,11 +1,13 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
 import "bui"
 import "harness"
+import "scrub_bench"
 import "testargs"
 
 Ui_Dispatch :: enum u8 {
@@ -144,14 +146,18 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		accepted := 0
 		last_exact := f64(-1)
 		started := time.now()
+		latencies := make([dynamic]f64, 0, steps, context.temp_allocator)
+		defer delete(latencies)
 		editor_begin_scrub(w * 0.1)
 		for step in 0 ..< steps {
+			step_started := time.now()
 			editor_scrub_to(w * (0.1 + 0.8 * f32(step) / f32(steps - 1)))
 			for _ in 0 ..< 12 {
 				timeline_frame(nil, editor.timeline_node)
 				if editor.scrub_exact && editor.scrub_exact_time != last_exact {
 					accepted += 1
 					last_exact = editor.scrub_exact_time
+					append(&latencies, time.duration_milliseconds(time.since(step_started)))
 					break
 				}
 				time.sleep(2 * time.Millisecond)
@@ -159,9 +165,15 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		}
 		elapsed := time.duration_milliseconds(time.since(started))
 		stats := decode_stats()
+		slice.sort(latencies[:])
+		latency_median := scrub_bench.percentile(latencies[:], 0.5)
+		latency_p95 := scrub_bench.percentile(latencies[:], 0.95)
 		harness.test_metric("drag_accepted", f64(accepted))
 		harness.test_metric("drag_steps", f64(steps))
 		harness.test_metric("drag_ms", elapsed)
+		harness.test_metric("drag_latency_median_ms", latency_median)
+		harness.test_metric("drag_latency_p95_ms", latency_p95)
+		harness.test_metric("drag_updates_per_s", f64(accepted) / max(elapsed / 1000, 0.001))
 		harness.test_metric("restarts", f64(stats.restarts))
 		harness.test_metric("requests", f64(stats.requests))
 		harness.test_require(accepted > 0, "the scrub drag produced no exact frames")

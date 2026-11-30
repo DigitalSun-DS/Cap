@@ -116,7 +116,9 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	output := harness.test_path("export-test.mp4")
 	defer delete(output)
 
+	started := time.now()
 	ok, err := export.render(timeline.sources[:], timeline.clips[:], output, headless_export_options)
+	wall_s := time.duration_seconds(time.since(started))
 	if !harness.test_require(ok, "render: %s", err) {
 		harness.test_end()
 		return
@@ -132,6 +134,14 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_metric("height", f64(out_height))
 	harness.test_metric("fps", f64(out_fps))
 	harness.test_metric("audio", out_audio ? 1 : 0)
+	harness.test_metric("wall_s", wall_s)
+	if info, stat_err := os.stat(output, context.temp_allocator); stat_err == nil {
+		file_bytes := f64(info.size)
+		harness.test_metric("file_bytes", file_bytes)
+		if out_duration > 0 {
+			harness.test_metric("bitrate_mbps", file_bytes * 8 / 1_000_000 / out_duration)
+		}
+	}
 	_ = harness.test_require(out_duration > 0, "the export has no duration")
 	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
 

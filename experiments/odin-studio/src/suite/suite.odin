@@ -55,6 +55,7 @@ run :: proc(config: Config) -> bool {
 		return false
 	}
 
+	results_path := filepath.join({out_dir, "results.json"}, context.temp_allocator) or_else ""
 	header := Summary {
 		started         = started_text(),
 		machine         = machine_text(),
@@ -68,6 +69,7 @@ run :: proc(config: Config) -> bool {
 		project         = project_text(paths),
 		benchmarks      = args.skip_benchmarks ? "skipped (-SkipBenchmarks)" : "run",
 		out_dir         = out_dir,
+		results_path    = results_path,
 	}
 
 	if args.suite_json {
@@ -119,14 +121,28 @@ run :: proc(config: Config) -> bool {
 	summary_path := filepath.join({out_dir, "summary.txt"}, context.temp_allocator) or_else "summary.txt"
 	write_summary(summary_path, header, results[:], CAVEAT, ok)
 
+	builder := strings.builder_make(context.temp_allocator)
+	write_json(&builder, header, results[:], ok)
+	json_text := strings.to_string(builder)
+	if results_path != "" {
+		if err := os2.write_entire_file_from_string(results_path, json_text); err != nil {
+			fmt.eprintfln("suite: could not write %s: %v", results_path, err)
+		}
+	}
+
 	if args.suite_json {
-		builder := strings.builder_make(context.temp_allocator)
-		write_json(&builder, header, results[:], ok)
-		fmt.println(strings.to_string(builder))
+		fmt.println(json_text)
 	} else {
 		fmt.println()
 		for line in table_lines(results[:]) {
 			fmt.println(line)
+		}
+		metrics := metrics_lines(results[:])
+		if len(metrics) > 0 {
+			fmt.println()
+			for line in metrics {
+				fmt.println(line)
+			}
 		}
 		printed := false
 		for result in results {

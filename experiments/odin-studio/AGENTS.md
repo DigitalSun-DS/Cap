@@ -56,12 +56,22 @@ there when a package gains an owner that is not obvious from its name.
 - Start a change set with `scripts/affected.ps1`: it maps the changed paths to
   the cheapest commands (`odin test <package>`, `-Tier 0`, `-Only <rows>`,
   `scripts/quick.ps1`, a rebuild) and validates its mapping against the
-  registry. Run the commands it prints; do not guess a row.
+  registry. Run the commands it prints; do not guess a row. When it prints a
+  `bench:` command, run that too: a correctness pass does not show a
+  performance regression.
+- For a performance change use `scripts/bench.ps1 -Case <rows> -Repeat 3`, not
+  a single `check.ps1` run. It builds once, interleaves the repeats, appends
+  `.build/bench/results.jsonl` and compares with `benchmarks/baseline.json`
+  (`-Baseline` fails past `-Tolerance`). `-Save` re-baselines; only do that for
+  a deliberate, measured change. For `scrub` the default target is the BUI-free
+  `cap-studio-bench.exe`; `-Target suite` runs the app row. The bench target
+  holds the machine-wide perf lock for the whole repeat set.
+  `check.ps1 -Bench` selects the benchmark rows.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
   `package main`. Keep pure packages free of win32, BUI and process imports
   (`src/child` and `src/suite` are the audited exceptions: `child` is the only
   process-creation site, and `suite` re-execs the test binary). Do not grow
-  decision logic in the app service files (`editor.odin`, `player.odin`,
+  decision logic in the app service files (`editor*.odin`, `player.odin`,
   `decode.odin`, `preview_audio.odin`, `main.odin`, `session.odin`,
   `export_job.odin`); route the decision to its package instead.
 - Use the lowest sufficient tier. Tier 0 is `odin test tools/test-all
@@ -108,6 +118,10 @@ there when a package gains an owner that is not obvious from its name.
 - Tier 0 tests run in parallel in one process. Do not mutate package globals in
   a test or give two suites the same output filename; use `CAP_TEST_DIR` and
   unique names.
+- `build.ps1 -Bench` builds `cap-studio-bench.exe` from `tools/bench` in about
+  5 s with no BUI, MSVC or `src/lib`. Keep `src/scrub_bench` and
+  `src/scrub_source` BUI-free; use the bench target for decoder iteration and
+  the suite `scrub` row for acceptance.
 - Build with `build.ps1 -NoRun` for agent work (plain app) and
   `build.ps1 -NoRun -Suite` for the suite host that `check.ps1` drives. After
   `src/lib` exists, `build.ps1 -NoRun -OdinOnly` is the fast rebuild; it refuses
@@ -179,7 +193,7 @@ there when a package gains an owner that is not obvious from its name.
   previous source's dimensions after a cut between differently sized sources.
 - Output-time layer selection goes through `scene.frame_at`. It returns the
   layer list for an output time; preview draws those layers. Do not re-derive
-  output→source mapping in `editor.odin` or a compositor. Transitions, camera and
+  output→source mapping in `editor*.odin` or a compositor. Transitions, camera and
   overlays add layers and opacity in `scene`; export compositing must consume the
   same plan (the current FFmpeg fast path is the no-effect case).
 - Player queue order, free slots, presenting slot and drain accounting live in
@@ -194,7 +208,7 @@ there when a package gains an owner that is not obvious from its name.
 - The playing tick is planned by `editor_state.tick_plan`: pause reason, prepare
   candidate, audio start, playhead step and cut selection are decided there.
   `timeline_frame` only applies the plan; do not add tick ordering back into
-  `editor.odin`.
+  `editor*.odin`.
 - The export rows assert content, not only the container: keep `out_luma`,
   `rmse_src`, the cut `ab_diff` and `audio_db` in the default rows, and keep
   `tiny-b` visibly different from `tiny` so a source change is observable.
@@ -217,10 +231,10 @@ there when a package gains an owner that is not obvious from its name.
   Do not copy the ring in the callback or read the raw counters at call sites.
 - The prepared cut is applied by `editor_state.activate_prepared` over a
   `Handoff` port. The ordering is audio activation, then the reader switch, then
-  the restart fallback; do not move that sequence back into `editor.odin`.
+  the restart fallback; do not move that sequence back into `editor*.odin`.
 - Input mapping lives in `editor_state.timeline_action`; `timeline_event` only
   translates BUI events and executes the returned `Action`. Do not add new key
-  or gesture dispatch to `editor.odin`.
+  or gesture dispatch to `editor*.odin`.
 - `preview_audio_engine.step` is the worker body; the worker only sleeps on
   `.Idle`. Keep `step` free of sleeps and wall-clock waits so tests can drive it
   deterministically.
@@ -235,7 +249,7 @@ there when a package gains an owner that is not obvious from its name.
   the thread and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
 - Project open/save decisions live in `src/project_io`: the Cap vs `.capodin`
   open kind, the recording-name stem, the `<name>.cap` folder target and the
-  missing-source metadata fill. `editor.odin` supplies the probe and BUI
+  missing-source metadata fill. `editor_project.odin` supplies the probe and BUI
   adapters; do not add another path-name or open-kind branch there.
 - Windowed rows treat a non-drawing window (GPU ready, frame callbacks below
   `harness.WINDOW_MIN_CALLBACK_RATE`, nothing presented) as an environment
@@ -256,8 +270,11 @@ there when a package gains an owner that is not obvious from its name.
 - Use 5-10 s probes while tuning; one 60 s acceptance run per milestone.
 - Put probe command lines in `scripts/` or `check.ps1`, not inline shell chains.
 - Serialize benchmarks. A contaminated result costs more than the run.
-- Write results once. Keep one table under `.build/` and update the docs when
-  the numbers freeze.
+- Write results once. `scripts/bench.ps1` appends `.build/bench/results.jsonl`
+  and `-Save` updates `benchmarks/baseline.json`; update the docs only when the
+  numbers freeze. The registry ceilings and the baseline are different
+  contracts: ceilings catch a broken path, the baseline catches a regression
+  that still passes the ceiling.
 - Audit the first working slice for threading, lifetime and resource ownership
   before optimizing. Apply high-severity findings in a separate pass.
 

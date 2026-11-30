@@ -15,8 +15,8 @@ parse_args :: proc(args: ..string) -> Result {
 test_defaults_are_the_ui :: proc(t: ^testing.T) {
 	result := parse_args()
 	testing.expect(t, result.command == .Ui, "no arguments opens the UI")
-	testing.expect(t, result.args.player_seconds == 10, "the player default is ten seconds")
-	testing.expect(t, result.args.av_sync_seconds == 6, "the sync default is six seconds")
+	testing.expect(t, result.args.player_seconds == 60, "the player default is the acceptance length")
+	testing.expect(t, result.args.av_sync_seconds == 12, "the sync default is the acceptance length")
 	testing.expect(t, result.args.record_seconds == 1, "the record default is one second")
 	testing.expect(t, result.args.record_mic, "the microphone is on by default")
 	testing.expect(t, result.args.record_fps == 30, "the record default is 30 fps")

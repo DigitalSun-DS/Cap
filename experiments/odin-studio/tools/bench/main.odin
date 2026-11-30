@@ -1,0 +1,86 @@
+package main
+
+import "core:fmt"
+import "core:os"
+
+import "../../src/cli"
+import "../../src/ffmpeg"
+import "../../src/harness"
+import "../../src/mf"
+import "../../src/options"
+import "../../src/preview_policy"
+import "../../src/scrub"
+import "../../src/scrub_bench"
+import "../../src/scrub_source"
+
+main :: proc() {
+	defer harness.test_finish_process()
+
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
+	scrub_source.configure(opts.scrub_decoder)
+	mf.configure_adapter(opts.mf_adapter)
+
+	parsed := cli.parse(os.args)
+	if parsed.unknown != "" {
+		fmt.eprintfln("bench: unknown argument %s", parsed.unknown)
+		os.exit(2)
+	}
+	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
+		os.exit(2)
+	}
+	args := parsed.args
+	harness.test_begin("scrub", .Hardware)
+	if args.open_path == "" {
+		harness.test_abort("pass --open <video>")
+		return
+	}
+	duration, width, height, fps, _, probe_err := ffmpeg.probe_media(args.open_path)
+	if probe_err != "" {
+		harness.test_abort("probe: %s", probe_err)
+		return
+	}
+	if duration <= 0 || fps <= 0 {
+		harness.test_abort("the source needs a duration and frame rate")
+		return
+	}
+
+	last_frame := int(duration * f64(fps)) - 1
+	frames := scrub_bench.drag_frames(args.bench_steps, args.bench_step_frames)
+	if !scrub_bench.drag_fits(last_frame, frames) {
+		harness.test_abort("a %d-frame drag does not fit in this %.2fs source", frames, duration)
+		return
+	}
+
+	cell := new(scrub_source.Cell)
+	defer free(cell)
+	service: scrub.Service
+	scrub.init(
+		&service,
+		scrub_source.cell_source(cell),
+		scrub.Hooks {
+			thread_init = scrub_source.thread_init,
+			thread_shutdown = scrub_source.thread_shutdown,
+		},
+	)
+	defer scrub.shutdown(&service)
+	if !scrub.start(&service) {
+		harness.test_abort("the scrub service did not start")
+		return
+	}
+
+	out_w := preview_policy.width_for(int(width), int(height), opts.preview_width)
+	scrub_bench.run(
+		&service,
+		args.open_path,
+		duration,
+		int(width),
+		int(height),
+		f64(fps),
+		last_frame,
+		out_w,
+		args.bench_steps,
+		args.bench_step_frames,
+	)
+}

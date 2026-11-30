@@ -66,7 +66,7 @@ test_selection_replaces_a_perf_scale_row :: proc(t: ^testing.T) {
 	testing.expectf(t, len(perf_problems) == 0, "the measurement row is scheduled: %v", perf_problems)
 	testing.expect(t, len(perf_rows) == 1, "the perf row replaces its base")
 	testing.expect(t, perf_rows[0].name == "player", "the perf row runs under the base name")
-	testing.expect(t, perf_rows[0].args == "--player-seconds 10", "the perf row uses the acceptance length")
+	testing.expect(t, perf_rows[0].args == "--player-seconds 60", "the perf row uses the acceptance length")
 	testing.expect(t, perf_rows[0].desktop, "the perf row inherits the base desktop requirement")
 	testing.expect(t, perf_rows[0].timeout > 0, "the perf row has a timeout")
 }

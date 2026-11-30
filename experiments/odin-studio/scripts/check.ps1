@@ -5,14 +5,15 @@ param(
     [string]$OpenProject,
     [switch]$SkipBuild,
     [switch]$SkipBenchmarks,
-    [double]$PlayerSeconds = 10,
-    [double]$AvSyncSeconds = 10,
+    [double]$PlayerSeconds = 60,
+    [double]$AvSyncSeconds = 12,
     [double]$ExportBpp,
     [ValidateSet("0", "1", "2", "all")]
     [string]$Tier = "all",
     [switch]$DebugBuild,
     [switch]$ReleaseBuild,
     [switch]$Perf,
+    [switch]$Bench,
     [switch]$DenySkips,
     [switch]$Headless,
     [switch]$UpdateGoldens,
@@ -87,6 +88,16 @@ if ($PSBoundParameters.ContainsKey("ExportBpp")) {
         exit 1
     }
     $exportBppValue = ConvertTo-InvariantText $ExportBpp
+}
+if ($Bench -and $SkipBenchmarks) {
+    Write-Host "check.ps1: -Bench cannot be combined with -SkipBenchmarks" -ForegroundColor Red
+    exit 1
+}
+if ($Bench) {
+    $Perf = [switch]::new($true)
+    if ($Only -eq "") {
+        $Only = "scrub"
+    }
 }
 
 $script:useOnly = ($Only -ne "")
@@ -431,6 +442,7 @@ function Invoke-VetCheck {
         @{ Name = "vet-src-release"; Arguments = @("check", "src", "-vet") },
         @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-unused-procedures", "-vet-packages:main", "-define:SUITE=true") },
         @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
+        @{ Name = "vet-bench"; Arguments = @("check", "tools/bench", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
         @{ Name = "vet-aggregate"; Arguments = @("check", "tools/gen-aggregate", "-vet") }
     )
     foreach ($target in $targets) {

@@ -42,9 +42,9 @@ Args :: struct {
 
 defaults :: proc() -> Args {
 	return {
-		player_seconds    = 10,
+		player_seconds    = 60,
 		player_seek       = 5,
-		av_sync_seconds   = 6,
+		av_sync_seconds   = 12,
 		rate_speed        = 2,
 		bench_steps       = 30,
 		bench_step_frames = 4,

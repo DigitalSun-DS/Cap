@@ -17,6 +17,7 @@ Thresholds :: struct {
 	scrub_seek_gate_ms:             f64,
 	export_max_wall_seconds:        f64,
 	bench_steps:                    int,
+	bench_steps_perf:               int,
 	bench_step_frames:              int,
 	smoke_timeout_seconds:          f64,
 	decode_timeout_seconds:         f64,
@@ -38,8 +39,9 @@ DEFAULT_THRESHOLDS :: Thresholds {
 	av_sync_audio_limit_ms         = 50.0,
 	av_sync_video_limit_ms         = 50.0,
 	scrub_seek_gate_ms             = 0.0,
-	export_max_wall_seconds        = 0.0,
+	export_max_wall_seconds        = 30.0,
 	bench_steps                    = 30,
+	bench_steps_perf               = 60,
 	bench_step_frames              = 4,
 	smoke_timeout_seconds          = 60,
 	decode_timeout_seconds         = 120,
@@ -80,6 +82,8 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 		return DEFAULT_THRESHOLDS.export_max_wall_seconds, true
 	case "BenchSteps":
 		return f64(DEFAULT_THRESHOLDS.bench_steps), true
+	case "BenchStepsPerf":
+		return f64(DEFAULT_THRESHOLDS.bench_steps_perf), true
 	case "BenchStepFrames":
 		return f64(DEFAULT_THRESHOLDS.bench_step_frames), true
 	case "PlayerSeconds":

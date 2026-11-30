@@ -38,6 +38,7 @@ import "../../src/render_check"
 import "../../src/runplan"
 import "../../src/scene"
 import "../../src/scrub"
+import "../../src/scrub_bench"
 import "../../src/settings"
 import "../../src/suite"
 import "../../src/testargs"
@@ -80,6 +81,7 @@ SUITE_PATHS := [?]string {
 	runplan.SUITE_PATH,
 	scene.SUITE_PATH,
 	scrub.SUITE_PATH,
+	scrub_bench.SUITE_PATH,
 	settings.SUITE_PATH,
 	suite.SUITE_PATH,
 	testargs.SUITE_PATH,

@@ -20,7 +20,7 @@ run without BUI, MSVC, a GPU or a window.
 | 0 | `check.ps1 -Tier 0` | registry build, tier 0, both vet configurations, aggregate check, self-tests | ~5 s | Odin |
 | 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~10 s | Odin, FFmpeg |
 | 1 | `check.ps1 -Only render` and the windowless app rows | the `-Suite` app build, no window or GPU work | ~3 s | BUI build |
-| 2 | `check.ps1` | the `-Suite` app build (suite host) | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
+| 2 | `check.ps1` | the `-Suite` app build (suite host) | serial, ~30-80 s (~2-3 min with `-Perf`) | BUI build, GPU; window and audio for some rows |
 
 `scope` in the registry selects the binary and `tier` the needs class, so a
 `software` app row runs in the app binary with a locked desktop.
@@ -87,12 +87,21 @@ run without BUI, MSVC, a GPU or a window.
   thumbnail resources returning to zero. `ui` dispatches real clicks and
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
+  `shot` drives a 60-step scrub over the real editor loop and reports
+  `drag_latency_median_ms`, `drag_latency_p95_ms` and `drag_updates_per_s` from
+  request to exact frame, so a frozen preview fails without a window.
   `export-ui` drives the export command through real button clicks: an empty
   timeline, a rejected path, the cancel path (which must leave neither the
   destination nor a staging file) and a completed export, then asserts the
   status text, the button text and the written file. `commands` covers the
   save-to-known-path branch the same way, so only the native file dialog itself
   is left untested.
+`tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
+`mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
+5 s. It runs the same loop as the app row (request → `scrub.take`, before the
+imbuf conversion), so decoder work iterates without the suite host or a window.
+Use the suite row for acceptance and the bench target for the inner loop.
+
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
   `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `encode`, `mux`,
   `list-sources`) in about 30 s. It passes `-DenySkips` to the windowless app
@@ -105,16 +114,21 @@ run without BUI, MSVC, a GPU or a window.
 ## Affected changes
 
 `scripts/affected.ps1` maps a change set to the cheapest checks:
-`odin test src/<package>` for a pure package, the tier 0 lane for registry,
-suite, tool, script and build edits, `check.ps1 -Only "<rows>"` for a package
-or app file with matching rows, `quick.ps1` for anything else, and
+`odin test src/<package>` for a pure package, the matching
+`check.ps1 -Only "<rows>"` for a package or app file with rows, the tier 0 lane
+for registry, testargs, tool, script and build edits, the tier-1 headless lane
+for `src/headless/`, `quick.ps1` for `src/suite/` and anything else, and
 `build.ps1 -NoRun` for a patch change (a dirty BUI submodule is reported as a
 note). With no arguments it
 reads `git diff --name-only HEAD` plus untracked files; pass paths explicitly,
-or `-Json` for a structured result. It is the recommended first command after a
-change set: run it, then the cheapest command it prints. `-SelfTest` asserts the
+or `-Json` for a structured result. A performance-relevant path (decode, scrub,
+player, export, scene) also prints a `bench:` command and sets `bench: true` in
+`-Json`; run it when the change is about speed, not only correctness. It is the
+recommended first command after a change set: run it, then the cheapest command
+it prints. `-SelfTest` asserts the
 mapping and, when `.build/cap-studio-headless.exe` exists, that every row name
-in the mapping is in the registry.
+in the mapping is in the registry; it also fails when a `src/*.odin` app file is
+unmapped or a package with `@(test)` procs has no registry/affected mapping.
 
 ## Correctness scale versus measurement scale
 
@@ -129,7 +143,10 @@ Registry rows therefore come in two scales:
   correctness bounds, and they apply on every run.
 - The measurement row is a `variant_of` row: same runner, longer `args`, and
   `perf_gates` carrying the acceptance ceilings. `check.ps1 -Perf` selects it in
-  place of the default row; a plain run never schedules it.
+  place of the default row; a plain run never schedules it. The acceptance
+  lengths are 60 s for `player-perf`, 12 s for `av-sync-perf` and
+  `av-sync-cut-perf`, and 60 drag steps for `scrub-perf`; `-PlayerSeconds` and
+  `-AvSyncSeconds` shorten a probe deliberately, not by default.
 
 Do not make a correctness check depend on a 30 s 1080p export or a 12 s
 playback. If a bound is only reachable at acceptance size, it is a `perf_gate`.
@@ -139,6 +156,34 @@ length) live in `src/harness/thresholds.odin` and are referenced as
 `{Name}` placeholders in the registry. `src/testargs` owns the numeric defaults
 and the `--gate` list. A registry test asserts every placeholder resolves, so a
 typo fails at `odin test src/harness` instead of at run time.
+
+## Benchmarks and baselines
+
+`scripts/bench.ps1` is the benchmark loop. It builds once, runs the selected
+cases `-Repeat` times, and prints median/min/max per metric with the delta from
+`benchmarks/baseline.json`. For `scrub` it defaults to `-Target bench`, so it
+builds `cap-studio-bench.exe` (about 5 s) instead of the suite host; pass
+`-Target suite` to exercise the app row and its registry ceilings. Each pass
+appends a record to
+`.build/bench/results.jsonl`, so a later session can read the history instead of
+re-running the whole comparison. `-Save` writes a baseline for the selected
+cases (machine, fixture SHA-256, build mode, `-Env` set, tolerance); `-Baseline`
+fails when a metric regresses past `-Tolerance` percent (30 % default;
+`-TailTolerance`, 60 % default, for `*_p95_ms` / `*_p99_ms`, which move with
+laptop thermals). A baseline is per
+machine, fixture hash and env set: changing any of them prints a warning and the
+delta is advisory.
+
+The registry ceilings remain the acceptance bar; the baseline answers "did this
+change help or regress". Keep both: a fast absolute ceiling catches a broken
+path, and a baseline catches the 2x regression that still passes the ceiling.
+Only one benchmark runs at a time (the machine-wide perf lock), and a benchmark
+never runs beside another GPU-heavy case.
+
+The loop uses the generated, hashed `sync-a-1080p60.mp4`, so numbers reproduce on
+a clean checkout. The real-recording tables in
+[`performance.md`](performance.md) predate the generated fixtures and are kept
+as historical context; quote the fixture and build mode with any number.
 
 ## The registry
 
@@ -253,7 +298,9 @@ Every scheduled case gets its own directory and settings file:
 
 `--run-suite` kills only the PID tree it started, so two agents can run tier 0/1
 concurrently in different worktrees. Serialize tier 2 builds and every
-benchmark: never run two GPU-heavy or timed cases at once. The scripts enforce
+benchmark: never run two GPU-heavy or timed cases at once. `scripts/bench.ps1`
+holds the perf lock for a whole bench-target repeat set; a suite pass takes it
+per row through `check.ps1`. The scripts enforce
 the shared resources with named mutexes: a non-headless `build.ps1` takes a lock
 scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do not
 contend), `check.ps1` takes the same kind of per-build-dir lock while it builds
@@ -285,6 +332,9 @@ restores per-package isolation when a collision is suspected.
   `check.ps1 -SkipBuild` rejects it.
 - `build.ps1 -Headless` builds `cap-studio-headless.exe` with no BUI, MSVC or
   `src/lib`.
+- `build.ps1 -Bench` builds `cap-studio-bench.exe` over `tools/bench` with
+  `-o:speed`, no BUI, MSVC or `src/lib`, and records `Release` in
+  `cap-studio-bench.mode`. It is the fast scrub-benchmark target.
 - `build.ps1 -PrintKey` prints the BUI library key the next build would record.
 - `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes) and
   `cap-studio.buildkey` next to the binary.
@@ -353,9 +403,14 @@ device and camera behaviour still needs the hardware tiers.
 
 ## Reading a failure
 
-`--run-suite` writes `summary.txt` plus `<case>.out.log` / `<case>.err.log`
-under the suite directory (`.build/checks/<timestamp>/` when `check.ps1` picks
-it). The summary carries the measured value and the limit for every row.
+`--run-suite` writes `summary.txt`, `results.json` plus `<case>.out.log` /
+`<case>.err.log` under the suite directory (`.build/checks/<timestamp>/` when
+`check.ps1` picks it). The console and the summary carry a `Metrics:` block with
+every numeric metric at full precision, so a benchmark result does not have to
+be recovered from the case log. `results.json` is the machine-readable contract
+for `scripts/bench.ps1`: each row has `status`, `wall_seconds`, `seconds`,
+`measured`, `limit`, `details`, `metrics` and `log`, and the document carries
+`machine`, `started`, `build`, `fixture` and `compare_fixture`.
 `smoke` is the GPU check: `gpu`, `gpu_wait_ms` and `frames` show whether BUI's
 D3D11 raster attached, and `-Perf` gates `gpu>=1`. A windowed playback row that
 reports few frame callbacks presented nothing because its window was throttled,

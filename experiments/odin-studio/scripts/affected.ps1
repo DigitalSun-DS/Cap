@@ -23,6 +23,8 @@ $packageRows = [ordered]@{
     "mf" = @("decode", "decode-compare", "scrub")
     "mf/format" = @("decode", "decode-compare")
     "scrub" = @("scrub", "scrub-ffmpeg")
+    "scrub_bench" = @("scrub")
+    "scrub_source" = @("scrub", "decode")
     "media" = @("decode-ffmpeg", "player-engine", "scrub-engine")
     "media_ffmpeg" = @("decode-ffmpeg", "player-engine", "scrub-engine")
     "playback_engine" = @("player-engine", "player-cut")
@@ -46,10 +48,25 @@ $packageRows = [ordered]@{
     "ppm" = @("decode-ffmpeg")
     "bui" = @("smoke")
     "project_io" = @("commands", "cap-write")
+    "app_actions" = @("ui")
+    "history" = @("commands")
+    "job" = @("export-ui", "lifecycle")
+    "child" = @("export", "export-cut", "export-ui", "decode", "thumbs", "lifecycle")
+    "ffmpeg" = @("export", "export-cut", "export-ui", "encode", "mux", "decode", "thumbs")
+    "preview_policy" = @("decode", "decode-compare", "scrub", "player", "player-cut", "player-seek", "shot", "rate")
+    "runplan" = @()
+    "suite" = @()
 }
 
 $appRows = [ordered]@{
     "editor" = @("render", "commands", "ui", "export-ui", "lifecycle", "shot")
+    "editor_timeline" = @("render", "commands", "ui", "shot")
+    "editor_transport" = @("player", "player-cut", "player-seek", "av-sync", "av-sync-cut", "rate", "shot")
+    "editor_media" = @("decode", "decode-compare", "scrub", "thumbs", "shot", "render")
+    "editor_project" = @("commands", "cap-write", "lifecycle", "export-ui")
+    "diagnostics" = @("ui", "lifecycle")
+    "input_pump" = @("ui")
+    "list_commands" = @("list-sources", "list-audio-devices")
     "main" = @("ui", "lifecycle", "commands", "smoke")
     "player" = @("player", "player-cut", "player-seek")
     "decode" = @("decode", "decode-compare", "scrub")
@@ -75,20 +92,49 @@ $appRows = [ordered]@{
 
 $tierZeroPrefixes = @(
     "src/harness/",
-    "src/suite/",
     "src/testargs/",
-    "src/headless/",
     "tools/",
     "scripts/",
     "build.ps1"
 )
+
+$tierOnePrefixes = @(
+    "src/headless/"
+)
+
+$quickPrefixes = @(
+    "src/suite/"
+)
+
+$quickPackages = @(
+    "runplan"
+)
+
+$exemptAppFiles = @("build_config")
+
+$benchPrefixes = @(
+    "src/mf/",
+    "src/scrub",
+    "src/player",
+    "src/playback_engine/",
+    "src/editor_state/",
+    "src/export/",
+    "src/scene/"
+)
+$benchCommand = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "scrub" -Repeat 3'
+
+$appNotes = [ordered]@{
+    "input_pump" = "input_pump has no automated row; a windowed interactive smoke is required"
+}
 
 function New-Result {
     return [pscustomobject]@{
         Packages = New-Object System.Collections.Generic.List[string]
         Rows     = New-Object System.Collections.Generic.List[string]
         TierZero = $false
+        TierOne  = $false
         Quick    = $false
+        Bench    = $false
         Build    = $false
         Notes    = New-Object System.Collections.Generic.List[string]
     }
@@ -108,6 +154,26 @@ function Add-Package {
     }
 }
 
+function Test-Prefix {
+    param([string]$Value, [string[]]$Prefixes)
+    foreach ($prefix in $Prefixes) {
+        if ($prefix.EndsWith("/")) {
+            if ($Value.StartsWith($prefix)) { return $true }
+        } elseif ($Value -eq $prefix) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-BenchPath {
+    param([string]$Value)
+    foreach ($prefix in $benchPrefixes) {
+        if ($Value.StartsWith($prefix)) { return $true }
+    }
+    return $false
+}
+
 function Get-AffectedCommands {
     param([string[]]$Paths)
 
@@ -123,6 +189,9 @@ function Get-AffectedCommands {
         if ($relative.StartsWith("src/lib/") -or $relative.StartsWith(".build/") -or $relative.StartsWith("goldens/")) {
             continue
         }
+        if (Test-BenchPath $relative) {
+            $result.Bench = $true
+        }
         if ($relative.EndsWith(".md")) {
             continue
         }
@@ -130,10 +199,16 @@ function Get-AffectedCommands {
             [void]$result.Notes.Add("vendor/bui is dirty (the build applies patches/bui-video-rate.patch); if its commit changed, run build.ps1 -NoRun")
             continue
         }
-        if ($relative -eq "build.ps1" -or $relative.StartsWith("scripts/") -or $relative.StartsWith("tools/") -or
-            $relative.StartsWith("src/harness/") -or $relative.StartsWith("src/suite/") -or
-            $relative.StartsWith("src/testargs/") -or $relative.StartsWith("src/headless/")) {
+        if (Test-Prefix $relative $tierZeroPrefixes) {
             $result.TierZero = $true
+            continue
+        }
+        if (Test-Prefix $relative $tierOnePrefixes) {
+            $result.TierOne = $true
+            continue
+        }
+        if (Test-Prefix $relative $quickPrefixes) {
+            $result.Quick = $true
             continue
         }
         if ($relative.StartsWith("patches/")) {
@@ -157,6 +232,9 @@ function Get-AffectedCommands {
             if ($null -ne $rows) {
                 foreach ($name in $rows) { Add-Row $result $name }
             }
+            if ($quickPackages -contains $package) {
+                $result.Quick = $true
+            }
             continue
         }
         if (-not $inside.EndsWith(".odin")) {
@@ -167,6 +245,8 @@ function Get-AffectedCommands {
         $rows = $appRows[$stem]
         if ($null -ne $rows) {
             foreach ($name in $rows) { Add-Row $result $name }
+            $note = $appNotes[$stem]
+            if ($null -ne $note) { [void]$result.Notes.Add($note) }
         } else {
             $result.TierZero = $true
             $result.Quick = $true
@@ -184,11 +264,17 @@ function Get-CommandList {
     if ($Result.TierZero) {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 0")
     }
+    if ($Result.TierOne) {
+        $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 1 -Headless")
+    }
     if ($Result.Quick) {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1")
     }
     if ($Result.Rows.Count -gt 0) {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only `"$($Result.Rows -join ',')`"")
+    }
+    if ($Result.Bench) {
+        $commands.Add($benchCommand)
     }
     if ($Result.Build) {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -NoRun")
@@ -219,6 +305,56 @@ function Get-KnownRows {
     return $names
 }
 
+function Get-AppFileStems {
+    $root = Join-Path $studio "src"
+    $stems = New-Object System.Collections.Generic.List[string]
+    foreach ($file in Get-ChildItem -LiteralPath $root -Filter "*.odin" -File) {
+        $stems.Add([IO.Path]::GetFileNameWithoutExtension($file.Name))
+    }
+    return $stems
+}
+
+function Get-MissingAppFiles {
+    param([string[]]$Stems, [string[]]$Exempt)
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($stem in $Stems) {
+        if ($appRows.Contains($stem)) { continue }
+        if ($Exempt -contains $stem) { continue }
+        $missing.Add($stem)
+    }
+    return $missing
+}
+
+function Get-TestPackages {
+    $root = Join-Path $studio "src"
+    $packages = New-Object System.Collections.Generic.List[string]
+    foreach ($file in Get-ChildItem -LiteralPath $root -Filter "*.odin" -File -Recurse) {
+        $relative = $file.FullName.Substring($studio.Length).TrimStart([char[]]@('\', '/')) -replace '\\', '/'
+        if ($relative.StartsWith("src/lib/")) { continue }
+        $slash = $relative.LastIndexOf("/")
+        if ($slash -lt 0) { continue }
+        if (-not (Select-String -LiteralPath $file.FullName -Pattern "@(test)" -SimpleMatch -Quiet)) { continue }
+        $package = $relative.Substring(0, $slash)
+        if (-not $packages.Contains($package)) {
+            $packages.Add($package)
+        }
+    }
+    return $packages
+}
+
+function Get-MissingTestPackages {
+    param([string[]]$Packages, $Table, [string[]]$Prefixes)
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($package in $Packages) {
+        $key = $package
+        if ($key.StartsWith("src/")) { $key = $key.Substring("src/".Length) }
+        if ($Table.Contains($key)) { continue }
+        if (Test-Prefix "$package/" $Prefixes) { continue }
+        $missing.Add($package)
+    }
+    return $missing
+}
+
 function Invoke-SelfTest {
     $failures = New-Object System.Collections.ArrayList
     function Expect-Contains {
@@ -244,6 +380,8 @@ function Invoke-SelfTest {
 
     $player = Get-AffectedCommands @("experiments/odin-studio/src/player.odin")
     Expect-Contains "a player edit selects the player rows" $player.Rows "player"
+    $playerCommands = @(Get-CommandList $player)
+    Expect-Contains "a player edit prints the bench command" $playerCommands $benchCommand
 
     $editor = Get-AffectedCommands @("experiments/odin-studio/src/editor.odin")
     Expect-Contains "an editor edit selects the render row" $editor.Rows "render"
@@ -251,6 +389,8 @@ function Invoke-SelfTest {
 
     $model = Get-AffectedCommands @("experiments/odin-studio/src/model/timeline.odin")
     Expect-Contains "a model edit runs the model package" $model.Packages "src/model"
+    $modelCommands = @(Get-CommandList $model)
+    Expect-NotContains "a model edit needs no bench" $modelCommands $benchCommand
 
     $harness = Get-AffectedCommands @("experiments/odin-studio/src/harness/harness.odin")
     if (-not $harness.TierZero) {
@@ -264,6 +404,52 @@ function Invoke-SelfTest {
         [void]$failures.Add("a check.ps1 edit needs the tier 0 lane")
     } else {
         Write-Host "ok  a check.ps1 edit needs the tier 0 lane"
+    }
+
+    $headless = Get-AffectedCommands @("experiments/odin-studio/src/headless/runners.odin")
+    $headlessCommands = @(Get-CommandList $headless)
+    if (-not $headless.TierOne -or $headless.TierZero) {
+        [void]$failures.Add("a headless edit needs the tier 1 lane only")
+    } else {
+        Write-Host "ok  a headless edit needs the tier 1 lane only"
+    }
+    Expect-Contains "a headless edit prints the tier 1 command" $headlessCommands "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 1 -Headless"
+    Expect-NotContains "a headless edit needs no bench" $headlessCommands $benchCommand
+
+    $inputPump = Get-AffectedCommands @("experiments/odin-studio/src/input_pump.odin")
+    Expect-Contains "an input_pump edit selects the ui row" $inputPump.Rows "ui"
+    if ($inputPump.Notes.Count -eq 0) {
+        [void]$failures.Add("an input_pump edit notes the windowed smoke")
+    } else {
+        Write-Host "ok  an input_pump edit notes the windowed smoke"
+    }
+
+    $listCommands = Get-AffectedCommands @("experiments/odin-studio/src/list_commands.odin")
+    Expect-Contains "a list_commands edit selects the list-sources row" $listCommands.Rows "list-sources"
+
+    $missingApp = @(Get-MissingAppFiles -Stems @(Get-AppFileStems) -Exempt $exemptAppFiles)
+    if ($missingApp.Count -gt 0) {
+        foreach ($stem in $missingApp) {
+            [void]$failures.Add("src/$stem.odin has no appRows entry and is not exempt")
+        }
+    } else {
+        Write-Host "ok  every app file is mapped or exempt"
+    }
+
+    $missingPackages = @(Get-MissingTestPackages -Packages @(Get-TestPackages) -Table $packageRows -Prefixes $tierZeroPrefixes)
+    if ($missingPackages.Count -gt 0) {
+        foreach ($package in $missingPackages) {
+            [void]$failures.Add("$package has tests but no packageRows entry")
+        }
+    } else {
+        Write-Host "ok  every package with tests is mapped"
+    }
+
+    $unmappedApp = @(Get-MissingAppFiles -Stems @("build_config") -Exempt @())
+    if ($unmappedApp -contains "build_config") {
+        Write-Host "ok  an unmapped app file is reported"
+    } else {
+        [void]$failures.Add("an unmapped app file is not reported")
     }
 
     $submodule = Get-AffectedCommands @("experiments/odin-studio/vendor/bui")
@@ -345,6 +531,8 @@ if ($Json) {
         paths    = @($Path)
         packages = @($affected.Packages)
         rows     = @($affected.Rows)
+        tier_one = $affected.TierOne
+        bench    = $affected.Bench
         commands = @($commands)
         notes    = @($affected.Notes)
     }

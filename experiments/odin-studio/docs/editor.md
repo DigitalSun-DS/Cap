@@ -1,7 +1,7 @@
 # Editor and timeline
 
 The editor is a local, single-source-of-truth timeline in `src/model/timeline.odin`
-with the UI, preview and playback in `src/editor.odin`. Export consumes the
+with the UI, preview and playback in `src/editor*.odin`. Export consumes the
 shared output→source projection in `src/scene/` (`scene.segments`).
 
 ## Model
@@ -140,7 +140,7 @@ The GPU renderer is required; BUI's CPU raster is not used for playback.
 Scrubbing uses a `src/scrub` service over the same `media.Source` port; the JPEG
 filmstrip stays for trim previews and the timeline, not for the scrub overlay.
 The drag, exact-frame acceptance and release-settlement decisions live in
-`editor_state.Scrub_Session`; `editor.odin` applies them:
+`editor_state.Scrub_Session`; `editor*.odin` applies them:
 
 1. the filmstrip is generated per source in the background for trim drags and
    as the first coarse frame when a drag starts;
