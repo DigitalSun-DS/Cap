@@ -1,25 +1,36 @@
 # Performance probes
 
 This file is the only place frozen scrub, player and export measurements live;
-other docs link here and describe behaviour instead. These are initial relative
-measurements, not a benchmark suite. They compare the current Odin Studio
-pipeline with the Rust editor on one machine and one fixture. Treat the numbers as a starting point for profiling, not as a language
-comparison.
+other docs link here and describe behaviour instead. The historical tables below
+are initial relative measurements from the Rust comparison; the reproducible
+regression loop is `scripts/bench.ps1` with the committed baselines. They
+compare the current Odin Studio pipeline with the Rust editor on one machine and
+one fixture. Treat the historical numbers as a starting point for profiling, not
+as a language comparison.
 
 ## Benchmark loop
 
-`scripts/bench.ps1` is the reproducible loop: run a case `-Repeat` times, append
-each pass to `.build/bench/results.jsonl`, then report the median/min/max and the
-delta from `benchmarks/baseline.json`. Comparison is on by default and fails on
-a regression; `-NoBaseline` is a measurement-only probe. `-Save` merges the
+`scripts/bench.ps1` is the reproducible loop: it asks
+`cap-studio-headless --check-bench` for the row's target, runner, args and source,
+runs a discarded warmup pass, then runs the case `-Repeat` times, appends each
+pass to `.build/bench/results.jsonl`, and reports the median/min/max and the
+delta from the selected baseline. Comparison is on by default and fails on a
+regression; `-NoBaseline` is a measurement-only probe. `-Save` merges the
 selected cases into the baseline (machine, git revision, fixture SHA-256, build
-mode, env set, args, backend and tolerance), preserving unrelated cases. For
-`scrub` it defaults to the BUI-free `cap-studio-bench.exe`; `-Target suite` runs
-the app row as a separate `scrub/app` case, so save its own baseline or use
-`-NoBaseline`. Every suite run also writes `results.json` next to `summary.txt`, so
-a single case can be compared without a second benchmark. The comparison itself
-lives in `src/bench_report`, not in PowerShell; its metric table is printed by
-`cap-studio-headless --list-metrics`.
+mode, env set, args, backend and tolerance), preserving unrelated cases.
+`-Baseline <path>` and `-SaveTo <path>` support an ad-hoc A/B baseline under
+`.build/bench/` without touching the committed files.
+
+`-Scale default` uses `benchmarks/baseline-default.json` and the cheap rows a
+plain `check.ps1` runs (30-step scrub, 3 s playback, tiny export). `-Scale perf`
+uses `benchmarks/baseline.json` and the acceptance rows (60-step scrub, 60 s
+playback, 1080p export). For `scrub` the default target is the BUI-free
+`cap-studio-bench.exe`; `scrub-ffmpeg` is a second case in the same target.
+`-Target suite` runs the app row as a separate `scrub/app` case, so save its own
+baseline or use `-NoBaseline`. Every suite run also writes `results.json` next
+to `summary.txt`, so a single case can be compared without a second benchmark.
+The comparison itself lives in `src/bench_report`, not in PowerShell; its metric
+table is printed by `cap-studio-headless --list-metrics`.
 
 The tables below were measured before the generated fixtures existed; they use
 a 32.433 s real capture kept outside the repo and are not reproducible from a
@@ -445,10 +456,15 @@ $env:CAP_ENCODER="nvenc"
 # prints the resolved args, timeouts and structured gate_list
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 
-# benchmark loop: repeat, compare with benchmarks/baseline.json, record the history
+# benchmark loop: warmup, repeat, compare with the default-scale baseline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case "player,player-cut" -Repeat 3
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Save
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -NoBaseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Scale perf
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -Warmup 0 -NoBaseline
+# ad-hoc A/B without touching the committed baseline
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case player -Repeat 3 -SaveTo .build/bench/hyp.json
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case player -Repeat 3 -Baseline .build/bench/hyp.json
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
 
 # Rust scrub and export (from apps/desktop-gpui)

@@ -356,6 +356,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
 | `preview_policy` | preview sizing, rate and frame index |
+| `proc_metrics` | process CPU time and peak RSS for benchmark rows |
 | `project_io` | open kind, recording names, Cap folder targets and source metadata fill |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
 | `recorder/audio_align` | mic/system offset alignment and mixing |
@@ -372,7 +373,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |
 | `settings` | settings persistence and `CAP_SETTINGS_PATH` |
-| `suite` | `--run-suite`: row selection, child spawn, timeout and report |
+| `suite` | `--run-suite`: row selection, child spawn, timeout, report and `--check-bench` planning |
 | `testargs` | test argument defaults and the gate list |
 | `thumbs` | background JPEG filmstrip |
 
@@ -387,10 +388,14 @@ with `-Suite`; `build.ps1 -Headless` is unchanged.
 
 The run policy is split the same way: `src/runplan` owns build-mode selection
 and its reason, `-Only` name validation, registry-derived fixture needs, the
-default fixture per tier and the staleness verdict. `tools/headless` exposes
-that policy as `--check-plan` and `--check-stale`, and `scripts/check.ps1` only
-gathers the facts (paths, hashes, recorded mode and defines), generates
-fixtures, builds the planned binary and runs `--run-suite`. The named-mutex
+default fixture per tier and the staleness verdict. `src/suite` owns the
+benchmark plan over the same registry rows (`bench_runner`, scale, args, source
+and variant env), exposed by `tools/headless --check-bench`. `tools/headless`
+exposes the run policy as `--check-plan` and `--check-stale`, and
+`scripts/check.ps1` only gathers the facts (paths, hashes, recorded mode and
+defines), generates fixtures, builds the planned binary and runs `--run-suite`.
+`scripts/bench.ps1` does the same for benchmarks: it runs the planned passes and
+hands their `results.json` to `--bench-report`. The named-mutex
 locks stay in PowerShell on purpose: a mutex's lifetime must match the
 PowerShell process, and a helper process would add a second failure mode.
 

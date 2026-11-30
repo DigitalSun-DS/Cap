@@ -80,6 +80,7 @@ Options :: struct {
 	tolerance_pct:      f64,
 	tail_tolerance_pct: f64,
 	strict:             bool,
+	saving:             bool,
 }
 
 Verdict_Status :: enum u8 {
@@ -641,6 +642,26 @@ compare :: proc(records: []Case_Record, baseline: Baseline, options: Options) ->
 			}
 		}
 		if !found {
+			if options.saving {
+				append(&verdicts, Verdict {
+					case_key = key,
+					case_name = record.name,
+					status = .New_Metric,
+					limit = record.limit,
+					message = "no previous baseline; saved",
+				})
+				for name in sorted_metric_names(record.metrics) {
+					append(&verdicts, Verdict {
+						case_key = key,
+						case_name = record.name,
+						metric = name,
+						status = .Info,
+						current = record.metrics[name],
+						limit = record.limit,
+					})
+				}
+				continue
+			}
 			message := fmt.tprintf("no baseline for %s; run with -Save", key)
 			append(&verdicts, Verdict {
 				case_key = key,
@@ -663,7 +684,9 @@ compare :: proc(records: []Case_Record, baseline: Baseline, options: Options) ->
 		if record.repeats < 2 {
 			append(&warnings, fmt.tprintf("%s has one repeat; the baseline has no noise range", key))
 		}
-
+		if record.odin_version != "" && baseline_case.odin_version != "" && record.odin_version != baseline_case.odin_version {
+			append(&warnings, fmt.tprintf("%s odin version differs: baseline '%s' current '%s'; deltas may not be comparable", key, baseline_case.odin_version, record.odin_version))
+		}
 		problems := identity_problems(record, baseline_case)
 		if len(problems) > 0 {
 			message := strings.join(problems[:], "; ", context.temp_allocator)
@@ -696,7 +719,9 @@ compare :: proc(records: []Case_Record, baseline: Baseline, options: Options) ->
 					limit = record.limit,
 					message = "no baseline metric; recorded only",
 				})
-				append(&warnings, fmt.tprintf("%s/%s has no baseline", key, name))
+				if !options.saving {
+					append(&warnings, fmt.tprintf("%s/%s has no baseline", key, name))
+				}
 				continue
 			}
 			if !classified {
@@ -967,10 +992,12 @@ parse_env_text :: proc(text: string) -> map[string]string {
 merge_baseline :: proc(baseline: Baseline, record: Case_Record) -> Baseline {
 	result := baseline
 	result.schema = BASELINE_SCHEMA
-	if result.cases == nil {
-		result.cases = make(map[string]Case_Record, context.temp_allocator)
+	cases := make(map[string]Case_Record, context.temp_allocator)
+	for key, existing in baseline.cases {
+		cases[key] = existing
 	}
-	result.cases[case_key(record.name, record.runner)] = record
+	cases[case_key(record.name, record.runner)] = record
+	result.cases = cases
 	return result
 }
 

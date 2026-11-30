@@ -24,6 +24,10 @@ drag_frames :: proc(steps, step_frames: int) -> int {
 	return steps * step_frames
 }
 
+expected_requests :: proc(steps: int) -> int {
+	return len(REGION_FRACTIONS) * (steps + 1) + 1
+}
+
 drag_fits :: proc(last_frame, frames: int) -> bool {
 	return frames <= last_frame
 }
@@ -130,14 +134,16 @@ run :: proc(
 
 	drag: [dynamic]f64
 	defer delete(drag)
+	seek_times: [len(REGION_FRACTIONS)]f64
 	max_seek := 0.0
-	for fraction in REGION_FRACTIONS {
+	for fraction, region_index in REGION_FRACTIONS {
 		start := region_start(last_frame, frames, fraction)
 		seek_ms, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
 		if !seek_ok {
 			harness.test_abort("a region seek did not decode")
 			return
 		}
+		seek_times[region_index] = seek_ms
 		max_seek = max(max_seek, seek_ms)
 		region: [dynamic]f64
 		defer delete(region)
@@ -161,13 +167,43 @@ run :: proc(
 		)
 	}
 
+	first_seek := seek_times[0]
+	slice.sort(seek_times[:])
+	seek_median := percentile(seek_times[:], 0.5)
 	slice.sort(drag[:])
+	drag_max := 0.0
+	if len(drag) > 0 {
+		drag_max = drag[len(drag) - 1]
+	}
 	stats := scrub.stats(service)
 	backend := backend_name(stats)
 	median := percentile(drag[:], 0.5)
 	p95 := percentile(drag[:], 0.95)
+	_ = harness.test_require(
+		stats.requests >= expected_requests(steps),
+		"the drag issued %d requests, expected at least %d",
+		stats.requests,
+		expected_requests(steps),
+	)
+	_ = harness.test_require(
+		backend != "none",
+		"no decoder backend served the drag (requests=%d seeks=%d)",
+		stats.requests,
+		stats.seeks,
+	)
+	_ = harness.test_require(
+		out.width > 0 && out.height > 0,
+		"the drag produced an empty output size %dx%d",
+		out.width,
+		out.height,
+	)
 	harness.test_metric("drag_median_ms", median)
 	harness.test_metric("drag_p95_ms", p95)
+	harness.test_metric("drag_p50_ms", percentile(drag[:], 0.5))
+	harness.test_metric("drag_p99_ms", percentile(drag[:], 0.99))
+	harness.test_metric("drag_max_ms", drag_max)
+	harness.test_metric("seek_median_ms", seek_median)
+	harness.test_metric("first_seek_ms", first_seek)
 	harness.test_metric("max_seek_ms", max_seek)
 	harness.test_metric("requests", f64(stats.requests))
 	harness.test_metric("restarts", f64(stats.restarts))

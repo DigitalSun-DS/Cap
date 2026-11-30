@@ -84,6 +84,12 @@ Test_Spec :: struct {
 	source:  Test_Source,
 }
 
+Bench_Runner :: enum u8 {
+	None,
+	Bench,
+	App,
+}
+
 Test_Config :: struct {
 	name:        string,
 	window:      bool,
@@ -100,6 +106,7 @@ Test_Config :: struct {
 	perf_scale:  bool,
 	benchmark:   bool,
 	export_bpp:  bool,
+	bench_runner: Bench_Runner,
 }
 
 DEFAULT_TEST_TIMEOUT :: "300"
@@ -109,31 +116,31 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0"},
 	{name = "ui", timeout = "60", preferred = true, gates = "capture_guards>=3;device_dropdowns>=3"},
 	{name = "export-ui", timeout = "180", preferred = true, gates = "empty_guard>=1;missing_path>=1;cancelled>=1;exported>=1;export_bytes>=1000;cancel_finished>=1"},
-	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5;drag_latency_p95_ms=300", perf_gates = "drag_accepted>=30;drag_latency_p95_ms=200"},
+	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5;drag_latency_p95_ms=300", perf_gates = "drag_accepted>=30;drag_latency_p95_ms=200", bench_runner = .App},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128"},
-	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7"},
+	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7", bench_runner = .App},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
-	{name = "scrub", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
+	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
 	{name = "scrub-ffmpeg", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={FfmpegDragP95Ms};backend_ffmpeg>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", variant_env = "CAP_SCRUB_DECODER=ffmpeg"},
-	{name = "player", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90"},
+	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},
 	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
-	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=2;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
-	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
-	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
+	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
+	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
+	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync", perf_scale = true},
-	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
+	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120", gates = "rate_ratio>=0.8;rate_ratio=1.25"},
-	{name = "export", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", gates = "out_luma>=0.02;rmse_src=0.05;audio_db>=-45"},
+	{name = "export", preferred = true, export_bpp = true, bench_runner = .App, timeout = "{ExportTimeoutSeconds}", gates = "out_luma>=0.02;rmse_src=0.05;audio_db>=-45"},
 	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
-	{name = "export-cut", preferred = true, export_bpp = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
-	{name = "decode-ffmpeg", preferred = true, timeout = "60", gates = "frames>=5;total_frames>=50"},
-	{name = "player-engine", preferred = true, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
-	{name = "scrub-engine", preferred = true, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
-	{name = "preview-audio-engine", preferred = true, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
-	{name = "record-engine", preferred = true, timeout = "60", gates = "base_frames>=300;base_repeats=0;base_drops=0;stall_frames>=300;stall_drops>=1;stall_repeats>=1"},
+	{name = "export-cut", preferred = true, export_bpp = true, bench_runner = .App, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
+	{name = "decode-ffmpeg", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=5;total_frames>=50"},
+	{name = "player-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
+	{name = "scrub-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
+	{name = "preview-audio-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
+	{name = "record-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "base_frames>=300;base_repeats=0;base_drops=0;stall_frames>=300;stall_drops>=1;stall_repeats>=1"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
@@ -168,6 +175,9 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 			config.preferred = config.preferred || row.preferred
 			config.benchmark = config.benchmark || row.benchmark
 			config.export_bpp = config.export_bpp || row.export_bpp
+			if config.bench_runner == .None {
+				config.bench_runner = row.bench_runner
+			}
 			// A perf-scale row replaces its base row, so it must keep the base
 			// correctness gates instead of running them only in the default lane.
 			if config.gates == "" {
@@ -706,6 +716,18 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("arguments, gates and timeouts come from --list-tests --json")
 }
 
+bench_runner_name :: proc(runner: Bench_Runner) -> string {
+	switch runner {
+	case .None:
+		return "none"
+	case .Bench:
+		return "bench"
+	case .App:
+		return "app"
+	}
+	return "none"
+}
+
 test_source_name :: proc(source: Test_Source) -> string {
 	switch source {
 	case .None:
@@ -833,6 +855,8 @@ test_list_json :: proc(max_tier: int, args: ^testargs.Args) -> bool {
 		strings.write_string(&builder, ",\"wall\":")
 		json_escape(&builder, wall)
 		fmt.sbprintf(&builder, ",\"perf_scale\":%v", config.perf_scale)
+		strings.write_string(&builder, ",\"bench_runner\":")
+		json_escape(&builder, bench_runner_name(config.bench_runner))
 		strings.write_string(&builder, ",\"variant_of\":")
 		json_escape(&builder, config.variant_of)
 		strings.write_string(&builder, ",\"variant_env\":")

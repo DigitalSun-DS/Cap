@@ -32,6 +32,15 @@ find_verdict :: proc(report: Report, metric: string) -> (Verdict, bool) {
 	return {}, false
 }
 
+find_warning :: proc(report: Report, fragment: string) -> bool {
+	for warning in report.warnings {
+		if strings.contains(warning, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
 baseline_for :: proc(record: Case_Record) -> Baseline {
 	baseline := empty_baseline()
 	baseline.cases[case_key(record.name, record.runner)] = record
@@ -88,17 +97,39 @@ test_higher_is_better_within_tolerance :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_zero_baseline_drops_fails_on_a_drop :: proc(t: ^testing.T) {
-	baseline_case := make_record("player", "app")
-	add_metric(&baseline_case, "drops", 0, 0, 0, 3)
-	current := make_record("player", "app")
-	add_metric(&current, "drops", 1, 1, 1, 3)
+test_zero_baseline_absolute_metric_fails_on_a_rise :: proc(t: ^testing.T) {
+	baseline_case := make_record("lifecycle", "app")
+	add_metric(&baseline_case, "live_leaks", 0, 0, 0, 3)
+	current := make_record("lifecycle", "app")
+	add_metric(&current, "live_leaks", 1, 1, 1, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
-	verdict, found := find_verdict(report, "drops")
+	verdict, found := find_verdict(report, "live_leaks")
 	testing.expect(t, found, "the metric is compared")
 	testing.expect_value(t, verdict.status, Verdict_Status.Regressed)
 	testing.expect(t, report.failed, "a zero baseline still fails on a rise")
+}
+
+@(test)
+test_drops_floor_tolerates_startup_noise :: proc(t: ^testing.T) {
+	baseline_case := make_record("player", "app")
+	add_metric(&baseline_case, "drops", 0, 0, 0, 3)
+
+	small := make_record("player", "app")
+	add_metric(&small, "drops", 4, 4, 4, 3)
+	small_report := compare([]Case_Record{small}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
+	small_verdict, small_found := find_verdict(small_report, "drops")
+	testing.expect(t, small_found, "the small rise is compared")
+	testing.expect_value(t, small_verdict.status, Verdict_Status.Ok)
+	testing.expect(t, !small_report.failed, "a few startup drops stay inside the floor")
+
+	large := make_record("player", "app")
+	add_metric(&large, "drops", 6, 6, 6, 3)
+	large_report := compare([]Case_Record{large}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
+	large_verdict, large_found := find_verdict(large_report, "drops")
+	testing.expect(t, large_found, "the larger rise is compared")
+	testing.expect_value(t, large_verdict.status, Verdict_Status.Regressed)
+	testing.expect(t, large_report.failed, "more than the floor still fails")
 }
 
 @(test)
@@ -320,4 +351,68 @@ test_summary_json_is_valid :: proc(t: ^testing.T) {
 	value: json.Value
 	unmarshal_err := json.unmarshal(transmute([]u8)text, &value, json.DEFAULT_SPECIFICATION, context.temp_allocator)
 	testing.expect_value(t, unmarshal_err, nil)
+}
+
+@(test)
+test_odin_version_difference_is_only_a_warning :: proc(t: ^testing.T) {
+	baseline_case := make_record("scrub", "bench")
+	baseline_case.odin_version = "dev-2026-01:aaa"
+	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	current := make_record("scrub", "bench")
+	current.odin_version = "dev-2026-02:bbb"
+	add_metric(&current, "drag_median_ms", 5.26, 5.26, 5.26, 3)
+
+	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
+	testing.expect(t, find_warning(report, "odin version differs"), "an odin version change is reported")
+	testing.expect(t, find_warning(report, "dev-2026-01:aaa"), "the baseline version is shown")
+	testing.expect(t, find_warning(report, "dev-2026-02:bbb"), "the current version is shown")
+	verdict, found := find_verdict(report, "drag_median_ms")
+	testing.expect(t, found, "the metric is still compared")
+	testing.expect_value(t, verdict.status, Verdict_Status.Ok)
+	testing.expect(t, !report.failed, "an odin version change does not fail the report")
+}
+
+@(test)
+test_merge_baseline_preserves_the_source_cases :: proc(t: ^testing.T) {
+	baseline := empty_baseline()
+	existing := make_record("scrub", "bench")
+	add_metric(&existing, "drag_median_ms", 5.0, 4.9, 5.1, 3)
+	baseline.cases[case_key(existing.name, existing.runner)] = existing
+
+	fresh := make_record("player", "app")
+	add_metric(&fresh, "fps", 60, 60, 60, 3)
+	merged := merge_baseline(baseline, fresh)
+
+	testing.expect(t, len(merged.cases) == 2, "the merged baseline has both cases")
+	testing.expect(t, len(baseline.cases) == 1, "the source baseline keeps its original cases")
+	_, mutated := baseline.cases[case_key(fresh.name, fresh.runner)]
+	testing.expect(t, !mutated, "the new case does not leak into the source")
+}
+
+@(test)
+test_benchmark_metric_specs :: proc(t: ^testing.T) {
+	drag_p99, drag_p99_found := metric_spec("drag_p99_ms")
+	testing.expect(t, drag_p99_found, "drag_p99_ms has a spec")
+	testing.expect_value(t, drag_p99.direction, Metric_Direction.Lower)
+	testing.expect_value(t, drag_p99.scale, Metric_Scale.Tail)
+	testing.expect_value(t, drag_p99.absolute_value, false)
+
+	seek_median, seek_median_found := metric_spec("seek_median_ms")
+	testing.expect(t, seek_median_found, "seek_median_ms has a spec")
+	testing.expect_value(t, seek_median.direction, Metric_Direction.Lower)
+	testing.expect_value(t, seek_median.scale, Metric_Scale.Tail)
+	testing.expect_value(t, seek_median.floor, 20.0)
+	testing.expect_value(t, seek_median.absolute_value, false)
+
+	interval_max, interval_max_found := metric_spec("interval_max_ms")
+	testing.expect(t, interval_max_found, "interval_max_ms has a spec")
+	testing.expect_value(t, interval_max.direction, Metric_Direction.Lower)
+	testing.expect_value(t, interval_max.scale, Metric_Scale.Tail)
+	testing.expect_value(t, interval_max.absolute_value, false)
+
+	lag_max, lag_max_found := metric_spec("lag_max_ms")
+	testing.expect(t, lag_max_found, "lag_max_ms has a spec")
+	testing.expect_value(t, lag_max.direction, Metric_Direction.Lower)
+	testing.expect_value(t, lag_max.scale, Metric_Scale.Tail)
+	testing.expect_value(t, lag_max.absolute_value, true)
 }

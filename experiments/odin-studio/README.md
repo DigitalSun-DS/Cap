@@ -303,11 +303,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only de
 # one app case with the Release build and its metric gates
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Only player -Perf
 
-# benchmark loop: repeat, compare with the baseline, record the history
-# scrub defaults to the BUI-free cap-studio-bench target; -Target suite runs the app row
+# benchmark loop: warmup, repeat, compare with the default-scale baseline
+# scrub defaults to the BUI-free cap-studio-bench target; other rows use the suite host
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case "player,player-cut" -Repeat 3
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Save
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 1 -NoBaseline
+# acceptance scale uses benchmarks/baseline.json
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Repeat 3 -Scale perf
+# ad-hoc A/B baseline under .build; the committed baseline stays untouched
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case player -Repeat 3 -SaveTo .build/bench/hyp.json
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case player -Repeat 3 -Baseline .build/bench/hyp.json
 # the app row is a separate scrub/app case; -Save gives it its own baseline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bench.ps1 -Case scrub -Target suite -Repeat 3 -NoBaseline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Bench
@@ -381,9 +387,9 @@ scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-su
 scripts/check-selftest.ps1  launcher helpers: quoting, summaries and the named locks
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
 scripts/affected.ps1   maps changed paths to the cheapest checks
-scripts/bench.ps1      benchmark loop: repeats, comparison and results.jsonl
+scripts/bench.ps1      benchmark loop: warmup, registry routing, repeats, comparison and results.jsonl
 scripts/bench/         one-off probes: export CPU/RSS and SSIM/PSNR
-benchmarks/            committed per-machine baseline and re-baseline notes
+benchmarks/            committed per-machine baselines (default and perf scale) and re-baseline notes
 src/main.odin          app shell, source picker, recording actions
 src/build_config.odin  SUITE_ENABLED: gates the app's test-suite surface
 src/editor.odin             editor state types, globals, init/reset and unload
@@ -402,6 +408,7 @@ src/project_io/        open kind, recording names, Cap folder targets, source me
 src/runplan/           build-mode selection, -Only validation, fixture needs, staleness
 src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/bench_report/      benchmark metric contract, aggregation, comparison and baseline merge
+src/proc_metrics/      process CPU and peak RSS for the benchmark rows
 src/headless/          tier 1 runners shared by the app and the headless exe
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 src/thumbs/            background JPEG filmstrip for trim previews

@@ -7,6 +7,7 @@ import "core:time"
 
 import "bui"
 import "harness"
+import "proc_metrics"
 import "scrub_bench"
 import "testargs"
 
@@ -168,14 +169,24 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		slice.sort(latencies[:])
 		latency_median := scrub_bench.percentile(latencies[:], 0.5)
 		latency_p95 := scrub_bench.percentile(latencies[:], 0.95)
+		latency_min := 0.0
+		latency_max := 0.0
+		if len(latencies) > 0 {
+			latency_min = latencies[0]
+			latency_max = latencies[len(latencies) - 1]
+		}
 		harness.test_metric("drag_accepted", f64(accepted))
 		harness.test_metric("drag_steps", f64(steps))
 		harness.test_metric("drag_ms", elapsed)
+		harness.test_metric("drag_latency_min_ms", latency_min)
 		harness.test_metric("drag_latency_median_ms", latency_median)
 		harness.test_metric("drag_latency_p95_ms", latency_p95)
+		harness.test_metric("drag_latency_max_ms", latency_max)
 		harness.test_metric("drag_updates_per_s", f64(accepted) / max(elapsed / 1000, 0.001))
 		harness.test_metric("restarts", f64(stats.restarts))
 		harness.test_metric("requests", f64(stats.requests))
+		harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
+		harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
 		harness.test_require(accepted > 0, "the scrub drag produced no exact frames")
 		fmt.println(
 			"verify drag accepted", accepted, "of", steps,

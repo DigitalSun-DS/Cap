@@ -122,10 +122,11 @@ for `src/headless/`, `quick.ps1` for `src/suite/` and anything else, and
 note). With no arguments it
 reads `git diff --name-only HEAD` plus untracked files; pass paths explicitly,
 or `-Json` for a structured result. A performance-relevant path (decode, scrub,
-player, export, scene) also prints a `bench:` command and sets `bench: true` in
-`-Json`; run it when the change is about speed, not only correctness. It is the
-recommended first command after a change set: run it, then the cheapest command
-it prints. `-SelfTest` asserts the
+player, export, scene) also prints the default-scale benchmark command for the
+rows it owns and sets `bench: true` plus `bench_cases` in `-Json`; run it when
+the change is about speed, not only correctness. A mixed change can print one
+bench-target and one suite command; run them separately. It is the recommended
+first command after a change set: run it, then the cheapest command it prints. `-SelfTest` asserts the
 mapping and, when `.build/cap-studio-headless.exe` exists, that every row name
 in the mapping is in the registry; it also fails when a `src/*.odin` app file is
 unmapped or a package with `@(test)` procs has no registry/affected mapping.
@@ -159,18 +160,38 @@ typo fails at `odin test src/harness` instead of at run time.
 
 ## Benchmarks and baselines
 
-`scripts/bench.ps1` is the benchmark loop. It runs the selected cases `-Repeat`
-times, appends each pass to `.build/bench/results.jsonl`, then gives the pass
-`results.json` files to `cap-studio-headless --bench-report`. Comparison is on by
-default; a missing baseline or an identity mismatch fails with an actionable
-message. `-NoBaseline` is the measurement-only probe, and `-Save` merges the
-selected cases into `benchmarks/baseline.json` without dropping unrelated cases.
+`scripts/bench.ps1` is the benchmark loop. It asks
+`cap-studio-headless --check-bench --case <row> --scale default|perf` for the
+target, runner, resolved args, source and environment, then runs the selected
+cases `-Repeat` times, appends each pass to `.build/bench/results.jsonl`, and
+gives the pass `results.json` files to `cap-studio-headless --bench-report`.
+Comparison is on by default; a missing baseline or an identity mismatch fails
+with an actionable message. `-NoBaseline` is the measurement-only probe.
 
-For `scrub` it defaults to `-Target bench`, so it builds `cap-studio-bench.exe`
-(about 5 s) instead of the suite host; pass `-Target suite` to exercise the app
-row and its registry ceilings. The two runners are different cases
-(`scrub/bench` and `scrub/app`) and never compare against each other; give the
-app case its own `-Save` baseline or run it with `-NoBaseline`.
+The registry owns the routing. A `TEST_CONFIGS` row with `bench_runner = .Bench`
+runs in the BUI-free `cap-studio-bench.exe`; `.App` rows run in the suite host.
+`scrub` and `scrub-ffmpeg` are the current fast cases; player, export, capture
+engine and the editor drag rows use the suite host. Do not add a per-case
+branch to `bench.ps1`; add or change the registry row.
+
+Two baseline files keep the cheap and acceptance scales separate:
+`benchmarks/baseline-default.json` for `-Scale default` (the same rows a plain
+`check.ps1` runs) and `benchmarks/baseline.json` for `-Scale perf` (the
+`perf_scale` variants). `-Save` merges into the selected file and preserves
+unrelated cases. `-Baseline <path>` compares against an ad-hoc file, and
+`-SaveTo <path>` writes one, so an optimization can use
+`.build/bench/<hypothesis>.json` without touching the committed baseline.
+`-Save` requires at least two repeats so the noise range is real. `-Warmup`
+discards one pass before the measured repeats so device creation and a cold
+disk read do not land in the median; pass `-Warmup 0` only for a deliberate
+cold-start probe.
+
+`-Scale default` is the inner loop (3 s playback, tiny export, 30-step scrub);
+`-Scale perf` selects the acceptance rows (60 s playback, 1080p export, 60-step
+scrub). `-Target suite` forces a bench-target row through the suite host, which
+is how `scrub/app` is measured. Bench-target and suite cases are separate
+baseline keys (`scrub/bench`, `scrub-ffmpeg/bench`, `player/app`, ...) and never
+compare against each other. A run may not mix bench and suite cases.
 
 `src/bench_report` owns the comparison contract. Its metric table gives each
 metric a direction (`lower`, `higher`, `none`), a tolerance class (`percent`,
@@ -179,21 +200,37 @@ absolute-value flag for signed metrics such as `lag_p95_ms`. `--list-metrics`
 prints the table. A value inside the baseline's observed `[min, max]` is noise;
 outside it, a regression must exceed both the relative tolerance and the floor.
 A missing compared metric fails; a new metric is recorded with a warning until
-it gets a spec.
+it gets a spec. A commit with `-Save` reports a first-seen case as `new` instead
+of warning about a missing baseline.
 
 A baseline case records its identity: machine, git revision and dirty state,
 Odin version, fixture path and SHA-256, resolved `args`, the effective `CAP_*`
 set, runner, build mode and backend, plus `repeats` and a
 `{median, min, max, count}` per metric. A different fixture hash, args, env set,
 backend or runner makes the case incomparable instead of producing a misleading
-delta; a different machine only warns. This is why `-Save` must follow a
-deliberate change in the scale or environment.
+delta; a different machine or Odin version warns. `-Save` also warns when the
+working tree is dirty, because the revision alone does not reproduce that
+baseline. This is why `-Save` must follow a deliberate change in the scale or
+environment.
+
+Benchmark runners carry their own path-health checks so a "faster" result cannot
+come from doing less work: the scrub loop requires the expected request count,
+a live backend and a measured output size. Distribution metrics (`drag_p50_ms`,
+`drag_p99_ms`, `drag_max_ms`, `seek_median_ms`, `first_seek_ms`,
+`interval_p50_ms`, `interval_max_ms`, `lag_p50_ms`, `lag_max_ms`,
+`drag_latency_min_ms`, `drag_latency_max_ms`) are recorded beside the existing
+tails, so a p95 move can be attributed without another run. Export, capture,
+playback and drag rows also emit `peak_rss_mb` and `cpu_s` for the measured
+process; the export value does not include the FFmpeg child.
 
 The registry ceilings remain the acceptance bar; the baseline answers "did this
 change help or regress". Keep both: a fast absolute ceiling catches a broken
 path, and a baseline catches the 2x regression that still passes the ceiling.
 Only one benchmark runs at a time (the machine-wide perf lock), and a benchmark
-never runs beside another GPU-heavy case.
+never runs beside another GPU-heavy case. `scripts/affected.ps1` prints the
+cases for the changed path (for example `player`, `player-cut`, `player-seek`
+for `src/player.odin`) at default scale; run the command it prints instead of a
+hand-written scrub probe.
 
 The loop uses the generated, hashed `sync-a-1080p60.mp4`, so numbers reproduce on
 a clean checkout. The real-recording tables in
@@ -293,9 +330,14 @@ agent has to interpret from `calls`.
 6. For a metric a baseline should compare, add its direction, tolerance class
    and floor to `src/bench_report/metrics.odin`. An unclassified metric is
    recorded but not compared.
-7. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
+7. For a row a benchmark should cover, set `bench_runner` on its
+   `TEST_CONFIGS` entry (`.Bench` for the BUI-free target, `.App` for the suite
+   host), then record its baseline with
+   `scripts/bench.ps1 -Case <row> -Save`. `scripts/affected.ps1` maps the owning
+   source path to that case.
+8. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
    then regenerate with `scripts/fixtures.ps1`.
-8. If it renders a scene, add the scene to `src/render_test.odin`, record the
+9. If it renders a scene, add the scene to `src/render_test.odin`, record the
    golden with `check.ps1 -Only render -UpdateGoldens`, and add its `_pct` and
    `_max_delta` gates to the `render` config.
 

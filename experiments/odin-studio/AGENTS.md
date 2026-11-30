@@ -60,18 +60,25 @@ there when a package gains an owner that is not obvious from its name.
   `bench:` command, run that too: a correctness pass does not show a
   performance regression.
 - For a performance change use `scripts/bench.ps1 -Case <rows> -Repeat 3`, not
-  a single `check.ps1` run. It runs the repeats, appends
-  `.build/bench/results.jsonl` and compares with `benchmarks/baseline.json`.
-  Comparison is on by default; `-NoBaseline` is the measurement-only probe.
-  `-Save` re-baselines only the selected cases and preserves unrelated ones; do
-  that only for a deliberate, measured change. The comparison contract lives in
-  `src/bench_report` (metric direction/tolerance, identity and merge); add a
-  spec there when a new metric should be compared. For `scrub` the default
-  target is the BUI-free `cap-studio-bench.exe`; `-Target suite` runs the app
-  row as a separate `scrub/app` case with its own baseline or `-NoBaseline`. The
-  bench target holds the machine-wide perf lock for the whole repeat set, and
-  `-SkipBuild` verifies the bench build hashes instead of reusing a stale exe.
-  `check.ps1 -Bench` selects the benchmark rows.
+  a single `check.ps1` run. It discards one warmup pass, appends
+  `.build/bench/results.jsonl` and compares with the selected baseline.
+  `-Scale default` (the inner loop) uses `benchmarks/baseline-default.json` and
+  the cheap rows; `-Scale perf` uses `benchmarks/baseline.json` and the
+  `perf_scale` variants. Comparison is on by default; `-NoBaseline` is the
+  measurement-only probe. `-Save` re-baselines only the selected cases and
+  preserves unrelated ones; do that only for a deliberate, measured change, and
+  it requires `-Repeat 2` or more. `-SaveTo <path>` and `-Baseline <path>` use an
+  ad-hoc baseline under `.build/bench/` for an A/B loop. The comparison contract
+  lives in `src/bench_report` (metric direction/tolerance, identity and merge);
+  add a spec there when a new metric should be compared. `bench.ps1` asks
+  `cap-studio-headless --check-bench` for the target and args, so route a case by
+  setting `bench_runner` on its registry row, not by branching in PowerShell.
+  A `.Bench` row runs the BUI-free `cap-studio-bench.exe`; a `.App` row runs the
+  suite host. `-Target suite` runs a bench row as a separate `<row>/app` case
+  with its own baseline or `-NoBaseline`. The bench target holds the
+  machine-wide perf lock for the whole repeat set, and `-SkipBuild` verifies the
+  bench build hashes instead of reusing a stale exe. `check.ps1 -Bench` selects
+  the benchmark rows.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
   `package main`. Keep pure packages free of win32, BUI and process imports
   (`src/child` and `src/suite` are the audited exceptions: `child` is the only
@@ -276,11 +283,13 @@ there when a package gains an owner that is not obvious from its name.
 - Put probe command lines in `scripts/` or `check.ps1`, not inline shell chains.
 - Serialize benchmarks. A contaminated result costs more than the run.
 - Write results once. `scripts/bench.ps1` appends `.build/bench/results.jsonl`
-  and `-Save` merges the selected cases into `benchmarks/baseline.json`; update
-  the docs only when the numbers freeze. A metric without a spec is recorded but
-  not compared; add it to `src/bench_report/metrics.odin` when it should gate.
-  The registry ceilings and the baseline are different contracts: ceilings catch
-  a broken path, the baseline catches a regression that still passes the ceiling.
+  and `-Save` merges the selected cases into the selected baseline
+  (`baseline-default.json` for the inner loop, `baseline.json` for acceptance);
+  update the docs only when the numbers freeze. A metric without a spec is
+  recorded but not compared; add it to `src/bench_report/metrics.odin` when it
+  should gate. The registry ceilings and the baseline are different contracts:
+  ceilings catch a broken path, the baseline catches a regression that still
+  passes the ceiling.
 - Audit the first working slice for threading, lifetime and resource ownership
   before optimizing. Apply high-severity findings in a separate pass.
 

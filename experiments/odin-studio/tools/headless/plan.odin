@@ -6,8 +6,10 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
+import "../../src/harness"
 import "../../src/runplan"
 import "../../src/suite"
+import "../../src/testargs"
 
 MAX_ONLY :: 32
 
@@ -32,6 +34,8 @@ planner_main :: proc(args: []string) -> bool {
 			command = "plan"
 		case "--check-stale":
 			command = "stale"
+		case "--check-bench":
+			command = "bench"
 		}
 	}
 	switch command {
@@ -41,6 +45,8 @@ planner_main :: proc(args: []string) -> bool {
 		check_plan(args)
 	case "stale":
 		check_stale(args)
+	case "bench":
+		check_bench(args)
 	}
 	return true
 }
@@ -156,6 +162,71 @@ check_plan :: proc(args: []string) {
 	for required_index in 0 ..< required_count {
 		fmt.printf("require=%s\n", required[required_index])
 	}
+}
+
+check_bench :: proc(args: []string) {
+	case_name := ""
+	scale := suite.Bench_Scale.Default
+	root := "."
+	fixture := ""
+	open_project := ""
+	cap_project := ""
+	index := 0
+	for index < len(args) {
+		argument := args[index]
+		index += 1
+		switch argument {
+		case "--check-bench":
+		case "--case":
+			case_name = plan_value(args, &index, argument)
+		case "--scale":
+			value := plan_value(args, &index, argument)
+			parsed, ok := suite.bench_scale_from_name(value)
+			if !ok {
+				bench_fail("--scale must be default or perf")
+			}
+			scale = parsed
+		case "--root":
+			root = plan_value(args, &index, argument)
+		case "--fixture":
+			fixture = plan_value(args, &index, argument)
+		case "--open-project":
+			open_project = plan_value(args, &index, argument)
+		case "--cap-project":
+			cap_project = plan_value(args, &index, argument)
+		case:
+			plan_fail("unknown planner argument %s", argument)
+		}
+	}
+	if case_name == "" {
+		bench_fail("--check-bench needs --case <name>")
+	}
+
+	args := testargs.defaults()
+	paths := suite.resolve_paths(root, fixture, open_project, cap_project)
+	plan, plan_err := suite.bench_plan(case_name, scale, &args, paths)
+	if plan_err != "" {
+		bench_fail("%s", plan_err)
+	}
+
+	fmt.printf("case=%s\n", plan.case_name)
+	fmt.printf("test=%s\n", plan.test)
+	fmt.printf("target=%s\n", suite.bench_target_name(plan.target))
+	fmt.printf("runner=%s\n", plan.runner)
+	fmt.printf("scale=%s\n", suite.bench_scale_name(plan.scale))
+	fmt.printf("source=%s\n", harness.test_source_name(plan.source))
+	fmt.printf("fixture=%s\n", plan.fixture)
+	fmt.printf("args=%s\n", plan.args)
+	for assignment in plan.env {
+		fmt.printf("env=%s\n", assignment)
+	}
+}
+
+bench_fail :: proc(format: string, args: ..any) {
+	fmt.eprintf("check-bench: ")
+	fmt.eprintf(format, ..args)
+	fmt.eprintln()
+	os.exit(2)
 }
 
 check_stale :: proc(args: []string) {

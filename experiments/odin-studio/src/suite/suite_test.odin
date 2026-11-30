@@ -191,7 +191,7 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 	}
 	defer delete(gates)
 	testing.expect(t, perf_flags == 1, "the perf flag is passed once")
-	testing.expect(t, has_gate(gates[:], "drop_pct=2"), "the always-on drop gate is passed")
+	testing.expect(t, has_gate(gates[:], "drop_pct=2"), "the acceptance row keeps its own drop gate")
 	testing.expect(t, has_gate(gates[:], "fps_ratio>=90"), "the always-on fps gate is passed")
 	testing.expect(t, has_gate(gates[:], "drops=0"), "the acceptance drop gate is passed")
 	testing.expect(t, has_gate(gates[:], "fps_ratio>=98"), "the acceptance fps gate is passed")
@@ -326,5 +326,95 @@ test_write_json_records_the_row_identity :: proc(t: ^testing.T) {
 		"the env is a sorted object split at the first =",
 	)
 	testing.expect(t, strings.contains(text, "\"env\":{}"), "an empty env writes an empty object")
+}
+
+@(test)
+test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
+	args := test_args()
+	paths := test_paths()
+
+	scrub, scrub_err := bench_plan("scrub", .Default, &args, paths)
+	testing.expect_value(t, scrub_err, "")
+	testing.expect_value(t, scrub.target, Bench_Target.Bench)
+	testing.expect_value(t, scrub.runner, "bench")
+	testing.expect_value(t, scrub.test, "scrub")
+	testing.expect_value(t, scrub.scale, Bench_Scale.Default)
+	testing.expect_value(t, scrub.args, "--bench-steps 30 --bench-step-frames 4")
+	testing.expect(t, strings.has_suffix(scrub.fixture, "sync-a-1080p60.mp4"), "the scrub case opens the 1080p fixture")
+
+	scrub_perf, scrub_perf_err := bench_plan("scrub", .Perf, &args, paths)
+	testing.expect_value(t, scrub_perf_err, "")
+	testing.expect_value(t, scrub_perf.scale, Bench_Scale.Perf)
+	testing.expect_value(t, scrub_perf.args, "--bench-steps 60 --bench-step-frames 4")
+
+	ffmpeg, ffmpeg_err := bench_plan("scrub-ffmpeg", .Default, &args, paths)
+	testing.expect_value(t, ffmpeg_err, "")
+	testing.expect_value(t, ffmpeg.target, Bench_Target.Bench)
+	testing.expect_value(t, ffmpeg.test, "scrub-ffmpeg")
+	testing.expect(t, len(ffmpeg.env) == 1, "the ffmpeg variant carries one environment assignment")
+	testing.expect_value(t, ffmpeg.env[0], "CAP_SCRUB_DECODER=ffmpeg")
+
+	player, player_err := bench_plan("player", .Default, &args, paths)
+	testing.expect_value(t, player_err, "")
+	testing.expect_value(t, player.target, Bench_Target.Suite)
+	testing.expect_value(t, player.runner, "app")
+	testing.expect_value(t, player.test, "player")
+	testing.expect_value(t, player.args, "--player-seconds 3")
+
+	player_perf, player_perf_err := bench_plan("player", .Perf, &args, paths)
+	testing.expect_value(t, player_perf_err, "")
+	testing.expect_value(t, player_perf.args, "--player-seconds 60")
+
+	export, export_err := bench_plan("export", .Default, &args, paths)
+	testing.expect_value(t, export_err, "")
+	testing.expect_value(t, export.target, Bench_Target.Suite)
+	testing.expect_value(t, export.source, harness.Test_Source.Tiny_File)
+	testing.expect(t, strings.has_suffix(export.fixture, "tiny-320x180-30.mp4"), "the export correctness case opens the tiny fixture")
+
+	export_perf, export_perf_err := bench_plan("export", .Perf, &args, paths)
+	testing.expect_value(t, export_perf_err, "")
+	testing.expect_value(t, export_perf.source, harness.Test_Source.File_Or_Project)
+	testing.expect(t, strings.has_suffix(export_perf.fixture, "sync-a-1080p60.mp4"), "the export acceptance case opens the 1080p fixture")
+
+	record, record_err := bench_plan("record-engine", .Default, &args, paths)
+	testing.expect_value(t, record_err, "")
+	testing.expect_value(t, record.source, harness.Test_Source.None)
+	testing.expect_value(t, record.fixture, "")
+
+	_, commands_err := bench_plan("commands", .Default, &args, paths)
+	testing.expect(t, commands_err != "", "a correctness-only row is not a benchmark case")
+
+	_, unknown_err := bench_plan("not-a-row", .Default, &args, paths)
+	testing.expect(t, unknown_err != "", "an unknown case is rejected")
+
+	scrub_perf_alias, scrub_perf_alias_err := bench_plan("scrub-perf", .Default, &args, paths)
+	testing.expect_value(t, scrub_perf_alias_err, "")
+	testing.expect_value(t, scrub_perf_alias.case_name, "scrub")
+	testing.expect_value(t, scrub_perf_alias.test, "scrub")
+	testing.expect_value(t, scrub_perf_alias.scale, Bench_Scale.Perf)
+
+	player_perf_alias, player_perf_alias_err := bench_plan("player-perf", .Default, &args, paths)
+	testing.expect_value(t, player_perf_alias_err, "")
+	testing.expect_value(t, player_perf_alias.case_name, "player")
+	testing.expect_value(t, player_perf_alias.test, "player")
+	testing.expect_value(t, player_perf_alias.scale, Bench_Scale.Perf)
+
+	shot, shot_err := bench_plan("shot", .Perf, &args, paths)
+	testing.expect_value(t, shot_err, "")
+	testing.expect_value(t, shot.target, Bench_Target.Suite)
+	testing.expect_value(t, shot.scale, Bench_Scale.Perf)
+	testing.expect_value(t, shot.test, "shot")
+}
+
+@(test)
+test_bench_scale_names_round_trip :: proc(t: ^testing.T) {
+	scale, ok := bench_scale_from_name("perf")
+	testing.expect(t, ok, "perf parses")
+	testing.expect_value(t, scale, Bench_Scale.Perf)
+	scale, ok = bench_scale_from_name("DEFAULT")
+	testing.expect(t, ok, "default parses case-insensitively")
+	testing.expect_value(t, scale, Bench_Scale.Default)
+	_, ok = bench_scale_from_name("fast")
+	testing.expect(t, !ok, "an unknown scale is rejected")
 }
 

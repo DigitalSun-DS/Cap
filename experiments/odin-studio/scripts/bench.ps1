@@ -3,7 +3,13 @@ param(
     [string]$Case = "scrub",
     [ValidateRange(1, 100)]
     [int]$Repeat = 3,
+    [ValidateRange(0, 100)]
+    [int]$Warmup = 1,
+    [ValidateSet("auto", "default", "perf")]
+    [string]$Scale = "default",
     [switch]$Save,
+    [string]$Baseline = "",
+    [string]$SaveTo = "",
     [switch]$NoBaseline,
     [double]$Tolerance = 30,
     [double]$TailTolerance = 60,
@@ -11,8 +17,8 @@ param(
     [string[]]$Env = @(),
     [ValidateSet("auto", "suite", "bench")]
     [string]$Target = "auto",
-    [int]$BenchSteps = 60,
-    [int]$BenchStepFrames = 4,
+    [int]$BenchSteps = 0,
+    [int]$BenchStepFrames = 0,
     [switch]$SkipBuild,
     [int]$LockWait = 0,
     [string]$Out = "",
@@ -29,7 +35,8 @@ $studio = Split-Path -Parent $PSScriptRoot
 $checkScript = Join-Path $PSScriptRoot "check.ps1"
 $buildScript = Join-Path $studio "build.ps1"
 $fixturesScript = Join-Path $PSScriptRoot "fixtures.ps1"
-$baselinePath = Join-Path $studio "benchmarks/baseline.json"
+$defaultBaselinePath = Join-Path $studio "benchmarks/baseline-default.json"
+$perfBaselinePath = Join-Path $studio "benchmarks/baseline.json"
 if ($Out -ne "") {
     $benchDir = Resolve-UserPath $Out $studio
 } else {
@@ -198,15 +205,244 @@ function Ensure-Headless {
     }
 }
 
+function Get-BenchPlan {
+    param([string]$Name)
+    $planScale = $(if ($Scale -eq "auto") { "default" } else { $Scale })
+    $arguments = @(
+        "--check-bench",
+        "--case",
+        $Name,
+        "--scale",
+        $planScale,
+        "--root",
+        $studio
+    )
+    if ($Fixture -ne "") {
+        $arguments += @("--fixture", (Resolve-UserPath $Fixture $studio))
+    }
+    $output = @(& $headlessExe @arguments)
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Bench "check-bench failed for $Name"
+    }
+    $plan = [ordered]@{
+        case = $Name
+        env  = @()
+    }
+    foreach ($line in $output) {
+        $text = [string]$line
+        $separator = $text.IndexOf("=")
+        if ($separator -lt 1) { continue }
+        $key = $text.Substring(0, $separator)
+        $value = $text.Substring($separator + 1)
+        if ($key -eq "env") {
+            $plan.env += $value
+        } else {
+            $plan[$key] = $value
+        }
+    }
+    foreach ($required in @("test", "target", "runner", "scale", "source", "fixture", "args")) {
+        if (-not $plan.Contains($required)) {
+            Stop-Bench "check-bench did not report $required for $Name"
+        }
+    }
+    return [pscustomobject]$plan
+}
+
+function Invoke-BenchBinary {
+    param($Plans, [string]$PassRoot, [bool]$SkipThisBuild)
+    if (-not $SkipThisBuild) {
+        $buildOut = Join-Path $PassRoot "build.out.log"
+        $buildErr = Join-Path $PassRoot "build.err.log"
+        $buildArgs = @(
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            $buildScript,
+            "-Bench",
+            "-LockWait",
+            [string]$LockWait
+        )
+        $buildString = ($buildArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
+        $buildProcess = Start-Process -FilePath $powershellExe -ArgumentList $buildString `
+            -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
+            -RedirectStandardOutput $buildOut -RedirectStandardError $buildErr
+        if ($buildProcess.ExitCode -ne 0) {
+            throw "build.ps1 -Bench exited $($buildProcess.ExitCode); see $buildErr"
+        }
+    } else {
+        Assert-BenchBinary
+    }
+
+    $rows = @()
+    $exitCode = 0
+    $fixture = ""
+    foreach ($plan in $Plans) {
+        if ($plan.fixture -eq "") {
+            throw "$($plan.case) has no fixture"
+        }
+        if (-not (Test-Path -LiteralPath $plan.fixture -PathType Leaf)) {
+            & $powershellExe -NoProfile -ExecutionPolicy Bypass -File $fixturesScript | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $plan.fixture -PathType Leaf)) {
+                throw "the fixture is missing: $($plan.fixture); run scripts/fixtures.ps1"
+            }
+        }
+        if ($fixture -eq "") {
+            $fixture = $plan.fixture
+        }
+        $stdoutPath = Join-Path $PassRoot ("{0}.out.log" -f $plan.case)
+        $stderrPath = Join-Path $PassRoot ("{0}.err.log" -f $plan.case)
+        $commandArgs = @("--test", $plan.test, "--open", $plan.fixture)
+        if ($plan.args -ne "") {
+            $commandArgs += @($plan.args -split " ")
+        }
+        $recordedArgs = $plan.args
+        if ($BenchSteps -gt 0) {
+            $commandArgs += @("--bench-steps", [string]$BenchSteps)
+            $recordedArgs = ("{0} --bench-steps {1}" -f $recordedArgs, $BenchSteps).Trim()
+        }
+        if ($BenchStepFrames -gt 0) {
+            $commandArgs += @("--bench-step-frames", [string]$BenchStepFrames)
+            $recordedArgs = ("{0} --bench-step-frames {1}" -f $recordedArgs, $BenchStepFrames).Trim()
+        }
+        $argumentString = ($commandArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
+
+        $saved = @{}
+        $names = @("CAP_TEST_DIR", "CAP_SETTINGS_PATH")
+        foreach ($assignment in $plan.env) {
+            $separator = $assignment.IndexOf("=")
+            if ($separator -gt 0) {
+                $names += $assignment.Substring(0, $separator)
+            }
+        }
+        foreach ($name in $names) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+        }
+        try {
+            [Environment]::SetEnvironmentVariable("CAP_TEST_DIR", (Join-Path $PassRoot "test"), "Process")
+            [Environment]::SetEnvironmentVariable("CAP_SETTINGS_PATH", (Join-Path $PassRoot "settings.json"), "Process")
+            foreach ($assignment in $plan.env) {
+                $separator = $assignment.IndexOf("=")
+                if ($separator -gt 0) {
+                    [Environment]::SetEnvironmentVariable($assignment.Substring(0, $separator), $assignment.Substring($separator + 1), "Process")
+                }
+            }
+            $process = Start-Process -FilePath $benchExe -ArgumentList $argumentString `
+                -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
+                -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        } finally {
+            foreach ($name in $saved.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process")
+            }
+        }
+
+        $caseExit = $process.ExitCode
+        if ($caseExit -ne 0) {
+            $exitCode = $caseExit
+        }
+        $jsonLine = $null
+        if (Test-Path -LiteralPath $stdoutPath) {
+            $jsonLine = Get-Content -LiteralPath $stdoutPath -Encoding UTF8 |
+                Where-Object { $_.TrimStart().StartsWith('{"test":') } |
+                Select-Object -Last 1
+        }
+        if ($null -eq $jsonLine) {
+            throw "$($plan.case) printed no JSON result; see $stdoutPath"
+        }
+        $outcome = $jsonLine | ConvertFrom-Json
+        $status = $(if ($caseExit -eq 0 -and $outcome.ok) { "PASS" } else { "FAIL" })
+        $envMap = [ordered]@{}
+        foreach ($assignment in $plan.env) {
+            $separator = $assignment.IndexOf("=")
+            if ($separator -gt 0) {
+                $envMap[$assignment.Substring(0, $separator)] = $assignment.Substring($separator + 1)
+            }
+        }
+        $rows += [ordered]@{
+            name         = [string]$outcome.test
+            base         = [string]$outcome.test
+            status       = $status
+            tier         = 2
+            ok           = [bool]$outcome.ok
+            wall_seconds = 0
+            seconds      = $outcome.seconds
+            measured     = ""
+            limit        = "baseline"
+            details      = [string]$outcome.detail
+            args         = $recordedArgs
+            env          = $envMap
+            metrics      = $outcome.metrics
+            log          = $stdoutPath
+        }
+    }
+    return [pscustomobject]@{
+        ExitCode = $exitCode
+        Fixture  = $fixture
+        Rows     = $rows
+    }
+}
+
+function Invoke-SuiteBinary {
+    param($Plans, [string]$PassRoot, [bool]$SkipThisBuild)
+    $stdoutPath = Join-Path $PassRoot "check.out.log"
+    $stderrPath = Join-Path $PassRoot "check.err.log"
+    $testNames = @($Plans | ForEach-Object { $_.test } | Select-Object -Unique)
+    $arguments = @(
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        $checkScript,
+        "-Only",
+        ($testNames -join ","),
+        "-ReleaseBuild",
+        "-LockWait",
+        [string]$LockWait
+    )
+    if ($effectiveScale -eq "perf") {
+        $arguments += "-Perf"
+    }
+    if ($Fixture -ne "") {
+        $arguments += @("-Fixture", $Fixture)
+    }
+    if ($SkipThisBuild) {
+        $arguments += "-SkipBuild"
+    }
+    $argumentString = ($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
+    $process = Start-Process -FilePath $powershellExe -ArgumentList $argumentString `
+        -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
+        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+    $exitCode = $process.ExitCode
+    $resultsPath = ""
+    if (Test-Path -LiteralPath $stdoutPath) {
+        foreach ($line in (Get-Content -LiteralPath $stdoutPath -Encoding UTF8)) {
+            if ($line.StartsWith("run dir: ")) {
+                $candidate = Join-Path $line.Substring("run dir: ".Length).Trim() "results.json"
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $resultsPath = $candidate
+                }
+                break
+            }
+        }
+    }
+    if ($resultsPath -eq "") {
+        $resultsPath = Get-NewestResultsPath -ChecksRoot (Join-Path $buildRoot "checks") -Started (Get-Date).AddMinutes(-5)
+    }
+    return [pscustomobject]@{
+        ExitCode    = $exitCode
+        ResultsPath = $resultsPath
+        Log         = $stdoutPath
+        ErrorLog    = $stderrPath
+    }
+}
+
 function Invoke-BenchPass {
-    param([int]$Index, [bool]$SkipThisBuild, [bool]$UseBenchTarget)
+    param([int]$Index, [bool]$SkipThisBuild, $Plans, [bool]$UseBenchTarget, [string]$Runner)
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $passRoot = Join-Path $benchDir ("pass-$stamp-$PID-$Index")
     New-Item -ItemType Directory -Force $passRoot | Out-Null
     $testDir = Join-Path $passRoot "test"
     New-Item -ItemType Directory -Force $testDir | Out-Null
-    $stdoutPath = Join-Path $passRoot "check.out.log"
-    $stderrPath = Join-Path $passRoot "check.err.log"
 
     $saved = @{}
     $names = @("CAP_TEST_DIR", "CAP_SETTINGS_PATH")
@@ -218,6 +454,7 @@ function Invoke-BenchPass {
     foreach ($name in $names) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
     }
+    $started = Get-Date
     try {
         [Environment]::SetEnvironmentVariable("CAP_TEST_DIR", $testDir, "Process")
         [Environment]::SetEnvironmentVariable("CAP_SETTINGS_PATH", (Join-Path $passRoot "settings.json"), "Process")
@@ -225,136 +462,32 @@ function Invoke-BenchPass {
             [Environment]::SetEnvironmentVariable($name, $parsedEnv[$name], "Process")
         }
 
-        $checkOutRoot = $buildRoot
-        $started = Get-Date
-        $resultsPath = ""
         $exitCode = 1
+        $resultsPath = ""
         if ($UseBenchTarget) {
-            $benchFixture = if ($Fixture -ne "") { Resolve-UserPath $Fixture $studio } else { Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4" }
-            if (-not $SkipThisBuild) {
-                $buildOut = Join-Path $passRoot "build.out.log"
-                $buildErr = Join-Path $passRoot "build.err.log"
-                $buildArgs = @(
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    $buildScript,
-                    "-Bench",
-                    "-LockWait",
-                    [string]$LockWait
-                )
-                $buildString = ($buildArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
-                $buildProcess = Start-Process -FilePath $powershellExe -ArgumentList $buildString `
-                    -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
-                    -RedirectStandardOutput $buildOut -RedirectStandardError $buildErr
-                if ($buildProcess.ExitCode -ne 0) {
-                    throw "build.ps1 -Bench exited $($buildProcess.ExitCode); see $buildErr"
-                }
-            } else {
-                Assert-BenchBinary
+            $run = Invoke-BenchBinary -Plans $Plans -PassRoot $passRoot -SkipThisBuild $SkipThisBuild
+            $exitCode = $run.ExitCode
+            $status = $(if ($exitCode -eq 0) { "PASS" } else { "FAIL" })
+            $document = [ordered]@{
+                overall         = $status
+                run_dir         = $passRoot
+                tier            = 2
+                fixture         = $run.Fixture
+                compare_fixture = $run.Fixture
+                machine         = $env:COMPUTERNAME
+                started         = $started.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + " UTC"
+                build           = "Release (bench target)"
+                only            = (($Plans | ForEach-Object { $_.case }) -join ",")
+                gates           = "baseline only"
+                project         = ""
+                rows            = $run.Rows
             }
-            if (-not (Test-Path -LiteralPath $benchExe -PathType Leaf)) {
-                throw "no $benchExe; run build.ps1 -Bench or drop -SkipBuild"
-            }
-            if (-not (Test-Path -LiteralPath $benchFixture -PathType Leaf)) {
-                & $powershellExe -NoProfile -ExecutionPolicy Bypass -File $fixturesScript | Out-Null
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $benchFixture -PathType Leaf)) {
-                    throw "the fixture is missing: $benchFixture; run scripts/fixtures.ps1"
-                }
-            }
-            $benchArguments = @(
-                "--open",
-                $benchFixture,
-                "--bench-steps",
-                [string]$BenchSteps,
-                "--bench-step-frames",
-                [string]$BenchStepFrames
-            )
-            $benchString = ($benchArguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
-            $benchProcess = Start-Process -FilePath $benchExe -ArgumentList $benchString `
-                -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
-                -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-            $exitCode = $benchProcess.ExitCode
-            $jsonLine = $null
-            if (Test-Path -LiteralPath $stdoutPath) {
-                $jsonLine = Get-Content -LiteralPath $stdoutPath -Encoding UTF8 |
-                    Where-Object { $_.TrimStart().StartsWith('{"test":') } |
-                    Select-Object -Last 1
-            }
-            if ($null -ne $jsonLine) {
-                $outcome = $jsonLine | ConvertFrom-Json
-                $resultsPath = Join-Path $passRoot "results.json"
-                $status = $(if ($exitCode -eq 0 -and $outcome.ok) { "PASS" } else { "FAIL" })
-                $document = [ordered]@{
-                    overall         = $status
-                    run_dir         = $passRoot
-                    tier            = 2
-                    fixture         = $benchFixture
-                    compare_fixture = $benchFixture
-                    machine         = $env:COMPUTERNAME
-                    started         = $started.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + " UTC"
-                    build           = "Release (bench target)"
-                    only            = "scrub"
-                    gates           = "baseline only"
-                    project         = ""
-                    rows            = @([ordered]@{
-                            name         = "scrub"
-                            base         = "scrub"
-                            status       = $status
-                            tier         = 2
-                            ok           = [bool]$outcome.ok
-                            wall_seconds = [Math]::Round(((Get-Date) - $started).TotalSeconds, 3)
-                            seconds      = $outcome.seconds
-                            measured     = ""
-                            limit        = "baseline"
-                            details      = [string]$outcome.detail
-                            args         = "--bench-steps $BenchSteps --bench-step-frames $BenchStepFrames"
-                            env          = @{}
-                            metrics      = $outcome.metrics
-                            log          = $stdoutPath
-                        })
-                }
-                [IO.File]::WriteAllText($resultsPath, (($document | ConvertTo-Json -Depth 8) + "`n"), $utf8)
-            }
+            $resultsPath = Join-Path $passRoot "results.json"
+            [IO.File]::WriteAllText($resultsPath, (($document | ConvertTo-Json -Depth 8) + "`n"), $utf8)
         } else {
-            $arguments = @(
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                $checkScript,
-                "-Only",
-                $caseList,
-                "-Perf",
-                "-LockWait",
-                [string]$LockWait
-            )
-            if ($Fixture -ne "") {
-                $arguments += @("-Fixture", $Fixture)
-            }
-            if ($SkipThisBuild) {
-                $arguments += "-SkipBuild"
-            }
-            $argumentString = ($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
-            $process = Start-Process -FilePath $powershellExe -ArgumentList $argumentString `
-                -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
-                -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-            $exitCode = $process.ExitCode
-            if (Test-Path -LiteralPath $stdoutPath) {
-                foreach ($line in (Get-Content -LiteralPath $stdoutPath -Encoding UTF8)) {
-                    if ($line.StartsWith("run dir: ")) {
-                        $candidate = Join-Path $line.Substring("run dir: ".Length).Trim() "results.json"
-                        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                            $resultsPath = $candidate
-                        }
-                        break
-                    }
-                }
-            }
-            if ($resultsPath -eq "") {
-                $resultsPath = Get-NewestResultsPath -ChecksRoot (Join-Path $checkOutRoot "checks") -Started $started
-            }
+            $run = Invoke-SuiteBinary -Plans $Plans -PassRoot $passRoot -SkipThisBuild $SkipThisBuild
+            $exitCode = $run.ExitCode
+            $resultsPath = $run.ResultsPath
         }
     } finally {
         foreach ($name in $saved.Keys) {
@@ -371,13 +504,14 @@ function Invoke-BenchPass {
         ExitCode    = $exitCode
         ResultsPath = $resultsPath
         Result      = $result
-        Log         = $stdoutPath
-        ErrorLog    = $stderrPath
+        Log         = $(if ($UseBenchTarget) { $passRoot } else { Join-Path $passRoot "check.out.log" })
+        ErrorLog    = $(if ($UseBenchTarget) { $passRoot } else { Join-Path $passRoot "check.err.log" })
+        Runner      = $Runner
     }
 }
 
 function Write-BenchHistory {
-    param($Passes, $IdentityEnv, [string]$Machine, [string]$Runner, [string]$GitRev, [bool]$GitDirty, [string]$FixturePath)
+    param($Passes, $IdentityEnv, [string]$Machine, [string]$GitRev, [bool]$GitDirty, [string]$FixturePath)
     New-Item -ItemType Directory -Force $benchDir | Out-Null
     foreach ($pass in $Passes) {
         $entry = [ordered]@{
@@ -386,7 +520,7 @@ function Write-BenchHistory {
             machine   = $Machine
             build     = $(if ($null -ne $pass.Result) { [string]$pass.Result.build } else { "" })
             fixture   = $FixturePath
-            runner    = $Runner
+            runner    = $pass.Runner
             label     = $Label
             git_rev   = $GitRev
             git_dirty = $GitDirty
@@ -410,8 +544,11 @@ function Write-BenchHistory {
     }
 }
 
-if ($NoBaseline -and $Save) {
-    Stop-Bench "use only one of -NoBaseline and -Save"
+if ($NoBaseline -and ($Save -or $SaveTo -ne "")) {
+    Stop-Bench "use only one of -NoBaseline and -Save/-SaveTo"
+}
+if ($Baseline -ne "" -and $SaveTo -ne "") {
+    Stop-Bench "use only one of -Baseline and -SaveTo"
 }
 if ($Tolerance -lt 0) {
     Stop-Bench "-Tolerance must not be negative"
@@ -422,6 +559,9 @@ if ($TailTolerance -lt 0) {
 if ($LockWait -lt 0) {
     Stop-Bench "-LockWait must not be negative"
 }
+if ($BenchSteps -lt 0 -or $BenchStepFrames -lt 0) {
+    Stop-Bench "-BenchSteps and -BenchStepFrames must not be negative"
+}
 if (-not (Test-Path -LiteralPath $checkScript -PathType Leaf)) {
     Stop-Bench "check.ps1 not found: $checkScript"
 }
@@ -430,13 +570,6 @@ $cases = @($Case -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -
 if ($cases.Count -eq 0) {
     Stop-Bench "-Case needs at least one row name"
 }
-$caseList = $cases -join ","
-$scrubOnly = $cases.Count -eq 1 -and [string]::Equals([string]$cases[0], "scrub", [StringComparison]::OrdinalIgnoreCase)
-$useBenchTarget = $Target -eq "bench" -or ($Target -eq "auto" -and $scrubOnly)
-if ($useBenchTarget -and -not $scrubOnly) {
-    Stop-Bench "-Target $Target only runs the scrub case; pass -Target suite for different rows"
-}
-$runner = $(if ($useBenchTarget) { "bench" } else { "app" })
 
 $parsedEnv = [ordered]@{}
 foreach ($entry in $Env) {
@@ -460,15 +593,67 @@ $gitStatus = @(Get-GitText @("status", "--porcelain"))
 $gitDirty = ($gitStatus.Count -gt 0)
 $odinVersion = Get-OdinVersion
 
-$benchFixture = if ($Fixture -ne "") { Resolve-UserPath $Fixture $studio } else { Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4" }
-$fixturePath = $benchFixture
-$fixtureSha = Get-Sha256 $fixturePath
-$fixtureBytes = 0
-if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
-    $fixtureBytes = (Get-Item -LiteralPath $fixturePath).Length
+New-Item -ItemType Directory -Force $benchDir | Out-Null
+Ensure-Headless
+
+$plans = @()
+foreach ($name in $cases) {
+    $plans += Get-BenchPlan -Name $name
+}
+$scales = @($plans | ForEach-Object { $_.scale } | Select-Object -Unique)
+if ($scales.Count -ne 1) {
+    Stop-Bench "the selected cases use different scales ($($scales -join ',')); run them separately"
+}
+$effectiveScale = [string]$scales[0]
+$targets = @($plans | ForEach-Object { $_.target } | Select-Object -Unique)
+if ($targets.Count -ne 1 -and $Target -eq "auto") {
+    Stop-Bench "the selected cases mix bench and suite targets; run them separately or pass -Target"
+}
+$target = [string]$targets[0]
+if ($Target -ne "auto") {
+    $target = $Target
+}
+if ($Target -eq "bench" -and $targets -contains "suite") {
+    Stop-Bench "-Target bench cannot run suite cases: $(($plans | Where-Object { $_.target -eq 'suite' }).case -join ',')"
+}
+if ($Target -eq "suite") {
+    foreach ($plan in $plans) {
+        if ($plan.scale -eq "perf" -and $plan.case -ne $plan.test) {
+            Stop-Bench "$($plan.case) has no perf-scale suite row; use -Target bench or -Scale default"
+        }
+    }
+}
+$useBenchTarget = ($target -eq "bench")
+$runner = $(if ($useBenchTarget) { "bench" } else { "app" })
+
+$selectedBaseline = if ($Baseline -ne "") {
+    Resolve-UserPath $Baseline $studio
+} elseif ($effectiveScale -eq "perf") {
+    $perfBaselinePath
+} else {
+    $defaultBaselinePath
+}
+$savePath = ""
+if ($SaveTo -ne "") {
+    $savePath = Resolve-UserPath $SaveTo $studio
+} elseif ($Save) {
+    $savePath = $selectedBaseline
+}
+if ($savePath -ne "" -and $Repeat -lt 2) {
+    Stop-Bench "-Save and -SaveTo need -Repeat 2 or more so the baseline keeps a noise range"
+}
+if ($savePath -ne "" -and $gitDirty) {
+    Write-Host "bench.ps1: warning: saving a baseline from a dirty tree; the git revision is recorded but the tree is not reproducible" -ForegroundColor Yellow
 }
 
-New-Item -ItemType Directory -Force $benchDir | Out-Null
+$benchFixture = if ($Fixture -ne "") {
+    Resolve-UserPath $Fixture $studio
+} elseif ($plans.Count -gt 0 -and $plans[0].fixture -ne "") {
+    [string]$plans[0].fixture
+} else {
+    ""
+}
+$fixturePath = $benchFixture
 
 $perfLock = $null
 if ($useBenchTarget) {
@@ -479,16 +664,28 @@ if ($useBenchTarget) {
 }
 $passes = New-Object System.Collections.Generic.List[object]
 try {
-    for ($index = 1; $index -le $Repeat; $index += 1) {
-        $skipThisBuild = $SkipBuild -or ($index -gt 1)
+    for ($warm = 1; $warm -le $Warmup; $warm += 1) {
         if (-not $Json) {
-            if ($index -eq 1 -and -not $SkipBuild) {
-                Write-Host "bench: pass $index/$Repeat ($caseList, build+run)"
+            Write-Host "bench: warmup $warm/$Warmup ($Case, $effectiveScale scale; result discarded)"
+        }
+        $warmPass = Invoke-BenchPass -Index 0 -SkipThisBuild $SkipBuild -Plans $plans -UseBenchTarget $useBenchTarget -Runner $runner
+        if ($warmPass.ResultsPath -eq "") {
+            Stop-Bench "warmup produced no results; see $($warmPass.ErrorLog)"
+        }
+        if ($warmPass.ExitCode -ne 0) {
+            Write-Host "bench.ps1: warning: the warmup failed; the measured passes follow (see $($warmPass.ResultsPath))" -ForegroundColor Yellow
+        }
+    }
+    for ($index = 1; $index -le $Repeat; $index += 1) {
+        $skipThisBuild = $SkipBuild -or ($Warmup -gt 0) -or ($index -gt 1)
+        if (-not $Json) {
+            if ($index -eq 1 -and -not $skipThisBuild) {
+                Write-Host "bench: pass $index/$Repeat ($Case, $effectiveScale scale, build+run)"
             } else {
-                Write-Host "bench: pass $index/$Repeat ($caseList, -SkipBuild)"
+                Write-Host "bench: pass $index/$Repeat ($Case, $effectiveScale scale, -SkipBuild)"
             }
         }
-        $pass = Invoke-BenchPass -Index $index -SkipThisBuild $skipThisBuild -UseBenchTarget $useBenchTarget
+        $pass = Invoke-BenchPass -Index $index -SkipThisBuild $skipThisBuild -Plans $plans -UseBenchTarget $useBenchTarget -Runner $runner
         $passes.Add($pass)
         if ($pass.ResultsPath -eq "") {
             Stop-Bench "pass $index produced no results.json; see $($pass.ErrorLog)"
@@ -507,9 +704,9 @@ if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
     $fixtureBytes = (Get-Item -LiteralPath $fixturePath).Length
 }
 
-Write-BenchHistory -Passes $passes -IdentityEnv $identityEnv -Machine $machine -Runner $runner -GitRev $gitRev -GitDirty $gitDirty -FixturePath $fixturePath
+Write-BenchHistory -Passes $passes -IdentityEnv $identityEnv -Machine $machine -GitRev $gitRev -GitDirty $gitDirty -FixturePath $fixturePath
 
-if ($Save) {
+if ($savePath -ne "") {
     foreach ($pass in $passes) {
         if ($pass.ExitCode -ne 0) {
             Stop-Bench "pass $($pass.Index) failed (exit $($pass.ExitCode)); refusing to save a baseline"
@@ -523,7 +720,12 @@ $reportArgs = @("--bench-report")
 foreach ($pass in $passes) {
     $reportArgs += @("--results", $pass.ResultsPath)
 }
-$reportArgs += @("--baseline", $baselinePath)
+if ($savePath -ne "") {
+    $reportArgs += @("--baseline", $savePath)
+    $reportArgs += "--save"
+} else {
+    $reportArgs += @("--baseline", $selectedBaseline)
+}
 $reportArgs += @("--machine", $machine)
 $reportArgs += @("--runner", $runner)
 $reportArgs += @("--updated", (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"))
@@ -547,9 +749,6 @@ if ($PSBoundParameters.ContainsKey("Tolerance")) {
 }
 if ($PSBoundParameters.ContainsKey("TailTolerance")) {
     $reportArgs += @("--tail-tolerance", (ConvertTo-InvariantText $TailTolerance))
-}
-if ($Save) {
-    $reportArgs += "--save"
 }
 if ($NoBaseline) {
     $reportArgs += "--no-baseline"

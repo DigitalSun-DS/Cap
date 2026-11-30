@@ -318,3 +318,24 @@ test_validate_registry_skips_variants :: proc(t: ^testing.T) {
 		"a variant row needs no own runner",
 	)
 }
+
+@(test)
+test_bench_runners_are_registry_data :: proc(t: ^testing.T) {
+	scrub, scrub_known := config_for("scrub")
+	testing.expect(t, scrub_known, "the scrub row is registered")
+	testing.expect_value(t, scrub.bench_runner, Bench_Runner.Bench)
+	testing.expect_value(t, bench_runner_name(scrub.bench_runner), "bench")
+
+	player, player_known := config_for("player")
+	testing.expect(t, player_known, "the player row is registered")
+	testing.expect_value(t, player.bench_runner, Bench_Runner.App)
+
+	scrub_perf, perf_known := config_for("scrub-perf")
+	testing.expect(t, perf_known, "the scrub perf row is registered")
+	testing.expect_value(t, scrub_perf.bench_runner, Bench_Runner.Bench)
+
+	commands, commands_known := config_for("commands")
+	testing.expect(t, commands_known, "the commands row is registered")
+	testing.expect_value(t, commands.bench_runner, Bench_Runner.None)
+	testing.expect_value(t, bench_runner_name(commands.bench_runner), "none")
+}

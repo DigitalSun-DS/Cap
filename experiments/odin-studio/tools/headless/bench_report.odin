@@ -226,6 +226,7 @@ run_report :: proc(args: []string) {
 			tolerance_pct = parsed.tolerance,
 			tail_tolerance_pct = parsed.tail_tolerance,
 			strict = !parsed.save,
+			saving = parsed.save,
 		}
 		report = bench_report.compare(records, comparison, options)
 	}

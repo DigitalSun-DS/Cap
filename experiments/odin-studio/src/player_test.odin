@@ -6,6 +6,7 @@ import "core:time"
 import "bui"
 import "harness"
 import "model"
+import "proc_metrics"
 
 player_test_active: bool
 player_test_measuring: bool
@@ -285,10 +286,16 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("frames", presented)
 		harness.test_metric("drops", dropped)
 		harness.test_metric("drop_pct", drop_pct)
+		harness.test_metric("interval_p50_ms", stats.interval[0])
 		harness.test_metric("interval_p99_ms", stats.interval[2])
+		harness.test_metric("interval_max_ms", stats.interval[3])
+		harness.test_metric("lag_p50_ms", stats.lag[0])
 		harness.test_metric("lag_p95_ms", stats.lag[1])
+		harness.test_metric("lag_max_ms", stats.lag[3])
 		harness.test_metric("active_clip", f64(editor.active_clip))
 		harness.test_metric("clips", f64(len(editor.timeline.clips)))
+		harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
+		harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
 		if passed {
 			fmt.println("player-test ok")
 		} else if player_test_perf {

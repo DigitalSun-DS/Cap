@@ -19,6 +19,7 @@ import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
 import "../preview_audio_engine"
+import "../proc_metrics"
 import "../scrub"
 import "../thumbs"
 
@@ -142,6 +143,8 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 			harness.test_metric("bitrate_mbps", file_bytes * 8 / 1_000_000 / out_duration)
 		}
 	}
+	harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
+	harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
 	_ = harness.test_require(out_duration > 0, "the export has no duration")
 	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
 

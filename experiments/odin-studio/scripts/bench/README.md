@@ -14,4 +14,7 @@ their inputs as parameters, so run them from any directory.
 
 For repeatable row timings use `scripts/bench.ps1`, which runs the selected rows,
 aggregates repeats and hands the passes to `cap-studio-headless --bench-report`
-for the comparison against `benchmarks/baseline.json`.
+for the comparison against `benchmarks/baseline-default.json` (or
+`benchmarks/baseline.json` with `-Scale perf`). For a before/after hypothesis use
+`-SaveTo .build/bench/<name>.json` and then `-Baseline .build/bench/<name>.json`;
+the committed baseline stays untouched.

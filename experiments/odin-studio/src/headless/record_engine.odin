@@ -1,6 +1,7 @@
 package headless
 
 import "../harness"
+import "../proc_metrics"
 import record_loop "../recorder/loop"
 
 RECORD_ENGINE_INTERVAL :: i64(33_333_333)
@@ -114,6 +115,8 @@ run_record_engine :: proc() {
 	harness.test_metric("stall_repeats", f64(stall_repeats))
 	harness.test_metric("stall_drops", f64(stall_drops))
 	harness.test_metric("stall_captured", f64(stall_captured))
+	harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
+	harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
 
 	_ = harness.test_require(base_written == RECORD_ENGINE_FRAMES, "the baseline encoded %d of %d frames", base_written, RECORD_ENGINE_FRAMES)
 	_ = harness.test_require(base_repeats == 0, "the baseline repeated %d frames", base_repeats)

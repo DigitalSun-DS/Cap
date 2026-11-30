@@ -332,29 +332,8 @@ row_arguments :: proc(row: Row, paths: Paths, perf: bool) -> []string {
 	if perf {
 		append(&argv, "--perf")
 	}
-	switch row.source {
-	case .None:
-	case .File:
-		append(&argv, "--open", paths.fixture)
-	case .Compare_File:
-		append(&argv, "--open", paths.compare_fixture)
-	case .Cap_Project:
-		append(&argv, "--open", paths.cap_project)
-	case .File_Or_Project:
-		switch {
-		case paths.open_project != "":
-			append(&argv, "--open-project", paths.open_project)
-		case paths.cap_project != "":
-			append(&argv, "--open-project", paths.cap_project)
-		case:
-			append(&argv, "--open", paths.fixture)
-		}
-	case .Cut_Project:
-		append(&argv, "--open-project", paths.cut_project)
-	case .Tiny_Cut_Project:
-		append(&argv, "--open-project", paths.tiny_cut_project)
-	case .Tiny_File:
-		append(&argv, "--open", paths.tiny_fixture)
+	if flag, path := source_argument(row.source, paths); flag != "" {
+		append(&argv, flag, path)
 	}
 	if fields, field_err := strings.fields(row.args, context.temp_allocator); field_err == nil {
 		for field in fields {
@@ -370,6 +349,34 @@ row_arguments :: proc(row: Row, paths: Paths, perf: bool) -> []string {
 		}
 	}
 	return argv[:]
+}
+
+source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: string, path: string) {
+	switch source {
+	case .None:
+	case .File:
+		return "--open", paths.fixture
+	case .Compare_File:
+		return "--open", paths.compare_fixture
+	case .Cap_Project:
+		return "--open", paths.cap_project
+	case .File_Or_Project:
+		switch {
+		case paths.open_project != "":
+			return "--open-project", paths.open_project
+		case paths.cap_project != "":
+			return "--open-project", paths.cap_project
+		case:
+			return "--open", paths.fixture
+		}
+	case .Cut_Project:
+		return "--open-project", paths.cut_project
+	case .Tiny_Cut_Project:
+		return "--open-project", paths.tiny_cut_project
+	case .Tiny_File:
+		return "--open", paths.tiny_fixture
+	}
+	return "", ""
 }
 
 gate_argument :: proc(gate: harness.Gate) -> string {

@@ -1,5 +1,6 @@
 package scrub_bench
 
+import "core:slice"
 import "core:testing"
 
 @(test)
@@ -11,6 +12,23 @@ test_percentile :: proc(t: ^testing.T) {
 	testing.expect_value(t, percentile(values, 1), 5)
 	testing.expect_value(t, percentile(values[:1], 0.5), 1)
 	testing.expect_value(t, percentile(nil, 0.5), 0)
+}
+
+@(test)
+test_expected_requests :: proc(t: ^testing.T) {
+	testing.expect_value(t, expected_requests(0), 6)
+	testing.expect_value(t, expected_requests(30), 156)
+	testing.expect_value(t, expected_requests(60), 306)
+	testing.expect_value(t, expected_requests(30), len(REGION_FRACTIONS) * 31 + 1)
+}
+
+@(test)
+test_seek_distribution_uses_percentile :: proc(t: ^testing.T) {
+	seeks := [len(REGION_FRACTIONS)]f64{40, 10, 30, 20, 50}
+	slice.sort(seeks[:])
+	testing.expect_value(t, percentile(seeks[:], 0.5), 30)
+	testing.expect_value(t, percentile(seeks[:], 0.99), 50)
+	testing.expect_value(t, seeks[0], 10)
 }
 
 @(test)

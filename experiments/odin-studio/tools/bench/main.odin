@@ -31,7 +31,15 @@ main :: proc() {
 		os.exit(2)
 	}
 	args := parsed.args
-	harness.test_begin("scrub", .Hardware)
+	name := args.name
+	if name == "" {
+		name = "scrub"
+	}
+	if name != "scrub" && name != "scrub-ffmpeg" {
+		fmt.eprintfln("bench: unsupported case %s", name)
+		os.exit(2)
+	}
+	harness.test_begin(name, .Hardware)
 	if args.open_path == "" {
 		harness.test_abort("pass --open <video>")
 		return

@@ -93,6 +93,7 @@ $appRows = [ordered]@{
 $tierZeroPrefixes = @(
     "src/bench_report/",
     "src/harness/",
+    "src/proc_metrics/",
     "src/testargs/",
     "tools/",
     "scripts/",
@@ -113,16 +114,24 @@ $quickPackages = @(
 
 $exemptAppFiles = @("build_config")
 
-$benchPrefixes = @(
-    "src/mf/",
-    "src/scrub",
-    "src/player",
-    "src/playback_engine/",
-    "src/editor_state/",
-    "src/export/",
-    "src/scene/"
-)
-$benchCommand = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "scrub" -Repeat 3'
+$benchCaseMap = [ordered]@{
+    "src/mf/" = @("scrub", "scrub-ffmpeg")
+    "src/scrub" = @("scrub", "scrub-ffmpeg")
+    "src/decode" = @("scrub", "decode")
+    "src/player" = @("player", "player-cut", "player-seek")
+    "src/playback_engine/" = @("player", "player-cut")
+    "src/editor_state/" = @("shot", "player")
+    "src/editor" = @("shot")
+    "src/export" = @("export", "export-cut")
+    "src/scene/" = @("export")
+    "src/recorder/" = @("record-engine")
+    "src/media" = @("player-engine", "scrub-engine")
+    "src/av_sync" = @("av-sync", "av-sync-cut")
+    "src/session" = @("record-engine")
+    "src/render.odin" = @("shot")
+    "src/render_test.odin" = @("shot")
+}
+$benchFastCases = @("scrub", "scrub-ffmpeg")
 
 $appNotes = [ordered]@{
     "input_pump" = "input_pump has no automated row; a windowed interactive smoke is required"
@@ -136,6 +145,7 @@ function New-Result {
         TierOne  = $false
         Quick    = $false
         Bench    = $false
+        BenchCases = New-Object System.Collections.Generic.List[string]
         Build    = $false
         Notes    = New-Object System.Collections.Generic.List[string]
     }
@@ -167,12 +177,18 @@ function Test-Prefix {
     return $false
 }
 
-function Test-BenchPath {
+function Get-BenchCases {
     param([string]$Value)
-    foreach ($prefix in $benchPrefixes) {
-        if ($Value.StartsWith($prefix)) { return $true }
+    $cases = New-Object System.Collections.Generic.List[string]
+    foreach ($prefix in $benchCaseMap.Keys) {
+        if (-not $Value.StartsWith($prefix)) { continue }
+        foreach ($name in $benchCaseMap[$prefix]) {
+            if (-not $cases.Contains($name)) {
+                $cases.Add($name)
+            }
+        }
     }
-    return $false
+    return $cases
 }
 
 function Get-AffectedCommands {
@@ -190,8 +206,11 @@ function Get-AffectedCommands {
         if ($relative.StartsWith("src/lib/") -or $relative.StartsWith(".build/") -or $relative.StartsWith("goldens/")) {
             continue
         }
-        if (Test-BenchPath $relative) {
+        foreach ($benchCase in (Get-BenchCases $relative)) {
             $result.Bench = $true
+            if (-not $result.BenchCases.Contains($benchCase)) {
+                $result.BenchCases.Add($benchCase)
+            }
         }
         if ($relative.EndsWith(".md")) {
             continue
@@ -275,7 +294,13 @@ function Get-CommandList {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only `"$($Result.Rows -join ',')`"")
     }
     if ($Result.Bench) {
-        $commands.Add($benchCommand)
+        $fast = @($Result.BenchCases | Where-Object { $benchFastCases -contains $_ })
+        $suite = @($Result.BenchCases | Where-Object { $benchFastCases -notcontains $_ })
+        foreach ($group in @($fast, $suite)) {
+            if ($group.Count -eq 0) { continue }
+            $caseList = ($group -join ",")
+            $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case `"$caseList`" -Repeat 3 -Scale default")
+        }
     }
     if ($Result.Build) {
         $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -NoRun")
@@ -382,7 +407,13 @@ function Invoke-SelfTest {
     $player = Get-AffectedCommands @("experiments/odin-studio/src/player.odin")
     Expect-Contains "a player edit selects the player rows" $player.Rows "player"
     $playerCommands = @(Get-CommandList $player)
-    Expect-Contains "a player edit prints the bench command" $playerCommands $benchCommand
+    $playerBench = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "player,player-cut,player-seek" -Repeat 3 -Scale default'
+    Expect-Contains "a player edit prints the player bench command" $playerCommands $playerBench
+
+    $scrub = Get-AffectedCommands @("experiments/odin-studio/src/scrub/cache.odin")
+    $scrubCommands = @(Get-CommandList $scrub)
+    $scrubBench = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "scrub,scrub-ffmpeg" -Repeat 3 -Scale default'
+    Expect-Contains "a scrub edit prints the scrub bench command" $scrubCommands $scrubBench
 
     $editor = Get-AffectedCommands @("experiments/odin-studio/src/editor.odin")
     Expect-Contains "an editor edit selects the render row" $editor.Rows "render"
@@ -391,7 +422,7 @@ function Invoke-SelfTest {
     $model = Get-AffectedCommands @("experiments/odin-studio/src/model/timeline.odin")
     Expect-Contains "a model edit runs the model package" $model.Packages "src/model"
     $modelCommands = @(Get-CommandList $model)
-    Expect-NotContains "a model edit needs no bench" $modelCommands $benchCommand
+    Expect-NotContains "a model edit needs no bench" $modelCommands $playerBench
 
     $harness = Get-AffectedCommands @("experiments/odin-studio/src/harness/harness.odin")
     if (-not $harness.TierZero) {
@@ -415,7 +446,7 @@ function Invoke-SelfTest {
         Write-Host "ok  a headless edit needs the tier 1 lane only"
     }
     Expect-Contains "a headless edit prints the tier 1 command" $headlessCommands "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 1 -Headless"
-    Expect-NotContains "a headless edit needs no bench" $headlessCommands $benchCommand
+    Expect-NotContains "a headless edit needs no bench" $headlessCommands $playerBench
 
     $inputPump = Get-AffectedCommands @("experiments/odin-studio/src/input_pump.odin")
     Expect-Contains "an input_pump edit selects the ui row" $inputPump.Rows "ui"
@@ -534,6 +565,7 @@ if ($Json) {
         rows     = @($affected.Rows)
         tier_one = $affected.TierOne
         bench    = $affected.Bench
+        bench_cases = @($affected.BenchCases)
         commands = @($commands)
         notes    = @($affected.Notes)
     }

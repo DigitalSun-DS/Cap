@@ -19,11 +19,15 @@ milestone and handoff record. Design rationale is in `docs/`.
 
 Frozen scrub, player and export measurements live in
 [`docs/performance.md`](docs/performance.md). The MF path is the default and the
-FFmpeg PPM stream is the fallback. `scripts/bench.ps1` is the regression loop
-(`results.jsonl` plus `benchmarks/baseline.json`), and `build.ps1 -Bench` builds
-the BUI-free scrub target in about 5 s for decoder iteration. The hardware scaler differs from FFmpeg in
-chroma upsampling; the export comparison is a pipeline comparison, not a
-language result. Quality and SSIM caveats are in the performance doc.
+FFmpeg PPM stream is the fallback. `scripts/bench.ps1` is the regression loop:
+the default scale compares with `benchmarks/baseline-default.json`, the
+acceptance scale with `benchmarks/baseline.json`, and `-SaveTo`/`-Baseline`
+support an ad-hoc A/B run under `.build/bench/`. `build.ps1 -Bench` builds the
+BUI-free scrub target in about 5 s for decoder iteration; player, export and the
+engine rows use the suite host. `scripts/affected.ps1` prints the cases for a
+changed path. The hardware scaler differs from FFmpeg in chroma upsampling; the
+export comparison is a pipeline comparison, not a language result. Quality and
+SSIM caveats are in the performance doc.
 
 ### Verified
 
@@ -138,11 +142,13 @@ Done: the tiered loop, the `SUITE_ENABLED` suite host, the generated aggregate,
 owns the mechanics and [`docs/architecture.md`](docs/architecture.md#where-decisions-live)
 the ownership.
 
-The benchmark loop writes `results.json` and a full-precision metrics block,
-runs the acceptance scale by default (`scrub-perf` at 60 steps, 60 s player,
-12 s A/V), and `scripts/bench.ps1` adds repeats, `benchmarks/baseline.json`,
-deltas and `.build/bench/results.jsonl`. Export also reports wall time, file
-size and bitrate against a wall ceiling.
+The benchmark loop writes `results.json` and a full-precision metrics block.
+`scripts/bench.ps1` now runs a warmup, routes each case through
+`--check-bench`, compares against `benchmarks/baseline-default.json` for the
+cheap rows and `benchmarks/baseline.json` for the acceptance rows, and supports
+an ad-hoc A/B baseline with `-SaveTo`/`-Baseline`. It also records distributions
+(`p50`/`p99`/max and seek splits) and process CPU/RSS. Export reports wall time,
+file size and bitrate against a wall ceiling.
 
 Remaining:
 - A committed capture-like benchmark fixture. The loop currently uses the
@@ -150,6 +156,9 @@ Remaining:
   historical until a screen-content clip is committed or generated.
 - Capture performance gates. The `record` row reports captured/encoded/drops,
   but the queue behaviour is gated only by the synthetic `record-engine`.
+- A dedicated BUI-free export bench target. Export currently runs the cheap row
+  in the suite host; it is fast, but still pays the suite build. The process
+  CPU/RSS metrics exclude the FFmpeg child.
 - Presented frame latency. `shot` now reports request-to-exact-frame latency in
   the windowless UI loop; request-to-presented remains a windowed measurement.
 - The release app still compiles suite-named files because Odin cannot
