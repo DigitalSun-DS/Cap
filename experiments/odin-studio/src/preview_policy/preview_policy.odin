@@ -6,6 +6,7 @@ SUITE_PATH :: "src/preview_policy"
 
 PREVIEW_WIDTH :: 1280
 PREVIEW_MAX_HEIGHT :: 720
+SCRUB_MIN_WIDTH :: 320
 
 width_for :: proc(src_w, src_h, cap: int) -> int {
 	width := PREVIEW_WIDTH
@@ -17,6 +18,15 @@ width_for :: proc(src_w, src_h, cap: int) -> int {
 		if height > PREVIEW_MAX_HEIGHT {
 			width = src_w * PREVIEW_MAX_HEIGHT / src_h
 		}
+	}
+	return max(width &~ 1, 2)
+}
+
+scrub_width :: proc(src_w, src_h, cap, box_w, box_h: int) -> int {
+	width := width_for(src_w, src_h, cap)
+	if box_w > 0 && box_h > 0 && src_w > 0 && src_h > 0 {
+		contained := min(box_w, box_h * src_w / src_h)
+		width = clamp(contained, SCRUB_MIN_WIDTH, width)
 	}
 	return max(width &~ 1, 2)
 }

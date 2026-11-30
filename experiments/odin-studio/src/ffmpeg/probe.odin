@@ -2,9 +2,10 @@ package ffmpeg
 
 import "core:fmt"
 import "core:math"
-import "core:os/os2"
 import "core:strconv"
 import "core:strings"
+
+import "../child"
 
 ERROR_TAIL_LIMIT :: 2048
 
@@ -66,17 +67,18 @@ probe_video :: proc(path: string) -> (width, height, fps: int, err: string) {
 		"-of", "csv=p=0",
 		path,
 	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return 0, 0, 0, fmt.aprintf("ffprobe could not start: %v", run_err)
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		defer delete(run_err)
+		return 0, 0, 0, fmt.aprintf("ffprobe could not start: %s", run_err)
 	}
-	if !state.exited || state.exit_code != 0 {
-		return 0, 0, 0, process_failure("ffprobe", state.exit_code, stderr)
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return 0, 0, 0, process_failure("ffprobe", captured.state.exit_code, captured.stderr)
 	}
 
-	text := first_line(stdout)
+	text := first_line(captured.stdout)
 	first_comma := strings.index_byte(text, ',')
 	if first_comma < 0 {
 		return 0, 0, 0, fmt.aprintf("ffprobe could not read the video size of %s", path)
@@ -113,17 +115,18 @@ probe_duration :: proc(path: string) -> (duration: f64, err: string) {
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
 	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return 0, fmt.aprintf("ffprobe could not start: %v", run_err)
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		defer delete(run_err)
+		return 0, fmt.aprintf("ffprobe could not start: %s", run_err)
 	}
-	if !state.exited || state.exit_code != 0 {
-		return 0, process_failure("ffprobe", state.exit_code, stderr)
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return 0, process_failure("ffprobe", captured.state.exit_code, captured.stderr)
 	}
 
-	value, parsed := strconv.parse_f64(first_line(stdout))
+	value, parsed := strconv.parse_f64(first_line(captured.stdout))
 	if !parsed || !is_finite(value) || value <= 0 {
 		return 0, fmt.aprintf("ffprobe could not determine the duration of %s", path)
 	}
@@ -140,16 +143,17 @@ probe_audio :: proc(path: string) -> (has_audio: bool, err: string) {
 		"-of", "csv=p=0",
 		path,
 	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	defer delete(stdout)
-	defer delete(stderr)
-	if run_err != nil {
-		return false, fmt.aprintf("ffprobe could not start: %v", run_err)
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		defer delete(run_err)
+		return false, fmt.aprintf("ffprobe could not start: %s", run_err)
 	}
-	if !state.exited || state.exit_code != 0 {
-		return false, process_failure("ffprobe", state.exit_code, stderr)
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return false, process_failure("ffprobe", captured.state.exit_code, captured.stderr)
 	}
-	return first_line(stdout) != "", ""
+	return first_line(captured.stdout) != "", ""
 }
 
 probe_media :: proc(

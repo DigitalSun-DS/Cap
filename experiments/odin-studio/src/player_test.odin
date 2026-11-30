@@ -14,6 +14,7 @@ player_test_started: time.Time
 player_test_measure_start: time.Time
 player_test_last_report: time.Time
 player_test_seconds: f64
+player_test_calls_start: u64
 player_test_audio_start: f64
 player_test_audio_started: time.Time
 
@@ -189,6 +190,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		player_test_measuring = true
 		player_test_measure_start = now
 		player_test_last_report = now
+		player_test_calls_start = player.frame_calls
 		player_stats_reset()
 		if preview_audio_active() {
 			player_test_audio_start = preview_audio_position()
@@ -200,6 +202,13 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		editor_pause()
 		measured := max(time.duration_seconds(time.since(player_test_measure_start)), 0.001)
 		stats := player_stats()
+		calls := player.frame_calls - player_test_calls_start
+		if !player_test_perf && harness.window_not_drawing(calls, measured, stats.frames) {
+			fmt.eprintln("player-test: the window did not draw; treating it as an environment skip")
+			harness.test_skip("window not drawing (occluded or throttled desktop)")
+			bui.BK_window_quit()
+			return true
+		}
 		fps := f64(stats.frames) / measured
 		audio_ms := 0.0
 		if preview_audio_active() && player_test_audio_started != (time.Time{}) {

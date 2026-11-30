@@ -34,15 +34,24 @@ The short version:
   a frame-source and frame-sink port; `session.odin` keeps the DXGI/WGC,
   miniaudio and FFmpeg adapters and the two workers. The tier-1 `record-engine`
   row drives the same loop with a synthetic source and a counting sink.
+- **Session sequence** is `src/recorder/session_engine` over a port table:
+  capture spawn and the readiness handshake with a timeout, encoder and loop
+  setup, audio start and note precedence, ordered partial release on every
+  failure leg, path naming, and the stop sequence (loop finish, worker joins,
+  encoder finish, audio alignment, WAV, mux/rename and partial cleanup).
+  `session.odin` supplies the adapters; a fake table scripts the ordering, so
+  the recorder's start/stop failure paths run at tier 0. The real-time
+  `record` row remains the hardware acceptance check.
 
 ## Editor architecture
 
 `src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
 pure view, trim/scrub sessions and cut-transition decisions; `src/scene` owns the
-output-time frame plan and the export segment projection; `src/editor.odin` owns
-preview, playback and the custom timeline node; `src/export/` consumes
-`scene.segments` for the same ranges. See [`editor.md`](editor.md) for the full
-model and formulas.
+output-time frame plan and the export segment projection; `src/app_actions` owns
+the capture source picker (mode, selection clamps, refresh identity and
+missing-source status); `src/editor.odin` owns preview, playback and the custom
+timeline node; `src/export/` consumes `scene.segments` for the same ranges. See
+[`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
@@ -236,17 +245,21 @@ which code can run where.
 | 1 | `cap-studio-headless.exe` over the software and process cases | Odin, FFmpeg |
 | 2 | `cap-studio.exe` over window, DXVA, audio and editor wiring | BUI build, GPU; a window for some rows |
 
-`src/model`, `src/editor_state`, `src/scene`, `src/player_state`,
+`src/model`, `src/editor_state`, `src/app_actions`, `src/scene`, `src/player_state`,
 `src/playback_engine`, `src/media`, `src/ppm`, `src/audio_ring`,
-`src/audio_sink`, `src/scrub`,
+`src/audio_sink`, `src/scrub`, `src/job`,
 `src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
 `src/export`, `src/audio_graph`, `src/preview_policy`,
 `src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
 `src/settings`, `src/harness`, `src/testargs`, `src/thumbs`, `src/headless`,
 `src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
-`src/recorder/pacing`, `src/recorder/session_state` and `src/recorder/loop` are
+`src/recorder/pacing`, `src/recorder/session_state`,
+`src/recorder/session_engine` and `src/recorder/loop` are
 real packages with `@(test)` suites where the code is pure; `src/render_check` is
-pure image comparison. `export` imports `audio_graph`, `ffmpeg`,
+pure image comparison. Background work has one lifecycle: `src/job` owns the
+start/finish/take-once state, the cancel latch, owned output/error strings, the
+elapsed clock and the autosave policy; `export_job.odin` keeps the export thread,
+the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`. `export` imports `audio_graph`, `ffmpeg`,
 `model` and `scene` only, so it never links BUI, DXGI, Media Foundation or miniaudio, and it
 consumes `model.Timeline`/`scene.Segment` directly instead of mirroring them.
 `preview_policy` owns the preview width, rate and frame index; `preview_audio_engine`
@@ -268,9 +281,13 @@ fallback selection; `ppm` owns the PPM header/framing and ARGB packing;
 free of BUI and win32. `player.odin` keeps only the BUI node, the MF adapter and
 the thread hooks, `decode.odin` keeps the scrub node, MF adapter and imbuf
 conversion, `preview_audio.odin` keeps the miniaudio adapter over `audio_sink`,
-and `src/child` is the only process-creation site (spawn, read, kill, reap); a
+and `src/child` is the only process-creation site (spawn, read, kill, reap,
+capture); a
 tier-0 source scan fails a direct `os2.process_start` or a `core:os.open`
-outside the directory reader.
+outside the directory reader. The recorder's start/stop sequence is
+`src/recorder/session_engine` over a port table; its fake suite covers the
+readiness handshake timeout, every partial-release path, the stop ordering and
+the mux/rename cleanup, so `session.odin` is adapters only.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
@@ -322,7 +339,11 @@ verification are described in [`testing.md`](testing.md).
   scan also allows `core:os.open` only in the directory reader and test files.
   `os2.pipe` also marks both ends inheritable and its `File` does not expose the
   handle, so `src/child` ends a stream from the child's exit state instead of
-  waiting for EOF; that is why the poll path exists.
+  waiting for EOF; that is why the poll path exists. The Odin `os2` process API
+  leaks the `CreateProcessW` thread handle (it exposes only the process handle),
+  so each spawn costs one handle until the process exits; `child.run_capture`
+  at least closes the process handle, which `os2.process_exec` did not, and the
+  `lifecycle` row gates application-owned resources rather than total handles.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - `src/editor.odin`, `src/playback_engine`, `src/decode.odin` and
@@ -339,9 +360,10 @@ verification are described in [`testing.md`](testing.md).
   (session slots, step-driven FFmpeg reader pump, activation and position),
   `scrub` (requests, cache, session reuse and session matching),
   `media` (source port and fallback), `audio_ring` (sample ring and starvation),
-  `audio_graph`, `capture_options`, `recorder/audio_align`,
-  `recorder/pacing` and `recorder/session_state`; `main` applies them and keeps
-  the BUI wiring. The player's
+  `audio_graph`, `capture_options`, `app_actions` (source picker and status),
+  `job` (background lifecycle and autosave), `recorder/audio_align`,
+  `recorder/pacing`, `recorder/session_state` and `recorder/session_engine`;
+  `main` applies them and keeps the BUI wiring. The player's
   reader, clock, threads and both adapters are behind `media`/`playback_engine`
   and exercised at tier 0/1 with fakes and a real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
@@ -350,7 +372,8 @@ verification are described in [`testing.md`](testing.md).
   `scrub-engine` at tier 1), the playback device is behind `src/audio_sink`, and
   the preview audio pump is in `src/preview_audio_engine` (tier-0 fakes plus
   `preview-audio-engine` at tier 1). The capture session's start/stop decisions
-  are in `src/recorder/session_state`, and its frame/encoder pacing, eviction
+  are planned in `src/recorder/session_state` and executed in
+  `src/recorder/session_engine`, and its frame/encoder pacing, eviction
   and repeat loop is `src/recorder/loop` (tier 0 plus `record-engine` at tier 1);
   the DXGI/WGC, miniaudio and FFmpeg adapters still need a tier-2 machine. Plan
   item 9 tracks the remaining adapters.

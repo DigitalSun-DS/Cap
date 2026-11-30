@@ -12,8 +12,7 @@ import "base:runtime"
 
 import "audio_align"
 import "loop"
-import "pacing"
-import "session_state"
+import "session_engine"
 import "wav"
 
 Start_Options :: struct {
@@ -37,30 +36,23 @@ Session_Stats :: struct {
 }
 
 Session :: struct {
-	active:          bool,
-	options:         Start_Options,
-	enc:             Encoder,
-	mic:             Mic,
-	system_audio:    System_Audio,
-	capture:         Capture,
-	loop:            loop.Loop,
-	worker:          ^thread.Thread,
-	enc_worker:      ^thread.Thread,
-	stop:            b32,
-	ready:           i32,
-	go:              b32,
-	encoder_failed:  b32,
-	capture_error:   [512]u8,
-	encoder_name:    string,
-	output_width:    int,
-	output_height:   int,
-	device_tick:     time.Tick,
-	start_tick:      time.Tick,
-	started:         time.Time,
-	final_path:      string,
-	video_path:      string,
-	audio_path:      string,
-	note:            string,
+	options:        Start_Options,
+	engine:         session_engine.State,
+	enc:            Encoder,
+	mic:            Mic,
+	system_audio:   System_Audio,
+	capture:        Capture,
+	loop:           loop.Loop,
+	worker:         ^thread.Thread,
+	enc_worker:     ^thread.Thread,
+	stop:           b32,
+	ready:          i32,
+	go:             b32,
+	capture_error:  [512]u8,
+	port_error:     [256]u8,
+	device_tick:    time.Tick,
+	start_tick:     time.Tick,
+	started:        time.Time,
 }
 
 session: Session
@@ -76,6 +68,20 @@ recordings_dir :: proc() -> string {
 	}
 	_ = os.make_directory(dir)
 	return dir
+}
+
+session_stamp :: proc() -> string {
+	t := time.now()
+	hour, minute, second := time.clock(t)
+	return fmt.aprintf(
+		"%04d%02d%02d-%02d%02d%02d",
+		time.year(t),
+		int(time.month(t)),
+		time.day(t),
+		hour,
+		minute,
+		second,
+	)
 }
 
 capture_loop_frame :: proc(data: rawptr) -> []u8 {
@@ -175,40 +181,253 @@ stop_encoder_worker :: proc() {
 	}
 }
 
-timestamped_name :: proc(prefix: string, ext: string) -> string {
-	t := time.now()
-	hour, minute, second := time.clock(t)
-	return fmt.aprintf(
-		"%s-%04d%02d%02d-%02d%02d%02d%s",
-		prefix,
-		time.year(t),
-		int(time.month(t)),
-		time.day(t),
-		hour,
-		minute,
-		second,
-		ext,
+port_error_text :: proc(s: ^Session, format: string, args: ..any) -> string {
+	text := fmt.bprintf(s.port_error[:], format, ..args)
+	return text
+}
+
+session_spawn_capture :: proc(data: rawptr) -> bool {
+	s := cast(^Session)data
+	s.worker = thread.create(capture_worker)
+	if s.worker == nil {
+		return false
+	}
+	thread.start(s.worker)
+	return true
+}
+
+session_capture_ready :: proc(data: rawptr) -> session_engine.Ready {
+	s := cast(^Session)data
+	switch sync.atomic_load(&s.ready) {
+	case 0:
+		return .Waiting
+	case 1:
+		return .Ready
+	}
+	return .Failed
+}
+
+session_capture_error :: proc(data: rawptr) -> string {
+	s := cast(^Session)data
+	return string(cstring(&s.capture_error[0]))
+}
+
+session_capture_size :: proc(data: rawptr) -> session_engine.Size {
+	s := cast(^Session)data
+	return {w = s.capture.width, h = s.capture.height}
+}
+
+session_stop_capture_worker :: proc(data: rawptr) {
+	stop_worker()
+}
+
+session_signal_go :: proc(data: rawptr, go: bool) {
+	s := cast(^Session)data
+	sync.atomic_store(&s.go, b32(go))
+}
+
+session_start_encoder :: proc(
+	data: rawptr,
+	video: string,
+	src, out: session_engine.Size,
+	fps: int,
+) -> (
+	name: string,
+	err: string,
+) {
+	s := cast(^Session)data
+	enc, start_err := encoder_start(
+		video,
+		src.w,
+		src.h,
+		out.w,
+		out.h,
+		fps,
+		s.options.encoder,
+	)
+	if start_err != "" {
+		return "", start_err
+	}
+	s.enc = enc
+	return encoder_kind_name(enc.kind), ""
+}
+
+session_abort_encoder :: proc(data: rawptr) {
+	s := cast(^Session)data
+	encoder_abort(&s.enc)
+}
+
+session_finish_encoder :: proc(data: rawptr) -> (ok: bool, err: string) {
+	s := cast(^Session)data
+	return encoder_finish(&s.enc)
+}
+
+session_encoder_frames :: proc(data: rawptr) -> int {
+	s := cast(^Session)data
+	return sync.atomic_load(&s.loop.encoded)
+}
+
+session_init_loop :: proc(data: rawptr, frame_bytes: int, fps: int) {
+	s := cast(^Session)data
+	loop.init(
+		&s.loop,
+		frame_bytes,
+		fps,
+		{
+			data = rawptr(&s.capture),
+			frame = capture_loop_frame,
+			lost = capture_loop_lost,
+			error = capture_loop_error,
+		},
+		{data = rawptr(&s.enc), write = encoder_loop_write},
 	)
 }
 
-session_start :: proc(options: Start_Options) -> (path: string, err: string) {
-	plan := session_state.start_plan({
-		fps = options.fps,
-		max_height = options.max_height,
-		active = session.active,
-	})
-	if !plan.ok {
-		return "", plan.err
-	}
-	opts := options
-	opts.fps = plan.fps
-	opts.max_height = plan.max_height
+session_finish_loop :: proc(data: rawptr, final_frames: int) {
+	s := cast(^Session)data
+	loop.finish(&s.loop, final_frames)
+}
 
-	session.options = opts
-	session.note = ""
-	session.encoder_name = ""
-	session.output_width = 0
-	session.output_height = 0
+session_destroy_loop :: proc(data: rawptr) {
+	s := cast(^Session)data
+	loop.destroy(&s.loop)
+}
+
+session_start_audio :: proc(data: rawptr) -> (mic_err, system_err: string) {
+	s := cast(^Session)data
+	s.device_tick = time.tick_now()
+	mic_err = ""
+	if s.options.mic {
+		mic_err = mic_start(&s.mic, s.options.mic_device, s.device_tick)
+	}
+	system_err = ""
+	if s.options.system_audio {
+		system_err = system_audio_start(&s.system_audio, s.options.system_device, s.device_tick)
+	}
+	return mic_err, system_err
+}
+
+session_stop_audio :: proc(data: rawptr) {
+	s := cast(^Session)data
+	system_audio_stop(&s.system_audio)
+	mic_stop(&s.mic)
+}
+
+session_release_audio :: proc(data: rawptr) {
+	s := cast(^Session)data
+	mic_free(&s.mic)
+	system_audio_free(&s.system_audio)
+}
+
+session_audio_timing :: proc(data: rawptr) -> session_engine.Audio_Timing {
+	s := cast(^Session)data
+	pre_roll_ns := time.duration_nanoseconds(time.tick_diff(s.device_tick, s.start_tick))
+	return {
+		mic_first_ns = sync.atomic_load(&s.mic.first_offset_ns),
+		system_first_ns = sync.atomic_load(&s.system_audio.first_offset_ns),
+		pre_roll_ns = pre_roll_ns,
+	}
+}
+
+session_mic_samples :: proc(data: rawptr) -> []i16 {
+	s := cast(^Session)data
+	return mic_samples(&s.mic)
+}
+
+session_system_samples :: proc(data: rawptr) -> []i16 {
+	s := cast(^Session)data
+	return system_audio_samples(&s.system_audio)
+}
+
+session_spawn_encoder_worker :: proc(data: rawptr) -> bool {
+	s := cast(^Session)data
+	s.start_tick = s.engine.start_ns
+	s.enc_worker = thread.create(encoder_worker)
+	if s.enc_worker == nil {
+		return false
+	}
+	thread.start(s.enc_worker)
+	return true
+}
+
+session_join_encoder_worker :: proc(data: rawptr) {
+	stop_encoder_worker()
+}
+
+session_write_wav :: proc(
+	data: rawptr,
+	path: string,
+	samples: []i16,
+	channels: int,
+	rate: int,
+) -> string {
+	s := cast(^Session)data
+	if err := wav.write_wav(path, samples, u16(channels), u32(rate)); err != nil {
+		return port_error_text(s, "audio: %v", err)
+	}
+	return ""
+}
+
+session_mux :: proc(
+	data: rawptr,
+	video, audio, final: string,
+) -> (
+	ok: bool,
+	err: string,
+) {
+	return mux_audio(video, audio, final)
+}
+
+session_move_file :: proc(data: rawptr, from, to: string) -> string {
+	s := cast(^Session)data
+	if err := os.rename(from, to); err != nil {
+		return port_error_text(s, "%v", err)
+	}
+	return ""
+}
+
+session_remove_file :: proc(data: rawptr, path: string) {
+	_ = os.remove(path)
+}
+
+session_clock_ns :: proc(data: rawptr) -> time.Tick {
+	return time.tick_now()
+}
+
+session_ports :: proc() -> session_engine.Ports {
+	return {
+		data = rawptr(&session),
+		spawn_capture = session_spawn_capture,
+		capture_ready = session_capture_ready,
+		capture_error = session_capture_error,
+		capture_size = session_capture_size,
+		stop_capture_worker = session_stop_capture_worker,
+		signal_go = session_signal_go,
+		start_encoder = session_start_encoder,
+		abort_encoder = session_abort_encoder,
+		finish_encoder = session_finish_encoder,
+		encoder_frames = session_encoder_frames,
+		spawn_encoder_worker = session_spawn_encoder_worker,
+		join_encoder_worker = session_join_encoder_worker,
+		init_loop = session_init_loop,
+		finish_loop = session_finish_loop,
+		destroy_loop = session_destroy_loop,
+		start_audio = session_start_audio,
+		stop_audio = session_stop_audio,
+		release_audio = session_release_audio,
+		audio_timing = session_audio_timing,
+		mic_samples = session_mic_samples,
+		system_samples = session_system_samples,
+		write_wav = session_write_wav,
+		mux = session_mux,
+		move_file = session_move_file,
+		remove_file = session_remove_file,
+		clock_ns = session_clock_ns,
+	}
+}
+
+session_start :: proc(options: Start_Options) -> (path: string, err: string) {
+	session.options = options
 	session.mic.first_offset_ns = 0
 	session.mic.origin = {}
 	session.system_audio.first_offset_ns = 0
@@ -216,254 +435,56 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	sync.atomic_store(&session.ready, i32(0))
 	sync.atomic_store(&session.go, false)
 	sync.atomic_store(&session.stop, false)
-	sync.atomic_store(&session.encoder_failed, false)
 	session.capture_error[0] = 0
 
 	dir := recordings_dir()
-	video_path := filepath.join([]string{dir, timestamped_name(".recording", ".part.mp4")}) or_else ""
-	final_path := filepath.join([]string{dir, timestamped_name("capture", ".mp4")}) or_else ""
-	audio_path := filepath.join([]string{dir, timestamped_name(".recording", ".part.wav")}) or_else ""
-	if video_path == "" || final_path == "" || audio_path == "" {
-		return "", "could not build the output path"
+	defer delete(dir)
+	stamp := session_stamp()
+	defer delete(stamp)
+
+	ports := session_ports()
+	engine_options := session_engine.Options {
+		fps             = options.fps,
+		max_height      = options.max_height,
+		sample_rate     = AUDIO_SAMPLE_RATE,
+		mic_channels    = AUDIO_CHANNELS,
+		system_channels = SYSTEM_AUDIO_CHANNELS,
+		mic_limit       = AUDIO_MAX_SAMPLES,
+		system_limit    = SYSTEM_AUDIO_MAX_SAMPLES,
+	}
+	if start_err := session_engine.start(&session.engine, &ports, engine_options, dir, stamp); start_err != "" {
+		return "", start_err
 	}
 
-	session.worker = thread.create(capture_worker)
-	thread.start(session.worker)
-
-	deadline := time.now()
-	for sync.atomic_load(&session.ready) == 0 && time.since(deadline) < 5*time.Second {
-		time.sleep(2 * time.Millisecond)
+	for {
+		result, poll_err := session_engine.poll(&session.engine, &ports)
+		switch result {
+		case .Waiting:
+			time.sleep(2 * time.Millisecond)
+		case .Ready:
+			session.started = time.now()
+			return session.engine.paths.final, ""
+		case .Failed:
+			return "", poll_err
+		}
 	}
-	ready := sync.atomic_load(&session.ready)
-	if ready == 0 {
-		stop_worker()
-		return "", "capture initialization timed out"
-	}
-	if ready == 2 {
-		stop_worker()
-		return "", string(cstring(&session.capture_error[0]))
-	}
-
-	src_w := session.capture.width
-	src_h := session.capture.height
-	out_w, out_h := session_state.output_size(src_w, src_h, opts.max_height)
-	if out_w < 2 || out_h < 2 {
-		stop_worker()
-		return "", "the capture source has an invalid size"
-	}
-
-	enc, enc_err := encoder_start(
-		video_path,
-		src_w,
-		src_h,
-		out_w,
-		out_h,
-		opts.fps,
-		opts.encoder,
-	)
-	if enc_err != "" {
-		stop_worker()
-		return "", enc_err
-	}
-
-	session.enc = enc
-	session.encoder_name = encoder_kind_name(enc.kind)
-	session.output_width = out_w
-	session.output_height = out_h
-	session.final_path = final_path
-	session.video_path = video_path
-	session.audio_path = audio_path
-	loop.init(
-		&session.loop,
-		src_w * src_h * 4,
-		opts.fps,
-		{
-			data = rawptr(&session.capture),
-			frame = capture_loop_frame,
-			lost = capture_loop_lost,
-			error = capture_loop_error,
-		},
-		{data = rawptr(&session.enc), write = encoder_loop_write},
-	)
-
-	session.device_tick = time.tick_now()
-	mic_err := ""
-	if opts.mic {
-		mic_err = mic_start(&session.mic, opts.mic_device, session.device_tick)
-	}
-	system_err := ""
-	if opts.system_audio {
-		system_err = system_audio_start(
-			&session.system_audio,
-			opts.system_device,
-			session.device_tick,
-		)
-	}
-	session.note = session_state.start_note(mic_err, system_err)
-
-	session.start_tick = time.tick_now()
-	session.started = time.now()
-	session.enc_worker = thread.create(encoder_worker)
-	if session.enc_worker == nil {
-		stop_worker()
-		mic_free(&session.mic)
-		system_audio_free(&session.system_audio)
-		loop.destroy(&session.loop)
-		encoder_abort(&session.enc)
-		return "", "could not start the encoder worker"
-	}
-	thread.start(session.enc_worker)
-	session.active = true
-	sync.atomic_store(&session.go, true)
-	return final_path, ""
 }
 
 session_stop :: proc() -> (path: string, err: string) {
-	if !session.active {
-		return "", "not recording"
+	ports := session_ports()
+	stop_path, stop_err := session_engine.stop(&session.engine, &ports)
+	if stop_err != "" {
+		return "", stop_err
 	}
-
-	stop_tick := time.tick_now()
-	final_frames := pacing.frames_for_span(
-		time.tick_diff(session.start_tick, stop_tick),
-		session.options.fps,
-	)
-	loop.finish(&session.loop, final_frames)
-	stop_worker()
-	system_audio_stop(&session.system_audio)
-	mic_stop(&session.mic)
-	stop_encoder_worker()
-
-	enc_frames := sync.atomic_load(&session.loop.encoded)
-	loop.destroy(&session.loop)
-	encoded, enc_err := encoder_finish(&session.enc)
-	if !encoded {
-		mic_free(&session.mic)
-		system_audio_free(&session.system_audio)
-		_ = os.remove(session.video_path)
-		session.active = false
-		return "", enc_err
-	}
-	if enc_frames == 0 {
-		mic_free(&session.mic)
-		system_audio_free(&session.system_audio)
-		_ = os.remove(session.video_path)
-		session.active = false
-		return "", "no frames were captured"
-	}
-
-	capture_note := ""
-	if session.capture_error[0] != 0 {
-		message := string(cstring(&session.capture_error[0]))
-		if message != "" {
-			capture_note = message
-		}
-	}
-
-	pre_roll_ns := time.duration_nanoseconds(time.tick_diff(session.device_tick, session.start_tick))
-	mic_lead := audio_align.audio_lead_frames(
-		sync.atomic_load(&session.mic.first_offset_ns),
-		pre_roll_ns,
-	)
-	system_lead := audio_align.audio_lead_frames(
-		sync.atomic_load(&session.system_audio.first_offset_ns),
-		pre_roll_ns,
-	)
-
-	mic_data := mic_samples(&session.mic)
-	system_data := system_audio_samples(&session.system_audio)
-
-	mic_aligned := mic_data
-	system_aligned := system_data
-	mic_allocated := false
-	system_allocated := false
-	if len(mic_data) > 0 {
-		mic_aligned, mic_allocated = audio_align.audio_align(mic_data, mic_lead, AUDIO_CHANNELS)
-	}
-	if len(system_data) > 0 {
-		system_aligned, system_allocated = audio_align.audio_align(
-			system_data,
-			system_lead,
-			SYSTEM_AUDIO_CHANNELS,
-		)
-	}
-
-	plan := session_state.stop_plan({
-		fps = session.options.fps,
-		encoded_frames = enc_frames,
-		sample_rate = AUDIO_SAMPLE_RATE,
-		mic_channels = AUDIO_CHANNELS,
-		system_channels = SYSTEM_AUDIO_CHANNELS,
-		mic_samples = len(mic_data),
-		system_samples = len(system_data),
-		mic_limit = AUDIO_MAX_SAMPLES,
-		system_limit = SYSTEM_AUDIO_MAX_SAMPLES,
-		capture_error = capture_note,
-		mic_aligned_samples = len(mic_aligned),
-		system_aligned_samples = len(system_aligned),
-	})
-
-	samples := mic_aligned
-	mixed: []i16
-	if plan.use_system_mix {
-		mixed = audio_align.mix_mic_system(
-			mic_aligned,
-			system_aligned,
-			max(mic_lead, 0),
-			max(system_lead, 0),
-		)
-		samples = mixed
-	}
-	samples = samples[:session_state.trimmed_samples(len(samples), plan.max_samples)]
-	has_audio := plan.has_audio
-	if plan.note != "" {
-		session.note = plan.note
-	}
-	if has_audio {
-		if wav_err := wav.write_wav(session.audio_path, samples, plan.channels, AUDIO_SAMPLE_RATE); wav_err != nil {
-			session.note = fmt.tprintf("audio: %v", wav_err)
-			has_audio = false
-		}
-	}
-	if mixed != nil {
-		delete(mixed)
-	}
-	if mic_allocated {
-		delete(mic_aligned)
-	}
-	if system_allocated {
-		delete(system_aligned)
-	}
-	mic_free(&session.mic)
-	system_audio_free(&session.system_audio)
-
-	final := session.final_path
-	if has_audio {
-		ok, mux_err := mux_audio(session.video_path, session.audio_path, final)
-		_ = os.remove(session.audio_path)
-		_ = os.remove(session.video_path)
-		if !ok {
-			session.active = false
-			return "", mux_err
-		}
-	} else {
-		_ = os.remove(session.audio_path)
-		if rename_err := os.rename(session.video_path, final); rename_err != nil {
-			session.active = false
-			return "", fmt.tprintf("rename: %v", rename_err)
-		}
-	}
-
-	session.active = false
-	return final, ""
+	return stop_path, ""
 }
 
 session_active :: proc() -> bool {
-	return session.active
+	return session.engine.active
 }
 
 session_seconds :: proc() -> int {
-	if !session.active {
+	if !session.engine.active {
 		return 0
 	}
 	return int(time.duration_seconds(time.since(session.started)))
@@ -491,13 +512,13 @@ session_stats :: proc() -> Session_Stats {
 }
 
 session_note :: proc() -> string {
-	return session.note
+	return session_engine.note_text(&session.engine)
 }
 
 session_encoder_name :: proc() -> string {
-	return session.encoder_name
+	return session.engine.encoder_name
 }
 
 session_size :: proc() -> (int, int) {
-	return session.output_width, session.output_height
+	return session.engine.width, session.engine.height
 }

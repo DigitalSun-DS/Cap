@@ -50,6 +50,44 @@ test_width_for_cap_zero :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_scrub_width_no_box :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0), width_for(1920, 1080, 0), "no box uses the preview width")
+	expect_equal(t, scrub_width(1080, 1920, 640, 0, 0), width_for(1080, 1920, 640), "a zero box width keeps the preview width")
+	expect_equal(t, scrub_width(1920, 1080, 800, 1920, 0), width_for(1920, 1080, 800), "a zero box height keeps the preview width")
+}
+
+@(test)
+test_scrub_width_narrow_box :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(1920, 1080, 0, 200, 200), SCRUB_MIN_WIDTH, "a narrow box clamps up to the scrub minimum")
+	expect_equal(t, scrub_width(1920, 1080, 800, 100, 100), SCRUB_MIN_WIDTH, "the minimum wins over a narrow box with a smaller cap")
+	expect_equal(t, scrub_width(1080, 1920, 0, 340, 800), 340, "a box with positive room keeps the contained width")
+}
+
+@(test)
+test_scrub_width_wide_box :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(1920, 1080, 800, 4000, 4000), 800, "a box wider than the preview keeps the cap width")
+	expect_equal(t, scrub_width(1920, 1080, 0, 4000, 1000), 1280, "a box wider than 1280 keeps the default width")
+	expect_equal(t, scrub_width(1920, 1080, 0, 4000, 200), 354, "a wide box with a low height bounds the width")
+}
+
+@(test)
+test_scrub_width_even_rounding :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(0, 0, 641, 0, 0), 640, "an odd cap is rounded down without a box")
+	expect_equal(t, scrub_width(1920, 1080, 0, 641, 4000), 640, "an odd contained width is rounded down")
+	expect_equal(t, scrub_width(0, 0, 1, 0, 0), 2, "the scrub width never drops below 2")
+}
+
+@(test)
+test_scrub_width_invalid_dimensions :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(0, 0, 0, 400, 400), 1280, "unknown source dimensions skip the box")
+	expect_equal(t, scrub_width(0, 1080, 0, 400, 400), 1280, "a zero source width skips the box")
+	expect_equal(t, scrub_width(1920, 0, 0, 400, 400), 1280, "a zero source height skips the box")
+	expect_equal(t, scrub_width(-1920, 1080, 0, 400, 400), 1280, "a negative source width skips the box")
+	expect_equal(t, scrub_width(1920, 1080, 0, -400, 400), 1280, "a negative box width skips the box")
+	expect_equal(t, scrub_width(1920, 1080, 0, 400, -400), 1280, "a negative box height skips the box")
+}
+
+@(test)
 test_rate :: proc(t: ^testing.T) {
 	expect_near(t, rate(math.nan_f64()), 30, "nan fps falls back to 30")
 	expect_near(t, rate(math.inf_f64(1)), 30, "infinite fps falls back to 30")

@@ -43,7 +43,10 @@ change the Rust desktop app; it adds a parallel implementation under
   `--run-suite` and `--all-tiers` are the machine interface. Windowless app
   cases (`--shot`, `--render-test`, `--commands-test`) render and edit without a
   window; the `render` scenes compare against committed goldens with per-scene
-  diff artifacts. Unknown arguments exit 2 instead of opening the UI. Tiers, gates and the registry are
+  diff artifacts. The `ui` and `lifecycle` rows drive real windowless app
+  wiring: source toggles, record guards, device dropdowns, and repeated
+  open/unload cycles with a live-resource gate. Unknown arguments exit 2
+  instead of opening the UI. Tiers, gates and the registry are
   specified in [`docs/testing.md`](docs/testing.md); the mode catalogue is under
   Build.
 - See [`docs/rust-parity.md`](docs/rust-parity.md) for the Rust comparison,
@@ -123,6 +126,8 @@ Requirements:
 # pure package tests: no build, window, GPU or FFmpeg
 odin test src/model        # timeline math, project JSON, playback selection
 odin test src/editor_state # timeline view math, hit testing, trim sessions, cut transitions
+odin test src/app_actions  # source picker, selection clamps and capture status
+odin test src/job          # background job lifecycle and autosave policy
 odin test src/options      # CAP_* environment parsing and defaults
 odin test src/cli          # shared argument parsing and defaults
 odin test src/ffmpeg       # tool names and encoder arguments
@@ -131,6 +136,7 @@ odin test src/cap_project  # Cap import/write, path remap, non-destructive write
 odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
 odin test src/history      # undo/redo snapshots
 odin test src/recorder/queue # bounded capture queue eviction and release
+odin test src/recorder/session_engine # capture start/stop sequence, cleanup and paths
 odin test src/recorder/wav   # WAV header and sample count
 odin test src/recorder/audio_align # mic/system offsets, pad/trim and mixing
 odin test src/recorder/pacing      # CFR frame counts and encoder tick grid
@@ -190,6 +196,8 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --shot
 .\.build\cap-studio.exe --render-test
 .\.build\cap-studio.exe --commands-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --ui-test
+.\.build\cap-studio.exe --lifecycle-test --open-project "C:\path\to\two-source.capodin.json"
 .\.build\cap-studio.exe --list-sources
 .\.build\cap-studio.exe --record-test --record-seconds 2
 .\.build\cap-studio.exe --record-test --record-window "Notepad" --record-seconds 2
@@ -347,6 +355,8 @@ src/harness/           registry-driven test tiers, gates, JSON results, --list-t
 src/testargs/          shared CLI/test argument defaults and gate list
 src/model/             pure timeline/project/playback math, @(test) suites
 src/editor_state/      view math, hit testing, input->action mapping, trim/scrub sessions, cut transitions, transport, @(test)
+src/app_actions/       source picker, selection clamps and capture status, @(test)
+src/job/               background job lifecycle and autosave policy, @(test)
 src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
 src/player_state/      pure player queue selection, draining and stage matching, @(test)
 src/playback_engine/   player pump, staged cut, clock and audio-start decisions, @(test)
@@ -381,7 +391,10 @@ src/area_select.odin   full-screen layered area selector
 src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
 src/recorder/loop/     capture/encoder pacing, eviction and frame repeat over ports, @(test)
 src/recorder/queue/    bounded CFR capture queue, @(test)
+src/recorder/session_engine/ capture start/stop sequence, cleanup and paths over ports, @(test)
 src/recorder/session_state/ capture start/stop planning, output size and notes, @(test)
+src/lifecycle_test.odin windowless open/unload cycles with a live-resource gate
+src/ui_dispatch_test.odin windowless source toggles, record guards and device dropdowns
 src/render.odin        offscreen raster capture, PNG I/O and golden comparison
 src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
 src/render_check/      RGBA image comparison and diff images, @(test)

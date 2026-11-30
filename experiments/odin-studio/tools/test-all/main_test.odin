@@ -5,6 +5,7 @@ import "core:testing"
 import "../../src/audio_graph"
 import "../../src/audio_ring"
 import "../../src/audio_sink"
+import "../../src/app_actions"
 import "../../src/cap_project"
 import "../../src/capture_options"
 import "../../src/child"
@@ -14,6 +15,7 @@ import "../../src/export"
 import "../../src/ffmpeg"
 import "../../src/harness"
 import "../../src/history"
+import "../../src/job"
 import "../../src/media"
 import "../../src/model"
 import "../../src/options"
@@ -26,6 +28,7 @@ import "../../src/recorder/audio_align"
 import "../../src/recorder/loop"
 import "../../src/recorder/pacing"
 import "../../src/recorder/queue"
+import "../../src/recorder/session_engine"
 import "../../src/recorder/session_state"
 import "../../src/recorder/wav"
 import "../../src/render_check"
@@ -39,6 +42,7 @@ SUITE_PATHS :: [?]string {
 	audio_graph.SUITE_PATH,
 	audio_ring.SUITE_PATH,
 	audio_sink.SUITE_PATH,
+	app_actions.SUITE_PATH,
 	cap_project.SUITE_PATH,
 	capture_options.SUITE_PATH,
 	child.SUITE_PATH,
@@ -48,6 +52,7 @@ SUITE_PATHS :: [?]string {
 	ffmpeg.SUITE_PATH,
 	harness.SUITE_PATH,
 	history.SUITE_PATH,
+	job.SUITE_PATH,
 	media.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
@@ -60,6 +65,7 @@ SUITE_PATHS :: [?]string {
 	loop.SUITE_PATH,
 	pacing.SUITE_PATH,
 	queue.SUITE_PATH,
+	session_engine.SUITE_PATH,
 	session_state.SUITE_PATH,
 	wav.SUITE_PATH,
 	render_check.SUITE_PATH,

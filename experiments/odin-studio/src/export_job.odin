@@ -11,20 +11,16 @@ import "base:runtime"
 
 import "bui"
 import "export"
+import "job"
 import "model"
 import "recorder"
 
 Export_Job :: struct {
-	running: b32,
-	done:    b32,
-	ok:      b32,
 	thread:  ^thread.Thread,
 	timeline: model.Timeline,
-	output:  string,
-	error:   string,
-	started: time.Time,
 	mutex:   sync.Mutex,
 	control: export.Render_Control,
+	engine:  job.Engine,
 }
 
 export_job: Export_Job
@@ -35,73 +31,103 @@ export_job_configure :: proc(options: export.Export_Options) {
 }
 
 export_job_active :: proc() -> bool {
-	return bool(sync.atomic_load(&export_job.running))
+	sync.lock(&export_job.mutex)
+	defer sync.unlock(&export_job.mutex)
+	return job.active(&export_job.engine)
 }
 
 export_job_seconds :: proc() -> int {
-	if !export_job_active() || export_job.started._nsec == 0 {
-		return 0
-	}
-	return int(time.duration_seconds(time.since(export_job.started)))
+	sync.lock(&export_job.mutex)
+	defer sync.unlock(&export_job.mutex)
+	return job.elapsed_seconds(&export_job.engine, time.time_to_unix_nano(time.now()))
 }
 
 export_job_progress :: proc() -> f64 {
-	if !export_job_active() {
-		return 0
-	}
-	return export.control_progress(&export_job.control)
+	sync.lock(&export_job.mutex)
+	defer sync.unlock(&export_job.mutex)
+	return job.progress(&export_job.engine)
 }
 
 export_job_cancel :: proc() {
 	if !export_job_active() {
 		return
 	}
-	export.control_cancel(&export_job.control)
+	sync.lock(&export_job.mutex)
+	defer sync.unlock(&export_job.mutex)
+	job.request_cancel(&export_job.engine)
+}
+
+export_job_port :: proc() -> job.Port {
+	return {
+		ctx = rawptr(&export_job),
+		control = rawptr(&export_job.control),
+		run = export_job_port_run,
+		cancel = export_job_port_cancel,
+		progress = export_job_port_progress,
+		cancelled = export_job_port_cancelled,
+	}
+}
+
+export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
+	entry := cast(^Export_Job)ctx
+	if entry == nil {
+		return false, fmt.aprintf("no export job")
+	}
+	return export.render_controlled(
+		entry.timeline.sources[:],
+		entry.timeline.clips[:],
+		entry.engine.output,
+		cast(^export.Render_Control)control,
+		export_job_options,
+	)
+}
+
+export_job_port_cancel :: proc(ctx, control: rawptr) {
+	export.control_cancel(cast(^export.Render_Control)control)
+}
+
+export_job_port_progress :: proc(ctx, control: rawptr) -> f64 {
+	return export.control_progress(cast(^export.Render_Control)control)
+}
+
+export_job_port_cancelled :: proc(ctx, control: rawptr) -> bool {
+	return export.control_cancelled(cast(^export.Render_Control)control)
 }
 
 export_worker :: proc(t: ^thread.Thread) {
 	context = runtime.default_context()
-	job := cast(^Export_Job)t.data
-	if job == nil {
+	entry := cast(^Export_Job)t.data
+	if entry == nil {
 		return
 	}
 
-	sources := job.timeline.sources[:]
-	clips := job.timeline.clips[:]
-	ok, err := export.render_controlled(sources, clips, job.output, &job.control, export_job_options)
-	sync.lock(&job.mutex)
-	job.ok = b32(ok)
-	job.error = err
-	sync.unlock(&job.mutex)
-	sync.atomic_store(&job.done, true)
+	ok, err := job.port_run(&entry.engine.port)
+	sync.lock(&entry.mutex)
+	job.finish(&entry.engine, ok, err)
+	sync.unlock(&entry.mutex)
+	if err != "" {
+		delete(err)
+	}
 }
 
 export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool, err: string) {
-	if export_job_active() {
-		return false, "an export is already running"
+	started, start_err := job.start(&export_job.engine, output)
+	if !started {
+		return false, start_err
 	}
-	if output == "" {
-		return false, "no output path"
-	}
+	export_job.control = {}
+	job.bind(&export_job.engine, export_job_port())
 	if len(timeline.clips) == 0 {
+		job.shutdown(&export_job.engine)
 		return false, "nothing to export"
 	}
 
 	model.timeline_copy(&export_job.timeline, timeline)
-	export_job.output = strings.clone(output)
-	export_job.error = ""
-	export_job.ok = false
-	export_job.done = false
-	export_job.started = time.now()
-	export_job.control = {}
-	sync.atomic_store(&export_job.running, true)
-
+	job.begin(&export_job.engine, time.time_to_unix_nano(time.now()))
 	export_job.thread = thread.create(export_worker)
 	if export_job.thread == nil {
-		sync.atomic_store(&export_job.running, false)
+		job.shutdown(&export_job.engine)
 		model.timeline_clear(&export_job.timeline)
-		delete(export_job.output)
-		export_job.output = ""
 		return false, "could not start the export thread"
 	}
 	export_job.thread.data = rawptr(&export_job)
@@ -110,7 +136,10 @@ export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool
 }
 
 export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string) {
-	if !export_job_active() || !bool(sync.atomic_load(&export_job.done)) {
+	sync.lock(&export_job.mutex)
+	done, succeeded, path, text, _ := job.take(&export_job.engine)
+	sync.unlock(&export_job.mutex)
+	if !done {
 		return false, false, "", ""
 	}
 	if export_job.thread != nil {
@@ -118,50 +147,26 @@ export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string)
 		thread.destroy(export_job.thread)
 		export_job.thread = nil
 	}
-
-	sync.lock(&export_job.mutex)
-	ok = bool(export_job.ok)
-	if export_job.error != "" {
-		message = strings.clone(export_job.error)
-	}
-	sync.unlock(&export_job.mutex)
-
-	output = strings.clone(export_job.output)
 	model.timeline_clear(&export_job.timeline)
-	delete(export_job.output)
-	export_job.output = ""
-	if export_job.error != "" {
-		delete(export_job.error)
-		export_job.error = ""
-	}
-	sync.atomic_store(&export_job.done, false)
-	sync.atomic_store(&export_job.ok, false)
-	sync.atomic_store(&export_job.running, false)
-	return true, ok, output, message
+	return true, succeeded, path, text
 }
 
 export_job_shutdown :: proc() {
 	if !export_job_active() {
 		return
 	}
-	export.control_cancel(&export_job.control)
+	sync.lock(&export_job.mutex)
+	job.request_cancel(&export_job.engine)
+	sync.unlock(&export_job.mutex)
 	if export_job.thread != nil {
 		thread.join(export_job.thread)
 		thread.destroy(export_job.thread)
 		export_job.thread = nil
 	}
 	model.timeline_clear(&export_job.timeline)
-	if export_job.output != "" {
-		delete(export_job.output)
-		export_job.output = ""
-	}
-	if export_job.error != "" {
-		delete(export_job.error)
-		export_job.error = ""
-	}
-	sync.atomic_store(&export_job.done, false)
-	sync.atomic_store(&export_job.ok, false)
-	sync.atomic_store(&export_job.running, false)
+	sync.lock(&export_job.mutex)
+	job.shutdown(&export_job.engine)
+	sync.unlock(&export_job.mutex)
 }
 
 export_timeline :: proc() {
@@ -220,9 +225,9 @@ export_timeline :: proc() {
 }
 
 export_job_update :: proc() {
+	cancelled := job.cancel_requested(&export_job.engine)
 	finished, ok, output, message := export_job_poll()
 	if finished {
-		cancelled := export.control_cancelled(&export_job.control)
 		if editor.export_button != nil {
 			bui.set_str(editor.export_button, "text", "Export…")
 		}
@@ -242,7 +247,7 @@ export_job_update :: proc() {
 		return
 	}
 	if export_job_active() {
-		if export.control_cancelled(&export_job.control) {
+		if job.cancel_requested(&export_job.engine) {
 			set_status("Cancelling export…")
 		} else {
 			set_status("Exporting… %d%%", int(export_job_progress() * 100))

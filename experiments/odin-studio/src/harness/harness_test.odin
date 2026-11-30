@@ -193,6 +193,17 @@ test_skipped_result_bypasses_gates_and_reports_the_reason :: proc(t: ^testing.T)
 }
 
 @(test)
+test_window_not_drawing_uses_the_callback_rate :: proc(t: ^testing.T) {
+	testing.expect(t, window_not_drawing(15, 3, 0), "a throttled window presents no frames at 5 callbacks/s")
+	testing.expect(t, !window_not_drawing(180, 3, 0), "a healthy window at 60 callbacks/s is drawing")
+	testing.expect(t, !window_not_drawing(0, 3, 7), "a presented frame means the window is drawing")
+	testing.expect(t, !window_not_drawing(0, 0, 0), "a zero-length window cannot be classified")
+	testing.expect(t, window_not_drawing(0, 3, 0), "no callbacks over a measured window is not drawing")
+	testing.expect(t, !window_not_drawing(60, 3, 0), "20 callbacks/s meets the bar")
+	testing.expect(t, window_not_drawing(59, 3, 0), "19.7 callbacks/s stays below the bar")
+}
+
+@(test)
 test_gates_fail_a_result_without_the_metric :: proc(t: ^testing.T) {
 	result := Test_Result{name = "gated", tier = .Hardware, ok = true}
 	gate_list := [1]Gate{{name = "frames", min = 7, has_min = true}}

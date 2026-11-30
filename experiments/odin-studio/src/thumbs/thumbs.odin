@@ -28,6 +28,13 @@ Thumb_Set :: struct {
 	process:     os2.Process,
 	has_process: bool,
 	mutex:       sync.Mutex,
+	live_counted: bool,
+}
+
+thumbs_live: i32
+
+thumbs_live_count :: proc() -> int {
+	return int(sync.atomic_load(&thumbs_live))
 }
 
 thumbs_ready :: proc(set: ^Thumb_Set) -> bool {
@@ -159,6 +166,10 @@ thumbs_stop :: proc(set: ^Thumb_Set) {
 	if set.path != "" {
 		delete(set.path)
 	}
+	if set.live_counted {
+		_ = sync.atomic_sub(&thumbs_live, 1)
+		set.live_counted = false
+	}
 	set^ = {}
 }
 
@@ -191,4 +202,8 @@ thumbs_start :: proc(set: ^Thumb_Set, path: string, duration: f64) {
 	set.thread = thread.create(thumbs_worker)
 	set.thread.data = rawptr(set)
 	thread.start(set.thread)
+	if !set.live_counted {
+		_ = sync.atomic_add(&thumbs_live, 1)
+		set.live_counted = true
+	}
 }

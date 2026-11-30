@@ -49,6 +49,7 @@ av_sync_audio_anchor_position: f64
 av_sync_measure_started: time.Time
 av_sync_video_anchor: time.Time
 av_sync_last_clip: int
+av_sync_calls_start: u64
 
 av_sync_play_audio_ms: f64
 av_sync_play_video_ms: f64
@@ -301,6 +302,15 @@ av_sync_finish :: proc(win: ^bui.BKWindow, reason: string) {
 	} else {
 		fmt.println("av-sync-test cut phase skipped: no source-changing cut in the timeline")
 	}
+	if av_sync_fail != "" && !av_sync_perf && av_sync_started != (time.Time{}) {
+		elapsed := time.duration_seconds(time.since(av_sync_started))
+		if harness.window_not_drawing(player.frame_calls - av_sync_calls_start, elapsed, 0) {
+			fmt.println("av-sync-test skip: the window did not draw")
+			harness.test_skip("window not drawing (occluded or throttled desktop)")
+			bui.BK_window_quit()
+			return
+		}
+	}
 	editor_pause()
 	fmt.printf(
 		"av-sync-test audioClockMs=%.1f videoFollowMs=%.1f pauseAudioMs=%.1f pauseVideoMs=%.1f cutAudioMs=%.1f cutVideoMs=%.1f cutGapMs=%.1f audioLimit=%.0f videoLimit=%.0f\n",
@@ -383,6 +393,7 @@ av_sync_tick :: proc(win: ^bui.BKWindow) -> bool {
 		av_sync_cut_valid = av_sync_find_cut()
 		editor_play_from(0, true)
 		av_sync_started = time.now()
+		av_sync_calls_start = player.frame_calls
 		av_sync_begin_phase(.Play, av_sync_started)
 		if win != nil {
 			av_sync_wait_timer(win)

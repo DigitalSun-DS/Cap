@@ -2,6 +2,9 @@ package child
 
 import "core:fmt"
 import "core:os/os2"
+import "core:thread"
+
+import "base:runtime"
 
 SUITE_PATH :: "src/child"
 
@@ -94,4 +97,107 @@ close :: proc(c: ^Child) {
 		_ = os2.process_close(c.process)
 		c.process = {}
 	}
+}
+
+Captured :: struct {
+	state:  os2.Process_State,
+	stdout: []byte,
+	stderr: []byte,
+}
+
+@(private)
+Capture_Reader :: struct {
+	file:  ^os2.File,
+	bytes: ^[dynamic]byte,
+}
+
+@(private)
+capture_reader :: proc(t: ^thread.Thread) {
+	context = runtime.default_context()
+	reader := cast(^Capture_Reader)t.data
+	buf: [4096]u8
+	for {
+		n, read_err := os2.read(reader.file, buf[:])
+		if n > 0 {
+			_, _ = append(reader.bytes, ..buf[:n])
+		}
+		if n <= 0 || read_err != nil {
+			return
+		}
+	}
+}
+
+run_capture :: proc(args: []string, allocator := context.allocator) -> (result: Captured, err: string) {
+	stdout_r, stdout_w, out_err := os2.pipe()
+	if out_err != nil {
+		return {}, fmt.aprintf("pipe: %v", out_err)
+	}
+	stderr_r, stderr_w, err_err := os2.pipe()
+	if err_err != nil {
+		_ = os2.close(stdout_r)
+		_ = os2.close(stdout_w)
+		return {}, fmt.aprintf("pipe: %v", err_err)
+	}
+
+	process: os2.Process
+	start_err: os2.Error
+	{
+		defer os2.close(stdout_w)
+		defer os2.close(stderr_w)
+		process, start_err = start_desc({
+			command = args,
+			stdout = stdout_w,
+			stderr = stderr_w,
+		})
+	}
+	if start_err != nil {
+		_ = os2.close(stdout_r)
+		_ = os2.close(stderr_r)
+		return {}, fmt.aprintf("start: %v", start_err)
+	}
+
+	stdout_b: [dynamic]byte
+	stdout_b.allocator = allocator
+	stderr_b: [dynamic]byte
+	stderr_b.allocator = allocator
+	reader := Capture_Reader{file = stderr_r, bytes = &stderr_b}
+	reader_thread := thread.create(capture_reader)
+	if reader_thread != nil {
+		reader_thread.data = rawptr(&reader)
+		thread.start(reader_thread)
+	}
+
+	buf: [4096]u8
+	for {
+		n, read_err := os2.read(stdout_r, buf[:])
+		if n > 0 {
+			_, _ = append(&stdout_b, ..buf[:n])
+		}
+		if n <= 0 || read_err != nil {
+			break
+		}
+	}
+	if reader_thread != nil {
+		thread.join(reader_thread)
+		thread.destroy(reader_thread)
+	} else {
+		for {
+			n, read_err := os2.read(stderr_r, buf[:])
+			if n > 0 {
+				_, _ = append(&stderr_b, ..buf[:n])
+			}
+			if n <= 0 || read_err != nil {
+				break
+			}
+		}
+	}
+	_ = os2.close(stdout_r)
+	_ = os2.close(stderr_r)
+
+	state, wait_err := os2.process_wait(process)
+	_ = os2.process_close(process)
+	if wait_err != nil {
+		return {}, fmt.aprintf("wait: %v", wait_err)
+	}
+	return {state = state, stdout = stdout_b[:], stderr = stderr_b[:]}, ""
 }

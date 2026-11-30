@@ -252,6 +252,10 @@ decode_invalidate :: proc(source: int) {
 	scrub.invalidate(&decode_scrub, source)
 }
 
+decode_live_sessions :: proc() -> int {
+	return scrub.live_sessions(&decode_scrub)
+}
+
 decode_test :: proc(path: string) {
 	harness.test_begin("decode", .Hardware)
 	if path == "" {

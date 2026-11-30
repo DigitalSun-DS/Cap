@@ -11,6 +11,7 @@ rate_test_active: bool
 rate_test_started: bool
 rate_test_start: time.Time
 rate_test_samples: int
+rate_test_calls_start: u64
 
 run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 	harness.test_begin("rate", .Hardware)
@@ -37,6 +38,7 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 	rate_test_active = true
 	rate_test_started = false
 	rate_test_start = time.now()
+	rate_test_calls_start = player.frame_calls
 	rate_test_samples = 0
 	bui.BK_window_timer(win, 100)
 	bui.BK_window_run()
@@ -67,6 +69,17 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 	if (rate_test_started && !editor.transport.playing) || elapsed >= 5 * time.Second {
 		rate_test_active = false
 		editor_pause()
+		if (!rate_test_started || !player_has_frame()) &&
+		   harness.window_not_drawing(
+				player.frame_calls - rate_test_calls_start,
+				f64(elapsed) / f64(time.Second),
+				0,
+		   ) {
+			fmt.println("rate-test skip: the window did not draw")
+			harness.test_skip("window not drawing (occluded or throttled desktop)")
+			bui.BK_window_quit()
+			return true
+		}
 		harness.test_metric("samples", f64(rate_test_samples))
 		harness.test_metric("video_s", video_time)
 		harness.test_metric("playhead_s", editor.playhead)

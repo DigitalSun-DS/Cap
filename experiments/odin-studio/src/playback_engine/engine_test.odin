@@ -134,6 +134,22 @@ test_open_seeks_reads_and_queues :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_live_readers_track_the_slots :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	engine := make_engine(&active, &staged)
+
+	testing.expect(t, live_readers(&engine) == 0, "a fresh engine has no readers")
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	testing.expect(t, live_readers(&engine) == 1, "the open reader is counted")
+	shutdown(&engine)
+	testing.expect(t, live_readers(&engine) == 0, "shutdown closes the reader")
+}
+
+@(test)
 test_queue_stops_reading_when_full :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()

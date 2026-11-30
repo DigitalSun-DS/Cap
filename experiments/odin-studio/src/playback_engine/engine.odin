@@ -385,6 +385,19 @@ play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w,
 	stage_cancel(engine)
 }
 
+live_readers :: proc(engine: ^Engine) -> int {
+	sync.lock(&engine.mutex)
+	defer sync.unlock(&engine.mutex)
+	count := 0
+	if engine.source_open {
+		count += 1
+	}
+	if engine.staged_ready {
+		count += 1
+	}
+	return count
+}
+
 clear :: proc(engine: ^Engine) {
 	sync.lock(&engine.mutex)
 	engine.playing = false

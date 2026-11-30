@@ -10,6 +10,7 @@ import "base:runtime"
 import win32 "core:sys/windows"
 
 import "bui"
+import "app_actions"
 import "capture_options"
 import "cli"
 import "ffmpeg"
@@ -566,7 +567,7 @@ update_source_items :: proc() {
 		if len(labels) == 0 {
 			append(&labels, fmt.aprintf("No displays found"))
 		}
-		app.display_choice = clamp(app.display_choice, 0, max(len(labels) - 1, 0))
+		app.display_choice = app_actions.clamp_choice(app.display_choice, len(app.displays))
 	case .Window:
 		for window in app.windows {
 			append(&labels, fmt.aprintf("%s  (%dx%d)", window.title, window.rect.w, window.rect.h))
@@ -574,7 +575,7 @@ update_source_items :: proc() {
 		if len(labels) == 0 {
 			append(&labels, fmt.aprintf("No windows found"))
 		}
-		app.window_choice = clamp(app.window_choice, 0, max(len(labels) - 1, 0))
+		app.window_choice = app_actions.clamp_choice(app.window_choice, len(app.windows))
 	case .Area:
 		append(&labels, fmt.aprintf("Use Select area"))
 	}
@@ -596,13 +597,15 @@ update_source_items :: proc() {
 }
 
 refresh_sources :: proc() {
-	previous_display := -1
+	previous_display := i64(-1)
 	if len(app.displays) > 0 {
-		previous_display = app.displays[clamp(app.display_choice, 0, len(app.displays) - 1)].index
+		active := app_actions.clamp_choice(app.display_choice, len(app.displays))
+		previous_display = i64(app.displays[active].index)
 	}
-	previous_window: win32.HWND
+	previous_window := i64(-1)
 	if len(app.windows) > 0 {
-		previous_window = app.windows[clamp(app.window_choice, 0, len(app.windows) - 1)].hwnd
+		active := app_actions.clamp_choice(app.window_choice, len(app.windows))
+		previous_window = i64(uintptr(app.windows[active].hwnd))
 	}
 
 	if app.displays != nil {
@@ -616,43 +619,55 @@ refresh_sources :: proc() {
 
 	app.displays = recorder.list_displays()
 	app.windows = recorder.list_windows()
-	app.display_choice = 0
-	app.window_choice = 0
-	for display, i in app.displays {
-		if display.index == previous_display {
-			app.display_choice = i
-			break
-		}
+
+	display_ids: [64]i64
+	display_count := min(len(app.displays), len(display_ids))
+	for display, index in app.displays[:display_count] {
+		display_ids[index] = i64(display.index)
 	}
-	for window, i in app.windows {
-		if window.hwnd == previous_window {
-			app.window_choice = i
-			break
-		}
+	app.display_choice = app_actions.refreshed_choice(previous_display, display_ids[:display_count])
+
+	window_ids: [128]i64
+	window_count := min(len(app.windows), len(window_ids))
+	for window, index in app.windows[:window_count] {
+		window_ids[index] = i64(uintptr(window.hwnd))
 	}
+	app.window_choice = app_actions.refreshed_choice(previous_window, window_ids[:window_count])
+
 	update_source_items()
 	set_status("Found %d display(s), %d window(s)", len(app.displays), len(app.windows))
 }
 
-selected_source :: proc() -> (source: recorder.Source, ok: bool) {
+app_mode :: proc() -> app_actions.Mode {
 	switch app.source_mode {
 	case .Display:
-		if len(app.displays) == 0 {
-			return {}, false
-		}
-		index := clamp(app.display_choice, 0, len(app.displays) - 1)
+		return .Display
+	case .Window:
+		return .Window
+	case .Area:
+		return .Area
+	}
+	return .Display
+}
+
+selected_source :: proc() -> (source: recorder.Source, ok: bool) {
+	index, ready := app_actions.source_index(
+		app_mode(),
+		app.display_choice,
+		len(app.displays),
+		len(app.windows),
+		app.area_valid,
+	)
+	if !ready {
+		return {}, false
+	}
+	switch app.source_mode {
+	case .Display:
 		return {kind = .Display, display_index = app.displays[index].index}, true
 	case .Window:
-		if len(app.windows) == 0 {
-			return {}, false
-		}
-		index := clamp(app.window_choice, 0, len(app.windows) - 1)
 		follow := app.follow_toggle != nil && bui.get_num(app.follow_toggle, "value") != 0
 		return recorder.source_from_window(app.windows[index].hwnd, follow), true
 	case .Area:
-		if !app.area_valid {
-			return {}, false
-		}
 		return recorder.source_from_area(app.area), true
 	}
 	return {}, false
@@ -794,13 +809,7 @@ toggle_recording :: proc() {
 	} else {
 		source, source_ok := selected_source()
 		if !source_ok {
-			if app.source_mode == .Area {
-				set_status("Select an area first")
-			} else if app.source_mode == .Window {
-				set_status("Select a window first")
-			} else {
-				set_status("No display available")
-			}
+			set_status("%s", app_actions.missing_source_status(app_mode()))
 			return
 		}
 
@@ -949,16 +958,14 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 	} else if node == app.source_dropdown {
 		switch app.source_mode {
 		case .Display:
-			app.display_choice = clamp(int(value), 0, max(len(app.displays) - 1, 0))
+			app.display_choice = app_actions.clamp_choice(int(value), len(app.displays))
 			if len(app.displays) > 0 {
-				index := clamp(app.display_choice, 0, len(app.displays) - 1)
-				set_status("Capture source: %s", app.displays[index].name)
+				set_status("Capture source: %s", app.displays[app.display_choice].name)
 			}
 		case .Window:
-			app.window_choice = clamp(int(value), 0, max(len(app.windows) - 1, 0))
+			app.window_choice = app_actions.clamp_choice(int(value), len(app.windows))
 			if len(app.windows) > 0 {
-				index := clamp(app.window_choice, 0, len(app.windows) - 1)
-				set_status("Capture source: %s", app.windows[index].title)
+				set_status("Capture source: %s", app.windows[app.window_choice].title)
 			}
 		case .Area:
 		}

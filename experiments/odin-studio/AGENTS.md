@@ -59,7 +59,12 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
   run boundaries, the cut transition, the prepared-cut handoff, the playback
   transport (playing, pending audio start, anchor, restart backoff) and speed
-  presets and input-to-action mapping to `src/editor_state`; output-time
+  presets and input-to-action mapping to `src/editor_state`; the capture source
+  picker, selection clamps and missing-source status to `src/app_actions`;
+  background job lifecycle and autosave policy to `src/job`;
+  the recorder session start/stop sequence, handshake, partial release and
+  mux/rename cleanup to `src/recorder/session_engine`;
+  output-time
   frame/layer plans, the output-run audio track mapping and export segments to
   `src/scene`; player queue
   selection, draining and stage matching to `src/player_state`; the player
@@ -74,14 +79,17 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   frame repeat to `src/recorder/loop`; RGBA image comparison and diff images to
   `src/render_check`; export graph decisions to `src/export`. Do not
   grow decision logic in the app service files (`editor.odin`, `player.odin`,
-  `decode.odin`, `preview_audio.odin`).
+  `decode.odin`, `preview_audio.odin`, `main.odin`, `session.odin`,
+  `export_job.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
   `src/lib`), tier 2 window/GPU/audio and app wiring. Use the windowless app
   rows before a windowed case: `-Only commands` drives
   split/delete/undo/speed/trim/save, `-Only render` compares the layout scenes
-  with the committed goldens, and `-Only shot` covers the scrub overlay; all run
+  with the committed goldens, `-Only ui` drives the source toggles, record
+  guards and device dropdowns, `-Only lifecycle` repeats open/unload and gates
+  on live resources, and `-Only shot` covers the scrub overlay; all run
   with a locked desktop. Reserve the window/GPU/audio cases for player,
   decoder, capture and audio changes. `scripts/quick.ps1` runs tier 0-1 plus the
   windowless app rows in one command. After a timeline or layout change, run
@@ -210,6 +218,16 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - Capture tick claiming, queue eviction and encoder repeat live in
   `src/recorder/loop`; the two workers only poll, sleep and call the steps. Do
   not move that logic back into `session.odin`.
+- Recorder start/stop ordering, the capture handshake timeout, partial release
+  and mux/rename cleanup live in `src/recorder/session_engine` over its port
+  table; `session.odin` supplies adapters only.
+- Background job state (start/finish/take-once, cancel latch, owned strings,
+  elapsed) and the autosave policy live in `src/job`; `export_job.odin` keeps
+  the thread and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
+- Windowed rows treat a non-drawing window (GPU ready, frame callbacks below
+  `harness.WINDOW_MIN_CALLBACK_RATE`, nothing presented) as an environment
+  skip, not a decode failure; `-Perf` passes `--deny-skips` so acceptance
+  cannot hide it.
 - The `render` scenes rasterize the app offscreen. A layout change updates
   `goldens/render/*.png` with `check.ps1 -Only render -UpdateGoldens` and commits
   the PNGs; never hand-edit a golden.

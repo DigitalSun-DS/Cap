@@ -96,20 +96,28 @@ if ($Headless) {
         $headlessArgs += "-debug"
     }
     New-Item -ItemType Directory -Force $outDir | Out-Null
+    $buildLock = Enter-StudioLock -Name ("build-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds $LockWait
+    if ($null -eq $buildLock) {
+        Write-Host "build.ps1: another agent is building in this build directory ($outDir)." -ForegroundColor Red
+        Write-Host "Wait for it to finish, pass -LockWait <seconds>, or set a separate CAP_BUILD_DIR for this agent." -ForegroundColor Yellow
+        exit 1
+    }
     Push-Location $studio
     try {
         & $odin @headlessArgs
         if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
+
+        Write-Host "headless: $headlessExe"
+        $headlessMode = "Debug"
+        if ($Release) { $headlessMode = "Release" }
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value $headlessMode -Encoding ASCII
+        $headlessHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/headless"))
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
     }
     finally {
         Pop-Location
+        Exit-StudioLock $buildLock
     }
-    Write-Host "headless: $headlessExe"
-    $headlessMode = "Debug"
-    if ($Release) { $headlessMode = "Release" }
-    Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value $headlessMode -Encoding ASCII
-    $headlessHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/headless"))
-    Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
     exit 0
 }
 

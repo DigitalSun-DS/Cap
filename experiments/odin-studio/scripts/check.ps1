@@ -153,40 +153,52 @@ function Get-TestRegistry {
         throw "tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe"
     }
     New-Item -ItemType Directory -Force $outDir | Out-Null
-    $listExe = Join-Path $outDir "cap-studio-list.exe"
-    $listLock = Enter-StudioLock -Name ("list-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds 120
+    $headlessExe = Join-Path $outDir "cap-studio-headless.exe"
+    $listLock = Enter-StudioLock -Name ("build-" + (Resolve-UserPath $outDir $studio)) -WaitSeconds 120
     if ($null -eq $listLock) {
-        throw "another check.ps1 run is using the test list binary in $outDir"
+        throw "another check.ps1 or build.ps1 run is using the headless test binary in $outDir"
     }
     try {
         $sources = @(
             (Join-Path $studio "src"),
             (Join-Path $studio "tools/headless")
         )
-        $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $sources |
+        $odinSources = @(Get-ChildItem -Recurse -File -Filter *.odin -Path $sources)
+        $newestSource = $odinSources |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
-        $rebuild = -not (Test-Path -LiteralPath $listExe)
+        $rebuild = -not (Test-Path -LiteralPath $headlessExe)
         if (-not $rebuild) {
-            $listItem = Get-Item -LiteralPath $listExe
-            $rebuild = ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $listItem.LastWriteTime)
+            $exeItem = Get-Item -LiteralPath $headlessExe
+            $rebuild = ($null -ne $newestSource -and $newestSource.LastWriteTime -gt $exeItem.LastWriteTime)
+        }
+        if ($rebuild -and $script:skipBuild -and $Headless) {
+            if (-not (Test-Path -LiteralPath $headlessExe)) {
+                throw "binary not found: $headlessExe"
+            }
+            $rebuild = $false
         }
         if ($rebuild) {
             Push-Location $studio
             try {
-                & $odin build "tools/headless" "-out:$listExe" "-debug" | Out-Null
+                & $odin build "tools/headless" "-out:$headlessExe" "-debug" | Out-Null
                 if ($LASTEXITCODE -ne 0) {
-                    throw "odin could not build the test list binary"
+                    throw "odin could not build the headless test binary"
                 }
             } finally {
                 Pop-Location
             }
+            $headlessHashes = @($odinSources |
+                    Sort-Object FullName |
+                    ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
+            Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value "Debug" -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
         }
         $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
         $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
-        $output = & $listExe --list-tests --json --all-tiers --player-seconds $playerSecondsText --av-sync-seconds $avSyncSecondsText
+        $output = & $headlessExe --list-tests --json --all-tiers --player-seconds $playerSecondsText --av-sync-seconds $avSyncSecondsText
         if ($LASTEXITCODE -ne 0 -or $null -eq $output) {
-            throw "could not read --list-tests --json from $listExe"
+            throw "could not read --list-tests --json from $headlessExe"
         }
         $rows = ConvertFrom-Json -InputObject ([string]::Join("", @($output)))
         return $rows
@@ -202,13 +214,14 @@ function Get-TierZeroChecks {
     }
     $checks = [ordered]@{}
     foreach ($row in @($Rows)) {
-        if ([int]$row.tier -eq 0 -and [string]$row.package -ne "") {
+        if ([int]$row.tier -eq 0 -and [string]$row.scope -eq "package" -and [string]$row.package -ne "") {
             $checks[[string]$row.name] = [string]$row.package
         }
     }
     if ($checks.Count -eq 0) {
         throw "the test registry has no tier 0 package suites"
     }
+    $checks["packages"] = "tools/test-all"
     return $checks
 }
 
@@ -477,10 +490,23 @@ function Initialize-Fixtures {
     if (-not (Test-Path -LiteralPath $fixturesScript -PathType Leaf)) {
         throw "fixture missing and scripts/fixtures.ps1 was not found"
     }
-    Write-Host "fixtures missing; generating with scripts/fixtures.ps1 (one time, about 20 s) ..."
-    $run = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $fixturesScript) -WorkingDirectory $studio -TimeoutSeconds 900 -StdOutPath (Join-Path $script:runDir "fixtures.out.log") -StdErrPath (Join-Path $script:runDir "fixtures.err.log") -Environment $null
-    if ($run.TimedOut -or $null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
-        throw "scripts/fixtures.ps1 failed; see fixtures.out.log and fixtures.err.log"
+    $fixtureDir = Split-Path -Parent ([IO.Path]::GetFullPath($FixturePaths[0]))
+    $fixtureLock = Enter-StudioLock -Name ("fixtures-" + (Resolve-UserPath $fixtureDir $studio)) -WaitSeconds 120
+    if ($null -eq $fixtureLock) {
+        throw "another agent is generating fixtures in $fixtureDir; wait for it to finish or set CAP_BUILD_DIR for this agent"
+    }
+    try {
+        $missing = @($FixturePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+        if ($missing.Count -eq 0) {
+            return
+        }
+        Write-Host "fixtures missing; generating with scripts/fixtures.ps1 (one time, about 20 s) ..."
+        $run = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $fixturesScript) -WorkingDirectory $studio -TimeoutSeconds 900 -StdOutPath (Join-Path $script:runDir "fixtures.out.log") -StdErrPath (Join-Path $script:runDir "fixtures.err.log") -Environment $null
+        if ($run.TimedOut -or $null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+            throw "scripts/fixtures.ps1 failed; see fixtures.out.log and fixtures.err.log"
+        }
+    } finally {
+        Exit-StudioLock $fixtureLock
     }
 }
 
@@ -530,7 +556,6 @@ if ($DebugBuild) {
     $script:buildModeReason = "auto: tier $($script:tierIndex)"
 }
 
-$script:packageChecks["packages"] = "tools/test-all"
 $registryNames = @($script:registryRows | ForEach-Object { ([string]$_.name).ToLowerInvariant() })
 $knownNames = @(@($script:packageChecks.Keys) + $registryNames | Select-Object -Unique)
 if ($script:useOnly) {
@@ -657,13 +682,13 @@ if ($preflightErrors.Count -gt 0) {
 if ($script:useOnly) {
     foreach ($packageName in $script:onlyPackageNames) {
         if ($packageName -eq "packages") {
-            Invoke-PackageCheck -Name "packages" -Package "tools/test-all" -AllPackages
+            Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages
         } else {
             Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
         }
     }
 } else {
-    Invoke-PackageCheck -Name "packages" -Package "tools/test-all" -AllPackages
+    Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages
 }
 
 if (-not $script:useOnly) {
@@ -796,6 +821,7 @@ if ($canRun -and -not $script:modelOnly) {
     }
     if ($Perf) {
         $suiteArguments += "--perf"
+        $suiteArguments += "--deny-skips"
     }
     if ($SkipBenchmarks) {
         $suiteArguments += "--skip-benchmarks"

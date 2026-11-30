@@ -315,6 +315,13 @@ player_clear :: proc() {
 	playback_engine.clear(&player.engine)
 }
 
+player_live_readers :: proc() -> int {
+	if !player.initialized {
+		return 0
+	}
+	return playback_engine.live_readers(&player.engine)
+}
+
 player_staged_ready :: proc(path: string, target: f64) -> bool {
 	if !player.initialized {
 		return false

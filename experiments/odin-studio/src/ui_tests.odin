@@ -26,6 +26,8 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"shot", run_shot_test},
 	{"render", run_render_test},
 	{"commands", ui_commands_test},
+	{"lifecycle", ui_lifecycle_test},
+	{"ui", ui_dispatch_test},
 	{"player", ui_player_test},
 	{"player-cut", ui_player_test},
 	{"player-seek", ui_player_seek_test},
@@ -36,6 +38,14 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 
 ui_commands_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
 	run_commands_test(args)
+}
+
+ui_lifecycle_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
+	run_lifecycle_test(args)
+}
+
+ui_dispatch_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
+	run_ui_dispatch_test(args)
 }
 
 run_ui_test :: proc(name: string, args: ^testargs.Args, win: ^bui.BKWindow) -> Ui_Dispatch {

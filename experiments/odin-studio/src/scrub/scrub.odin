@@ -116,6 +116,13 @@ is_running :: proc(service: ^Service) -> bool {
 	return bool(sync.atomic_load(&service.running))
 }
 
+live_sessions :: proc(service: ^Service) -> int {
+	if service.session.active {
+		return 1
+	}
+	return 0
+}
+
 start :: proc(service: ^Service) -> bool {
 	if is_running(service) {
 		return true

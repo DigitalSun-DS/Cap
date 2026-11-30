@@ -106,6 +106,8 @@ DEFAULT_TEST_TIMEOUT :: "300"
 
 TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true},
+	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0"},
+	{name = "ui", timeout = "60", preferred = true, gates = "capture_guards>=3;device_dropdowns>=3"},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5", perf_gates = "drag_accepted>=30"},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128"},
@@ -308,6 +310,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"child", "", .Pure, .Package, "src/child", "odin", "child spawn, blocking read, kill and reap", false, .None},
 	{"options", "", .Pure, .Package, "src/options", "odin", "environment options parsing and defaults", false, .None},
 	{"cli", "", .Pure, .Package, "src/cli", "odin", "shared command-line parsing and defaults", false, .None},
+	{"app-actions", "", .Pure, .Package, "src/app_actions", "odin", "source picker, selection and capture status decisions", false, .None},
 	{"ffmpeg", "", .Pure, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
 	{"export-unit", "", .Pure, .Package, "src/export", "odin", "filter graph, atempo, output duration, rate parsing", false, .None},
 	{"cap-project-unit", "", .Pure, .Package, "src/cap_project", "odin", "Cap import/write, path remap, non-destructive write", false, .None},
@@ -324,6 +327,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"audio-sink", "", .Pure, .Package, "src/audio_sink", "odin", "preview sink open, start, stop and latency", false, .None},
 	{"capture-options", "", .Pure, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
 	{"queue", "", .Pure, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
+	{"session-engine", "", .Pure, .Package, "src/recorder/session_engine", "odin", "capture session start/stop sequence, cleanup and paths", false, .None},
+	{"job", "", .Pure, .Package, "src/job", "odin", "background job lifecycle and autosave policy", false, .None},
 	{"wav", "", .Pure, .Package, "src/recorder/wav", "odin", "WAV header and sample count", false, .None},
 	{"audio-align", "", .Pure, .Package, "src/recorder/audio_align", "odin", "audio offset alignment and mic/system mix", false, .None},
 	{"pacing", "", .Pure, .Package, "src/recorder/pacing", "odin", "CFR frame counts and encoder tick scheduling", false, .None},
@@ -351,6 +356,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"shot", "--shot", .Hardware, .App, "", "video file or project, GPU", "offscreen render and scrub drag snapshot", true, .File_Or_Project},
 	{"render", "--render-test", .Software, .App, "", "GPU raster", "offscreen app render compared with committed goldens", true, .None},
 	{"commands", "--commands-test", .Software, .App, "", "video file or project", "windowless editor commands: split, delete, undo, speed, trim, save", true, .File_Or_Project},
+	{"lifecycle", "--lifecycle-test", .Software, .App, "", "project with two sources", "repeated project open and unload leaks no live resources", true, .Tiny_Cut_Project},
+	{"ui", "--ui-test", .Software, .App, "", "none", "windowless UI dispatch and capture guards", true, .None},
 	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, .File},
 	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, .Compare_File},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
@@ -461,6 +468,15 @@ test_metric :: proc(name: string, value: f64) {
 	}
 	test_result.metrics[test_result.count] = {name = name, value = value}
 	test_result.count += 1
+}
+
+WINDOW_MIN_CALLBACK_RATE :: 20.0
+
+window_not_drawing :: proc(frame_callbacks: u64, seconds: f64, presented: u64) -> bool {
+	if presented > 0 || seconds <= 0 {
+		return false
+	}
+	return f64(frame_callbacks) / seconds < WINDOW_MIN_CALLBACK_RATE
 }
 
 result_detail :: proc(result: ^Test_Result, format: string, args: ..any) {

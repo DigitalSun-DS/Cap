@@ -49,6 +49,29 @@ test_echo_child_streams_and_exits :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_run_capture_collects_stdout_and_stderr :: proc(t: ^testing.T) {
+	result, err := run_capture([]string{"cmd.exe", "/C", "echo capture-out"})
+	if !testing.expectf(t, err == "", "run_capture stdout: %s", err) {
+		delete(err)
+		return
+	}
+	defer delete(result.stdout)
+	defer delete(result.stderr)
+	testing.expect(t, result.state.exited && result.state.exit_code == 0, "the captured process exits")
+	testing.expect(t, strings.contains(string(result.stdout), "capture-out"), "stdout is captured")
+
+	failure, failure_err := run_capture([]string{"cmd.exe", "/C", "echo capture-err 1>&2 & exit /b 3"})
+	if !testing.expectf(t, failure_err == "", "run_capture stderr: %s", failure_err) {
+		delete(failure_err)
+		return
+	}
+	defer delete(failure.stdout)
+	defer delete(failure.stderr)
+	testing.expect(t, failure.state.exit_code == 3, "the exit code is kept")
+	testing.expect(t, strings.contains(string(failure.stderr), "capture-err"), "stderr is captured")
+}
+
+@(test)
 test_kill_reaps_a_long_child :: proc(t: ^testing.T) {
 	long, started, err := spawn([]string{"cmd.exe", "/C", "ping", "-n", "20", "127.0.0.1"})
 	if !testing.expect(t, started, "the long child starts") {

@@ -1,0 +1,112 @@
+package main
+
+import "core:strings"
+
+import "bui"
+import "app_actions"
+import "harness"
+import "recorder"
+import "settings"
+import "testargs"
+
+ui_click :: proc(node: ^bui.BKNode) {
+	emit(nil, node, bui.BK_EV_CLICK, nil, 0, 0)
+}
+
+ui_change :: proc(node: ^bui.BKNode, value: f64) {
+	emit(nil, node, bui.BK_EV_CHANGE, nil, value, 0)
+}
+
+ui_status :: proc() -> string {
+	if app.status == nil {
+		return ""
+	}
+	text := bui.get_str(app.status, "text")
+	if text == nil {
+		return ""
+	}
+	return string(text)
+}
+
+ui_clear_sources :: proc() {
+	if app.displays != nil {
+		recorder.free_displays(app.displays)
+		app.displays = nil
+	}
+	if app.windows != nil {
+		recorder.free_windows(app.windows)
+		app.windows = nil
+	}
+	app.display_choice = 0
+	app.window_choice = 0
+	app.area_valid = false
+}
+
+run_ui_dispatch_test :: proc(_: ^testargs.Args) {
+	harness.test_begin("ui", .Software)
+	if app.display_toggle == nil || app.record_button == nil || app.status == nil {
+		harness.test_abort("the UI was not built")
+		return
+	}
+
+	saved_output := strings.clone(settings.app_settings.output_device)
+	saved_mic := strings.clone(settings.app_settings.mic_device)
+	saved_system := strings.clone(settings.app_settings.system_device)
+	defer {
+		_ = settings.settings_set_output(saved_output)
+		_ = settings.settings_set_mic(saved_mic)
+		_ = settings.settings_set_system(saved_system)
+		delete(saved_output)
+		delete(saved_mic)
+		delete(saved_system)
+	}
+
+	ui_clear_sources()
+	app.source_mode = .Display
+	bui.set_num(app.display_toggle, "value", 1)
+	bui.set_num(app.window_toggle, "value", 0)
+	bui.set_num(app.area_toggle, "value", 0)
+	set_status("ready")
+
+	ui_click(app.record_button)
+	_ = harness.test_require(!recorder.session_active(), "a record click with no source must not start a session")
+	_ = harness.test_require(ui_status() == app_actions.NO_DISPLAY, "display mode reports no display")
+
+	ui_change(app.area_toggle, 1)
+	_ = harness.test_require(app.source_mode == .Area, "the area toggle selects area mode")
+	_ = harness.test_require(bui.get_num(app.area_toggle, "value") == 1, "the area toggle is checked")
+	_ = harness.test_require(bui.get_num(app.display_toggle, "value") == 0, "the display toggle clears")
+	ui_click(app.record_button)
+	_ = harness.test_require(ui_status() == app_actions.NO_AREA, "area mode reports no area")
+	_ = harness.test_require(!recorder.session_active(), "an area record click must not start a session")
+
+	ui_change(app.window_toggle, 1)
+	_ = harness.test_require(app.source_mode == .Window, "the window toggle selects window mode")
+	ui_click(app.record_button)
+	_ = harness.test_require(ui_status() == app_actions.NO_WINDOW, "window mode reports no window")
+	_ = harness.test_require(!recorder.session_active(), "a window record click must not start a session")
+	harness.test_metric("capture_guards", 3)
+
+	ui_change(app.display_toggle, 1)
+	_ = harness.test_require(app.source_mode == .Display, "the display toggle returns to display mode")
+
+	ui_change(app.quality, 2)
+	_ = harness.test_require(ui_status() == "Quality set to 4K", "the quality dropdown maps to its label")
+	ui_change(app.fps, 2)
+	_ = harness.test_require(ui_status() == "Frame rate set to 120 fps", "the fps dropdown maps to its label")
+
+	_ = settings.settings_set_output("Speakers")
+	_ = settings.settings_set_mic("Microphone")
+	_ = settings.settings_set_system("Loopback")
+	ui_change(app.output_dropdown, 0)
+	_ = harness.test_require(settings.app_settings.output_device == "", "the output dropdown clears the device")
+	_ = harness.test_require(ui_status() == "Output device: system default", "the output status names the default")
+	ui_change(app.mic_dropdown, 0)
+	_ = harness.test_require(settings.app_settings.mic_device == "", "the mic dropdown clears the device")
+	ui_change(app.system_dropdown, 0)
+	_ = harness.test_require(settings.app_settings.system_device == "", "the system dropdown clears the device")
+	harness.test_metric("device_dropdowns", 3)
+
+	refresh_sources()
+	harness.test_end()
+}

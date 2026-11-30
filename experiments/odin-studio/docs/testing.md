@@ -45,6 +45,15 @@ run without BUI, MSVC, a GPU or a window.
   the tier-1 rows exercise the process path. `src/recorder/session_state` plans
   a capture session's start and stop (fps clamp, output size, audio trim and
   channel choice, note precedence) without a device, thread or process.
+  `src/recorder/session_engine` runs that start/stop sequence over ports: the
+  capture handshake and timeout, encoder and loop setup, audio start, ordered
+  partial-release on failure, path naming, audio alignment and mux/rename
+  cleanup. Its fake table scripts every failure leg, so the recorder's ordering
+  is tier 0. `src/app_actions` owns the source picker (selection clamps, refresh
+  identity, missing-source status). `src/job` owns the background job lifecycle
+  (start/finish/take-once, cancel latch, owned strings, elapsed clock) and the
+  autosave policy. `src/child.run_capture` collects a child's stdout/stderr and
+  closes its process handle.
   `src/recorder/loop` scripts a synthetic frame source and a counting sink for
   the capture/encoder pacing, eviction and frame-repeat decisions.
   `src/render_check` compares RGBA buffers and builds diff images for the
@@ -66,15 +75,21 @@ run without BUI, MSVC, a GPU or a window.
   `ab_diff` compares the first and last sample so a cut between two sources
   cannot silently export one of them, `out_luma` catches a black render and
   `audio_db` catches a silent mix.
-- Tier 2 is the app binary. Windowless rows (`commands`, `shot`, `render`,
-  `decode`, `decode-compare`, `scrub`, `encode`, `mux`, `scale`, `list-sources`,
-  `audio`, `mic`, `system-audio`, `list-audio-devices`) run with a locked
+- Tier 2 is the app binary. Windowless rows (`commands`, `lifecycle`, `ui`,
+  `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`, `mux`,
+  `scale`, `list-sources`, `audio`, `mic`, `system-audio`,
+  `list-audio-devices`) run with a locked
   desktop; rows
   marked `desktop` need an unlocked interactive desktop. `audio`, `mic` and
   `system-audio` still need a real device, and report `SKIP` instead of a
-  failure when the device is missing.
-- `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (see `check.ps1`
-  for the exact selection) in about 24 s. Use it before a windowed run.
+  failure when the device is missing. `lifecycle` opens and unloads a project
+  repeatedly after a warmup and gates on live media, player, scrub and
+  thumbnail resources returning to zero. `ui` dispatches real clicks and
+  changes against the built windowless UI: source toggles, record guards with no
+  capture source, and the device dropdowns against an isolated settings file.
+- `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
+  `lifecycle`, `ui`, `shot`, `render`, `encode`, `mux`, `scale`,
+  `list-sources`) in about 24 s. Use it before a windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
@@ -171,7 +186,11 @@ A missing device produces `SKIP`, not `PASS` or `FAIL`: the runner calls
 never satisfies a gate (gates are not evaluated, and the row has no metrics),
 and the summary still prints `Overall: PASS` while the row stays visible.
 `--deny-skips` turns every skip into a failure, for a machine that is expected
-to have the hardware.
+to have the hardware; `check.ps1 -Perf` passes it, so an acceptance run cannot
+pass on a missing device or a window that never drew. A windowed row whose
+frame callbacks stay below the drawing rate with nothing presented reports the
+same skip (`window_not_drawing`), instead of a decode failure an agent has to
+interpret from `calls`.
 
 ## Adding a case
 
@@ -210,13 +229,16 @@ benchmark: never run two GPU-heavy or timed cases at once. The scripts enforce
 the shared resources with named mutexes: a non-headless `build.ps1` takes a lock
 scoped to its resolved build directory (so separate `CAP_BUILD_DIR`s do not
 contend), `check.ps1` takes the same kind of per-build-dir lock while it builds
-and reads the shared test-list binary, and `check.ps1 -Perf` takes one fixed
+and reads the registry binary, `check.ps1` takes a fixture-directory lock while
+it generates missing fixtures, and `check.ps1 -Perf` takes one fixed
 machine-wide lock. They fail fast with an agent-specific message; pass
-`-LockWait <seconds>` to wait instead. The test-list lock waits up to 120 s by
+`-LockWait <seconds>` to wait instead. The registry lock waits up to 120 s by
 default, because its build is a single link and failing a launcher there is
 never useful.
-Tier 0/1 headless builds are not locked. Concurrent builds still assume a stable
-source tree; give each agent its own worktree while another is editing.
+Tier 0/1 headless builds take the same per-build-dir `build-` lock as the app
+build, so the registry refresh and a concurrent `build.ps1 -Headless` cannot
+write the same binary. Concurrent builds still assume a stable source tree;
+give each agent its own worktree while another is editing.
 
 Tier 0 suites run in parallel in one process. Do not mutate a package global in
 a test and do not give two suites the same output filename. `-Only <package>`
@@ -231,6 +253,11 @@ restores per-package isolation when a collision is suspected.
 - `build.ps1 -PrintKey` prints the BUI library key the next build would record.
 - `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes) and
   `cap-studio.buildkey` next to the binary.
+- `check.ps1` refreshes the same `cap-studio-headless.exe` it will run (under the
+  per-build-dir registry lock, using the source staleness rule) and writes the
+  same `.mode`/`.buildinfo` record, so the registry and the tier-1 lane share one
+  binary per build directory. With `-Headless -SkipBuild` it never rebuilds the
+  binary it is about to test.
 - `check.ps1 -SkipBuild` fails instead of reusing a stale binary: it compares the
   recorded mode, the BUI key and the source hashes. The recorded mode must match
   the mode the current selection would build. A skipped build passes its state to

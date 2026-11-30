@@ -16,6 +16,7 @@ import "cap_project"
 import "editor_state"
 import "ffmpeg"
 import "history"
+import "job"
 import "model"
 import "preview_policy"
 import "scene"
@@ -111,7 +112,6 @@ TIMELINE_TRACK_TOP :: 55
 TIMELINE_TRACK_HEIGHT :: 38
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
-SCRUB_MIN_WIDTH :: 320
 SCRUB_STREAM :: u64(0x5343_5255_422D_4652)
 
 theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
@@ -509,16 +509,13 @@ editor_refresh_thumb :: proc(at: f64) {
 }
 
 editor_scrub_width :: proc(src_w, src_h: int) -> int {
-	width := preview_policy.width_for(src_w, src_h, preview_width_cap)
-	if editor.preview_frame != nil && src_w > 0 && src_h > 0 {
+	box_w, box_h := 0, 0
+	if editor.preview_frame != nil {
 		rect: [4]c.int
 		bui.BK_node_rect(editor.preview_frame, &rect[0])
-		if rect[2] > 0 && rect[3] > 0 {
-			contained := min(int(rect[2]), int(rect[3]) * src_w / src_h)
-			width = clamp(contained, SCRUB_MIN_WIDTH, width)
-		}
+		box_w, box_h = int(rect[2]), int(rect[3])
 	}
-	return max(width &~ 1, 2)
+	return preview_policy.scrub_width(src_w, src_h, preview_width_cap, box_w, box_h)
 }
 
 editor_request_scrub_frame :: proc() {
@@ -1790,13 +1787,18 @@ editor_save_project :: proc(path: string, quiet := false) -> bool {
 	return true
 }
 
-AUTOSAVE_SECONDS :: 2.0
-
 editor_autosave_tick :: proc() {
-	if !editor.dirty || editor.project_path == "" || editor.last_edit._nsec == 0 {
-		return
+	last_edit_ns := i64(0)
+	if editor.last_edit._nsec != 0 {
+		last_edit_ns = time.time_to_unix_nano(editor.last_edit)
 	}
-	if time.duration_seconds(time.since(editor.last_edit)) < AUTOSAVE_SECONDS {
+	if !job.autosave_due(
+		last_edit_ns,
+		time.time_to_unix_nano(time.now()),
+		editor.dirty,
+		false,
+		editor.project_path != "",
+	) {
 		return
 	}
 	if !editor_save_project(editor.project_path, true) {
