@@ -5,6 +5,7 @@ import "core:fmt"
 
 import win32 "core:sys/windows"
 
+import "capture_geometry"
 import "recorder"
 
 foreign import user32 "system:user32.lib"
@@ -47,30 +48,6 @@ PIXEL_ACCENT :: u32(0xFF4A_9EFF)
 PIXEL_WHITE  :: u32(0xFFFF_FFFF)
 PIXEL_LABEL  :: u32(0xEB00_0000)
 
-Pick_Rect :: struct {
-	x0, y0, x1, y1: int,
-}
-
-pick_rect_empty :: proc(r: Pick_Rect) -> bool {
-	return r.x0 >= r.x1 || r.y0 >= r.y1
-}
-
-pick_rect_from_points :: proc(ax, ay, bx, by: int) -> Pick_Rect {
-	return {min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)}
-}
-
-pick_rect_clip :: proc(r: Pick_Rect, x0, y0, x1, y1: int) -> Pick_Rect {
-	return {max(r.x0, x0), max(r.y0, y0), min(r.x1, x1), min(r.y1, y1)}
-}
-
-pick_rect_union :: proc(a, b: Pick_Rect) -> Pick_Rect {
-	return {min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1)}
-}
-
-pick_rect_expand :: proc(r: Pick_Rect, margin: int) -> Pick_Rect {
-	return {r.x0 - margin, r.y0 - margin, r.x1 + margin, r.y1 + margin}
-}
-
 Area_Picker :: struct {
 	hwnd:      win32.HWND,
 	instance:  win32.HINSTANCE,
@@ -94,12 +71,12 @@ Area_Picker :: struct {
 	drag_start_x: int,
 	drag_start_y: int,
 
-	sel:   Pick_Rect,
-	label: Pick_Rect,
+	sel:   capture_geometry.Edges,
+	label: capture_geometry.Edges,
 
 	done:      bool,
 	cancelled: bool,
-	result:    Pick_Rect,
+	result:    capture_geometry.Edges,
 }
 
 area_picker: Area_Picker
@@ -113,12 +90,12 @@ area_client_y :: proc(lparam: win32.LPARAM) -> int {
 	return int(win32.GET_Y_LPARAM(lparam))
 }
 
-area_is_handle_pixel :: proc(x, y: int, s: Pick_Rect) -> bool {
+area_is_handle_pixel :: proc(x, y: int, s: capture_geometry.Edges) -> bool {
 	corners := [4][2]int {
-		{s.x0, s.y0},
-		{s.x1 - 1, s.y0},
-		{s.x0, s.y1 - 1},
-		{s.x1 - 1, s.y1 - 1},
+		{s.left, s.top},
+		{s.right - 1, s.top},
+		{s.left, s.bottom - 1},
+		{s.right - 1, s.bottom - 1},
 	}
 	for c in corners {
 		if x >= c[0] - HANDLE_HALF && x <= c[0] + HANDLE_HALF - 1 &&
@@ -129,25 +106,25 @@ area_is_handle_pixel :: proc(x, y: int, s: Pick_Rect) -> bool {
 	return false
 }
 
-area_paint_region :: proc(dirty: Pick_Rect) {
-	r := pick_rect_clip(dirty, 0, 0, area_picker.width, area_picker.height)
-	if pick_rect_empty(r) {
+area_paint_region :: proc(dirty: capture_geometry.Edges) {
+	r := capture_geometry.edges_clip(dirty, {0, 0, area_picker.width, area_picker.height})
+	if capture_geometry.edges_empty(r) {
 		return
 	}
 
 	s := area_picker.sel
-	has_selection := !pick_rect_empty(s)
-	show_handles := has_selection && s.x1 - s.x0 >= 20 && s.y1 - s.y0 >= 20
+	has_selection := !capture_geometry.edges_empty(s)
+	show_handles := has_selection && s.right - s.left >= 20 && s.bottom - s.top >= 20
 
-	for y in r.y0 ..< r.y1 {
+	for y in r.top ..< r.bottom {
 		base := y * area_picker.width
-		for x in r.x0 ..< r.x1 {
+		for x in r.left ..< r.right {
 			px := PIXEL_DIM
-			if has_selection && x >= s.x0 && x < s.x1 && y >= s.y0 && y < s.y1 {
-				if x < s.x0 + BORDER_WIDTH ||
-				   x >= s.x1 - BORDER_WIDTH ||
-				   y < s.y0 + BORDER_WIDTH ||
-				   y >= s.y1 - BORDER_WIDTH {
+			if has_selection && x >= s.left && x < s.right && y >= s.top && y < s.bottom {
+				if x < s.left + BORDER_WIDTH ||
+				   x >= s.right - BORDER_WIDTH ||
+				   y < s.top + BORDER_WIDTH ||
+				   y >= s.bottom - BORDER_WIDTH {
 					px = PIXEL_ACCENT
 				} else {
 					px = PIXEL_CLEAR
@@ -160,22 +137,22 @@ area_paint_region :: proc(dirty: Pick_Rect) {
 		}
 	}
 
-	lr := pick_rect_clip(area_picker.label, r.x0, r.y0, r.x1, r.y1)
-	for y in lr.y0 ..< lr.y1 {
+	lr := capture_geometry.edges_clip(area_picker.label, r)
+	for y in lr.top ..< lr.bottom {
 		base := y * area_picker.width
-		for x in lr.x0 ..< lr.x1 {
+		for x in lr.left ..< lr.right {
 			area_picker.bits[base + x] = PIXEL_LABEL
 		}
 	}
 }
 
 area_label_text :: proc(buf: []u8, wbuf: []u16) -> []u16 {
-	text := fmt.bprintf(buf, "%d x %d", area_picker.sel.x1 - area_picker.sel.x0, area_picker.sel.y1 - area_picker.sel.y0)
+	text := fmt.bprintf(buf, "%d x %d", area_picker.sel.right - area_picker.sel.left, area_picker.sel.bottom - area_picker.sel.top)
 	return win32.utf8_to_utf16_buf(wbuf, text)
 }
 
 area_draw_label :: proc() {
-	if pick_rect_empty(area_picker.label) || area_picker.font == nil {
+	if capture_geometry.edges_empty(area_picker.label) || area_picker.font == nil {
 		return
 	}
 
@@ -193,16 +170,16 @@ area_draw_label :: proc() {
 	_ = win32.SetTextColor(area_picker.mem_dc, 0x00FF_FFFF)
 	_ = win32.TextOutW(
 		area_picker.mem_dc,
-		win32.INT(area_picker.label.x0 + LABEL_PAD_X),
-		win32.INT(area_picker.label.y0 + LABEL_PAD_Y),
+		win32.INT(area_picker.label.left + LABEL_PAD_X),
+		win32.INT(area_picker.label.top + LABEL_PAD_Y),
 		win32.LPCWSTR(raw_data(wide)),
 		win32.INT(len(wide)),
 	)
 	_ = GdiFlush()
 
-	for y in area_picker.label.y0 ..< area_picker.label.y1 {
+	for y in area_picker.label.top ..< area_picker.label.bottom {
 		base := y * area_picker.width
-		for x in area_picker.label.x0 ..< area_picker.label.x1 {
+		for x in area_picker.label.left ..< area_picker.label.right {
 			px := area_picker.bits[base + x]
 			b := px & 0xFF
 			g := (px >> 8) & 0xFF
@@ -260,8 +237,8 @@ area_measure_label :: proc() {
 	}
 }
 
-area_label_rect :: proc(s: Pick_Rect) -> Pick_Rect {
-	if pick_rect_empty(s) {
+area_label_rect :: proc(s: capture_geometry.Edges) -> capture_geometry.Edges {
+	if capture_geometry.edges_empty(s) {
 		return {}
 	}
 	box_w := area_picker.label_text_w + 2 * LABEL_PAD_X
@@ -270,13 +247,13 @@ area_label_rect :: proc(s: Pick_Rect) -> Pick_Rect {
 		return {}
 	}
 
-	lx := s.x0
-	ly := s.y0 - box_h - LABEL_GAP
+	lx := s.left
+	ly := s.top - box_h - LABEL_GAP
 	if ly < 2 {
-		ly = s.y1 + LABEL_GAP
+		ly = s.bottom + LABEL_GAP
 	}
 	if ly + box_h > area_picker.height - 2 {
-		ly = s.y0 + LABEL_GAP
+		ly = s.top + LABEL_GAP
 	}
 	if ly < 2 {
 		ly = 2
@@ -293,24 +270,21 @@ area_label_rect :: proc(s: Pick_Rect) -> Pick_Rect {
 	return {lx, ly, lx + box_w, ly + box_h}
 }
 
-area_include_dirty :: proc(dirty: ^Pick_Rect, r: Pick_Rect) {
-	if pick_rect_empty(r) {
+area_include_dirty :: proc(dirty: ^capture_geometry.Edges, r: capture_geometry.Edges) {
+	if capture_geometry.edges_empty(r) {
 		return
 	}
-	if pick_rect_empty(dirty^) {
+	if capture_geometry.edges_empty(dirty^) {
 		dirty^ = r
 	} else {
-		dirty^ = pick_rect_union(dirty^, r)
+		dirty^ = capture_geometry.edges_union(dirty^, r)
 	}
 }
 
 area_update_selection :: proc(local_x, local_y: int) {
-	next := pick_rect_clip(
-		pick_rect_from_points(area_picker.drag_start_x, area_picker.drag_start_y, local_x, local_y),
-		0,
-		0,
-		area_picker.width,
-		area_picker.height,
+	next := capture_geometry.edges_clip(
+		capture_geometry.edges_from_points(area_picker.drag_start_x, area_picker.drag_start_y, local_x, local_y),
+		{0, 0, area_picker.width, area_picker.height},
 	)
 
 	next_label := area_label_rect(next)
@@ -318,9 +292,9 @@ area_update_selection :: proc(local_x, local_y: int) {
 		return
 	}
 
-	dirty: Pick_Rect
-	area_include_dirty(&dirty, pick_rect_expand(area_picker.sel, HANDLE_HALF + 2))
-	area_include_dirty(&dirty, pick_rect_expand(next, HANDLE_HALF + 2))
+	dirty: capture_geometry.Edges
+	area_include_dirty(&dirty, capture_geometry.edges_expand(area_picker.sel, HANDLE_HALF + 2))
+	area_include_dirty(&dirty, capture_geometry.edges_expand(next, HANDLE_HALF + 2))
 	area_include_dirty(&dirty, area_picker.label)
 	area_include_dirty(&dirty, next_label)
 
@@ -338,16 +312,16 @@ area_finish_selection :: proc() {
 	}
 	area_picker.done = true
 
-	w := area_picker.sel.x1 - area_picker.sel.x0
-	h := area_picker.sel.y1 - area_picker.sel.y0
+	w := area_picker.sel.right - area_picker.sel.left
+	h := area_picker.sel.bottom - area_picker.sel.top
 	if w < MIN_SELECTION || h < MIN_SELECTION {
 		area_picker.cancelled = true
 	} else {
 		area_picker.result = {
-			x0 = area_picker.origin_x + area_picker.sel.x0,
-			y0 = area_picker.origin_y + area_picker.sel.y0,
-			x1 = area_picker.origin_x + area_picker.sel.x1,
-			y1 = area_picker.origin_y + area_picker.sel.y1,
+			left   = area_picker.origin_x + area_picker.sel.left,
+			top    = area_picker.origin_y + area_picker.sel.top,
+			right  = area_picker.origin_x + area_picker.sel.right,
+			bottom = area_picker.origin_y + area_picker.sel.bottom,
 		}
 	}
 
@@ -574,12 +548,7 @@ select_area :: proc() -> (rect: recorder.Rect, ok: bool) {
 	}
 
 	if area_picker.done && !area_picker.cancelled {
-		rect = {
-			x = area_picker.result.x0,
-			y = area_picker.result.y0,
-			w = area_picker.result.x1 - area_picker.result.x0,
-			h = area_picker.result.y1 - area_picker.result.y0,
-		}
+		rect = capture_geometry.rect(area_picker.result)
 		ok = true
 	}
 

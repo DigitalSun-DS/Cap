@@ -8,6 +8,8 @@ import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
 
+import "../capture_geometry"
+
 foreign import winapp "system:WindowsApp.lib"
 
 Wgc_HString :: distinct rawptr
@@ -471,7 +473,7 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 		mem.copy(dst, src, copy_w * 4)
 	}
 	if scaled {
-		scale_rgba_fit(frame_data, copy_w, copy_h, c.buffer, c.width, c.height)
+		capture_geometry.scale_fit_rgba(frame_data, copy_w, copy_h, c.buffer, c.width, c.height)
 	}
 	c.has_frame = true
 	return true

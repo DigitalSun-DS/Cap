@@ -163,8 +163,8 @@ Done (9a–9e): `playback_engine`, the `media` source port and FFmpeg fallback,
 `src/scrub` over `media.Source`, the prepared-cut `Handoff` port, the preview
 ring and `audio_sink`, `preview_audio_engine`, `scene.audio_at`,
 `recorder/session_state`, `recorder/loop`, `recorder/session_engine`,
-`editor_state.Transport`, and `src/child` as the only spawn site with
-`run_capture`.
+`editor_state.Transport`, `editor_state.tick_plan` and `src/child` as the only
+spawn site with `run_capture`.
 
 Done when: no worker handoff, staging transition or clock decision is only
 covered by a real-time tier-2 row. The player, scrub, preview audio, capture
@@ -204,10 +204,20 @@ Landed in this pass:
   `model.audio_start_due`, applied by the editor tick. `player.odin` holds its
   clock through `player_hold_clock` and exposes `player_target`/frame
   observations instead of reading or writing `editor_state.Transport`.
+- `editor_state.tick_plan` plans the playing tick (pause reason, prepare,
+  audio start, playhead step and cut selection) over observations; the app
+  applies the plan. The pause/prepare/start/cut ordering now runs at tier 0.
+- `src/capture_geometry` owns the rect, crop, display-overlap and RGBA-fit
+  decisions; `recorder/source.odin`, `recorder/capture.odin`,
+  `recorder/wgc.odin` and `area_select.odin` adapt to it. The old app-tier
+  `scale` row is gone because its only assertion is now a tier-0 test.
+- `src/mf/format` owns the frame index, PAR output size, size check and row
+  packing; `mf/decode.odin` keeps the COM/D3D adapter.
 
 Remaining:
 
-- The DXGI/WGC and miniaudio adapters still need a tier-2 machine. Next seam:
+- The DXGI/WGC, MF COM and miniaudio adapters still need a tier-2 machine; their
+  format and geometry policy is tier 0. Next seam:
   the audio-source half (mic/system start, stop and offset behind ports).
 - The windowed player still costs a real desktop; the goldens stay per machine.
 - A direct `CreateProcessW` in `src/child` would close the thread handle the

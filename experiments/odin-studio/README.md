@@ -125,9 +125,11 @@ Requirements:
 ```powershell
 # pure package tests: no build, window, GPU or FFmpeg
 odin test src/model        # timeline math, project JSON, playback selection
-odin test src/editor_state # timeline view math, hit testing, trim sessions, cut transitions
+odin test src/editor_state # view math, hit testing, trim sessions, cut transitions, playing tick
 odin test src/app_actions  # source picker, selection clamps and capture status
 odin test src/job          # background job lifecycle and autosave policy
+odin test src/capture_geometry # capture rects, crop, display overlap and RGBA fit
+odin test src/mf/format    # MF frame index, PAR output size and row packing
 odin test src/options      # CAP_* environment parsing and defaults
 odin test src/cli          # shared argument parsing and defaults
 odin test src/ffmpeg       # tool names and encoder arguments

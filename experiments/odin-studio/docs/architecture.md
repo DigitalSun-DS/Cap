@@ -46,7 +46,9 @@ The short version:
 ## Editor architecture
 
 `src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
-pure view, trim/scrub sessions and cut-transition decisions; `src/scene` owns the
+pure view, trim/scrub sessions, cut-transition decisions and the playing tick
+plan (pause reason, prepare candidate, audio start, playhead step and cut
+selection); `src/scene` owns the
 output-time frame plan and the export segment projection; `src/app_actions` owns
 the capture source picker (mode, selection clamps, refresh identity and
 missing-source status); `src/editor.odin` owns preview, playback and the custom
@@ -254,7 +256,8 @@ which code can run where.
 `src/settings`, `src/harness`, `src/testargs`, `src/media_ffmpeg`,
 `src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
 `src/recorder/pacing`, `src/recorder/session_state`,
-`src/recorder/session_engine` and `src/recorder/loop` are
+`src/recorder/session_engine`, `src/recorder/loop`, `src/capture_geometry` and
+`src/mf/format` are
 real packages with `@(test)` suites beside the code; `src/render_check` is
 pure image comparison. `src/thumbs` and `src/headless` are BUI-free but have no
 `@(test)`. Background work has one lifecycle: `src/job` owns the
@@ -352,12 +355,15 @@ verification are described in [`testing.md`](testing.md).
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions live in `model` (timeline, playback selection and clock), `history`
   (undo stack), `editor_state` (view, input-to-action mapping, trim/scrub
-  session, cut transition, the audio-master playhead step, the prepared-cut
+  session, cut transition, the playing tick plan, the audio-master playhead
+  step, the prepared-cut
   handoff and the playback transport's pending-start/anchor/restart state),
   `scene` (frame plan,
   audio track mapping and export segments), `playback_engine` (player pump,
   queue, skip window, staged takeover and selection), `editor_state`
   (the pending audio-start gate over `model.audio_start_due`),
+  `capture_geometry` (rect, crop, display overlap and RGBA fit),
+  `mf/format` (frame index, PAR output size and row packing),
   `player_state` (queue selection/draining and staging matches),
   `preview_policy` (sizing, rate and frame index), `preview_audio_engine`
   (session slots, step-driven FFmpeg reader pump, activation and position),

@@ -58,12 +58,17 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   decisions to the matching package: timeline/project/playback math and
   selection to `src/model`; view math, hit testing, trim/scrub sessions, audio
   run boundaries, the cut transition, the prepared-cut handoff, the playback
-  transport (playing, pending audio start, anchor, restart backoff) and speed
+  transport (playing, pending audio start, anchor, restart backoff), the playing
+  tick plan (pause reason, prepare, audio start, playhead step, cut selection)
+  and speed
   presets and input-to-action mapping to `src/editor_state`; the capture source
   picker, selection clamps and missing-source status to `src/app_actions`;
   background job lifecycle and autosave policy to `src/job`;
   the recorder session start/stop sequence, handshake, partial release and
   mux/rename cleanup to `src/recorder/session_engine`;
+  capture rectangle, crop, display-overlap and RGBA fit decisions to
+  `src/capture_geometry`; Media Foundation frame index, output size and row
+  packing to `src/mf/format`;
   output-time
   frame/layer plans, the output-run audio track mapping and export segments to
   `src/scene`; player queue
@@ -195,6 +200,10 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `editor_state.pending_audio_due` (over `model.audio_start_due`); the player
   receives `player_hold_clock` and exposes `player_target`, `player_has_frame`
   and `player_presented_time` as observations instead of owning that policy.
+- The playing tick is planned by `editor_state.tick_plan`: pause reason, prepare
+  candidate, audio start, playhead step and cut selection are decided there.
+  `timeline_frame` only applies the plan; do not add tick ordering back into
+  `editor.odin`.
 - The export rows assert content, not only the container: keep `out_luma`,
   `rmse_src`, the cut `ab_diff` and `audio_db` in the default rows, and keep
   `tiny-b` visibly different from `tiny` so a source change is observable.

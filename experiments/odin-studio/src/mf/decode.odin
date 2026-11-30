@@ -1,12 +1,13 @@
 package mf
 
 import "core:fmt"
-import "core:math"
 import "core:sync"
 
 import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
+
+import "format"
 
 foreign import mfplat "system:mfplat.lib"
 foreign import mfreadwrite "system:mfreadwrite.lib"
@@ -497,7 +498,6 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.fps_n, r.fps_d = 30, 1
-	r.out_w = max(out_w, 2)
 
 	attrs: ^IMFAttributes
 	hr := MFCreateAttributes(&attrs, 4)
@@ -554,7 +554,8 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 		r.fps_n, r.fps_d = u32(value >> 32), u32(value)
 	}
 	rotation: u32
-	if succeeded(native->GetUINT32(&MF_MT_VIDEO_ROTATION, &rotation)) && rotation != 0 {
+	if succeeded(native->GetUINT32(&MF_MT_VIDEO_ROTATION, &rotation)) &&
+	   !format.rotation_supported(rotation) {
 		native->Release()
 		close(r)
 		return false, fmt.aprintf("rotated video is left to the FFmpeg decoder")
@@ -565,9 +566,7 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 		close(r)
 		return false, fmt.aprintf("the native media type has no frame size")
 	}
-	h := int(math.round(f64(r.out_w) * f64(r.src_h) * f64(par_d) / (f64(r.src_w) * f64(par_n))))
-	h &~= 1
-	r.out_h = u32(max(h, 2))
+	r.out_w, r.out_h = format.output_size(out_w, r.src_w, r.src_h, par_n, par_d)
 
 	mt: ^IMFMediaType
 	hr = MFCreateMediaType(&mt)
@@ -629,12 +628,6 @@ seek :: proc(r: ^Reader, seconds: f64) -> bool {
 	return seek_100ns(r, i64(seconds * 1e7 + 0.5))
 }
 
-frame_of :: proc(r: ^Reader, ts: i64) -> i64 {
-	n := i64(max(r.fps_n, 1))
-	d := i64(max(r.fps_d, 1))
-	return (ts * n + (d * 10_000_000) / 2) / (d * 10_000_000)
-}
-
 check_output_size :: proc(r: ^Reader) -> bool {
 	if r.reader == nil {
 		return false
@@ -648,27 +641,7 @@ check_output_size :: proc(r: ^Reader) -> bool {
 	if !succeeded(current->GetUINT64(&MF_MT_FRAME_SIZE, &value)) {
 		return true
 	}
-	return u32(value >> 32) == r.out_w && u32(value) == r.out_h
-}
-
-pack_row :: proc(dst: []u8, src: [^]u8, width: int) {
-	for x in 0 ..< width {
-		s := x * 4
-		d := dst[x * 3:]
-		d[0] = src[s + 2]
-		d[1] = src[s + 1]
-		d[2] = src[s]
-	}
-}
-
-pack_row_argb :: proc(dst: []u32, src: [^]u8, width: int) {
-	for x in 0 ..< width {
-		s := x * 4
-		dst[x] = 0xFF00_0000 |
-			(u32(src[s + 2]) << 16) |
-			(u32(src[s + 1]) << 8) |
-			u32(src[s])
-	}
+	return format.size_matches(value, r.out_w, r.out_h)
 }
 
 mapped_row :: #force_inline proc(mapped: ^d3d11.MAPPED_SUBRESOURCE, row: int) -> [^]u8 {
@@ -756,13 +729,13 @@ readback_dxgi :: proc(
 		raw_out := cast([^]u8)dst
 		out := raw_out[:width * height * 3]
 		for row in 0 ..< height {
-			pack_row(out[row * width * 3:], mapped_row(&mapped, row), width)
+			format.pack_rgb24_row(out[row * width * 3:], mapped_row(&mapped, row), width)
 		}
 	case .ARGB:
 		raw_out := cast([^]u32)dst
 		out := raw_out[:width * height]
 		for row in 0 ..< height {
-			pack_row_argb(out[row * width:], mapped_row(&mapped, row), width)
+			format.pack_argb_row(out[row * width:], mapped_row(&mapped, row), width)
 		}
 	}
 	return .Ok
@@ -807,7 +780,7 @@ read_frame_sample :: proc(
 	if r.duration_100ns > 0 {
 		target = clamp(target, 0, r.duration_100ns)
 	}
-	target_frame := frame_of(r, target)
+	target_frame := format.frame_index(r.fps_n, r.fps_d, target)
 
 	if r.held != nil && target >= r.held_ts &&
 	   (r.pending == nil || target < r.pending_ts) {
@@ -816,11 +789,11 @@ read_frame_sample :: proc(
 
 	position_frame := i64(-1)
 	if r.pending != nil {
-		position_frame = frame_of(r, r.pending_ts)
+		position_frame = format.frame_index(r.fps_n, r.fps_d, r.pending_ts)
 	} else if r.held != nil {
-		position_frame = frame_of(r, r.held_ts)
+		position_frame = format.frame_index(r.fps_n, r.fps_d, r.held_ts)
 	} else if r.position >= 0 {
-		position_frame = frame_of(r, r.position)
+		position_frame = format.frame_index(r.fps_n, r.fps_d, r.position)
 	}
 	if r.eos || position_frame < 0 || target_frame < position_frame ||
 	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {

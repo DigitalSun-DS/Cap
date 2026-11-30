@@ -91,6 +91,10 @@ segment boundaries and midpoints.
 
 Playback:
 
+The per-frame plan (pause reason, prepare candidate, audio start, playhead step
+and cut action) is `editor_state.tick_plan`; `timeline_frame` only applies the
+plan and owns the player/audio calls.
+
 1. `editor_play_from` starts the player at the mapped source time and prepares
    the audio session.
 2. The worker decodes sequentially into five preallocated slots (one presenting,
@@ -453,7 +457,8 @@ editor-relevant cases.
 relative source paths becoming absolute on save) and the playback clock and
 frame-selection rules. `odin test src/editor_state` covers timeline view math,
 hit testing, trim deltas and presets, the input-to-action mapping (press, motion,
-release, wheel and every key binding), plus the trim/scrub sessions and playback
+release, wheel and every key binding), the trim/scrub sessions, the playing tick
+plan (pause, prepare, audio start, playhead step and cut selection) and playback
 cut decisions, without a window. `odin test src/scene` pins the output-time
 layer plan, the output-run audio track mapping and export segments,
 `odin test src/player_state` pins queue

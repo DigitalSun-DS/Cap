@@ -114,14 +114,6 @@ system_audio_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
-scale_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	harness.test_begin("scale", .Software)
-	harness.test_metric("checks", 6)
-	_ = harness.test_require(recorder.scale_test(), "the scaled alpha checks failed")
-	harness.test_end()
-	return .Done
-}
-
 list_sources_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_begin("list-sources", .Software)
 	displays, windows := list_sources()
@@ -156,7 +148,6 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"scrub", scrub_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},
-	{"scale", scale_runner},
 	{"list-sources", list_sources_runner},
 	{"list-audio-devices", list_audio_devices_runner},
 }

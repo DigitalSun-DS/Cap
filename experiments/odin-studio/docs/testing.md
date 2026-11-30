@@ -57,6 +57,11 @@ run without BUI, MSVC, a GPU or a window.
   closes its process handle.
   `src/recorder/loop` scripts a synthetic frame source and a counting sink for
   the capture/encoder pacing, eviction and frame-repeat decisions.
+  `src/capture_geometry` covers capture rectangles, display overlap, crop and the
+  RGBA fit without a device; `src/mf/format` covers the Media Foundation frame
+  index, PAR output size and ARGB/RGB24 row packing without a GPU;
+  `src/editor_state.tick_plan` scripts a playing tick for the pause,
+  prepare, audio-start, playhead-step and cut-selection order.
   `src/render_check` compares RGBA buffers and builds diff images for the
   golden render row.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
@@ -80,7 +85,7 @@ run without BUI, MSVC, a GPU or a window.
   writer→reader round trip from the video fixture.
 - Tier 2 is the app binary. Windowless rows (`commands`, `lifecycle`, `ui`,
   `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`, `mux`,
-  `scale`, `list-sources`, `audio`, `mic`, `system-audio`,
+  `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
   `list-audio-devices` still need a real device, and report `SKIP` instead of a
@@ -90,7 +95,7 @@ run without BUI, MSVC, a GPU or a window.
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
-  `lifecycle`, `ui`, `shot`, `render`, `encode`, `mux`, `scale`,
+  `lifecycle`, `ui`, `shot`, `render`, `encode`, `mux`,
   `list-sources`) in about 24 s. It passes `-DenySkips` to the windowless app
   invocation, so a row that skips there fails the quick gate. Use it before a
   windowed run.

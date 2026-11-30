@@ -805,11 +805,7 @@ editor_clear_prepared :: proc() {
 	editor.prepared = {}
 }
 
-editor_prepare_next :: proc() {
-	candidate, ok := editor_state.prepare_candidate(&editor.timeline, editor.playhead, editor.active_clip)
-	if !editor.transport.playing || editor.prepared.valid || !ok {
-		return
-	}
+editor_prepare_candidate :: proc(candidate: editor_state.Prepare_Candidate) {
 	clip := editor.timeline.clips[candidate.clip]
 	source := &editor.timeline.sources[clip.source]
 	tracks := scene.audio_at(&editor.timeline, candidate.start, candidate.end)
@@ -1412,36 +1408,27 @@ editor_handoff :: proc() -> editor_state.Handoff {
 	}
 }
 
-editor_advance_playing :: proc() {
-	diag_log("editor_advance_playing clip=%d", editor.active_clip)
-	cut_timing_mark("editor.advance_playing clip=%d", editor.active_clip)
-	next := editor.active_clip + 1
-	staged_ready := false
-	pending_ready := false
-	if editor.prepared.valid && next < len(editor.timeline.clips) {
-		next_clip := editor.timeline.clips[next]
-		if next_clip.source >= 0 && next_clip.source < len(editor.timeline.sources) {
-			source := &editor.timeline.sources[next_clip.source]
-			staged_ready = player_staged_ready(source.path, next_clip.source_in)
-			pending_ready = !editor.prepared.has_audio || preview_audio_pending_ready()
-		}
+editor_cut_observations :: proc() -> (staged_ready: bool, pending_ready: bool) {
+	if editor.active_clip < 0 {
+		return
 	}
-	cut_timing_mark(
-		"editor.cut_check staged=%v pending=%v audio=%v prepared=%v",
-		staged_ready,
-		pending_ready,
-		preview_audio_active(),
-		editor.prepared.valid,
-	)
-	action := editor_state.cut_action(
-		&editor.timeline,
-		editor.active_clip,
-		editor.audio_run_end,
-		editor.prepared,
-		preview_audio_active(),
-		staged_ready,
-		pending_ready,
-	)
+	next := editor.active_clip + 1
+	if !editor.prepared.valid || next >= len(editor.timeline.clips) {
+		return
+	}
+	next_clip := editor.timeline.clips[next]
+	if next_clip.source < 0 || next_clip.source >= len(editor.timeline.sources) {
+		return
+	}
+	source := &editor.timeline.sources[next_clip.source]
+	return player_staged_ready(source.path, next_clip.source_in),
+		!editor.prepared.has_audio || preview_audio_pending_ready()
+}
+
+editor_advance_playing :: proc(action: editor_state.Cut_Action) {
+	diag_log("editor_advance_playing clip=%d action=%v", editor.active_clip, action)
+	cut_timing_mark("editor.advance_playing clip=%d action=%v", editor.active_clip, action)
+	next := editor.active_clip + 1
 	switch action {
 	case .Finish:
 		editor_state.transport_stop(&editor.transport)
@@ -1531,30 +1518,59 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	}
 
 	if editor.transport.playing {
-		if editor.video == nil || editor.active_clip < 0 || editor.active_clip >= len(editor.timeline.clips) {
+		now := time.now()
+		staged_ready, pending_ready := editor_cut_observations()
+		plan := editor_state.tick_plan(
+			&editor.timeline,
+			editor.transport,
+			{
+				has_video = editor.video != nil,
+				active_clip = editor.active_clip,
+				playhead = editor.playhead,
+				audio_run_end = editor.audio_run_end,
+				prepared = editor.prepared,
+				staged_ready = staged_ready,
+				pending_ready = pending_ready,
+				player_error = player_error(),
+				player_has_frame = player_has_frame(),
+				player_presented_time = player_presented_time(),
+				player_target = player_target(),
+				audio_active = preview_audio_active(),
+				audio_position = preview_audio_position(),
+				audio_buffered = preview_audio_buffered_seconds(),
+				audio_starved = preview_audio_starved_seconds(),
+				audio_eof = preview_audio_eof(),
+			},
+			now,
+		)
+		cut_timing_mark(
+			"editor.tick pause=%v prepared=%v staged=%v pending=%v audio=%.3f step=%v",
+			plan.pause,
+			plan.has_prepare,
+			staged_ready,
+			pending_ready,
+			preview_audio_position(),
+			plan.step.action,
+		)
+		switch plan.pause {
+		case .None:
+		case .Player_Error:
+			editor_pause()
+			set_status("The preview player could not decode this source")
+			return
+		case .No_Video, .No_Clip:
 			editor_pause()
 			return
 		}
+
 		clip := editor.timeline.clips[editor.active_clip]
 		clip_start := model.timeline_clip_start(&editor.timeline, editor.active_clip)
 		clip_end := clip_start + model.clip_duration(clip)
 
-		if player_error() {
-			editor_pause()
-			set_status("The preview player could not decode this source")
-			return
+		if plan.has_prepare {
+			editor_prepare_candidate(plan.prepare)
 		}
-		editor_prepare_next()
-		now := time.now()
-		if editor.transport.pending_audio_start &&
-		   editor_state.pending_audio_due(&editor.transport, {
-			presented_valid = player_has_frame(),
-			presented_pts   = player_presented_time(),
-			target          = player_target(),
-			buffered        = preview_audio_buffered_seconds(),
-			elapsed         = editor_state.transport_elapsed(&editor.transport, now),
-			eof             = preview_audio_eof(),
-		   }) {
+		if plan.start_audio {
 			editor_state.transport_audio_began(&editor.transport)
 			player_hold_clock(false)
 			if preview_audio_start_at(editor.playhead) {
@@ -1562,35 +1578,20 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			}
 		}
 
-		position := preview_audio_position()
-		step := editor_state.playhead_step({
-			audio_active   = preview_audio_active(),
-			audio_position = position,
-			audio_eof      = preview_audio_eof(),
-			audio_buffered = preview_audio_buffered_seconds(),
-			audio_starved  = preview_audio_starved_seconds(),
-			since_restart  = editor_state.transport_since_restart(&editor.transport, now),
-			pending_start  = editor.transport.pending_audio_start,
-			clip_start     = clip_start,
-			clip_end       = clip_end,
-			play_anchor    = editor.transport.play_anchor_output,
-			elapsed        = editor_state.transport_elapsed(&editor.transport, now),
-			duration       = editor_duration(),
-		})
-		switch step.action {
+		switch plan.step.action {
 		case .Hold:
 		case .Advance:
-			editor_advance_playing()
+			editor_advance_playing(plan.cut)
 		case .Stop_Audio:
 			preview_audio_stop()
 		case .Follow_Audio:
-			editor.playhead = step.playhead
-			if step.restart_audio {
+			editor.playhead = plan.step.playhead
+			if plan.step.restart_audio {
 				editor_state.transport_mark_restart(&editor.transport, now)
 				_ = editor_preview_audio(editor.playhead, true, true)
 			}
 		case .Follow_Wall:
-			editor.playhead = step.playhead
+			editor.playhead = plan.step.playhead
 		}
 
 		if editor.transport.playing {

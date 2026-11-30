@@ -138,7 +138,6 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "mux", timeout = "60"},
 	{name = "audio", timeout = "60", gates = "max_clock_error_ms=100;buffered_s>=0.001"},
 	{name = "system-audio", timeout = "60"},
-	{name = "scale", timeout = "60"},
 	{name = "list-sources", timeout = "60"},
 	{name = "list-audio-devices", timeout = "60", gates = "playback>=1"},
 }
@@ -334,6 +333,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"preview-audio", "", .Pure, .Package, "src/preview_audio_engine", "odin", "preview audio pump, slot activation and position", false, .None},
 	{"audio-sink", "", .Pure, .Package, "src/audio_sink", "odin", "preview sink open, start, stop and latency", false, .None},
 	{"capture-options", "", .Pure, .Package, "src/capture_options", "odin", "fps and quality presets to capture options", false, .None},
+	{"capture-geometry", "", .Pure, .Package, "src/capture_geometry", "odin", "capture rect, crop, display overlap and RGBA fit", false, .None},
+	{"mf-format", "", .Pure, .Package, "src/mf/format", "odin", "MF frame index, PAR output size and row packing", false, .None},
 	{"queue", "", .Pure, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
 	{"session-engine", "", .Pure, .Package, "src/recorder/session_engine", "odin", "capture session start/stop sequence, cleanup and paths", false, .None},
 	{"job", "", .Pure, .Package, "src/job", "odin", "background job lifecycle and autosave policy", false, .None},
@@ -382,7 +383,6 @@ TEST_SPECS := [?]Test_Spec {
 	{"rate", "--rate-test", .Hardware, .App, "", "window, GPU, audio", "speed preset playback rate", true, .File},
 	{"audio", "--audio-test", .Hardware, .App, "", "video file, audio device", "preview audio ring buffer", true, .File},
 	{"system-audio", "--system-audio-test", .Hardware, .App, "", "loopback device", "WASAPI loopback capture", true, .None},
-	{"scale", "--scale-test", .Software, .App, "", "none", "window resize scaling", true, .None},
 	{"list-sources", "--list-sources", .Software, .App, "", "desktop", "enumerate capture sources", true, .None},
 	{"list-audio-devices", "--list-audio-devices", .Hardware, .App, "", "audio device", "enumerate audio devices", true, .None},
 }

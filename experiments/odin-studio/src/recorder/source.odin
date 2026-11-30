@@ -9,19 +9,15 @@ import "base:runtime"
 
 import dxgi "vendor:directx/dxgi"
 
+import "../capture_geometry"
+
 Source_Kind :: enum u8 {
 	Display,
 	Window,
 	Area,
 }
 
-Rect :: struct {
-	x, y, w, h: int,
-}
-
-Rect_Edges :: struct {
-	left, top, right, bottom: int,
-}
+Rect :: capture_geometry.Rect
 
 Source :: struct {
 	kind:           Source_Kind,
@@ -42,46 +38,6 @@ Window_Info :: struct {
 	hwnd:  win32.HWND,
 	title: string,
 	rect:  Rect,
-}
-
-rect_edges :: proc(r: Rect) -> Rect_Edges {
-	return {r.x, r.y, r.x + r.w, r.y + r.h}
-}
-
-rect_from_edges :: proc(e: Rect_Edges) -> Rect {
-	return {e.left, e.top, max(e.right - e.left, 0), max(e.bottom - e.top, 0)}
-}
-
-rect_intersect :: proc(a, b: Rect) -> (Rect, bool) {
-	e := Rect_Edges {
-		left   = max(a.x, b.x),
-		top    = max(a.y, b.y),
-		right  = min(a.x + a.w, b.x + b.w),
-		bottom = min(a.y + a.h, b.y + b.h),
-	}
-	if e.right <= e.left || e.bottom <= e.top {
-		return {}, false
-	}
-	return rect_from_edges(e), true
-}
-
-rect_area :: proc(r: Rect) -> int {
-	if r.w <= 0 || r.h <= 0 {
-		return 0
-	}
-	return r.w * r.h
-}
-
-rect_contains :: proc(r: Rect, x, y: int) -> bool {
-	return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
-}
-
-rect_even :: proc(r: Rect) -> Rect {
-	return {r.x, r.y, r.w & ~int(1), r.h & ~int(1)}
-}
-
-rect_is_even :: proc(r: Rect) -> bool {
-	return r.x % 2 == 0 && r.y % 2 == 0 && r.w % 2 == 0 && r.h % 2 == 0
 }
 
 window_rect :: proc(hwnd: win32.HWND) -> (Rect, bool) {
@@ -371,7 +327,7 @@ source_from_window :: proc(hwnd: win32.HWND, follow := true) -> Source {
 }
 
 source_from_area :: proc(rect: Rect) -> Source {
-	area := rect_even(rect)
+	area := capture_geometry.even(rect)
 	if area.w < 2 {
 		area.w = 2
 	}
@@ -379,13 +335,4 @@ source_from_area :: proc(rect: Rect) -> Source {
 		area.h = 2
 	}
 	return {kind = .Area, area = area}
-}
-
-display_at :: proc(infos: []Display_Info, x, y: int) -> int {
-	for info in infos {
-		if rect_contains(info.rect, x, y) {
-			return info.index
-		}
-	}
-	return -1
 }

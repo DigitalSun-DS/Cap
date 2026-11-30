@@ -1,7 +1,6 @@
 package recorder
 
 import "core:fmt"
-import "core:math"
 import "core:mem"
 import "core:time"
 
@@ -9,6 +8,8 @@ import win32 "core:sys/windows"
 
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
+
+import "../capture_geometry"
 
 foreign import user32 "system:user32.lib"
 foreign import kernel32 "system:kernel32.lib"
@@ -123,83 +124,6 @@ capture_content :: proc(c: ^Capture, width, height: int) -> []u8 {
 	return c.content[:bytes]
 }
 
-scale_rgba_fit :: proc(src: []u8, src_w, src_h: int, dst: []u8, dst_w, dst_h: int) {
-	if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
-		return
-	}
-	if len(src) < src_w * src_h * 4 || len(dst) < dst_w * dst_h * 4 {
-		return
-	}
-	mem.set(raw_data(dst), 0, dst_w * dst_h * 4)
-	scale := min(f32(dst_w) / f32(src_w), f32(dst_h) / f32(src_h))
-	out_w := clamp(int(f32(src_w) * scale + 0.5), 1, dst_w)
-	out_h := clamp(int(f32(src_h) * scale + 0.5), 1, dst_h)
-	offset_x := (dst_w - out_w) / 2
-	offset_y := (dst_h - out_h) / 2
-	ratio_x := f32(src_w) / f32(out_w)
-	ratio_y := f32(src_h) / f32(out_h)
-
-	for y in 0 ..< out_h {
-		sample_y := (f32(y) + 0.5) * ratio_y - 0.5
-		y0_raw := int(math.floor(sample_y))
-		fy := sample_y - f32(y0_raw)
-		if y0_raw < 0 {
-			fy = 0
-		}
-		if y0_raw >= src_h - 1 {
-			fy = 0
-		}
-		y0 := clamp(y0_raw, 0, src_h - 1)
-		y1 := clamp(y0_raw + 1, 0, src_h - 1)
-		for x in 0 ..< out_w {
-			sample_x := (f32(x) + 0.5) * ratio_x - 0.5
-			x0_raw := int(math.floor(sample_x))
-			fx := sample_x - f32(x0_raw)
-			if x0_raw < 0 {
-				fx = 0
-			}
-			if x0_raw >= src_w - 1 {
-				fx = 0
-			}
-			x0 := clamp(x0_raw, 0, src_w - 1)
-			x1 := clamp(x0_raw + 1, 0, src_w - 1)
-
-			index_00 := (y0 * src_w + x0) * 4
-			index_01 := (y0 * src_w + x1) * 4
-			index_10 := (y1 * src_w + x0) * 4
-			index_11 := (y1 * src_w + x1) * 4
-			out := ((offset_y + y) * dst_w + offset_x + x) * 4
-			one_minus_x := 1 - fx
-			one_minus_y := 1 - fy
-			for channel in 0 ..< 4 {
-				top := f32(src[index_00 + channel]) * one_minus_x + f32(src[index_01 + channel]) * fx
-				bottom := f32(src[index_10 + channel]) * one_minus_x + f32(src[index_11 + channel]) * fx
-				value := top * one_minus_y + bottom * fy
-				dst[out + channel] = u8(clamp(value, 0, 255))
-			}
-		}
-	}
-}
-
-scale_test :: proc() -> bool {
-	src := []u8{
-		255, 0, 0, 255,
-		0, 255, 0, 255,
-		0, 0, 255, 255,
-		255, 255, 255, 255,
-	}
-	dst := make([]u8, 4 * 8 * 4)
-	defer delete(dst)
-	scale_rgba_fit(src, 2, 2, dst, 4, 8)
-	tall_ok := dst[3] == 0 && dst[(7 * 4 + 3) * 4 + 3] == 0 && dst[(4 * 4 + 2) * 4 + 3] > 0
-
-	wide := make([]u8, 8 * 4 * 4)
-	defer delete(wide)
-	scale_rgba_fit(src, 2, 2, wide, 8, 4)
-	wide_ok := wide[(1 * 8 + 0) * 4 + 3] == 0 && wide[(1 * 8 + 7) * 4 + 3] == 0 && wide[(1 * 8 + 2) * 4 + 3] > 0
-	return tall_ok && wide_ok
-}
-
 capture_lost :: proc(c: ^Capture) -> bool {
 	return c.lost
 }
@@ -291,6 +215,14 @@ capture_wake_display :: proc() {
 	)
 }
 
+display_rects :: proc(infos: []Display_Info) -> []Rect {
+	rects := make([]Rect, len(infos))
+	for info, i in infos {
+		rects[i] = info.rect
+	}
+	return rects
+}
+
 capture_target_display :: proc(source: Source) -> (index: int, err: string) {
 	switch source.kind {
 	case .Display:
@@ -306,21 +238,13 @@ capture_target_display :: proc(source: Source) -> (index: int, err: string) {
 	case .Area:
 		infos := list_displays()
 		defer free_displays(infos)
-		best := -1
-		best_area := 0
-		for info in infos {
-			if overlap, ok := rect_intersect(source.area, info.rect); ok {
-				area := rect_area(overlap)
-				if area > best_area {
-					best = info.index
-					best_area = area
-				}
-			}
-		}
-		if best < 0 {
+		rects := display_rects(infos)
+		defer delete(rects)
+		best, ok := capture_geometry.best_overlap(rects, source.area)
+		if !ok {
 			return -1, "the selected area is not on an attached display"
 		}
-		return best, ""
+		return infos[best].index, ""
 
 	case .Window:
 		rect, ok := window_rect(source.window)
@@ -329,21 +253,13 @@ capture_target_display :: proc(source: Source) -> (index: int, err: string) {
 		}
 		infos := list_displays()
 		defer free_displays(infos)
-		best := -1
-		best_area := 0
-		for info in infos {
-			if overlap, ok := rect_intersect(rect, info.rect); ok {
-				area := rect_area(overlap)
-				if area > best_area {
-					best = info.index
-					best_area = area
-				}
-			}
-		}
-		if best < 0 {
+		rects := display_rects(infos)
+		defer delete(rects)
+		best, overlap_ok := capture_geometry.best_overlap(rects, rect)
+		if !overlap_ok {
 			return -1, "the selected window is not on an attached display"
 		}
-		return best, ""
+		return infos[best].index, ""
 	}
 	return -1, "unknown capture source"
 }
@@ -358,14 +274,12 @@ capture_crop_for_source :: proc(c: ^Capture) -> (Rect, string) {
 
 	switch c.source.kind {
 	case .Display:
-		return rect_even({0, 0, output.w, output.h}), ""
+		crop, _ := capture_geometry.crop_display(output)
+		return crop, ""
 
 	case .Area:
-		if overlap, ok := rect_intersect(c.source.area, output); ok {
-			crop := rect_even({overlap.x - output.x, overlap.y - output.y, overlap.w, overlap.h})
-			if crop.w >= 2 && crop.h >= 2 {
-				return crop, ""
-			}
+		if crop, ok := capture_geometry.crop_to_display(c.source.area, output); ok {
+			return crop, ""
 		}
 		return {}, "the selected area is outside the display"
 
@@ -377,11 +291,8 @@ capture_crop_for_source :: proc(c: ^Capture) -> (Rect, string) {
 		if window_is_minimized(c.source.window) {
 			return {}, "the selected window is minimized"
 		}
-		if overlap, ok := rect_intersect(rect, output); ok {
-			crop := rect_even({overlap.x - output.x, overlap.y - output.y, overlap.w, overlap.h})
-			if crop.w >= 2 && crop.h >= 2 {
-				return crop, ""
-			}
+		if crop, ok := capture_geometry.crop_to_display(rect, output); ok {
+			return crop, ""
 		}
 		return {}, "the selected window is outside the display"
 	}
@@ -665,7 +576,7 @@ capture_poll_dxgi :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 		c.output_origin[1] + c.crop.y,
 	)
 	if scaled {
-		scale_rgba_fit(frame, c.crop.w, c.crop.h, c.buffer, c.width, c.height)
+		capture_geometry.scale_fit_rgba(frame, c.crop.w, c.crop.h, c.buffer, c.width, c.height)
 	}
 	c.has_frame = true
 	return true

@@ -7,6 +7,7 @@ import "../../src/audio_ring"
 import "../../src/audio_sink"
 import "../../src/app_actions"
 import "../../src/cap_project"
+import "../../src/capture_geometry"
 import "../../src/capture_options"
 import "../../src/child"
 import "../../src/cli"
@@ -18,6 +19,7 @@ import "../../src/history"
 import "../../src/job"
 import "../../src/media"
 import "../../src/media_ffmpeg"
+import "../../src/mf/format"
 import "../../src/model"
 import "../../src/options"
 import "../../src/playback_engine"
@@ -45,6 +47,7 @@ SUITE_PATHS :: [?]string {
 	audio_sink.SUITE_PATH,
 	app_actions.SUITE_PATH,
 	cap_project.SUITE_PATH,
+	capture_geometry.SUITE_PATH,
 	capture_options.SUITE_PATH,
 	child.SUITE_PATH,
 	cli.SUITE_PATH,
@@ -56,6 +59,7 @@ SUITE_PATHS :: [?]string {
 	job.SUITE_PATH,
 	media.SUITE_PATH,
 	media_ffmpeg.SUITE_PATH,
+	format.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
 	playback_engine.SUITE_PATH,
