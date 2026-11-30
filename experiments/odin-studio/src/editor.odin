@@ -665,15 +665,6 @@ editor_show_time :: proc(
 	return
 }
 
-editor_ensure_clip_media :: proc(index: int) -> bool {
-	if index < 0 || index >= len(editor.timeline.clips) {
-		return false
-	}
-	clip := editor.timeline.clips[index]
-	media := editor_media_load(clip.source)
-	return media != nil && media.video != nil
-}
-
 editor_scrub_to :: proc(x: f32) {
 	if editor.timeline_node == nil || len(editor.timeline.clips) == 0 {
 		return
@@ -803,6 +794,50 @@ editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bo
 
 editor_clear_prepared :: proc() {
 	editor.prepared = {}
+}
+
+editor_reset :: proc() {
+	model.timeline_clear(&editor.timeline)
+	history.stack_clear(&editor.undo)
+	history.stack_clear(&editor.redo)
+	if editor.project_path != "" {
+		delete(editor.project_path)
+		editor.project_path = ""
+	}
+	if editor.project_name != "" {
+		delete(editor.project_name)
+		editor.project_name = ""
+	}
+	editor.dirty = false
+	editor.last_edit = {}
+	editor.selected = -1
+	editor.active_clip = -1
+	editor.active_source = -1
+	editor.preview_media = -1
+	editor.video = nil
+	editor.playhead = 0
+	editor.transport = {}
+	editor.audio_run_end = 0
+	editor.prepared = {}
+	editor.waiting_duration = false
+	editor.did_fit = false
+	editor.view_start = 0
+	editor.view_seconds = 1
+	editor.timeline_draw_w = 0
+	editor.drag_mode = .None
+	editor.trim = {}
+	editor.scrub = {}
+	editor.scrub_time = 0
+	editor.grip_dragging = false
+	editor.grip_press_y = 0
+	editor.grip_start_height = 0
+	editor.grip_max_height = 0
+	editor.last_label = {}
+	editor.last_timeline = {}
+	editor.last_seek = {}
+	editor.last_rate_sync = {}
+	editor.last_video_seek = {}
+	editor.last_thumb = -1
 }
 
 editor_prepare_candidate :: proc(candidate: editor_state.Prepare_Candidate) {
@@ -1648,11 +1683,11 @@ editor_load_recording :: proc(path: string, name: string = "") {
 	if source_index >= 0 && source_index < len(editor.timeline.sources) {
 		source := &editor.timeline.sources[source_index]
 		editor.waiting_duration = source.duration <= 0
-		duration := source.duration
-		if duration <= 0 {
-			duration = 1
+		clip_duration := source.duration
+		if clip_duration <= 0 {
+			clip_duration = 1
 		}
-		_ = model.timeline_add_clip(&editor.timeline, source_index, 0, duration, 1)
+		_ = model.timeline_add_clip(&editor.timeline, source_index, 0, clip_duration, 1)
 	}
 
 	editor.project_name = strings.clone(name)
@@ -1864,18 +1899,7 @@ editor_unload :: proc() {
 	delete(editor.media)
 	editor.media = nil
 
-	history.stack_clear(&editor.undo)
-	history.stack_clear(&editor.redo)
-
-	model.timeline_clear(&editor.timeline)
-	if editor.project_path != "" {
-		delete(editor.project_path)
-		editor.project_path = ""
-	}
-	if editor.project_name != "" {
-		delete(editor.project_name)
-		editor.project_name = ""
-	}
+	editor_reset()
 
 	if editor.preview != nil {
 		bui.BK_node_set_video(editor.preview, nil, 0)
@@ -1883,25 +1907,8 @@ editor_unload :: proc() {
 	if editor.scrub_image != nil {
 		bui.BK_node_set_image_source(editor.scrub_image, nil, bui.BK_FIT_CONTAIN)
 	}
-	editor.video = nil
-	editor.preview_media = -1
-	editor.active_source = -1
-	editor.active_clip = -1
-	editor.selected = -1
-	editor_state.transport_stop(&editor.transport)
 	player_hold_clock(false)
 	preview_audio_stop()
-	editor.scrub = {}
-	editor.drag_mode = .None
-	editor.trim = {}
-	editor.playhead = 0
-	editor.view_start = 0
-	editor.view_seconds = 1
-	editor.timeline_draw_w = 0
-	editor.dirty = false
-	editor.waiting_duration = false
-	editor.did_fit = false
-	editor.last_thumb = -1
 	editor.scrub_ib = nil
 	decode_release_frame()
 	if editor.scrub_image != nil {

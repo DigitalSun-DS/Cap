@@ -98,24 +98,6 @@ dropdown :: proc(text: cstring, items: []cstring, index: int) -> ^bui.BKNode {
 	return n
 }
 
-slider :: proc(text: cstring, min, max, value: f64) -> ^bui.BKNode {
-	n := bui.node("slider")
-	bui.set_str(n, "label", text)
-	bui.set_num(n, "min", min)
-	bui.set_num(n, "max", max)
-	bui.set_num(n, "value", value)
-	return n
-}
-
-number :: proc(text: cstring, min, max, value: f64) -> ^bui.BKNode {
-	n := bui.node("number")
-	bui.set_str(n, "label", text)
-	bui.set_num(n, "min", min)
-	bui.set_num(n, "max", max)
-	bui.set_num(n, "value", value)
-	return n
-}
-
 panel :: proc(title: cstring) -> (p: ^bui.BKNode, body: ^bui.BKNode) {
 	p = bui.node("panel")
 	bui.set_str(p, "text", title)

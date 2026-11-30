@@ -49,7 +49,8 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   `odin check <package> -no-entry-point` (or `odin check src` for `package
   main`), then `odin test <package>`, then the lowest tier that can fail.
   `odin test tools/test-all -all-packages` runs every pure suite;
-  `check.ps1 -Tier 0` adds the registry build and runner self-test.
+  `check.ps1 -Tier 0` adds the registry build, the `-vet` check and the runner
+  self-test.
 - Pure logic belongs in a package with `@(test)` procs beside it, not in
   `package main`. Keep pure packages free of win32, BUI and process imports
   (`src/child` and `src/suite` are the audited exceptions: `child` is the only
@@ -82,18 +83,24 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
   start/stop planning, output size and note precedence to
   `src/recorder/session_state`; capture/encoder pacing, queue eviction and
   frame repeat to `src/recorder/loop`; RGBA image comparison and diff images to
-  `src/render_check`; export graph decisions to `src/export`. Do not
+  `src/render_check`; export graph decisions, the export command, output naming
+  and the export status text to `src/export`. Do not
   grow decision logic in the app service files (`editor.odin`, `player.odin`,
   `decode.odin`, `preview_audio.odin`, `main.odin`, `session.odin`,
   `export_job.odin`).
 - Use the lowest sufficient tier: tier 0 package tests (one `tools/test-all`
   `-all-packages` run by default; `-Only <package>` for isolation), tier 1
   software/process work (`check.ps1 -Tier 1 -Headless`; no BUI, MSVC or
-  `src/lib`), tier 2 window/GPU/audio and app wiring. Use the windowless app
-  rows before a windowed case: `-Only commands` drives
+  `src/lib`), tier 2 window/GPU/audio and app wiring. The tier-0 lane also runs
+  `odin check src -vet` (and `tools/headless -vet`, with
+  `-vet-unused-procedures` for `package main`): fix an unused import, a shadowed
+  local or a dead proc in the source, never by widening the flags. Use the
+  windowless app rows before a windowed case: `-Only commands` drives
   split/delete/undo/speed/trim/save, `-Only render` compares the layout scenes
   with the committed goldens, `-Only ui` drives the source toggles, record
-  guards and device dropdowns, `-Only lifecycle` repeats open/unload and gates
+  guards and device dropdowns, `-Only export-ui` drives the export command
+  through an empty timeline, a rejected path, a cancel and a completed export,
+  `-Only lifecycle` repeats open/unload and gates
   on live resources, and `-Only shot` covers the scrub overlay; all run
   with a locked desktop. Reserve the window/GPU/audio cases for player,
   decoder, capture and audio changes. `scripts/quick.ps1` runs tier 0-1 plus the
@@ -207,6 +214,12 @@ Discover the layout with `glob`/`grep`/`read`; do not add a file inventory here.
 - The export rows assert content, not only the container: keep `out_luma`,
   `rmse_src`, the cut `ab_diff` and `audio_db` in the default rows, and keep
   `tiny-b` visibly different from `tiny` so a source change is observable.
+- Export writes `<output>.partial.mp4` and renames it into place on success, so
+  a cancelled or failed export leaves no file at the destination and no staging
+  file behind. Keep the rename (not a direct write) and keep the cancel cleanup.
+- `editor_reset` owns the document and interaction reset; the render scenes and
+  `editor_unload` both call it. Add a new editor field there, not to a second
+  hand-written list.
 - Write files with `os2.write_entire_file` (or `core:os.open` with `O_CLOEXEC`).
   `core:os.open` marks the handle inheritable, and `os2.process_start` spawns
   children with `CreateProcessW(inherit_handles = true)`, so a concurrent

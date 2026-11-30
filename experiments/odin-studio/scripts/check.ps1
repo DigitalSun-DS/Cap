@@ -364,7 +364,8 @@ function Invoke-PackageCheck {
     param(
         [string]$Name,
         [string]$Package,
-        [switch]$AllPackages
+        [switch]$AllPackages,
+        [switch]$Vet
     )
     $odin = Resolve-Odin
     if ($odin -eq "") {
@@ -386,6 +387,9 @@ function Invoke-PackageCheck {
     $testArguments = @("test", $packagePath)
     if ($AllPackages) {
         $testArguments += "-all-packages"
+    }
+    if ($Vet) {
+        $testArguments += "-vet"
     }
     $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments $testArguments -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $environment
     if ($run.TimedOut) {
@@ -413,6 +417,46 @@ function Invoke-PackageCheck {
         return
     }
     Write-Host ("[{0}] PASS {1} ({2:0.0} s)" -f $Name, $measured, $run.Seconds)
+}
+
+function Invoke-VetCheck {
+    $odin = Resolve-Odin
+    if ($odin -eq "") {
+        Write-Host "[vet] FAIL odin missing; tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe" -ForegroundColor Red
+        $script:runFailed = $true
+        return
+    }
+    $targets = @(
+        @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
+        @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-unused-procedures", "-vet-packages:main") }
+    )
+    foreach ($target in $targets) {
+        $name = [string]$target.Name
+        $stdoutPath = Join-Path $script:runDir "$name.out.log"
+        $stderrPath = Join-Path $script:runDir "$name.err.log"
+        Write-Host ("[{0}] odin {1}" -f $name, ($target.Arguments -join " "))
+        $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments $target.Arguments -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+        if ($run.TimedOut) {
+            Write-Host ("[{0}] FAIL timeout after {1:0} s" -f $name, $modelTimeout) -ForegroundColor Red
+            $script:runFailed = $true
+            continue
+        }
+        if (-not $run.Started) {
+            Write-Host "[$name] FAIL not started: $($run.Error)" -ForegroundColor Red
+            $script:runFailed = $true
+            continue
+        }
+        if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+            $text = (Read-LogText $stdoutPath) + "`n" + (Read-LogText $stderrPath)
+            foreach ($line in @($text -split "`n" | Where-Object { $_ -match "Error:" } | Select-Object -First 8)) {
+                Write-Host ("[{0}] {1}" -f $name, $line.Trim()) -ForegroundColor Red
+            }
+            Write-Host ("[{0}] FAIL exit code {1}; see {0}.out.log and {0}.err.log" -f $name, $run.ExitCode) -ForegroundColor Red
+            $script:runFailed = $true
+            continue
+        }
+        Write-Host ("[{0}] PASS ({1:0.0} s)" -f $name, $run.Seconds)
+    }
 }
 
 function Invoke-SelfCheck {
@@ -684,13 +728,17 @@ if ($preflightErrors.Count -gt 0) {
 if ($script:useOnly) {
     foreach ($packageName in $script:onlyPackageNames) {
         if ($packageName -eq "packages") {
-            Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages
+            Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages -Vet
         } else {
             Invoke-PackageCheck -Name $packageName -Package $script:packageChecks[$packageName]
         }
     }
 } else {
-    Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages
+    Invoke-PackageCheck -Name "packages" -Package $script:packageChecks["packages"] -AllPackages -Vet
+}
+
+if ((-not $script:useOnly) -or ($script:onlyPackageNames.Count -gt 0)) {
+    Invoke-VetCheck
 }
 
 if (-not $script:useOnly) {

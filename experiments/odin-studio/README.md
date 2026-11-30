@@ -43,8 +43,10 @@ change the Rust desktop app; it adds a parallel implementation under
   `--run-suite` and `--all-tiers` are the machine interface. Windowless app
   cases (`--shot`, `--render-test`, `--commands-test`) render and edit without a
   window; the `render` scenes compare against committed goldens with per-scene
-  diff artifacts. The `ui` and `lifecycle` rows drive real windowless app
-  wiring: source toggles, record guards, device dropdowns, and repeated
+  diff artifacts. The `ui`, `export-ui` and `lifecycle` rows drive real
+  windowless app
+  wiring: source toggles, record guards, device dropdowns, the export command
+  (empty, cancelled and completed), and repeated
   open/unload cycles with a live-resource gate. Unknown arguments exit 2
   instead of opening the UI. Tiers, gates and the registry are
   specified in [`docs/testing.md`](docs/testing.md); the mode catalogue is under
@@ -199,6 +201,7 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --render-test
 .\.build\cap-studio.exe --commands-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --ui-test
+.\.build\cap-studio.exe --test export-ui --open-project "C:\path\to\cut-project.capodin.json"
 .\.build\cap-studio.exe --lifecycle-test --open-project "C:\path\to\two-source.capodin.json"
 .\.build\cap-studio.exe --list-sources
 .\.build\cap-studio.exe --record-test --record-seconds 2
@@ -351,68 +354,35 @@ scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-su
 scripts/check-selftest.ps1  launcher helpers: quoting, build modes, staleness, summaries
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
 src/main.odin          app shell, source picker, recording actions
-src/ui_tests.odin      app-scope UI test table (smoke, shot, player, A/V, rate)
 src/editor.odin        preview, timeline, playback, scrub coordination
-src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
-src/testargs/          shared CLI/test argument defaults and gate list
-src/model/             pure timeline/project/playback math and the audio-start gate, @(test) suites
-src/editor_state/      view math, hit testing, input->action mapping, trim/scrub sessions, cut transitions, transport, @(test)
-src/app_actions/       source picker, selection clamps and capture status, @(test)
-src/job/               background job lifecycle and autosave policy, @(test)
-src/scene/             pure output-time frame plan, audio track mapping and segments, @(test)
-src/player_state/      pure player queue selection, draining and stage matching, @(test)
-src/playback_engine/   player pump, staged cut and clock, @(test)
-src/media/             source port, fallback selection and non-allocating errors, @(test)
-src/media_ffmpeg/      FFmpeg PPM source adapter (tier 0 unit suite and tier 1; no BUI or win32), @(test)
-src/ppm/               PPM header framing and ARGB packing, @(test)
-src/scrub/             scrub request, raw ARGB cache, prefetch and session reuse, @(test)
-src/audio_ring/        interleaved preview ring, zero-fill and starvation, @(test)
-src/audio_sink/        preview playback device open/start/stop, latency and position, @(test)
-src/preview_audio_engine/ preview audio pump, prepare/activate, position and stop, @(test)
-src/child/             the only process-creation site: spawn, read, kill, @(test)
-src/options/           CAP_* environment parsing and defaults, @(test)
-src/cli/               shared argument parsing and defaults, @(test)
-src/history/           undo/redo stack over timeline clips, @(test)
-src/ffmpeg/            FFmpeg tool paths and encoder args, no win32, @(test)
-src/export/            FFmpeg timeline renderer (separate package)
-src/audio_graph/       preview filter/mix graph strings, @(test)
-src/preview_policy/    preview sizing, rate and frame index, @(test)
-src/capture_options/   fps/quality presets to capture options, @(test)
-src/cap_project/       Cap recording-meta/project-config import and write, @(test)
-src/settings/          device settings persistence, @(test)
-src/thumbs/            background JPEG filmstrip for trim previews
-src/headless/          tier 1 runners shared by the app and the headless exe
-src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/export_job.odin    background export worker and UI polling
 src/decode.odin        scrub BUI node, MF adapter, imbuf conversion and thread hooks
-src/capture_test.odin  encode, mic, mux and record app runners
-src/rate_test.odin     speed-preset app runner and timer
-src/mf/decode.odin     warm Media Foundation/DXVA reader, staged RGB/ARGB readback
 src/preview_audio.odin miniaudio device adapter and app wrappers over preview_audio_engine
 src/area_select.odin   full-screen layered area selector
-src/recorder/          source model, capture, WGC, cursor, encoder, mic, system audio, session
-src/recorder/loop/     capture/encoder pacing, eviction and frame repeat over ports, @(test)
-src/recorder/queue/    bounded CFR capture queue, @(test)
-src/recorder/session_engine/ capture start/stop sequence, cleanup and paths over ports, @(test)
-src/recorder/session_state/ capture start/stop planning, output size and notes, @(test)
-src/lifecycle_test.odin windowless open/unload cycles with a live-resource gate
-src/ui_dispatch_test.odin windowless source toggles, record guards and device dropdowns
-src/render.odin        offscreen raster capture, PNG I/O and golden comparison
-src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
-src/render_check/      RGBA image comparison and diff images, @(test)
-goldens/render/        committed baseline PNGs for the render row
-src/recorder/wav/      WAV writer, @(test)
+src/*_test.odin        app-scope windowless runners (commands, ui, export-ui, lifecycle, shot)
+src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
+src/testargs/          shared CLI/test argument defaults and gate list
+src/suite/             --run-suite: row selection, child spawn, timeout and report
+src/headless/          tier 1 runners shared by the app and the headless exe
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
-docs/bui-api-notes.md  source-grounded C API reference
-docs/testing.md        tiers, registry, gates, isolation, build modes, fixtures
-docs/architecture.md   design rationale, project format, test tiers
-docs/editor.md         timeline model, project file, export graph
-docs/capture.md        display/window/area/cursor/encoder design
-docs/rust-parity.md    comparison with the Rust Studio
+src/thumbs/            background JPEG filmstrip for trim previews
+src/mf/                Media Foundation/DXVA reader; mf/format is the pure part
+src/recorder/          capture adapters and session; loop/, queue/, session_engine/,
+                       session_state/, wav/, audio_align/ and pacing/ are the pure parts
+src/render.odin        offscreen raster capture and PNG I/O
+src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
+goldens/render/        committed baseline PNGs for the render row
 tools/headless/        tier 0-1 entry point, no BUI or win32
 tools/test-all/        one -all-packages build of every pure suite
 vendor/bui             BUI, pinned v0.5.1
+docs/                  testing.md (the loop), architecture.md (design),
+                       editor.md, capture.md, rust-parity.md, performance.md
 ```
+
+The package inventory is the registry, not this file: `--list-tests --json`
+prints every row, and a package with `@(test)` procs beside the code is a
+`scope: package` row. `docs/architecture.md` explains the structure and
+`AGENTS.md` routes a decision to its package.
 
 ## Scope
 

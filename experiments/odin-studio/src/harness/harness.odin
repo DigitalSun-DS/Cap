@@ -105,9 +105,10 @@ Test_Config :: struct {
 DEFAULT_TEST_TIMEOUT :: "300"
 
 TEST_CONFIGS := [?]Test_Config {
-	{name = "commands", timeout = "60", preferred = true},
+	{name = "commands", timeout = "60", preferred = true, gates = "save_direct>=1"},
 	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0"},
 	{name = "ui", timeout = "60", preferred = true, gates = "capture_guards>=3;device_dropdowns>=3"},
+	{name = "export-ui", timeout = "180", preferred = true, gates = "empty_guard>=1;missing_path>=1;cancelled>=1;exported>=1;export_bytes>=1000;cancel_finished>=1"},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5", perf_gates = "drag_accepted>=30"},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128"},
@@ -368,6 +369,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"commands", "--commands-test", .Software, .App, "", "video file or project", "windowless editor commands: split, delete, undo, speed, trim, save", true, .File_Or_Project},
 	{"lifecycle", "--lifecycle-test", .Software, .App, "", "project with two sources", "repeated project open and unload leaks no live resources", true, .Tiny_Cut_Project},
 	{"ui", "--ui-test", .Software, .App, "", "none", "windowless UI dispatch and capture guards", true, .None},
+	{"export-ui", "", .Software, .App, "", "project with two sources, encoder", "windowless export command, cancel and completion", true, .Tiny_Cut_Project},
 	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, .File},
 	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, .Compare_File},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},

@@ -17,53 +17,40 @@ run without BUI, MSVC, a GPU or a window.
 | Tier | Entry point | Runs in | Cost | Needs |
 |---|---|---|---|---|
 | 0 | `odin test tools/test-all -all-packages` | one process, all pure suites | ~2 s | Odin |
-| 0 | `check.ps1 -Tier 0` | registry build, tier 0, runner self-test | ~3 s | Odin |
+| 0 | `check.ps1 -Tier 0` | registry build, tier 0, `-vet`, runner self-test | ~5 s | Odin |
 | 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~10 s | Odin, FFmpeg |
+| 1 | `check.ps1 -Only render` and the windowless app rows | `cap-studio.exe`, no window or GPU work | ~3 s | BUI build |
 | 2 | `check.ps1` | `cap-studio.exe` | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
+
+`scope` in the registry selects the binary and `tier` the needs class, so a
+`software` app row runs in the app binary with a locked desktop.
 
 - Tier 0 packages are real packages with `@(test)` procs beside the code. They
   import no `bui`, no `core:sys/windows`, no win32 bindings and no child
-  process, so they run without a window, GPU, audio device or media tool.
-  `src/suite` is the first exception: it
-  imports `os2` to spawn rows, and its tests cover only selection, argument
-  construction and result parsing. `src/child` is the second: it spawns
-  `cmd.exe` in its own tests, so tier 0 needs Windows, and it is the only
-  package allowed to call `os2.process_start`; the aggregate also scans the
-  source for direct spawns and inheritable `core:os.open` calls.
-  `src/playback_engine` is the first tier-0 suite over a driver: it scripts a
-  fake `Reader` and an explicit clock, so the player open/seek/read pump, queue
-  limit, staged cut and selection fail in milliseconds without a window.
-  `src/media` tests the source port and fallback with fakes; `src/ppm` tests
-  PPM framing and ARGB packing without a process; `src/audio_ring` tests
-  wrap, zero-fill and starvation without a device; `src/audio_sink` tests the
-  playback device state machine (open/start/stop, latency and position) with a
-  fake adapter; `src/scrub` scripts a fake `media.Source` for request/cache/
-  prefetch, session reuse, failed-request retry and geometry/backend/EOF
-  handling; `src/preview_audio_engine` scripts a fake audio reader and a fake
-  sink for play/prebuffer, prepare/activate, stop/join, position and spawn
-  failure. `src/media_ffmpeg` is a registered tier-0 suite over `ppm` (PPM
-  framing, reads and end of stream); the tier-1 rows exercise the process path.
-  `src/recorder/session_state` plans a capture session's start and stop (fps
-  clamp, output size, audio trim and channel choice, note precedence) without a
-  device, thread or process.
-  `src/recorder/session_engine` runs that start/stop sequence over ports: the
-  capture handshake and timeout, encoder and loop setup, audio start, ordered
-  partial-release on failure, path naming, audio alignment and mux/rename
-  cleanup. Its fake table scripts every failure leg, so the recorder's ordering
-  is tier 0. `src/app_actions` owns the source picker (selection clamps, refresh
-  identity, missing-source status). `src/job` owns the background job lifecycle
-  (start/finish/take-once, cancel latch, owned strings, elapsed clock) and the
-  autosave policy. `src/child.run_capture` collects a child's stdout/stderr and
-  closes its process handle.
-  `src/recorder/loop` scripts a synthetic frame source and a counting sink for
-  the capture/encoder pacing, eviction and frame-repeat decisions.
-  `src/capture_geometry` covers capture rectangles, display overlap, crop and the
-  RGBA fit without a device; `src/mf/format` covers the Media Foundation frame
-  index, PAR output size and ARGB/RGB24 row packing without a GPU;
-  `src/editor_state.tick_plan` scripts a playing tick for the pause,
-  prepare, audio-start, playhead-step and cut-selection order.
-  `src/render_check` compares RGBA buffers and builds diff images for the
-  golden render row.
+  process, so they run without a window, GPU, audio device or media tool. The
+  inventory is the registry, not this file: `--list-tests --json` prints every
+  `scope: package` row, `tools/test-all` imports them and fails when a
+  registered suite is missing from its aggregate, and the aggregate also scans
+  the source for direct spawns and inheritable `core:os.open` calls.
+  `src/suite` is the first audited exception: it imports `os2` to spawn rows,
+  and its tests cover only selection, argument construction and result parsing.
+  `src/child` is the second: it spawns `cmd.exe` in its own tests, so tier 0
+  needs Windows, and it is the only package allowed to call
+  `os2.process_start`.
+- A package whose decision needs a device or a worker owns a port struct, and
+  its suite scripts that port with fakes: `media.Source`, the player `Reader`,
+  `audio_sink.Port`, the preview audio reader and sink, the scrub
+  `media.Source`, the recorder `session_engine.Ports` table, `recorder/loop`'s
+  frame source and sink, and `job.Port`. A decision that needs no device gets no
+  fake at all. The fake lives in the package's own `_test.odin` (Odin cannot
+  share test-only code across packages), so each package scripts only what its
+  own decisions observe.
+- The tier-0 lane also runs `odin check src -vet` and
+  `odin check tools/headless -vet`, plus `-vet-unused-procedures` for
+  `package main`, so an unused import, a shadowed local or a dead proc fails the
+  cheapest lane instead of accumulating. `src/bui` discards its `bui_core`
+  foreign import on purpose: `bui_kit` links it and this subset binds no symbol
+  from it.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
@@ -84,8 +71,8 @@ run without BUI, MSVC, a GPU or a window.
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the app binary. Windowless rows (`commands`, `lifecycle`, `ui`,
-  `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`, `mux`,
-  `list-sources`, `audio`, `mic`, `system-audio`,
+  `export-ui`, `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`,
+  `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
   `list-audio-devices` still need a real device, and report `SKIP` instead of a
@@ -94,9 +81,15 @@ run without BUI, MSVC, a GPU or a window.
   thumbnail resources returning to zero. `ui` dispatches real clicks and
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
+  `export-ui` drives the export command through real button clicks: an empty
+  timeline, a rejected path, the cancel path (which must leave neither the
+  destination nor a staging file) and a completed export, then asserts the
+  status text, the button text and the written file. `commands` covers the
+  save-to-known-path branch the same way, so only the native file dialog itself
+  is left untested.
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
-  `lifecycle`, `ui`, `shot`, `render`, `encode`, `mux`,
-  `list-sources`) in about 24 s. It passes `-DenySkips` to the windowless app
+  `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `encode`, `mux`,
+  `list-sources`) in about 30 s. It passes `-DenySkips` to the windowless app
   invocation, so a row that skips there fails the quick gate. Use it before a
   windowed run.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to

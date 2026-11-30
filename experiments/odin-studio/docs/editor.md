@@ -437,8 +437,9 @@ so the export always has an AAC track.
   The timer shows `Exporting… N%`.
 - Clicking Export while a job is running cancels it. The worker kills FFmpeg,
   closes the pipes and process handle, and the status becomes `Export cancelled`
-  with the button back at `Export…`. A partially written output file is left in
-  place.
+  with the button back at `Export…`. The render writes
+  `<output>.partial.mp4` and renames it into place on success, so a cancelled or
+  failed export leaves neither the destination nor the staging file.
 - Progress and cancellation are polled through a small mutex-protected control
   struct, so the UI thread never blocks on FFmpeg or the worker.
 

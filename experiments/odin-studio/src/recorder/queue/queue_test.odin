@@ -133,11 +133,11 @@ test_frame_queue_claim_respects_target_and_final_limit :: proc(t: ^testing.T) {
 	testing.expectf(t, frame_queue_finished(&q), "queue should report finished")
 
 	for want in 3 ..< 5 {
-		index, claimed := frame_queue_claim(&q, 100)
+		claimed: bool
+		index, claimed = frame_queue_claim(&q, 100)
 		testing.expectf(t, claimed, "claim %d after finish should succeed", want)
 		testing.expectf(t, index == want, "claim %d after finish returned %d", want, index)
 	}
-
 	_, ok = frame_queue_claim(&q, 100)
 	testing.expectf(t, !ok, "claim past the final limit should fail")
 }

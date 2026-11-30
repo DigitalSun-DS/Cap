@@ -213,6 +213,20 @@ Landed in this pass:
   `scale` row is gone because its only assertion is now a tier-0 test.
 - `src/mf/format` owns the frame index, PAR output size, size check and row
   packing; `mf/decode.odin` keeps the COM/D3D adapter.
+- The tier-0 lane now runs `odin -vet` over `src` and `tools/headless` (with
+  `-vet-unused-procedures` for `package main`), so dead procs, unused imports
+  and shadowed locals fail the cheapest lane. First run removed six dead procs
+  from the app package.
+- `export-ui`: the export command decision (`command`, `default_name`,
+  `output_path`) is tier 0 in `src/export`, the native dialog is the only
+  adapter, and a windowless row drives the real button through an empty
+  timeline, a rejected path, a cancel and a completed export. The cancel leg
+  found that a killed FFmpeg left a corrupt file at the destination; export now
+  writes `<output>.partial.mp4` and renames it into place, so a cancel leaves
+  neither file. `commands` also covers the save-to-known-path branch, so only
+  the native file dialog itself is untested.
+- `editor_reset` owns the document/interaction reset; the render scenes and
+  `editor_unload` both call it instead of two hand-written field lists.
 
 Remaining:
 
@@ -257,6 +271,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1
 
 # one windowless app row
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only ui
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only export-ui
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only lifecycle
 
 # one hardware case with its gates

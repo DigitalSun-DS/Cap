@@ -66,7 +66,7 @@ camera.
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Exact-frame scrub preview (no thumbnails in the overlay); no timeline filmstrip | Parity or better for preview |
-| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker, consuming `scene.segments`; hardware H.264 + AAC with silence fill for sources without audio; `-progress` reporting and cancel via process kill | Works for cuts; not a compositor; cancelling leaves a partial file |
+| Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker, consuming `scene.segments`; hardware H.264 + AAC with silence fill for sources without audio; `-progress` reporting, cancel via process kill, `partial` staging renamed on success | Works for cuts; not a compositor; a cancel leaves no file |
 | Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save; atomic Cap project write | No migrations; Cap writer is display-only and never updates the opened project |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 

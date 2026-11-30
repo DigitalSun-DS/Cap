@@ -96,13 +96,13 @@ run_export :: proc(path: string, name := "export") {
 
 run_export_project :: proc(path: string, name := "export") {
 	harness.test_begin(name, .Software)
-	timeline, name, loaded, load_err := model.project_load(path)
+	timeline, project_name, loaded, load_err := model.project_load(path)
 	if !harness.test_require(loaded, "project: %s", load_err) {
 		harness.test_end()
 		return
 	}
 	defer model.timeline_clear(&timeline)
-	delete(name)
+	delete(project_name)
 	export_timeline(&timeline)
 }
 

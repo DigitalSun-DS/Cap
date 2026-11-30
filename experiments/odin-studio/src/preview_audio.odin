@@ -179,10 +179,6 @@ preview_audio_prepare :: proc(
 	)
 }
 
-preview_audio_cancel_pending :: proc() {
-	preview_audio_engine.cancel_pending(preview_audio_ensure())
-}
-
 preview_audio_pending_ready :: proc() -> bool {
 	return preview_audio_engine.pending_ready(preview_audio_ensure())
 }

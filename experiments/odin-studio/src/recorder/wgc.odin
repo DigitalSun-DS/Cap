@@ -409,7 +409,7 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	content_h := int(content.height)
 
 	raw_surface: rawptr
-	if hr := frame->get_Surface(&raw_surface); !hr_ok(hr) || raw_surface == nil {
+	if surface_hr := frame->get_Surface(&raw_surface); !hr_ok(surface_hr) || raw_surface == nil {
 		return false
 	}
 	defer com_release(raw_surface)
@@ -422,7 +422,7 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	defer com_release(raw_access)
 
 	raw_texture: rawptr
-	if hr := access->GetInterface(d3d11.ITexture2D_UUID, &raw_texture); !hr_ok(hr) || raw_texture == nil {
+	if interface_hr := access->GetInterface(d3d11.ITexture2D_UUID, &raw_texture); !hr_ok(interface_hr) || raw_texture == nil {
 		return false
 	}
 	texture := cast(^d3d11.ITexture2D)raw_texture

@@ -5,6 +5,7 @@ import "core:time"
 
 import "bui"
 import "harness"
+import "model"
 import "testargs"
 
 commands_wait_for_timeline :: proc() -> bool {
@@ -114,6 +115,31 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	_ = harness.test_require(
 		len(editor.timeline.clips) == event_clips,
 		"a Ctrl+Z key event should restore the clip",
+	)
+
+	editor.selected = 0
+	editor_delete_selected()
+	saved_clips := len(editor.timeline.clips)
+	save_project()
+	save_status := ui_status()
+	harness.test_metric("save_direct", save_status == "Saved project commands.capodin.json" ? 1 : 0)
+	_ = harness.test_require(
+		save_status == "Saved project commands.capodin.json",
+		"a save with a known path skips the dialog: '%s'",
+		save_status,
+	)
+	reloaded, reloaded_name, reload_ok, _ := model.project_load(save_path)
+	defer model.timeline_clear(&reloaded)
+	defer delete(reloaded_name)
+	harness.test_metric("save_direct_clips", f64(len(reloaded.clips)))
+	_ = harness.test_require(
+		reload_ok && len(reloaded.clips) == saved_clips,
+		"a direct save rewrites the project file",
+	)
+	editor_undo()
+	_ = harness.test_require(
+		len(editor.timeline.clips) == event_clips,
+		"undo restores the clip after a direct save",
 	)
 
 	shot_path := harness.test_path("commands.png")

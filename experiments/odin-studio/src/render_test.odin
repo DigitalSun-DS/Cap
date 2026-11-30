@@ -27,23 +27,7 @@ render_freeze_ui :: proc() {
 }
 
 render_clear_editor :: proc() {
-	model.timeline_clear(&editor.timeline)
-	editor.selected = -1
-	editor.active_clip = -1
-	editor.active_source = -1
-	editor.preview_media = -1
-	editor.playhead = 0
-	editor.audio_run_end = 0
-	editor.prepared = {}
-	editor.waiting_duration = false
-	editor.view_start = 0
-	editor.view_seconds = 1
-	editor.timeline_draw_w = 0
-	editor.drag_mode = .None
-	editor.trim = {}
-	editor.scrub = {}
-	editor.scrub_time = 0
-	editor.transport = {}
+	editor_reset()
 	editor_update_labels()
 	editor_update_play_button()
 }

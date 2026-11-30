@@ -6,6 +6,8 @@ foreign import bui_kit "../lib/bui_kit.lib"
 foreign import bui_gpu "../lib/bui_gpu.lib"
 foreign import bui_core "../lib/bui_core.lib"
 
+_ :: bui_core // linked by bui_kit; this subset binds no symbol from it
+
 BKNode :: struct {}
 BKContext :: struct {}
 BKWindow :: struct {}

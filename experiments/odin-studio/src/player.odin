@@ -301,13 +301,6 @@ player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
 	playback_engine.stage(&player.engine, path, target, src_w, src_h)
 }
 
-player_stage_cancel :: proc() {
-	if !player.initialized {
-		return
-	}
-	playback_engine.stage_cancel(&player.engine)
-}
-
 player_clear :: proc() {
 	if !player.initialized {
 		return
@@ -529,7 +522,7 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	x := f32(rect[0]) + (w - draw_w) * 0.5
 	y := f32(rect[1]) + (h - draw_h) * 0.5
 	pixmap := bui.BuiPixmap {
-		px = cast([^]u32)raw_data(argb),
+		px = raw_data(argb),
 		w = c.int(width),
 		h = c.int(height),
 		key = seq,

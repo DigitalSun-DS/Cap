@@ -291,8 +291,8 @@ capture_crop_for_source :: proc(c: ^Capture) -> (Rect, string) {
 		if window_is_minimized(c.source.window) {
 			return {}, "the selected window is minimized"
 		}
-		if crop, ok := capture_geometry.crop_to_display(rect, output); ok {
-			return crop, ""
+		if window_crop, cropped := capture_geometry.crop_to_display(rect, output); cropped {
+			return window_crop, ""
 		}
 		return {}, "the selected window is outside the display"
 	}
@@ -381,7 +381,7 @@ capture_open_dxgi :: proc(c: ^Capture) -> string {
 	}
 
 	dup_err := capture_create_duplication(c)
-	for attempt in 0 ..< 10 {
+	for _ in 0 ..< 10 {
 		if dup_err == "" {
 			break
 		}

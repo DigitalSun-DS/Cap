@@ -36,12 +36,6 @@ export_job_active :: proc() -> bool {
 	return job.active(&export_job.engine)
 }
 
-export_job_seconds :: proc() -> int {
-	sync.lock(&export_job.mutex)
-	defer sync.unlock(&export_job.mutex)
-	return job.elapsed_seconds(&export_job.engine, time.time_to_unix_nano(time.now()))
-}
-
 export_job_progress :: proc() -> f64 {
 	sync.lock(&export_job.mutex)
 	defer sync.unlock(&export_job.mutex)
@@ -135,12 +129,12 @@ export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool
 	return true, ""
 }
 
-export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string) {
+export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string, cancelled: bool) {
 	sync.lock(&export_job.mutex)
-	done, succeeded, path, text, _ := job.take(&export_job.engine)
+	done, succeeded, path, text, was_cancelled := job.take(&export_job.engine)
 	sync.unlock(&export_job.mutex)
 	if !done {
-		return false, false, "", ""
+		return false, false, "", "", false
 	}
 	if export_job.thread != nil {
 		thread.join(export_job.thread)
@@ -148,7 +142,7 @@ export_job_poll :: proc() -> (finished: bool, ok: bool, output, message: string)
 		export_job.thread = nil
 	}
 	model.timeline_clear(&export_job.timeline)
-	return true, succeeded, path, text
+	return true, succeeded, path, text, was_cancelled
 }
 
 export_job_shutdown :: proc() {
@@ -170,23 +164,19 @@ export_job_shutdown :: proc() {
 }
 
 export_timeline :: proc() {
-	if export_job_active() {
+	#partial switch export.command(export_job_active(), len(editor.timeline.clips)) {
+	case .Cancel:
 		export_job_cancel()
 		set_status("Cancelling export…")
 		return
-	}
-	if len(editor.timeline.clips) == 0 {
+	case .Empty:
 		set_status("Nothing to export")
 		return
 	}
 
 	dir := recorder.recordings_dir()
 	defer delete(dir)
-	name := editor.project_name
-	if name == "" {
-		name = "timeline"
-	}
-	initial := fmt.aprintf("export-%s.mp4", name)
+	initial := export.default_name(editor.project_name)
 	defer delete(initial)
 
 	filters := [2]cstring{"Video\t*.mp4", "All files\t*"}
@@ -203,20 +193,9 @@ export_timeline :: proc() {
 		&paths,
 	)
 	if count > 0 && paths != nil && paths[0] != nil {
-		path := string(paths[0])
-		if !strings.has_suffix(path, ".mp4") {
-			path = fmt.aprintf("%s.mp4", path)
-			defer delete(path)
-		}
-		started, err := export_job_start(&editor.timeline, path)
-		if !started {
-			set_status("Export failed: %s", err)
-		} else {
-			set_status("Exporting %s…", string(filepath.base(path)))
-			if editor.export_button != nil {
-				bui.set_str(editor.export_button, "text", "Exporting…")
-			}
-		}
+		path := export.output_path(string(paths[0]))
+		defer delete(path)
+		export_timeline_to(path)
 	}
 	if paths != nil {
 		bui.BK_file_dialog_free(paths)
@@ -224,9 +203,21 @@ export_timeline :: proc() {
 	focus_main_window()
 }
 
+export_timeline_to :: proc(path: string) -> bool {
+	started, err := export_job_start(&editor.timeline, path)
+	if !started {
+		set_status("Export failed: %s", err)
+		return false
+	}
+	set_status("Exporting %s…", string(filepath.base(path)))
+	if editor.export_button != nil {
+		bui.set_str(editor.export_button, "text", "Exporting…")
+	}
+	return true
+}
+
 export_job_update :: proc() {
-	cancelled := job.cancel_requested(&export_job.engine)
-	finished, ok, output, message := export_job_poll()
+	finished, ok, output, message, cancelled := export_job_poll()
 	if finished {
 		if editor.export_button != nil {
 			bui.set_str(editor.export_button, "text", "Export…")

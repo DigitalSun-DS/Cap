@@ -93,6 +93,16 @@ render_controlled :: proc(
 		return false, fmt.aprintf("output path is empty")
 	}
 
+	staging := fmt.aprintf("%s.partial.mp4", output)
+	defer delete(staging)
+	_ = os.remove(staging)
+	completed := false
+	defer {
+		if !completed {
+			_ = os.remove(staging)
+		}
+	}
+
 	for clip, index in clips {
 		if clip.source < 0 || clip.source >= len(sources) {
 			return false, fmt.aprintf(
@@ -255,7 +265,7 @@ render_controlled :: proc(
 		fps_arg = fmt.bprintf(fps_buf[:], "%d", first.fps)
 		append(&args, "-fps_mode", "cfr", "-r", fps_arg)
 	}
-	append(&args, "-movflags", "+faststart", "-y", output)
+	append(&args, "-movflags", "+faststart", "-y", staging)
 
 	if control_cancelled(control) {
 		return false, fmt.aprintf("export cancelled")
@@ -402,12 +412,16 @@ render_controlled :: proc(
 		return false, ffmpeg.process_failure("ffmpeg", state.exit_code, tail_buf[:tail_len])
 	}
 
-	if !os.exists(output) {
-		return false, fmt.aprintf("ffmpeg finished but did not create %s", output)
+	if !os.exists(staging) {
+		return false, fmt.aprintf("ffmpeg finished but did not create %s", staging)
 	}
-	if os.file_size_from_path(output) <= 0 {
-		return false, fmt.aprintf("ffmpeg created an empty file at %s", output)
+	if os.file_size_from_path(staging) <= 0 {
+		return false, fmt.aprintf("ffmpeg created an empty file at %s", staging)
 	}
+	if rename_err := os.rename(staging, output); rename_err != nil {
+		return false, fmt.aprintf("could not move the export into place: %v", rename_err)
+	}
+	completed = true
 	return true, ""
 }
 

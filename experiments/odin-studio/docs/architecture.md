@@ -244,55 +244,37 @@ which code can run where.
 | Tier | Runs in | Needs |
 |---|---|---|
 | 0 | one `tools/test-all` process over every pure package | Odin |
-| 1 | `cap-studio-headless.exe` over the software and process cases | Odin, FFmpeg |
-| 2 | `cap-studio.exe` over window, DXVA, audio and editor wiring | BUI build, GPU; a window for some rows |
+| 1 | software rows: `cap-studio-headless.exe`, plus the windowless `.App` rows | Odin, FFmpeg |
+| 2 | window, DXVA, audio and capture rows | BUI build, GPU; a window for some rows |
 
-`src/model`, `src/editor_state`, `src/app_actions`, `src/scene`, `src/player_state`,
-`src/playback_engine`, `src/media`, `src/ppm`, `src/audio_ring`,
-`src/audio_sink`, `src/scrub`, `src/job`,
-`src/child`, `src/options`, `src/cli`, `src/history`, `src/ffmpeg`,
-`src/export`, `src/audio_graph`, `src/preview_policy`,
-`src/preview_audio_engine`, `src/capture_options`, `src/cap_project`,
-`src/settings`, `src/harness`, `src/testargs`, `src/media_ffmpeg`,
-`src/recorder/queue`, `src/recorder/wav`, `src/recorder/audio_align`,
-`src/recorder/pacing`, `src/recorder/session_state`,
-`src/recorder/session_engine`, `src/recorder/loop`, `src/capture_geometry` and
-`src/mf/format` are
-real packages with `@(test)` suites beside the code; `src/render_check` is
-pure image comparison. `src/thumbs` and `src/headless` are BUI-free but have no
-`@(test)`. Background work has one lifecycle: `src/job` owns the
-start/finish/take-once state, the cancel latch, owned output/error strings, the
-elapsed clock and the autosave policy; `export_job.odin` keeps the export thread,
+`scope` selects the binary (`package`, `headless`, `app`) and `tier` the needs
+class, so a software `app` row runs in the app binary without a GPU.
+
+Tier 0 is every package with `@(test)` procs beside the code. The registry is
+the inventory (`--list-tests --json`); `tools/test-all` imports those packages
+and fails when a registered suite is missing from its aggregate. `src/thumbs` and
+`src/headless` are BUI-free but have no `@(test)`; the aggregate's source scan
+fails a direct spawn and an inheritable `core:os.open`. Background work has one
+lifecycle: `src/job` owns the start/finish/take-once state, the cancel latch,
+owned output/error strings, the elapsed clock and the autosave policy;
+`export_job.odin` keeps the export thread,
 the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
+Decision ownership (which package holds which policy) is routed in
+[`../AGENTS.md`](../AGENTS.md); this file keeps only the structural rules.
 `export` reaches FFmpeg only through `ffmpeg` and `child`, so it never links
 BUI, DXGI, Media Foundation or miniaudio, and it consumes
 `model.Timeline`/`scene.Segment` directly instead of mirroring them.
-`preview_policy` owns the preview width, rate and frame index; `preview_audio_engine`
-owns the two session slots, the step-driven FFmpeg reader pump, prepare/activate,
-stop and position math; `recorder/loop` owns the capture/encoder pacing, queue
-eviction, CFR tick claiming and frame repeat; `audio_graph` owns the preview filter/mix strings shared with
-`export`'s atempo chain; `audio_ring` owns the interleaved sample ring,
-zero-fill and starvation accounting; `audio_sink` owns the playback device
-state machine (open/start/stop, latency clamp and position) over an adapter;
-`scrub` owns the request, raw-frame cache, prefetch, session-reuse and
-EOF/geometry/backend decisions over a `media.Source`; `capture_options` maps the
-fps/quality dropdowns to recorder options; `scene` is the video counterpart of
-`audio_graph` and the compositor boundary, and `scene.audio_at` is the audio
-counterpart of `scene.frame_at`. `playback_engine` is the worker
-decision boundary: the open/seek/read pump, queue capacity, skip window, staged
-takeover, clock step and selection. `media` owns the source port and the
-fallback selection; `ppm` owns the PPM header/framing and ARGB packing;
-`media_ffmpeg` is the only FFmpeg source adapter and stays
-free of BUI and win32. `player.odin` keeps only the BUI node, the MF adapter and
-the thread hooks, `decode.odin` keeps the scrub node, MF adapter and imbuf
-conversion, `preview_audio.odin` keeps the miniaudio adapter over `audio_sink`,
-and `src/child` is the only process-creation site (spawn, read, kill, reap,
-capture); a
-tier-0 source scan fails a direct `os2.process_start` or a `core:os.open`
-outside the directory reader. The recorder's start/stop sequence is
-`src/recorder/session_engine` over a port table; its fake suite covers the
-readiness handshake timeout, every partial-release path, the stop ordering and
-the mux/rename cleanup, so `session.odin` is adapters only.
+`media` owns the source port and the fallback selection; `media_ffmpeg` is the
+only FFmpeg source adapter and stays free of BUI and win32. `player.odin` keeps
+only the BUI node, the MF adapter and the thread hooks, `decode.odin` keeps the
+scrub node, MF adapter and imbuf conversion, `preview_audio.odin` keeps the
+miniaudio adapter over `audio_sink`, and `src/child` is the only
+process-creation site (spawn, read, kill, reap, capture). The recorder's start/stop
+sequence is `src/recorder/session_engine` over a port table; its fake suite covers
+the readiness handshake timeout, every partial-release path, the stop ordering and
+the mux/rename cleanup, so `session.odin` is adapters only. The same rule holds
+for every service: the worker keeps its device and thread handles, the policy
+package owns the decisions over a port.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
