@@ -304,6 +304,15 @@ expect_events :: proc(t: ^testing.T, f: ^Fake, expected: []Event) {
 	}
 }
 
+has_event :: proc(f: ^Fake, want: Event) -> bool {
+	for event in f.events {
+		if event == want {
+			return true
+		}
+	}
+	return false
+}
+
 start_ready :: proc(t: ^testing.T, f: ^Fake, ports: ^Ports, s: ^State) {
 	err := start(s, ports, test_options(), "C:/cap", "20260101-120000")
 	if !testing.expectf(t, err == "", "start: %s", err) {
@@ -393,7 +402,8 @@ test_capture_timeout_releases_the_worker :: proc(t: ^testing.T) {
 	f.clock = time.tick_add(f.clock, CAPTURE_READY_TIMEOUT + time.Second)
 	result, poll_err = poll(&state, &ports)
 	testing.expectf(t, result == .Failed && strings.contains(poll_err, "timed out"), "got %v %q", result, poll_err)
-	testing.expect(t, f.events[len(f.events) - 1] == .Stop_Capture_Worker, "the worker is stopped")
+	testing.expect(t, has_event(&f, .Stop_Capture_Worker), "the worker is stopped")
+	testing.expect(t, f.removed_count == 2, "the partial paths are removed")
 	testing.expect(t, state.paths.final == "", "the timeout frees the paths")
 }
 
@@ -429,7 +439,8 @@ test_invalid_capture_size_releases_the_worker :: proc(t: ^testing.T) {
 	result, poll_err := poll(&state, &ports)
 	testing.expect(t, result == .Failed, "an invalid size fails the start")
 	testing.expectf(t, strings.contains(poll_err, "invalid size"), "got %q", poll_err)
-	testing.expect(t, f.events[len(f.events) - 1] == .Stop_Capture_Worker, "the worker is stopped")
+	testing.expect(t, has_event(&f, .Stop_Capture_Worker), "the worker is stopped")
+	testing.expect(t, f.removed_count == 2, "the partial paths are removed")
 }
 
 @(test)
@@ -452,6 +463,8 @@ test_encoder_start_failure_stops_the_capture_worker :: proc(t: ^testing.T) {
 		.Capture_Size,
 		.Start_Encoder,
 		.Stop_Capture_Worker,
+		.Remove_File,
+		.Remove_File,
 	})
 }
 
@@ -469,11 +482,13 @@ test_encoder_worker_failure_releases_every_partial :: proc(t: ^testing.T) {
 	result, poll_err := poll(&state, &ports)
 	testing.expect(t, result == .Failed, "a missing encoder worker fails the start")
 	testing.expectf(t, strings.contains(poll_err, "encoder worker"), "got %q", poll_err)
-	tail := f.events[len(f.events) - 4:]
+	tail := f.events[len(f.events) - 6:]
 	testing.expect(t, tail[0] == .Stop_Capture_Worker, "capture stops first")
 	testing.expect(t, tail[1] == .Release_Audio, "audio releases second")
 	testing.expect(t, tail[2] == .Destroy_Loop, "the loop destroys third")
-	testing.expect(t, tail[3] == .Abort_Encoder, "the encoder aborts last")
+	testing.expect(t, tail[3] == .Abort_Encoder, "the encoder aborts fourth")
+	testing.expect(t, tail[4] == .Remove_File, "the partial video is removed")
+	testing.expect(t, tail[5] == .Remove_File, "the partial audio is removed")
 }
 
 @(test)

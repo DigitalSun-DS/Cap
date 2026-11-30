@@ -29,7 +29,6 @@ Metric_Spec :: struct {
 }
 
 METRICS := [?]Metric_Spec {
-	{name = "drag_median_ms", direction = .Lower, scale = .Percent},
 	{name = "drag_p50_ms", direction = .Lower, scale = .Percent},
 	{name = "drag_p95_ms", direction = .Lower, scale = .Tail},
 	{name = "drag_p99_ms", direction = .Lower, scale = .Tail},

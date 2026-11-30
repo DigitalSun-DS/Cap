@@ -2,6 +2,7 @@ package recorder
 
 import "core:fmt"
 import "core:mem"
+import "core:time"
 
 import win32 "core:sys/windows"
 
@@ -66,6 +67,18 @@ window_rect :: proc(hwnd: win32.HWND) -> (Rect, bool) {
 
 window_is_minimized :: proc(hwnd: win32.HWND) -> bool {
 	return bool(win32.IsIconic(hwnd))
+}
+
+wait_window_ready :: proc(hwnd: win32.HWND, wait := 250 * time.Millisecond) {
+	deadline := time.tick_add(time.tick_now(), wait)
+	for time.tick_diff(deadline, time.tick_now()) > 0 {
+		if !window_is_minimized(hwnd) && win32.IsWindowVisible(hwnd) {
+			if _, ok := window_rect(hwnd); ok {
+				return
+			}
+		}
+		time.sleep(2 * time.Millisecond)
+	}
 }
 
 restore_window :: proc(hwnd: win32.HWND) {

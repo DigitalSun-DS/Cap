@@ -3,6 +3,7 @@ package recorder
 import "core:fmt"
 import "core:os"
 import "core:os/os2"
+import "core:time"
 
 import win32 "core:sys/windows"
 
@@ -11,16 +12,6 @@ import "../ffmpeg"
 
 Encoder_Kind :: ffmpeg.Encoder_Kind
 encoder_kind_name :: ffmpeg.encoder_kind_name
-encoder_kind_from_name :: ffmpeg.encoder_kind_from_name
-ffmpeg_path :: ffmpeg.ffmpeg_path
-ffprobe_path :: ffmpeg.ffprobe_path
-encoder_export_args :: ffmpeg.encoder_export_args
-Encoder_Export_Args :: ffmpeg.Encoder_Export_Args
-encoder_export_args_destroy :: ffmpeg.encoder_export_args_destroy
-encoder_export_bitrate_args :: ffmpeg.encoder_export_bitrate_args
-encoder_codec_name :: ffmpeg.encoder_codec_name
-encoder_probe :: ffmpeg.encoder_probe
-encoder_pick :: ffmpeg.encoder_pick
 
 Encoder :: struct {
 	process:   os2.Process,
@@ -54,7 +45,7 @@ encoder_start :: proc(
 	}
 	codec := kind
 	if codec == .Auto {
-		codec = encoder_pick()
+		codec = ffmpeg.encoder_pick()
 	}
 
 	pipe_read, pipe_write: win32.HANDLE
@@ -96,7 +87,7 @@ encoder_start :: proc(
 	args: [dynamic]string
 	append(
 		&args,
-		ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "warning",
 		"-f", "rawvideo",
@@ -173,6 +164,7 @@ encoder_start :: proc(
 			delete(scale_arg)
 		}
 		err_text := fmt.tprintf("ffmpeg start: %v", start_err)
+		_ = os.remove(log_path)
 		delete(log_path)
 		return {}, err_text
 	}
@@ -266,13 +258,14 @@ encoder_abort :: proc(enc: ^Encoder) {
 	enc.log = nil
 	enc.started = false
 	encoder_release_args(enc)
+	_ = os.remove(enc.log_path)
 	delete(enc.log_path)
 	enc.log_path = ""
 }
 
 mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, err: string) {
 	args := []string{
-		ffmpeg_path(),
+		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "warning",
 		"-i", video,
@@ -285,14 +278,13 @@ mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, er
 		"-movflags", "+faststart",
 		"-y", output,
 	}
-	state, stdout, stderr, run_err := os2.process_exec({command = args}, context.allocator)
-	delete(stdout)
-	delete(stderr)
-	if run_err != nil {
-		return false, fmt.tprintf("ffmpeg mux: %v", run_err)
+	captured, run_err := child.run_capture_deadline(args, 2 * time.Minute)
+	delete(captured.stdout)
+	if run_err != "" {
+		return false, fmt.tprintf("ffmpeg mux: %s", run_err)
 	}
-	if !state.exited || state.exit_code != 0 {
-		return false, fmt.tprintf("ffmpeg mux exited with %d", state.exit_code)
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return false, fmt.tprintf("ffmpeg mux exited with %d", captured.state.exit_code)
 	}
 	return true, ""
 }

@@ -13,6 +13,7 @@ param(
     [switch]$DebugBuild,
     [switch]$ReleaseBuild,
     [switch]$Perf,
+    [switch]$PerfLockHeld,
     [switch]$Bench,
     [switch]$DenySkips,
     [switch]$Headless,
@@ -111,13 +112,6 @@ if ($script:useOnly) {
 }
 
 $script:fixtureWasSet = $PSBoundParameters.ContainsKey("Fixture") -and $Fixture -ne ""
-if (-not $script:fixtureWasSet) {
-    if ($script:tierIndex -le 1) {
-        $Fixture = ".build/fixtures/tiny-320x180-30.mp4"
-    } else {
-        $Fixture = ".build/fixtures/sync-a-1080p60.mp4"
-    }
-}
 
 $script:fixturePath = ""
 $script:compareFixturePath = ""
@@ -993,7 +987,7 @@ if ($canRun -and -not $script:modelOnly) {
     $suiteArguments += @("--suite-out", $script:runDir)
 
     $perfLock = $null
-    if ($Perf) {
+    if ($Perf -and -not $PerfLockHeld) {
         $perfLock = Enter-StudioLock -Name "perf" -WaitSeconds $LockWait
         if ($null -eq $perfLock) {
             Write-Host "check.ps1: another agent is running performance measurements on this machine." -ForegroundColor Red

@@ -1,6 +1,7 @@
 package session_engine
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:time"
 
@@ -218,6 +219,12 @@ release_partial :: proc(s: ^State, ports: ^Ports) {
 		ports.join_encoder_worker(ports.data)
 		s.encoder_worker = false
 	}
+	if s.paths.video != "" {
+		ports.remove_file(ports.data, s.paths.video)
+	}
+	if s.paths.audio != "" {
+		ports.remove_file(ports.data, s.paths.audio)
+	}
 	s.awaiting_capture = false
 	free_paths(s)
 }
@@ -240,6 +247,12 @@ start :: proc(s: ^State, ports: ^Ports, options: Options, dir, stamp: string) ->
 	paths, paths_ok := build_paths(dir, stamp)
 	if !paths_ok {
 		return "could not build the output path"
+	}
+	if os.exists(paths.final) {
+		delete(paths.video)
+		delete(paths.final)
+		delete(paths.audio)
+		return "the recording path already exists"
 	}
 	s.paths = paths
 

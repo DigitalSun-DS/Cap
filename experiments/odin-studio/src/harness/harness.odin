@@ -114,7 +114,7 @@ DEFAULT_TEST_TIMEOUT :: "300"
 TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true, gates = "save_direct>=1"},
 	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0"},
-	{name = "ui", timeout = "60", preferred = true, gates = "capture_guards>=3;device_dropdowns>=3"},
+	{name = "ui", timeout = "60", preferred = true},
 	{name = "export-ui", timeout = "180", preferred = true, gates = "empty_guard>=1;missing_path>=1;cancelled>=1;exported>=1;export_bytes>=1000;cancel_finished>=1"},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5;drag_latency_p95_ms=300", perf_gates = "drag_accepted>=30;drag_latency_p95_ms=200", bench_runner = .App},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
@@ -417,6 +417,7 @@ Gate :: struct {
 
 gates: [MAX_GATES]Gate
 gate_count: int
+deny_skips: bool
 
 parse_gate :: proc(value: string) -> (gate: Gate, ok: bool) {
 	if split := strings.index(value, ">="); split > 0 {
@@ -463,6 +464,10 @@ set_gates :: proc(values: []string) -> bool {
 		gate_count += 1
 	}
 	return ok
+}
+
+set_deny_skips :: proc(enabled: bool) {
+	deny_skips = enabled
 }
 
 find_metric :: proc(metrics: []Test_Metric, name: string) -> (value: f64, found: bool) {
@@ -621,6 +626,11 @@ apply_gates :: proc(result: ^Test_Result, gate_list: []Gate) -> bool {
 
 test_skip :: proc(reason: string) {
 	if !test_active {
+		return
+	}
+	if deny_skips {
+		_ = test_fail("skip: %s", reason)
+		_ = test_end()
 		return
 	}
 	if !test_result.ok {
@@ -911,16 +921,4 @@ goldens_update :: proc() -> bool {
 	value := os.get_env("CAP_UPDATE_GOLDENS")
 	defer delete(value)
 	return value != "" && value != "0"
-}
-
-test_wait :: proc(label: string, timeout: time.Duration, ready: proc() -> bool) -> bool {
-	deadline := time.tick_now()
-	for !ready() {
-		if time.tick_since(deadline) > timeout {
-			test_fail("%s did not settle within %v", label, timeout)
-			return false
-		}
-		time.sleep(time.Millisecond)
-	}
-	return true
 }

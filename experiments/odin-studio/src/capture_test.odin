@@ -131,6 +131,7 @@ run_record_test :: proc(start: recorder.Start_Options, seconds: int) {
 	}
 	time.sleep(time.Duration(seconds) * time.Second)
 	_, stop_err := recorder.session_stop()
+	defer delete(stop_err)
 	stats := recorder.session_stats()
 	encoded := stats.encoded_frames
 	expected := f64(seconds) * f64(start.fps)

@@ -24,14 +24,8 @@ Reader_Info :: media.Info
 Reader :: media.Source
 
 reader_close :: proc(reader: ^Reader) {
-	release_reader(reader)
+	media.close_source(reader)
 	reader^ = {}
-}
-
-release_reader :: proc(reader: ^Reader) {
-	if reader.close != nil {
-		reader.close(reader.data)
-	}
 }
 
 Slot :: struct {
@@ -669,7 +663,7 @@ stage :: proc(engine: ^Engine, path: string, target: f64, src_w, src_h: int) {
 	sync.unlock(&engine.mutex)
 
 	sync.lock(&engine.mutex)
-	if player_state.stage_request_matches(
+	if player_state.stage_matches(
 		engine.stage_request,
 		engine.stage_request_path,
 		path,
@@ -862,7 +856,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	}
 
 	if open_requested {
-		release_reader(&engine.reader)
+		media.close_source(&engine.reader)
 		if width <= 0 {
 			width = preview_policy.PREVIEW_WIDTH
 		}
@@ -885,7 +879,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		if engine.generation != gen {
 			engine.opening = false
 			sync.unlock(&engine.mutex)
-			release_reader(&engine.reader)
+			media.close_source(&engine.reader)
 			delete(path)
 			sync.lock(&engine.mutex)
 			_ = player_state.release(&engine.queue, slot_index)
@@ -1038,7 +1032,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 	}
 	engine.staged_ready = false
 	sync.unlock(&engine.mutex)
-	release_reader(&staged)
+	media.close_source(&staged)
 
 	if !has_request {
 		delete(old_argb)
@@ -1053,7 +1047,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 		if text := media.error_text(&open_err); text != "" {
 			fmt.eprintln("playback_engine: cannot stage preview source:", text)
 		}
-		release_reader(&staged)
+		media.close_source(&staged)
 		delete(old_argb)
 		delete(path)
 		return false
@@ -1086,7 +1080,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 		}
 	}
 	if !frame_ok {
-		release_reader(&staged)
+		media.close_source(&staged)
 		delete(old_argb)
 		delete(path)
 		return false
@@ -1095,7 +1089,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 	sync.lock(&engine.mutex)
 	if bool(sync.atomic_load(&engine.stage_stop)) {
 		sync.unlock(&engine.mutex)
-		release_reader(&staged)
+		media.close_source(&staged)
 		delete(old_argb)
 		delete(path)
 		return false

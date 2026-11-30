@@ -98,11 +98,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $studio = Split-Path -Parent $PSScriptRoot
-$headlessExe = Join-Path $studio ".build/cap-studio-headless.exe"
+$buildDir = $env:CAP_BUILD_DIR
+$buildDirWasSet = -not [string]::IsNullOrEmpty($buildDir)
+if (-not $buildDirWasSet) {
+    $buildDir = Join-Path $studio ".build"
+}
+$headlessExe = Join-Path $buildDir "cap-studio-headless.exe"
 if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
-    Write-Host "ok  the benchmark report test is skipped (no cap-studio-headless.exe)"
+    if ($buildDirWasSet) {
+        [void]$failures.Add("CAP_BUILD_DIR is set but $headlessExe is missing; run build.ps1 -Headless or unset CAP_BUILD_DIR")
+    } else {
+        Write-Host "ok  the benchmark report test is skipped (no cap-studio-headless.exe)"
+    }
 } else {
-    $reportDir = Join-Path $studio ".build/selftest-bench"
+    $reportDir = Join-Path $buildDir "selftest-bench"
     try {
         if (Test-Path -LiteralPath $reportDir) {
             Remove-Item -LiteralPath $reportDir -Recurse -Force
@@ -113,10 +122,10 @@ if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
         $baseline = Join-Path $reportDir "baseline.json"
         $fixture = Join-Path $reportDir "selftest.mp4"
         $pass1Text = @'
-{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_median_ms":5.0,"drag_p95_ms":8.0,"max_seek_ms":80.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
+{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_p95_ms":8.0,"max_seek_ms":80.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
 '@
         $pass2Text = @'
-{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_median_ms":8.0,"drag_p95_ms":9.0,"max_seek_ms":82.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
+{"overall":"PASS","machine":"selftest","build":"Release (bench target)","fixture":"selftest.mp4","rows":[{"name":"scrub","base":"scrub","status":"PASS","limit":"baseline","args":"--bench-steps 60 --bench-step-frames 4","env":{},"metrics":{"drag_p95_ms":13.0,"max_seek_ms":82.0,"requests":306,"restarts":1,"seeks":0,"backend_mf":1,"backend_ffmpeg":0}}]}
 '@
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllText($pass1, $pass1Text, $utf8)

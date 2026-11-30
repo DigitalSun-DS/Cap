@@ -83,23 +83,24 @@ trim_end :: proc(session: ^Trim_Session) -> Trim_Outcome {
 	return outcome
 }
 
+run_continues :: proc(previous, next: model.Timeline_Clip) -> bool {
+	return next.source == previous.source &&
+		abs(model.clip_speed(next) - model.clip_speed(previous)) < 0.0001 &&
+		abs(next.source_in - previous.source_out) < 0.0005
+}
+
 run_end :: proc(timeline: ^model.Timeline, output: f64) -> f64 {
 	index, _ := model.timeline_at(timeline, output)
 	if index < 0 || index >= len(timeline.clips) {
 		return output
 	}
 	clip := timeline.clips[index]
-	speed := model.clip_speed(clip)
 	end := model.timeline_clip_start(timeline, index) + model.clip_duration(clip)
 	for next_index := index + 1; next_index < len(timeline.clips); next_index += 1 {
-		previous := timeline.clips[next_index - 1]
-		next := timeline.clips[next_index]
-		if next.source != previous.source ||
-		   abs(model.clip_speed(next) - speed) > 0.0001 ||
-		   abs(next.source_in - previous.source_out) > 0.0005 {
+		if !run_continues(timeline.clips[next_index - 1], timeline.clips[next_index]) {
 			break
 		}
-		end += model.clip_duration(next)
+		end += model.clip_duration(timeline.clips[next_index])
 	}
 	return end
 }
@@ -176,9 +177,7 @@ cut_action :: proc(
 	clip := timeline.clips[active_clip]
 	if audio_active &&
 	   audio_run_end > next_start + 0.01 &&
-	   next_clip.source == clip.source &&
-	   abs(next_clip.source_in - clip.source_out) < 0.0005 &&
-	   abs(model.clip_speed(next_clip) - model.clip_speed(clip)) < 0.0001 {
+	   run_continues(clip, next_clip) {
 		return .Continue_Run
 	}
 	if prepared.valid &&

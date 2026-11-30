@@ -1,8 +1,10 @@
 # Tools
 
 `headless/` is the tier 0-1 entry point. It is a second `main` package over
-`src/harness` and `src/headless` that links no BUI, no win32 and no `src/lib`, so
-it builds and runs on a clean checkout with only Odin and FFmpeg. It also answers
+`src/harness` and `src/headless` that links no BUI, no MSVC and no `src/lib`, so
+it builds and runs on a clean checkout with only Odin and FFmpeg. It still binds
+`core:sys/windows` and `kernel32.lib` through `src/proc_metrics` (CPU and peak
+RSS), so the binary is Windows-only. It also answers
 `--check-plan` and `--check-stale` for `scripts/check.ps1`: the run plan (build
 mode and fixture needs) and the stale-build verdict come from `src/runplan`.
 

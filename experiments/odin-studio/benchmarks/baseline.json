@@ -158,7 +158,6 @@
         "backend_ffmpeg": {"median": 0, "min": 0, "max": 0, "count": 3},
         "backend_mf": {"median": 1, "min": 1, "max": 1, "count": 3},
         "drag_max_ms": {"median": 16.5214, "min": 15.7029, "max": 17.6505, "count": 3},
-        "drag_median_ms": {"median": 5.3222, "min": 5.2152, "max": 6.2643, "count": 3},
         "drag_p50_ms": {"median": 5.3222, "min": 5.2152, "max": 6.2643, "count": 3},
         "drag_p95_ms": {"median": 11.2182, "min": 10.6298, "max": 12.4956, "count": 3},
         "drag_p99_ms": {"median": 14.0403, "min": 13.4337, "max": 15.4754, "count": 3},

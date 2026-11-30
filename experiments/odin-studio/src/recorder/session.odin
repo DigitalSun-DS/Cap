@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -46,6 +47,7 @@ Session :: struct {
 	worker:         ^thread.Thread,
 	enc_worker:     ^thread.Thread,
 	stop:           b32,
+	capture_failed: b32,
 	ready:          i32,
 	go:             b32,
 	capture_error:  [512]u8,
@@ -53,6 +55,12 @@ Session :: struct {
 	device_tick:    time.Tick,
 	start_tick:     time.Tick,
 	started:        time.Time,
+	finalize_live:  b32,
+	finalize_done:  b32,
+	finalize_lock:  sync.Mutex,
+	finalize_worker: ^thread.Thread,
+	finalize_path:  string,
+	finalize_err:   string,
 }
 
 session: Session
@@ -73,14 +81,16 @@ recordings_dir :: proc() -> string {
 session_stamp :: proc() -> string {
 	t := time.now()
 	hour, minute, second := time.clock(t)
+	millisecond := time.time_to_unix_nano(t) % 1_000_000_000 / 1_000_000
 	return fmt.aprintf(
-		"%04d%02d%02d-%02d%02d%02d",
+		"%04d%02d%02d-%02d%02d%02d-%03d",
 		time.year(t),
 		int(time.month(t)),
 		time.day(t),
 		hour,
 		minute,
 		second,
+		millisecond,
 	)
 }
 
@@ -110,6 +120,9 @@ encoder_worker :: proc(_: ^thread.Thread) {
 	}
 
 	encoder_loop: for {
+		if sync.atomic_load(&session.capture_failed) {
+			break encoder_loop
+		}
 		elapsed := time.duration_nanoseconds(time.tick_since(session.start_tick))
 		switch loop.encoder_step(recording, elapsed) {
 		case .Finished, .Failed:
@@ -126,10 +139,9 @@ capture_worker :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
 
 	if err := capture_open(&session.capture, session.options.source); err != "" {
-		copy(session.capture_error[:], err)
-		if len(err) < len(session.capture_error) {
-			session.capture_error[len(err)] = 0
-		}
+		n := min(len(err), len(session.capture_error) - 1)
+		copy(session.capture_error[:n], err)
+		session.capture_error[n] = 0
 		sync.atomic_store(&session.ready, i32(2))
 		return
 	}
@@ -153,6 +165,7 @@ capture_worker :: proc(_: ^thread.Thread) {
 			n := min(len(message), len(session.capture_error) - 1)
 			copy(session.capture_error[:n], message)
 			session.capture_error[n] = 0
+			sync.atomic_store(&session.capture_failed, true)
 			sync.atomic_store(&session.stop, true)
 			break capture_loop
 		case .Idle:
@@ -427,6 +440,9 @@ session_ports :: proc() -> session_engine.Ports {
 }
 
 session_start :: proc(options: Start_Options) -> (path: string, err: string) {
+	if sync.atomic_load(&session.finalize_live) {
+		return "", "the previous recording is still being saved"
+	}
 	session.options = options
 	session.mic.first_offset_ns = 0
 	session.mic.origin = {}
@@ -435,6 +451,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	sync.atomic_store(&session.ready, i32(0))
 	sync.atomic_store(&session.go, false)
 	sync.atomic_store(&session.stop, false)
+	sync.atomic_store(&session.capture_failed, false)
 	session.capture_error[0] = 0
 
 	dir := recordings_dir()
@@ -471,12 +488,111 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 }
 
 session_stop :: proc() -> (path: string, err: string) {
+	if sync.atomic_load(&session.finalize_live) {
+		for !sync.atomic_load(&session.finalize_done) {
+			time.sleep(1 * time.Millisecond)
+		}
+		return session_finalize_take()
+	}
+	if sync.atomic_load(&session.finalize_done) {
+		return session_finalize_take()
+	}
+	stop_path, stop_err := session_stop_now()
+	return strings.clone(stop_path), strings.clone(stop_err)
+}
+
+session_stop_now :: proc() -> (path: string, err: string) {
+	sync.lock(&session.finalize_lock)
+	defer sync.unlock(&session.finalize_lock)
+
 	ports := session_ports()
 	stop_path, stop_err := session_engine.stop(&session.engine, &ports)
 	if stop_err != "" {
 		return "", stop_err
 	}
 	return stop_path, ""
+}
+
+Finalize_Poll :: enum u8 {
+	None,
+	Running,
+	Done,
+}
+
+session_stop_begin :: proc() -> bool {
+	if sync.atomic_load(&session.finalize_live) {
+		return false
+	}
+	if !session.engine.active && !sync.atomic_load(&session.capture_failed) {
+		return false
+	}
+	sync.atomic_store(&session.finalize_done, false)
+	sync.atomic_store(&session.finalize_live, true)
+	worker := thread.create(finalize_worker)
+	if worker == nil {
+		sync.atomic_store(&session.finalize_live, false)
+		return false
+	}
+	session.finalize_worker = worker
+	thread.start(worker)
+	return true
+}
+
+session_finalize_poll :: proc() -> Finalize_Poll {
+	if sync.atomic_load(&session.finalize_done) {
+		return .Done
+	}
+	if sync.atomic_load(&session.finalize_live) {
+		return .Running
+	}
+	return .None
+}
+
+session_finalize_take :: proc() -> (path: string, err: string) {
+	if !sync.atomic_load(&session.finalize_done) {
+		return "", ""
+	}
+	if session.finalize_worker != nil {
+		thread.join(session.finalize_worker)
+		thread.destroy(session.finalize_worker)
+		session.finalize_worker = nil
+	}
+	sync.lock(&session.finalize_lock)
+	path = session.finalize_path
+	err = session.finalize_err
+	session.finalize_path = ""
+	session.finalize_err = ""
+	sync.unlock(&session.finalize_lock)
+	sync.atomic_store(&session.finalize_done, false)
+	sync.atomic_store(&session.finalize_live, false)
+	return
+}
+
+finalize_worker :: proc(_: ^thread.Thread) {
+	context = runtime.default_context()
+	path, err := session_stop_now()
+	sync.lock(&session.finalize_lock)
+	session.finalize_path = strings.clone(path)
+	session.finalize_err = strings.clone(err)
+	sync.unlock(&session.finalize_lock)
+	sync.atomic_store(&session.finalize_done, true)
+}
+
+session_capture_failed :: proc() -> bool {
+	return bool(sync.atomic_load(&session.capture_failed))
+}
+
+session_capture_error_text :: proc() -> string {
+	for value, index in session.capture_error {
+		if value == 0 {
+			return string(session.capture_error[:index])
+		}
+	}
+	return string(session.capture_error[:])
+}
+
+session_stop_pending :: proc() -> bool {
+	return bool(sync.atomic_load(&session.finalize_live)) && !bool(sync.atomic_load(&session.finalize_done))
 }
 
 session_active :: proc() -> bool {

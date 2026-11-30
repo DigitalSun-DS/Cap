@@ -25,18 +25,23 @@ run without BUI, MSVC, a GPU or a window.
 `scope` in the registry selects the binary and `tier` the needs class, so a
 `software` app row runs in the app binary with a locked desktop.
 
-- Tier 0 packages are real packages with `@(test)` procs beside the code. They
-  import no `bui`, no `core:sys/windows`, no win32 bindings and no child
-  process, so they run without a window, GPU, audio device or media tool. The
-  inventory is the registry, not this file: `--list-tests --json` prints every
-  `scope: package` row, the generated aggregate imports them and fails when a
-  registered suite is missing from it, and the aggregate also scans
-  the source for direct spawns and inheritable `core:os.open` calls.
-  `src/suite` is the first audited exception: it imports `os2` to spawn rows,
-  and its tests cover only selection, argument construction and result parsing.
-  `src/child` is the second: it spawns `cmd.exe` in its own tests, so tier 0
-  needs Windows, and it is the only package allowed to call
-  `os2.process_start`.
+- Tier 0 packages are real packages with `@(test)` procs beside the code. A
+  registered suite is `.Pure` when it needs no BUI, GPU, window, audio device or
+  media tool; `Pure` does not mean the package imports no OS or process code.
+  `tools/test-all/purity_test.odin` enforces the actual rule: a suite's package
+  may not import the BUI, `core:sys/` or `vendor:` trees, and every `src`
+  package it imports must itself be registered. The packages that import
+  `../child` include `src/ffmpeg`, `src/export`, `src/media_ffmpeg`,
+  `src/headless`, `src/preview_audio_engine`, `src/recorder`, `src/thumbs` and
+  `src/suite`; `ffmpeg`, `export`, `media-ffmpeg`, `preview-audio` and `suite`
+  are registered `.Pure` suites, so a process import does not make a suite
+  impure. The inventory is the registry, not this file: `--list-tests --json`
+  prints every `scope: package` row, and the generated aggregate imports them
+  and fails when a registered suite is missing from it.
+  The aggregate also scans the source for direct spawns and inheritable
+  `core:os.open` calls. `src/child` is the only package allowed to call
+  `os2.process_start`; it spawns `cmd.exe` in its own tests, so tier 0 needs
+  Windows.
 - A package whose decision needs a device or a worker owns a port struct, and
   its suite scripts that port with fakes: `media.Source`, the player `Reader`,
   `audio_sink.Port`, the preview audio reader and sink, the scrub
@@ -227,7 +232,10 @@ The registry ceilings remain the acceptance bar; the baseline answers "did this
 change help or regress". Keep both: a fast absolute ceiling catches a broken
 path, and a baseline catches the 2x regression that still passes the ceiling.
 Only one benchmark runs at a time (the machine-wide perf lock), and a benchmark
-never runs beside another GPU-heavy case. `scripts/affected.ps1` prints the
+never runs beside another GPU-heavy case. `scripts/bench.ps1` holds the lock for
+the whole repeat set, bench and suite targets alike; `check.ps1 -Perf` suppresses
+its own acquisition when it is launched from that loop (`-PerfLockHeld`), so a
+suite pass never deadlocks against the outer lock. `scripts/affected.ps1` prints the
 cases for the changed path (for example `player`, `player-cut`, `player-seek`
 for `src/player.odin`) at default scale; run the command it prints instead of a
 hand-written scrub probe.

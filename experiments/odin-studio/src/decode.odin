@@ -153,8 +153,8 @@ decode_wait :: proc(timeout: time.Duration) -> bool {
 	return scrub.wait(&decode_scrub, timeout)
 }
 
-decode_invalidate :: proc(source: int) {
-	scrub.invalidate(&decode_scrub, source)
+decode_invalidate :: proc() {
+	scrub.invalidate_all(&decode_scrub)
 }
 
 decode_live_sessions :: proc() -> int {

@@ -420,7 +420,6 @@ area_cleanup :: proc() {
 }
 
 select_area :: proc() -> (rect: recorder.Rect, ok: bool) {
-	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 	vx := int(win32.GetSystemMetrics(win32.SM_XVIRTUALSCREEN))
 	vy := int(win32.GetSystemMetrics(win32.SM_YVIRTUALSCREEN))
 	vw := int(win32.GetSystemMetrics(win32.SM_CXVIRTUALSCREEN))

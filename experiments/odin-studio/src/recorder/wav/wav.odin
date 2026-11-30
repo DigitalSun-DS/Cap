@@ -1,6 +1,6 @@
 package wav
 
-import "core:os"
+import "core:os/os2"
 
 SUITE_PATH :: "src/recorder/wav"
 
@@ -22,7 +22,7 @@ put_u32 :: proc(buf: []u8, offset: int, value: u32) {
 	buf[offset + 3] = u8((value >> 24) & 0xff)
 }
 
-write_wav :: proc(path: string, samples: []i16, channels: u16, sample_rate: u32) -> os.Error {
+write_wav :: proc(path: string, samples: []i16, channels: u16, sample_rate: u32) -> os2.Error {
 	data_size := len(samples) * 2
 	buf := make([]u8, 44 + data_size)
 	defer delete(buf)
@@ -41,12 +41,7 @@ write_wav :: proc(path: string, samples: []i16, channels: u16, sample_rate: u32)
 	put_tag(buf, 36, "data")
 	put_u32(buf, 40, u32(data_size))
 
-	for sample, i in samples {
-		v := u16(sample)
-		offset := 44 + i * 2
-		buf[offset + 0] = u8(v & 0xff)
-		buf[offset + 1] = u8(v >> 8)
-	}
+	copy(buf[44:], (cast([^]u8)raw_data(samples))[:data_size])
 
-	return os.write_entire_file_or_err(path, buf)
+	return os2.write_entire_file(path, buf)
 }

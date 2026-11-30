@@ -41,10 +41,6 @@ area :: proc(r: Rect) -> int {
 	return r.w * r.h
 }
 
-contains :: proc(r: Rect, x, y: int) -> bool {
-	return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
-}
-
 even :: proc(r: Rect) -> Rect {
 	return {r.x, r.y, r.w & ~int(1), r.h & ~int(1)}
 }

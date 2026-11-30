@@ -9,11 +9,3 @@ stage_matches :: proc(
 ) -> bool {
 	return ready && staged_path == path && abs(staged_target - target) < tolerance
 }
-
-stage_request_matches :: proc(
-	requesting: bool,
-	request_path, path: string,
-	request_target, target, tolerance: f64,
-) -> bool {
-	return stage_matches(requesting, request_path, path, request_target, target, tolerance)
-}

@@ -217,6 +217,13 @@ check_bench :: proc(args: []string) {
 	fmt.printf("source=%s\n", harness.test_source_name(plan.source))
 	fmt.printf("fixture=%s\n", plan.fixture)
 	fmt.printf("args=%s\n", plan.args)
+	for gate in plan.gates {
+		if gate.has_min {
+			fmt.printf("gate=%s>=%g\n", gate.name, gate.min)
+		} else {
+			fmt.printf("gate=%s=%g\n", gate.name, gate.max)
+		}
+	}
 	for assignment in plan.env {
 		fmt.printf("env=%s\n", assignment)
 	}

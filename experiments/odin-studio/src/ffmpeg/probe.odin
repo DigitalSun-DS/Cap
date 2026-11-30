@@ -156,6 +156,81 @@ probe_audio :: proc(path: string) -> (has_audio: bool, err: string) {
 	return first_line(captured.stdout) != "", ""
 }
 
+Media_Probe :: struct {
+	duration:  f64,
+	width:     int,
+	height:    int,
+	fps:       int,
+	has_audio: bool,
+}
+
+Media_Parse_Error :: enum {
+	None,
+	No_Video,
+	No_Duration,
+}
+
+parse_media :: proc(text: string) -> (media: Media_Probe, parse_err: Media_Parse_Error) {
+	active_video := false
+	video_seen := false
+	duration_seen := false
+	rest := text
+	for raw_line in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw_line)
+		equals := strings.index_byte(line, '=')
+		if equals < 0 {
+			continue
+		}
+		key := strings.trim_space(line[:equals])
+		value := strings.trim_space(line[equals + 1:])
+		switch key {
+		case "codec_type":
+			switch value {
+			case "video":
+				active_video = !video_seen
+				video_seen = true
+			case "audio":
+				media.has_audio = true
+				active_video = false
+			case:
+				active_video = false
+			}
+		case "width":
+			if active_video {
+				if parsed, ok := strconv.parse_int(value, 10); ok {
+					media.width = parsed
+				}
+			}
+		case "height":
+			if active_video {
+				if parsed, ok := strconv.parse_int(value, 10); ok {
+					media.height = parsed
+				}
+			}
+		case "avg_frame_rate":
+			if active_video {
+				if rate, ok := parse_rate(value); ok {
+					media.fps = int(math.round(rate))
+				}
+			}
+		case "duration":
+			if !duration_seen {
+				if parsed, ok := strconv.parse_f64(value); ok && is_finite(parsed) && parsed > 0 {
+					media.duration = parsed
+					duration_seen = true
+				}
+			}
+		}
+	}
+	if media.width <= 0 || media.height <= 0 {
+		return media, .No_Video
+	}
+	if media.duration <= 0 {
+		return media, .No_Duration
+	}
+	return media, .None
+}
+
 probe_media :: proc(
 	path: string,
 ) -> (
@@ -164,14 +239,34 @@ probe_media :: proc(
 	has_audio: bool,
 	err: string,
 ) {
-	width, height, fps, err = probe_video(path)
-	if err != "" {
-		return
+	args := []string{
+		ffprobe_path(),
+		"-hide_banner",
+		"-loglevel", "error",
+		"-show_entries", "stream=codec_type,width,height,avg_frame_rate:format=duration",
+		"-of", "default=noprint_wrappers=1",
+		path,
 	}
-	duration, err = probe_duration(path)
-	if err != "" {
-		return
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		defer delete(run_err)
+		return 0, 0, 0, 0, false, fmt.aprintf("ffprobe could not start: %s", run_err)
 	}
-	has_audio, err = probe_audio(path)
-	return
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return 0, 0, 0, 0, false, process_failure("ffprobe", captured.state.exit_code, captured.stderr)
+	}
+	media, parse_err := parse_media(string(captured.stdout))
+	switch parse_err {
+	case .No_Video:
+		return 0, 0, 0, 0, false, fmt.aprintf("ffprobe could not read the video size of %s", path)
+	case .No_Duration:
+		return 0, media.width, media.height, media.fps, false, fmt.aprintf(
+			"ffprobe could not determine the duration of %s",
+			path,
+		)
+	case .None:
+	}
+	return media.duration, media.width, media.height, media.fps, media.has_audio, ""
 }

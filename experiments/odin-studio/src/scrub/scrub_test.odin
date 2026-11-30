@@ -361,7 +361,7 @@ test_invalidate_forces_a_reopen :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "the first frame is ready")
 	release(&service)
 
-	invalidate(&service, -1)
+	invalidate_all(&service)
 	request(&service, 0, "fake.mp4", 0, 30, 16)
 	testing.expect(t, step(&service), "the request after the invalidate is processed")
 	_, _, _, reopened := take(&service)
@@ -428,33 +428,4 @@ test_pending_request_is_deduplicated :: proc(t: ^testing.T) {
 	request(&service, 0, "fake.mp4", 0, 30, 16)
 	testing.expect(t, step(&service), "a taken frame can be requested again")
 	testing.expectf(t, stats(&service).requests == 2, "requests %d", stats(&service).requests)
-}
-
-@(test)
-test_cached_frame_survives_an_unrelated_source_invalidate :: proc(t: ^testing.T) {
-	fake := make_fake(false)
-	service: Service
-	init(&service, fake_source(&fake))
-	defer shutdown(&service)
-
-	request(&service, 0, "fake.mp4", 0, 30, 16)
-	testing.expect(t, step(&service), "the first request is processed")
-	_, _, _, ok := take(&service)
-	testing.expect(t, ok, "the first frame is ready")
-	release(&service)
-	reads := stats(&service).reads
-
-	request(&service, 1, "fake.mp4", 5.0 / 30.0, 30, 16)
-	testing.expect(t, step(&service), "the second source is requested")
-	_, _, _, source_ok := take(&service)
-	testing.expect(t, source_ok, "the second source frame is ready")
-	release(&service)
-
-	invalidate(&service, 1)
-	request(&service, 0, "fake.mp4", 5.0 / 30.0, 30, 16)
-	testing.expect(t, step(&service), "the cached frame is requested again")
-	_, _, _, cached_ok := take(&service)
-	testing.expect(t, cached_ok, "the source 0 cache entry survived")
-	release(&service)
-	testing.expectf(t, stats(&service).reads > reads, "the second source read frames")
 }

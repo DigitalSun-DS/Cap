@@ -4,6 +4,8 @@ SUITE_PATH :: "src/capture_options"
 
 FPS_VALUES :: [3]int{30, 60, 120}
 MAX_HEIGHTS :: [3]int{1080, 1440, 2160}
+FPS_LABELS :: [3]cstring{"30 fps", "60 fps", "120 fps"}
+QUALITY_LABELS :: [3]cstring{"1080p", "1440p", "4K"}
 
 Options :: struct {
 	fps:          int,

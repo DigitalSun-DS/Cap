@@ -6,7 +6,6 @@ import "core:math"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -195,24 +194,8 @@ cap_audio_gain :: proc(muted: bool, volume_db: f32) -> f32 {
 }
 
 cap_probe_audio_duration :: proc(path: string) -> (duration: f64, ok: bool) {
-	args := []string{
-		ffmpeg.ffprobe_path(),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-select_streams", "a:0",
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
-		path,
-	}
-	state, stdout, _, run_err := os2.process_exec({command = args}, context.temp_allocator)
-	if run_err != nil {
-		return 0, false
-	}
-	if !state.exited || state.exit_code != 0 {
-		return 0, false
-	}
-	value, parsed := strconv.parse_f64(strings.trim_space(string(stdout)))
-	if !parsed || value <= 0 || math.is_nan(value) || math.is_inf(value) {
+	value, err := ffmpeg.probe_duration(path)
+	if err != "" {
 		return 0, false
 	}
 	return value, true

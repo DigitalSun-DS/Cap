@@ -127,7 +127,6 @@ $benchCaseMap = [ordered]@{
     "src/recorder/" = @("record-engine")
     "src/media" = @("player-engine", "scrub-engine")
     "src/av_sync" = @("av-sync", "av-sync-cut")
-    "src/session" = @("record-engine")
     "src/render.odin" = @("shot")
     "src/render_test.odin" = @("shot")
 }
@@ -309,7 +308,11 @@ function Get-CommandList {
 }
 
 function Get-KnownRows {
-    $headlessExe = Join-Path $studio ".build/cap-studio-headless.exe"
+    $buildDir = $env:CAP_BUILD_DIR
+    if ([string]::IsNullOrEmpty($buildDir)) {
+        $buildDir = Join-Path $studio ".build"
+    }
+    $headlessExe = Join-Path $buildDir "cap-studio-headless.exe"
     if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
         return $null
     }

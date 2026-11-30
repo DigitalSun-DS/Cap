@@ -327,43 +327,22 @@ wait :: proc(service: ^Service, timeout: time.Duration) -> bool {
 	return true
 }
 
-invalidate :: proc(service: ^Service, source: int) {
+invalidate_all :: proc(service: ^Service) {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
 	service.generation += 1
 	stop_session_locked(service)
-	if source < 0 {
-		clear_cache(service)
-		if service.has_request {
-			delete(service.request.path)
-			service.request = {}
-			service.has_request = false
-		}
-		service.ready = false
-		service.has_pin = false
-		service.pinned = {}
-		service.has_last_key = false
-		service.last_key = {}
-		return
+	clear_cache(service)
+	if service.has_request {
+		delete(service.request.path)
+		service.request = {}
+		service.has_request = false
 	}
-	for index := len(service.cache) - 1; index >= 0; index -= 1 {
-		entry := service.cache[index]
-		if entry.key.source != source {
-			continue
-		}
-		if service.has_pin && entry.key == service.pinned {
-			continue
-		}
-		delete(entry.frame.pixels)
-		ordered_remove(&service.cache, index)
-	}
-	if service.ready && service.ready_key.source == source {
-		service.ready = false
-	}
-	if service.has_last_key && service.last_key.source == source {
-		service.has_last_key = false
-		service.last_key = {}
-	}
+	service.ready = false
+	service.has_pin = false
+	service.pinned = {}
+	service.has_last_key = false
+	service.last_key = {}
 }
 
 stats :: proc(service: ^Service) -> Stats {

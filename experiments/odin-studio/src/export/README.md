@@ -3,12 +3,15 @@
 Headless FFmpeg renderer for the studio timeline. It resolves source metadata,
 builds a `filter_complex` from the clips in order, and encodes a new MP4. All
 working state is local and the package never calls BUI, so renders can run on a
-worker thread.
+worker thread. The output, progress, cancel and filter-graph contract is in
+[`docs/editor.md#export`](../../docs/editor.md#export); this file keeps the call
+signatures and the package-local limits.
 
 ## API
 
 ```odin
 import "export"
+import "model"
 
 ok, err := export.render(sources, clips, "C:\\Videos\\export.mp4")
 ```
@@ -24,22 +27,13 @@ export.control_cancel(&control)
 cancelled := export.control_cancelled(&control)
 ```
 
-- `Render_Control` holds a mutex, the last progress fraction, the cancel flag and
-  the running process handle. Access it only through the functions above; each
-  call holds the mutex briefly.
-- `control_progress` returns 0..1. Progress comes from FFmpeg's
-  `-progress pipe:1` output (`out_time_us`, with `out_time_ms` as a fallback)
-  divided by the sum of the clips' output durations.
-- `control_cancel` only sets the flag. The worker notices it while draining the
-  pipes, kills FFmpeg once, and `render_controlled` returns
-  `false, "export cancelled"`. The partial output file is not deleted.
-- `render_controlled` keeps the same validation and error strings as `render`.
-- `Source.path` is required. Missing width, height, fps, duration, or audio
-  information is filled in with `ffprobe`. `has_audio = false` is also treated as
-  unknown and checked, because false is the zero value.
+- The parameters are `[]model.Timeline_Source` and `[]model.Timeline_Clip`.
+  `Timeline_Clip.source` indexes into `sources`; `source_in` and `source_out`
+  are seconds in the source, and `speed` must be finite and greater than zero.
+- `Timeline_Source.path` is required. Missing width, height, fps, duration, or
+  audio information is filled in with `ffprobe`. `has_audio = false` is also
+  treated as unknown and checked, because false is the zero value.
 - Only sources referenced by clips are probed and validated.
-- `Clip.source` indexes into `sources`. `source_in` and `source_out` are seconds
-  in the source, and `speed` must be finite and greater than zero.
 - The output size is the first clip's source size rounded down to even
   dimensions.
 - On failure, `err` is an allocated string; the caller owns it.
@@ -100,4 +94,4 @@ duration and rate parsing without FFmpeg, a window, or the capture stack.
   errors) without blocking, sleeping 5 ms when both pipes are empty. It also polls
   the process with a zero timeout so a missing pipe EOF cannot hang the export.
 - `control_cancel` kills FFmpeg, so a cancelled export is treated as a failure:
-  no temporary files are created, but the partial output file is left in place.
+  `<output>.partial.mp4` is removed and the destination is left untouched.

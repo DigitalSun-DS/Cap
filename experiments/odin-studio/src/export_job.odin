@@ -180,27 +180,19 @@ export_timeline :: proc() {
 	defer delete(initial)
 
 	filters := [2]cstring{"Video\t*.mp4", "All files\t*"}
-	paths: [^]cstring
 	set_status("Choose where to export…")
-	count := bui.BK_file_dialog(
+	if chosen, ok := ask_path(
 		"Export video",
 		1,
-		strings.clone_to_cstring(dir, context.temp_allocator),
+		filters[:],
 		strings.clone_to_cstring(initial, context.temp_allocator),
-		cast([^]cstring)&filters[0],
-		len(filters),
-		0,
-		&paths,
-	)
-	if count > 0 && paths != nil && paths[0] != nil {
-		path := export.output_path(string(paths[0]))
+		strings.clone_to_cstring(dir, context.temp_allocator),
+	); ok {
+		defer delete(chosen)
+		path := export.output_path(chosen)
 		defer delete(path)
 		export_timeline_to(path)
 	}
-	if paths != nil {
-		bui.BK_file_dialog_free(paths)
-	}
-	focus_main_window()
 }
 
 export_timeline_to :: proc(path: string) -> bool {

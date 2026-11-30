@@ -176,12 +176,12 @@ test_a_tail_metric_still_fails_a_large_regression :: proc(t: ^testing.T) {
 @(test)
 test_the_observed_range_is_noise :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
-	add_metric(&current, "drag_median_ms", 5.39, 5.39, 5.39, 3)
+	add_metric(&current, "drag_p50_ms", 5.39, 5.39, 5.39, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
-	verdict, found := find_verdict(report, "drag_median_ms")
+	verdict, found := find_verdict(report, "drag_p50_ms")
 	testing.expect(t, found, "the metric is compared")
 	testing.expect_value(t, verdict.status, Verdict_Status.Ok)
 	testing.expect(t, !report.failed, "a value inside the observed range passes")
@@ -190,12 +190,12 @@ test_the_observed_range_is_noise :: proc(t: ^testing.T) {
 @(test)
 test_a_missing_metric_fails :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
 	add_metric(&current, "requests", 306, 306, 306, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
-	verdict, found := find_verdict(report, "drag_median_ms")
+	verdict, found := find_verdict(report, "drag_p50_ms")
 	testing.expect(t, found, "a missing metric is reported")
 	testing.expect_value(t, verdict.status, Verdict_Status.Missing_Metric)
 	testing.expect(t, report.failed, "a missing compared metric fails")
@@ -216,10 +216,10 @@ test_a_skipped_case_fails_without_metrics :: proc(t: ^testing.T) {
 @(test)
 test_a_failed_case_fails_even_with_metrics :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
 	current.status = "FAIL"
-	add_metric(&current, "drag_median_ms", 5.26, 5.26, 5.26, 3)
+	add_metric(&current, "drag_p50_ms", 5.26, 5.26, 5.26, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
 	testing.expect_value(t, report.verdicts[0].status, Verdict_Status.Failed)
@@ -229,9 +229,9 @@ test_a_failed_case_fails_even_with_metrics :: proc(t: ^testing.T) {
 @(test)
 test_a_new_metric_is_a_warning :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
-	add_metric(&current, "drag_median_ms", 5.26, 5.26, 5.26, 3)
+	add_metric(&current, "drag_p50_ms", 5.26, 5.26, 5.26, 3)
 	add_metric(&current, "cache_ms", 1, 1, 1, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
@@ -244,13 +244,13 @@ test_a_new_metric_is_a_warning :: proc(t: ^testing.T) {
 @(test)
 test_identity_mismatch_is_incomparable :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
 	current.args = "--bench-steps 30 --bench-step-frames 4"
-	add_metric(&current, "drag_median_ms", 5.26, 5.26, 5.26, 3)
+	add_metric(&current, "drag_p50_ms", 5.26, 5.26, 5.26, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
-	_, found := find_verdict(report, "drag_median_ms")
+	_, found := find_verdict(report, "drag_p50_ms")
 	testing.expect(t, !found, "an incomparable case has no metric verdicts")
 	testing.expect_value(t, report.verdicts[0].status, Verdict_Status.Incomparable)
 	testing.expect(t, report.failed, "an incomparable case fails in strict mode")
@@ -264,10 +264,10 @@ test_identity_mismatch_is_incomparable :: proc(t: ^testing.T) {
 test_backend_mismatch_is_incomparable :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
 	baseline_case.backend = "mf"
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
 	current.backend = "ffmpeg"
-	add_metric(&current, "drag_median_ms", 32, 31, 33, 3)
+	add_metric(&current, "drag_p50_ms", 32, 31, 33, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
 	testing.expect_value(t, report.verdicts[0].status, Verdict_Status.Incomparable)
@@ -278,17 +278,17 @@ test_backend_mismatch_is_incomparable :: proc(t: ^testing.T) {
 test_merge_preserves_other_cases :: proc(t: ^testing.T) {
 	baseline := empty_baseline()
 	scrub := make_record("scrub", "bench")
-	add_metric(&scrub, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&scrub, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	baseline.cases["scrub/bench"] = scrub
 	export := make_record("export", "app")
 	add_metric(&export, "wall_s", 7, 7, 7, 3)
 	baseline.cases["export/app"] = export
 
 	updated := make_record("scrub", "bench")
-	add_metric(&updated, "drag_median_ms", 5.1, 5.0, 5.2, 3)
+	add_metric(&updated, "drag_p50_ms", 5.1, 5.0, 5.2, 3)
 	merged := merge_baseline(baseline, updated)
 	testing.expect(t, len(merged.cases) == 2, "the unrelated case survives")
-	testing.expect_value(t, merged.cases["scrub/bench"].metrics["drag_median_ms"].median, 5.1)
+	testing.expect_value(t, merged.cases["scrub/bench"].metrics["drag_p50_ms"].median, 5.1)
 	testing.expect_value(t, merged.cases["export/app"].metrics["wall_s"].median, 7.0)
 }
 
@@ -298,7 +298,7 @@ test_baseline_round_trip :: proc(t: ^testing.T) {
 	baseline.updated = "2026-11-30T00:00:00Z"
 	record := make_record("scrub", "bench")
 	record.env["CAP_SCRUB_DECODER"] = "mf"
-	add_metric(&record, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&record, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	baseline.cases["scrub/bench"] = record
 
 	text := baseline_text(baseline)
@@ -310,13 +310,13 @@ test_baseline_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, found, "the case survives the round trip")
 	testing.expect_value(t, loaded_case.runner, "bench")
 	testing.expect_value(t, loaded_case.env["CAP_SCRUB_DECODER"], "mf")
-	testing.expect_value(t, loaded_case.metrics["drag_median_ms"].median, 5.26)
-	testing.expect_value(t, loaded_case.metrics["drag_median_ms"].count, 3)
+	testing.expect_value(t, loaded_case.metrics["drag_p50_ms"].median, 5.26)
+	testing.expect_value(t, loaded_case.metrics["drag_p50_ms"].count, 3)
 }
 
 @(test)
 test_v1_baseline_migrates :: proc(t: ^testing.T) {
-	data := `{"machine":"SAGER","updated":"2026-11-30T00:00:00Z","fixture":"C:\\x.mp4","fixture_sha256":"abc","build":"Release (bench target)","env":"CAP_SCRUB_DECODER=mf","tolerance_pct":30,"tail_tolerance_pct":60,"cases":{"scrub":{"drag_median_ms":5.26,"requests":306}}}`
+	data := `{"machine":"SAGER","updated":"2026-11-30T00:00:00Z","fixture":"C:\\x.mp4","fixture_sha256":"abc","build":"Release (bench target)","env":"CAP_SCRUB_DECODER=mf","tolerance_pct":30,"tail_tolerance_pct":60,"cases":{"scrub":{"drag_p50_ms":5.26,"requests":306}}}`
 	baseline, err := load_baseline(transmute([]u8)data)
 	testing.expect_value(t, err, "")
 	record, found := baseline.cases["scrub/bench"]
@@ -324,17 +324,17 @@ test_v1_baseline_migrates :: proc(t: ^testing.T) {
 	testing.expect_value(t, record.runner, "bench")
 	testing.expect_value(t, record.machine, "SAGER")
 	testing.expect_value(t, record.env["CAP_SCRUB_DECODER"], "mf")
-	testing.expect_value(t, record.metrics["drag_median_ms"].median, 5.26)
-	testing.expect_value(t, record.metrics["drag_median_ms"].min, 5.26)
-	testing.expect_value(t, record.metrics["drag_median_ms"].count, 1)
+	testing.expect_value(t, record.metrics["drag_p50_ms"].median, 5.26)
+	testing.expect_value(t, record.metrics["drag_p50_ms"].min, 5.26)
+	testing.expect_value(t, record.metrics["drag_p50_ms"].count, 1)
 }
 
 @(test)
 test_summary_json_is_valid :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
-	add_metric(&current, "drag_median_ms", 7.0, 7.0, 7.0, 3)
+	add_metric(&current, "drag_p50_ms", 7.0, 7.0, 7.0, 3)
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
 	text := summary_json(report, {
 		machine = "SAGER",
@@ -357,16 +357,16 @@ test_summary_json_is_valid :: proc(t: ^testing.T) {
 test_odin_version_difference_is_only_a_warning :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
 	baseline_case.odin_version = "dev-2026-01:aaa"
-	add_metric(&baseline_case, "drag_median_ms", 5.26, 5.1, 5.4, 3)
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	current := make_record("scrub", "bench")
 	current.odin_version = "dev-2026-02:bbb"
-	add_metric(&current, "drag_median_ms", 5.26, 5.26, 5.26, 3)
+	add_metric(&current, "drag_p50_ms", 5.26, 5.26, 5.26, 3)
 
 	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
 	testing.expect(t, find_warning(report, "odin version differs"), "an odin version change is reported")
 	testing.expect(t, find_warning(report, "dev-2026-01:aaa"), "the baseline version is shown")
 	testing.expect(t, find_warning(report, "dev-2026-02:bbb"), "the current version is shown")
-	verdict, found := find_verdict(report, "drag_median_ms")
+	verdict, found := find_verdict(report, "drag_p50_ms")
 	testing.expect(t, found, "the metric is still compared")
 	testing.expect_value(t, verdict.status, Verdict_Status.Ok)
 	testing.expect(t, !report.failed, "an odin version change does not fail the report")
@@ -376,7 +376,7 @@ test_odin_version_difference_is_only_a_warning :: proc(t: ^testing.T) {
 test_merge_baseline_preserves_the_source_cases :: proc(t: ^testing.T) {
 	baseline := empty_baseline()
 	existing := make_record("scrub", "bench")
-	add_metric(&existing, "drag_median_ms", 5.0, 4.9, 5.1, 3)
+	add_metric(&existing, "drag_p50_ms", 5.0, 4.9, 5.1, 3)
 	baseline.cases[case_key(existing.name, existing.runner)] = existing
 
 	fresh := make_record("player", "app")

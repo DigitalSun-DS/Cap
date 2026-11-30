@@ -47,7 +47,6 @@ Loop :: struct {
 	encoded:         int,
 	drops:           u64,
 	repeats:         u64,
-	capture_steps:   u64,
 	encoder_failed:  b32,
 	error:           [ERROR_MAX]u8,
 	error_len:       int,
@@ -69,7 +68,6 @@ init :: proc(l: ^Loop, frame_bytes, fps: int, source: Source, sink: Sink) {
 	l.encoded = 0
 	l.drops = 0
 	l.repeats = 0
-	l.capture_steps = 0
 	l.error_len = 0
 	l.error = {}
 	queue.frame_queue_init(&l.queue, frame_bytes)
@@ -102,7 +100,6 @@ failed :: proc(l: ^Loop) -> bool {
 }
 
 capture_step :: proc(l: ^Loop, elapsed_ns: i64) -> Capture_Step {
-	_ = sync.atomic_add(&l.capture_steps, 1)
 	if l.source.lost != nil && l.source.lost(l.source.data) {
 		message := "capture stopped"
 		if l.source.error != nil {

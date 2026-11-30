@@ -21,6 +21,8 @@ param(
     [int]$BenchStepFrames = 0,
     [switch]$SkipBuild,
     [int]$LockWait = 0,
+    [ValidateRange(1, 86400)]
+    [int]$TimeoutSeconds = 3600,
     [string]$Out = "",
     [string]$Label = "",
     [switch]$Json
@@ -55,6 +57,10 @@ $powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powe
 if (-not (Test-Path -LiteralPath $powershellExe)) {
     $powershellExe = "powershell.exe"
 }
+$taskkill = Join-Path $env:SystemRoot "System32\taskkill.exe"
+if (-not (Test-Path -LiteralPath $taskkill)) {
+    $taskkill = "taskkill.exe"
+}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Stop-Bench {
@@ -84,6 +90,155 @@ function Get-NewestResultsPath {
         return ""
     }
     return $newest.FullName
+}
+
+function Get-PassResultsPath {
+    param($Pass)
+    $path = [string]$Pass.ResultsPath
+    if ($path -ne "" -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return $path
+    }
+    if ($path -ne "") {
+        $candidate = Join-Path (Split-Path -Parent $path) "results.json"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    $candidate = Join-Path ([string]$Pass.RunDir) "results.json"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+    return ""
+}
+
+function Invoke-ProcessWithTimeout {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory,
+        [double]$TimeoutSeconds,
+        [string]$StdOutPath,
+        [string]$StdErrPath,
+        [hashtable]$Environment
+    )
+
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+    $savedEnvironment = @{}
+    if ($null -ne $Environment) {
+        foreach ($key in $Environment.Keys) {
+            $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+            $value = $Environment[$key]
+            if ($null -eq $value) {
+                [Environment]::SetEnvironmentVariable($key, $null, "Process")
+            } else {
+                [Environment]::SetEnvironmentVariable($key, [string]$value, "Process")
+            }
+        }
+    }
+
+    $process = $null
+    $outTask = $null
+    $errTask = $null
+    $timedOut = $false
+    $exitCode = $null
+    $startError = ""
+
+    try {
+        $quotedArguments = @()
+        foreach ($argument in $Arguments) {
+            $quotedArguments += ConvertTo-WindowsArgument $argument
+        }
+        try {
+            $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+            $startInfo.FileName = $FilePath
+            $startInfo.Arguments = ($quotedArguments -join " ")
+            $startInfo.WorkingDirectory = $WorkingDirectory
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            $startInfo.CreateNoWindow = $true
+            $process = New-Object System.Diagnostics.Process
+            $process.StartInfo = $startInfo
+            if (-not $process.Start()) {
+                $startError = "the process did not start"
+            } else {
+                $outTask = $process.StandardOutput.ReadToEndAsync()
+                $errTask = $process.StandardError.ReadToEndAsync()
+            }
+        } catch {
+            $startError = $_.Exception.Message
+        }
+
+        if ($null -ne $process -and $startError -eq "") {
+            try {
+                $timeoutMilliseconds = [int][Math]::Ceiling($TimeoutSeconds * 1000.0)
+                if (-not $process.WaitForExit($timeoutMilliseconds)) {
+                    $timedOut = $true
+                    & $taskkill /PID $process.Id /T /F 2>$null | Out-Null
+                    try {
+                        if (-not $process.HasExited) {
+                            $process.Kill()
+                        }
+                    } catch {
+                    }
+                    [void]$process.WaitForExit(5000)
+                } else {
+                    try {
+                        [void]$process.WaitForExit(5000)
+                        $process.Refresh()
+                        $exitCode = $process.ExitCode
+                    } catch {
+                        $exitCode = $null
+                    }
+                }
+            } catch {
+                $startError = $_.Exception.Message
+                & $taskkill /PID $process.Id /T /F 2>$null | Out-Null
+            }
+        }
+    } finally {
+        if ($null -ne $outTask) {
+            $stdoutText = ""
+            try {
+                if ($outTask.Wait(5000)) {
+                    $stdoutText = [string]$outTask.GetAwaiter().GetResult()
+                }
+            } catch {
+            }
+            try {
+                [IO.File]::WriteAllText($StdOutPath, $stdoutText, [Text.Encoding]::UTF8)
+            } catch {
+            }
+        }
+        if ($null -ne $errTask) {
+            $stderrText = ""
+            try {
+                if ($errTask.Wait(5000)) {
+                    $stderrText = [string]$errTask.GetAwaiter().GetResult()
+                }
+            } catch {
+            }
+            try {
+                [IO.File]::WriteAllText($StdErrPath, $stderrText, [Text.Encoding]::UTF8)
+            } catch {
+            }
+        }
+        if ($null -ne $process) {
+            $process.Dispose()
+        }
+        foreach ($key in $savedEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], "Process")
+        }
+    }
+
+    $stopwatch.Stop()
+    return [pscustomobject]@{
+        Started  = ($null -ne $process) -and ($startError -eq "")
+        TimedOut = $timedOut
+        ExitCode = $exitCode
+        Seconds  = $stopwatch.Elapsed.TotalSeconds
+        Error    = $startError
+    }
 }
 
 function Get-GitText {
@@ -225,8 +380,9 @@ function Get-BenchPlan {
         Stop-Bench "check-bench failed for $Name"
     }
     $plan = [ordered]@{
-        case = $Name
-        env  = @()
+        case  = $Name
+        gates = @()
+        env   = @()
     }
     foreach ($line in $output) {
         $text = [string]$line
@@ -236,6 +392,8 @@ function Get-BenchPlan {
         $value = $text.Substring($separator + 1)
         if ($key -eq "env") {
             $plan.env += $value
+        } elseif ($key -eq "gate") {
+            $plan.gates += $value
         } else {
             $plan[$key] = $value
         }
@@ -296,6 +454,11 @@ function Invoke-BenchBinary {
         if ($plan.args -ne "") {
             $commandArgs += @($plan.args -split " ")
         }
+        if ($plan.gates.Count -gt 0) {
+            foreach ($gate in $plan.gates) {
+                $commandArgs += @("--gate", $gate)
+            }
+        }
         $recordedArgs = $plan.args
         if ($BenchSteps -gt 0) {
             $commandArgs += @("--bench-steps", [string]$BenchSteps)
@@ -305,7 +468,6 @@ function Invoke-BenchBinary {
             $commandArgs += @("--bench-step-frames", [string]$BenchStepFrames)
             $recordedArgs = ("{0} --bench-step-frames {1}" -f $recordedArgs, $BenchStepFrames).Trim()
         }
-        $argumentString = ($commandArgs | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
 
         $saved = @{}
         $names = @("CAP_TEST_DIR", "CAP_SETTINGS_PATH")
@@ -327,17 +489,23 @@ function Invoke-BenchBinary {
                     [Environment]::SetEnvironmentVariable($assignment.Substring(0, $separator), $assignment.Substring($separator + 1), "Process")
                 }
             }
-            $process = Start-Process -FilePath $benchExe -ArgumentList $argumentString `
-                -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
-                -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+            $run = Invoke-ProcessWithTimeout -FilePath $benchExe -Arguments $commandArgs `
+                -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds `
+                -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
         } finally {
             foreach ($name in $saved.Keys) {
                 [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process")
             }
         }
 
-        $caseExit = $process.ExitCode
-        if ($caseExit -ne 0) {
+        if ($run.TimedOut) {
+            Stop-Bench "$($plan.case) timed out after $TimeoutSeconds s; killed its process tree (see $stdoutPath)"
+        }
+        if (-not $run.Started) {
+            Stop-Bench "$($plan.case) did not start: $($run.Error)"
+        }
+        $caseExit = $run.ExitCode
+        if ($null -ne $caseExit -and $caseExit -ne 0) {
             $exitCode = $caseExit
         }
         $jsonLine = $null
@@ -351,6 +519,7 @@ function Invoke-BenchBinary {
         }
         $outcome = $jsonLine | ConvertFrom-Json
         $status = $(if ($caseExit -eq 0 -and $outcome.ok) { "PASS" } else { "FAIL" })
+        $limit = $(if ($plan.gates.Count -gt 0) { $plan.gates -join ";" } else { "baseline" })
         $envMap = [ordered]@{}
         foreach ($assignment in $plan.env) {
             $separator = $assignment.IndexOf("=")
@@ -367,7 +536,7 @@ function Invoke-BenchBinary {
             wall_seconds = 0
             seconds      = $outcome.seconds
             measured     = ""
-            limit        = "baseline"
+            limit        = $limit
             details      = [string]$outcome.detail
             args         = $recordedArgs
             env          = $envMap
@@ -402,17 +571,23 @@ function Invoke-SuiteBinary {
     if ($effectiveScale -eq "perf") {
         $arguments += "-Perf"
     }
+    $arguments += "-PerfLockHeld"
     if ($Fixture -ne "") {
         $arguments += @("-Fixture", $Fixture)
     }
     if ($SkipThisBuild) {
         $arguments += "-SkipBuild"
     }
-    $argumentString = ($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join " "
-    $process = Start-Process -FilePath $powershellExe -ArgumentList $argumentString `
-        -WorkingDirectory $studio -NoNewWindow -PassThru -Wait `
-        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-    $exitCode = $process.ExitCode
+    $run = Invoke-ProcessWithTimeout -FilePath $powershellExe -Arguments $arguments `
+        -WorkingDirectory $studio -TimeoutSeconds $TimeoutSeconds `
+        -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    if ($run.TimedOut) {
+        Stop-Bench "the suite and its children timed out after $TimeoutSeconds s; killed the process tree (see $stdoutPath)"
+    }
+    if (-not $run.Started) {
+        Stop-Bench "check.ps1 did not start: $($run.Error)"
+    }
+    $exitCode = $run.ExitCode
     $resultsPath = ""
     if (Test-Path -LiteralPath $stdoutPath) {
         foreach ($line in (Get-Content -LiteralPath $stdoutPath -Encoding UTF8)) {
@@ -503,6 +678,7 @@ function Invoke-BenchPass {
         Index       = $Index
         ExitCode    = $exitCode
         ResultsPath = $resultsPath
+        RunDir      = $passRoot
         Result      = $result
         Log         = $(if ($UseBenchTarget) { $passRoot } else { Join-Path $passRoot "check.out.log" })
         ErrorLog    = $(if ($UseBenchTarget) { $passRoot } else { Join-Path $passRoot "check.err.log" })
@@ -655,12 +831,9 @@ $benchFixture = if ($Fixture -ne "") {
 }
 $fixturePath = $benchFixture
 
-$perfLock = $null
-if ($useBenchTarget) {
-    $perfLock = Enter-StudioLock -Name "perf" -WaitSeconds $LockWait
-    if ($null -eq $perfLock) {
-        Stop-Bench "another agent is running performance measurements on this machine; pass -LockWait <seconds>"
-    }
+$perfLock = Enter-StudioLock -Name "perf" -WaitSeconds $LockWait
+if ($null -eq $perfLock) {
+    Stop-Bench "another agent is running performance measurements on this machine; pass -LockWait <seconds>"
 }
 $passes = New-Object System.Collections.Generic.List[object]
 try {
@@ -698,12 +871,6 @@ try {
     Exit-StudioLock $perfLock
 }
 
-$fixtureSha = Get-Sha256 $fixturePath
-$fixtureBytes = 0
-if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
-    $fixtureBytes = (Get-Item -LiteralPath $fixturePath).Length
-}
-
 Write-BenchHistory -Passes $passes -IdentityEnv $identityEnv -Machine $machine -GitRev $gitRev -GitDirty $gitDirty -FixturePath $fixturePath
 
 if ($savePath -ne "") {
@@ -711,54 +878,146 @@ if ($savePath -ne "") {
         if ($pass.ExitCode -ne 0) {
             Stop-Bench "pass $($pass.Index) failed (exit $($pass.ExitCode)); refusing to save a baseline"
         }
+        $resultsPath = Get-PassResultsPath $pass
+        if ($resultsPath -eq "") {
+            Stop-Bench "pass $($pass.Index) wrote no results.json; refusing to save a baseline"
+        }
+        $document = Get-Content -LiteralPath $resultsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $rows = @($document.rows)
+        if ($rows.Count -eq 0) {
+            Stop-Bench "pass $($pass.Index) has no result rows in $resultsPath; refusing to save a baseline"
+        }
+        foreach ($row in $rows) {
+            $status = [string]$row.status
+            if ($status -ne "PASS") {
+                Stop-Bench "pass $($pass.Index) row '$([string]$row.name)' is '$status' in $resultsPath; refusing to save a baseline"
+            }
+        }
     }
+}
+
+$rowFixtures = @{}
+foreach ($plan in $plans) {
+    $planFixture = [string]$plan.fixture
+    if ($planFixture -eq "") { continue }
+    foreach ($key in @([string]$plan.case, [string]$plan.test)) {
+        if ($key -ne "" -and -not $rowFixtures.ContainsKey($key)) {
+            $rowFixtures[$key] = $planFixture
+        }
+    }
+}
+
+$fixtureGroups = [ordered]@{}
+foreach ($pass in $passes) {
+    if ($null -eq $pass.Result) { continue }
+    foreach ($row in @($pass.Result.rows)) {
+        $name = [string]$row.name
+        $fixture = $(if ($rowFixtures.ContainsKey($name)) { [string]$rowFixtures[$name] } else { $fixturePath })
+        if (-not $fixtureGroups.Contains($fixture)) {
+            $fixtureGroups[$fixture] = New-Object System.Collections.Generic.List[string]
+        }
+        if (-not $fixtureGroups[$fixture].Contains($name)) {
+            $fixtureGroups[$fixture].Add($name)
+        }
+    }
+}
+
+$reports = New-Object System.Collections.Generic.List[object]
+$groupIndex = 0
+foreach ($fixture in $fixtureGroups.Keys) {
+    $groupIndex += 1
+    $cases = @($fixtureGroups[$fixture])
+    $inputs = @()
+    if ($fixtureGroups.Count -eq 1) {
+        $inputs = @($passes | ForEach-Object { $_.ResultsPath })
+    } else {
+        foreach ($pass in $passes) {
+            $source = Get-PassResultsPath $pass
+            if ($source -eq "") {
+                Stop-Bench "pass $($pass.Index) wrote no results.json; cannot report '$fixture'"
+            }
+            $document = Get-Content -LiteralPath $source -Raw -Encoding UTF8 | ConvertFrom-Json
+            $groupDocument = [ordered]@{}
+            foreach ($property in $document.PSObject.Properties) {
+                $groupDocument[$property.Name] = $property.Value
+            }
+            $groupDocument.fixture = $fixture
+            $groupDocument.compare_fixture = $fixture
+            $groupDocument.rows = @($document.rows | Where-Object { $cases -contains [string]$_.name })
+            $outputPath = Join-Path ([string]$pass.RunDir) ("report-{0}-{1}.json" -f $groupIndex, $pass.Index)
+            [IO.File]::WriteAllText($outputPath, (($groupDocument | ConvertTo-Json -Depth 12) + "`n"), $utf8)
+            $inputs += $outputPath
+        }
+    }
+    $reports.Add([pscustomobject]@{
+        Fixture = [string]$fixture
+        Inputs  = $inputs
+    })
+}
+if ($reports.Count -eq 0) {
+    $reports.Add([pscustomobject]@{
+        Fixture = $fixturePath
+        Inputs  = @($passes | ForEach-Object { $_.ResultsPath })
+    })
 }
 
 Ensure-Headless
 
-$reportArgs = @("--bench-report")
-foreach ($pass in $passes) {
-    $reportArgs += @("--results", $pass.ResultsPath)
-}
-if ($savePath -ne "") {
-    $reportArgs += @("--baseline", $savePath)
-    $reportArgs += "--save"
-} else {
-    $reportArgs += @("--baseline", $selectedBaseline)
-}
-$reportArgs += @("--machine", $machine)
-$reportArgs += @("--runner", $runner)
-$reportArgs += @("--updated", (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"))
-$reportArgs += @("--fixture", $fixturePath)
-if ($fixtureSha -ne "") {
-    $reportArgs += @("--fixture-sha256", $fixtureSha)
-}
-$reportArgs += @("--fixture-bytes", [string]$fixtureBytes)
-if ($gitRev -ne "") {
-    $reportArgs += @("--git-rev", $gitRev)
-}
-$reportArgs += @("--git-dirty", $(if ($gitDirty) { "true" } else { "false" }))
-if ($odinVersion -ne "") {
-    $reportArgs += @("--odin-version", $odinVersion)
-}
-foreach ($name in $identityEnv.Keys) {
-    $reportArgs += @("--env", ("{0}={1}" -f $name, $identityEnv[$name]))
-}
-if ($PSBoundParameters.ContainsKey("Tolerance")) {
-    $reportArgs += @("--tolerance", (ConvertTo-InvariantText $Tolerance))
-}
-if ($PSBoundParameters.ContainsKey("TailTolerance")) {
-    $reportArgs += @("--tail-tolerance", (ConvertTo-InvariantText $TailTolerance))
-}
-if ($NoBaseline) {
-    $reportArgs += "--no-baseline"
-}
-if ($Json) {
-    $reportArgs += "--json"
+$reportExit = 0
+foreach ($report in $reports) {
+    $reportFixture = [string]$report.Fixture
+    $reportArgs = @("--bench-report")
+    foreach ($resultsPath in $report.Inputs) {
+        $reportArgs += @("--results", [string]$resultsPath)
+    }
+    if ($savePath -ne "") {
+        $reportArgs += @("--baseline", $savePath)
+        $reportArgs += "--save"
+    } else {
+        $reportArgs += @("--baseline", $selectedBaseline)
+    }
+    $reportArgs += @("--machine", $machine)
+    $reportArgs += @("--runner", $runner)
+    $reportArgs += @("--updated", (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"))
+    $reportArgs += @("--fixture", $reportFixture)
+    $fixtureSha = Get-Sha256 $reportFixture
+    if ($fixtureSha -ne "") {
+        $reportArgs += @("--fixture-sha256", $fixtureSha)
+    }
+    $fixtureBytes = 0
+    if ($reportFixture -ne "" -and (Test-Path -LiteralPath $reportFixture -PathType Leaf)) {
+        $fixtureBytes = (Get-Item -LiteralPath $reportFixture).Length
+    }
+    $reportArgs += @("--fixture-bytes", [string]$fixtureBytes)
+    if ($gitRev -ne "") {
+        $reportArgs += @("--git-rev", $gitRev)
+    }
+    $reportArgs += @("--git-dirty", $(if ($gitDirty) { "true" } else { "false" }))
+    if ($odinVersion -ne "") {
+        $reportArgs += @("--odin-version", $odinVersion)
+    }
+    foreach ($name in $identityEnv.Keys) {
+        $reportArgs += @("--env", ("{0}={1}" -f $name, $identityEnv[$name]))
+    }
+    if ($PSBoundParameters.ContainsKey("Tolerance")) {
+        $reportArgs += @("--tolerance", (ConvertTo-InvariantText $Tolerance))
+    }
+    if ($PSBoundParameters.ContainsKey("TailTolerance")) {
+        $reportArgs += @("--tail-tolerance", (ConvertTo-InvariantText $TailTolerance))
+    }
+    if ($NoBaseline) {
+        $reportArgs += "--no-baseline"
+    }
+    if ($Json) {
+        $reportArgs += "--json"
+    }
+
+    & $headlessExe @reportArgs
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0 -and $reportExit -eq 0) {
+        $reportExit = [int]$LASTEXITCODE
+    }
 }
 
-& $headlessExe @reportArgs
-$reportExit = $LASTEXITCODE
 $passFailed = $false
 foreach ($pass in $passes) {
     if ($pass.ExitCode -ne 0) {

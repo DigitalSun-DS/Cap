@@ -45,6 +45,15 @@ recording_name :: proc(path: string) -> string {
 	return strings.trim_suffix(base, filepath.ext(base))
 }
 
+PROJECT_SUFFIX :: ".capodin.json"
+
+ensure_project_path :: proc(path: string) -> string {
+	if strings.has_suffix(path, PROJECT_SUFFIX) {
+		return strings.clone(path)
+	}
+	return strings.concatenate({path, PROJECT_SUFFIX})
+}
+
 cap_folder_name :: proc(project_name: string) -> string {
 	sanitized := cap_project.cap_project_sanitize_name(project_name)
 	defer delete(sanitized)

@@ -85,7 +85,6 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	ui_click(app.record_button)
 	_ = harness.test_require(ui_status() == app_actions.NO_WINDOW, "window mode reports no window")
 	_ = harness.test_require(!recorder.session_active(), "a window record click must not start a session")
-	harness.test_metric("capture_guards", 3)
 
 	ui_change(app.display_toggle, 1)
 	_ = harness.test_require(app.source_mode == .Display, "the display toggle returns to display mode")
@@ -105,7 +104,6 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	_ = harness.test_require(settings.app_settings.mic_device == "", "the mic dropdown clears the device")
 	ui_change(app.system_dropdown, 0)
 	_ = harness.test_require(settings.app_settings.system_device == "", "the system dropdown clears the device")
-	harness.test_metric("device_dropdowns", 3)
 
 	refresh_sources()
 	harness.test_end()

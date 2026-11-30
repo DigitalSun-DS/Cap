@@ -77,10 +77,7 @@ Editor :: struct {
 	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
 	last_label:     time.Time,
-	last_timeline:  time.Time,
 	last_seek:      time.Time,
-	last_rate_sync: time.Time,
-	last_video_seek: time.Time,
 	last_thumb:     int,
 	undo:           history.Stack,
 	redo:           history.Stack,
@@ -145,10 +142,7 @@ editor_reset :: proc() {
 	editor.grip_start_height = 0
 	editor.grip_max_height = 0
 	editor.last_label = {}
-	editor.last_timeline = {}
 	editor.last_seek = {}
-	editor.last_rate_sync = {}
-	editor.last_video_seek = {}
 	editor.last_thumb = -1
 }
 
@@ -188,7 +182,7 @@ editor_unload :: proc() {
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 	}
-	decode_invalidate(-1)
+	decode_invalidate()
 	editor_show_video()
 	editor_update_play_button()
 	editor_update_labels()

@@ -447,7 +447,7 @@ This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a
 deliberate first export slice. The shared `scene.segments` projection keeps the
 output→source mapping aligned with preview; transitions, camera and overlays
-still need the compositor. Partially written files remain if FFmpeg fails.
+still need the compositor.
 
 ## Headless checks
 

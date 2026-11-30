@@ -34,6 +34,7 @@ main :: proc() {
 	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
 		os.exit(2)
 	}
+	harness.set_deny_skips(parsed.args.deny_skips)
 	switch parsed.command {
 	case .List_Tests:
 		if !validate_registry() {

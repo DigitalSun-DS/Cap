@@ -285,8 +285,10 @@ for every service: the worker keeps its device and thread handles, the policy
 package owns the decisions over a port.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
-`harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
-runs on a clean checkout with only Odin and FFmpeg. The generated
+`harness`/`headless` that links no BUI, no MSVC and no `src/lib`, so tier 1
+runs on a clean checkout with only Odin and FFmpeg. `headless` still binds
+`core:sys/windows` and `kernel32.lib` through `src/proc_metrics`, so tier 1 is
+Windows-only. The generated
 `tools/test-all` aggregate imports every pure package, collects each package's
 `SUITE_PATH`, and `check.ps1` runs it with `-all-packages`, so tier 0 pays one
 build and one process instead of one per package. The imports are

@@ -25,6 +25,7 @@ Bench_Plan :: struct {
 	source:    harness.Test_Source,
 	fixture:   string,
 	args:      string,
+	gates:     []harness.Gate,
 	env:       []string,
 }
 
@@ -125,6 +126,15 @@ bench_plan :: proc(
 		return {}, fmt.tprintf("registry: %s has an invalid argument placeholder in '%s'", chosen.name, chosen_config.args)
 	}
 
+	gate_spec := chosen_config.gates
+	if effective_scale == .Perf && chosen_config.perf_gates != "" {
+		gate_spec = chosen_config.perf_gates
+	}
+	gate_list, gates_ok := harness.expand_gate_list(gate_spec, args)
+	if !gates_ok {
+		return {}, fmt.tprintf("registry: %s has an invalid gate placeholder in '%s'", chosen.name, gate_spec)
+	}
+
 	target := Bench_Target.Suite
 	if base_config.bench_runner == .Bench {
 		target = .Bench
@@ -152,6 +162,7 @@ bench_plan :: proc(
 		scale = effective_scale,
 		source = chosen.source,
 		args = expanded,
+		gates = gate_list,
 		env = split_env(env_text),
 	}
 	if _, path := source_argument(chosen.source, paths); path != "" {

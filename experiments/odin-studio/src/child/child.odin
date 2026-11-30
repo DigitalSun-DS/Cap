@@ -3,6 +3,7 @@ package child
 import "core:fmt"
 import "core:os/os2"
 import "core:thread"
+import "core:time"
 
 import "base:runtime"
 
@@ -200,4 +201,70 @@ run_capture :: proc(args: []string, allocator := context.allocator) -> (result: 
 		return {}, fmt.aprintf("wait: %v", wait_err)
 	}
 	return {state = state, stdout = stdout_b[:], stderr = stderr_b[:]}, ""
+}
+
+@(private)
+drain_pipe :: proc(file: ^os2.File, out: ^[dynamic]byte, buf: []u8) {
+	for {
+		has, _ := os2.pipe_has_data(file)
+		if !has {
+			return
+		}
+		n, read_err := os2.read(file, buf)
+		if n > 0 {
+			_, _ = append(out, ..buf[:n])
+		}
+		if n <= 0 || read_err != nil {
+			return
+		}
+	}
+}
+
+run_capture_deadline :: proc(
+	args: []string,
+	deadline: time.Duration,
+	allocator := context.allocator,
+) -> (
+	result: Captured,
+	err: string,
+) {
+	read_end, write_end, pipe_err := os2.pipe()
+	if pipe_err != nil {
+		return {}, fmt.aprintf("pipe: %v", pipe_err)
+	}
+	process: os2.Process
+	{
+		defer os2.close(write_end)
+		process, pipe_err = start_desc({command = args, stdout = write_end, stderr = write_end})
+	}
+	if pipe_err != nil {
+		_ = os2.close(read_end)
+		return {}, fmt.aprintf("start: %v", pipe_err)
+	}
+
+	out: [dynamic]byte
+	out.allocator = allocator
+	buf: [4096]u8
+	start := time.tick_now()
+	state: os2.Process_State
+	for {
+		drain_pipe(read_end, &out, buf[:])
+		wait_state, wait_err := os2.process_wait(process, 0)
+		if wait_err == nil && wait_state.exited {
+			state = wait_state
+			break
+		}
+		if time.tick_since(start) >= deadline {
+			_ = os2.process_kill(process)
+			_, _ = os2.process_wait(process)
+			_ = os2.process_close(process)
+			_ = os2.close(read_end)
+			return {}, fmt.aprintf("timed out after %v", deadline)
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	drain_pipe(read_end, &out, buf[:])
+	_ = os2.process_close(process)
+	_ = os2.close(read_end)
+	return {state = state, stdout = out[:]}, ""
 }

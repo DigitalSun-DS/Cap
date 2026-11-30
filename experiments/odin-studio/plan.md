@@ -225,15 +225,17 @@ Done:
 - The committed baseline is regenerated at schema v2, and the comparison is
   covered by `src/bench_report` unit tests plus the synthetic report test in
   `scripts/check-selftest.ps1`.
+- `bench_runner` on each benchmark row selects the target: `.Bench` runs the
+  BUI-free `cap-studio-bench.exe`, `.App` runs the suite host.
+  `src/suite/bench_plan.odin` resolves it for `--check-bench`, and
+  `scripts/affected.ps1` prints the matching `bench.ps1` command and validates
+  its case mapping against the registry.
+- `cpu_s` and `peak_rss_mb` are recorded and compared, and the default baseline
+  covers `export`, `export-cut`, `player-engine` and `record-engine`.
 
 Remaining after this milestone:
 
-- Resolve the runner per row (`bench`, `headless`, `app`) and route
-  `scripts/affected.ps1` bench commands from the registry.
-- Split correctness scale from acceptance scale; add `-Quick` and A/B
-  interleave for tuning.
-- Add CPU/RSS metrics and cover export, player-engine and record-engine in the
-  baseline set.
+- Add `-Quick` and A/B interleave for tuning.
 
 ## Risks / open questions
 

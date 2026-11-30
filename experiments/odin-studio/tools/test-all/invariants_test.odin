@@ -6,7 +6,9 @@ import "core:strings"
 import "core:testing"
 
 SPAWN_OWNER_SUFFIX :: "src/child/child.odin"
+EXEC_OWNER_SUFFIX :: "src/suite/suite.odin"
 READ_DIR_OWNER_SUFFIX :: "src/suite/report.odin"
+SCAN_SELF_SUFFIX :: "tools/test-all/invariants_test.odin"
 
 find_src_root :: proc() -> string {
 	for candidate in ([]string{"src", "../../src"}) {
@@ -62,11 +64,23 @@ scan_source_dir :: proc(t: ^testing.T, dir: string) {
 		}
 		text := string(data)
 		path := normalized(entry.fullpath)
+		if strings.has_suffix(path, SCAN_SELF_SUFFIX) {
+			delete(data)
+			continue
+		}
 		if strings.contains(text, "os2.process_start") && !strings.has_suffix(path, SPAWN_OWNER_SUFFIX) {
 			testing.expectf(
 				t,
 				false,
 				"%s creates a process directly; use child.spawn or child.start_desc",
+				path,
+			)
+		}
+		if strings.contains(text, "os2.process_exec") && !strings.has_suffix(path, EXEC_OWNER_SUFFIX) {
+			testing.expectf(
+				t,
+				false,
+				"%s runs a process directly; use child.run_capture",
 				path,
 			)
 		}
@@ -77,6 +91,16 @@ scan_source_dir :: proc(t: ^testing.T, dir: string) {
 				t,
 				false,
 				"%s opens a file with core:os (inheritable); use os2.write_entire_file or a non-inheritable handle",
+				path,
+			)
+		}
+		if (strings.contains(text, "os.write_entire_file") ||
+			   strings.contains(text, "os.write_entire_file_or_err")) &&
+		   !strings.has_suffix(entry.name, "_test.odin") {
+			testing.expectf(
+				t,
+				false,
+				"%s writes a file with core:os (inheritable); use os2.write_entire_file",
 				path,
 			)
 		}
@@ -91,5 +115,7 @@ test_process_creation_and_inheritable_opens_have_one_owner :: proc(t: ^testing.T
 	if root == "" {
 		return
 	}
-	scan_source_dir(t, root)
+	studio := filepath.dir(root)
+	defer delete(studio)
+	scan_source_dir(t, studio)
 }

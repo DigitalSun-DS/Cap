@@ -18,8 +18,13 @@ import "harness"
 import "headless"
 import "mf"
 import "options"
+import "project_io"
 import "recorder"
 import "settings"
+
+APP_TITLE :: "Cap Studio — Odin spike"
+APP_WIDTH :: 1180
+APP_HEIGHT :: 760
 
 App :: struct {
 	root:           ^bui.BKNode,
@@ -46,7 +51,7 @@ App :: struct {
 	source_refresh: ^bui.BKNode,
 	area_button:    ^bui.BKNode,
 	area_label:     ^bui.BKNode,
-	source_mode:    recorder.Source_Kind,
+	source_mode:    app_actions.Mode,
 	displays:       []recorder.Display_Info,
 	windows:        []recorder.Window_Info,
 	display_choice: int,
@@ -60,8 +65,8 @@ app: App
 scratch: [512]u8
 headless_playback: bool
 
-quality_items := [3]cstring{"1080p", "1440p", "4K"}
-fps_items := [3]cstring{"30 fps", "60 fps", "120 fps"}
+quality_items := capture_options.QUALITY_LABELS
+fps_items := capture_options.FPS_LABELS
 
 ACTION_UNDO :: uintptr(1)
 ACTION_REDO :: uintptr(2)
@@ -380,7 +385,7 @@ build_ui :: proc() -> ^bui.BKNode {
 
 	header := bui.node("row")
 	bui.set_num(header, "spacing", 8)
-	title := label("Cap Studio — Odin spike")
+	title := label(APP_TITLE)
 	bui.set_num(title, "weight", 1)
 	bui.add(header, title)
 	app.output_dropdown = audio_dropdown("Output", .Playback, settings.app_settings.output_device)
@@ -601,39 +606,25 @@ refresh_sources :: proc() {
 	app.displays = recorder.list_displays()
 	app.windows = recorder.list_windows()
 
-	display_ids: [64]i64
-	display_count := min(len(app.displays), len(display_ids))
-	for display, index in app.displays[:display_count] {
+	display_ids := make([]i64, len(app.displays), context.temp_allocator)
+	for display, index in app.displays {
 		display_ids[index] = i64(display.index)
 	}
-	app.display_choice = app_actions.refreshed_choice(previous_display, display_ids[:display_count])
+	app.display_choice = app_actions.refreshed_choice(previous_display, display_ids)
 
-	window_ids: [128]i64
-	window_count := min(len(app.windows), len(window_ids))
-	for window, index in app.windows[:window_count] {
+	window_ids := make([]i64, len(app.windows), context.temp_allocator)
+	for window, index in app.windows {
 		window_ids[index] = i64(uintptr(window.hwnd))
 	}
-	app.window_choice = app_actions.refreshed_choice(previous_window, window_ids[:window_count])
+	app.window_choice = app_actions.refreshed_choice(previous_window, window_ids)
 
 	update_source_items()
 	set_status("Found %d display(s), %d window(s)", len(app.displays), len(app.windows))
 }
 
-app_mode :: proc() -> app_actions.Mode {
-	switch app.source_mode {
-	case .Display:
-		return .Display
-	case .Window:
-		return .Window
-	case .Area:
-		return .Area
-	}
-	return .Display
-}
-
 selected_source :: proc() -> (source: recorder.Source, ok: bool) {
 	index, ready := app_actions.source_index(
-		app_mode(),
+		app.source_mode,
 		app.display_choice,
 		len(app.displays),
 		len(app.windows),
@@ -670,50 +661,53 @@ choose_area :: proc() {
 	focus_main_window()
 }
 
-open_recording :: proc() {
-	filters := [2]cstring{"Video\t*.mp4 *.mov", "All files\t*"}
+ask_path :: proc(
+	title: cstring,
+	mode: c.int,
+	filters: []cstring,
+	initial: cstring = nil,
+	dir: cstring = nil,
+) -> (
+	path: string,
+	ok: bool,
+) {
 	paths: [^]cstring
 	count := bui.BK_file_dialog(
-		"Open recording",
-		0,
-		nil,
-		nil,
-		cast([^]cstring)&filters[0],
-		len(filters),
+		title,
+		mode,
+		dir,
+		initial,
+		len(filters) > 0 ? raw_data(filters) : nil,
+		c.int(len(filters)),
 		0,
 		&paths,
 	)
 	if count > 0 && paths != nil && paths[0] != nil {
-		path := string(paths[0])
-		editor_load(path)
-		set_status("Opened %s", string(filepath.base(path)))
+		path = strings.clone(string(paths[0]))
+		ok = true
 	}
 	if paths != nil {
 		bui.BK_file_dialog_free(paths)
 	}
 	focus_main_window()
+	return
+}
+
+open_recording :: proc() {
+	filters := [2]cstring{"Video\t*.mp4 *.mov", "All files\t*"}
+	if path, ok := ask_path("Open recording", 0, filters[:]); ok {
+		defer delete(path)
+		editor_load(path)
+		set_status("Opened %s", string(filepath.base(path)))
+	}
 }
 
 open_project :: proc() {
 	filters := [3]cstring{"Cap project\tproject-config.json;recording-meta.json", "Odin project\t*.capodin.json", "All files\t*"}
-	paths: [^]cstring
-	count := bui.BK_file_dialog(
-		"Open project",
-		0,
-		nil,
-		nil,
-		cast([^]cstring)&filters[0],
-		len(filters),
-		0,
-		&paths,
-	)
-	if count > 0 && paths != nil && paths[0] != nil {
-		editor_open_project(string(paths[0]))
+	if path, ok := ask_path("Open project", 0, filters[:]); ok {
+		defer delete(path)
+		editor_open_project(path)
 	}
-	if paths != nil {
-		bui.BK_file_dialog_free(paths)
-	}
-	focus_main_window()
 }
 
 save_project :: proc() {
@@ -726,71 +720,83 @@ save_project :: proc() {
 	filters := [2]cstring{"Cap Odin project\t*.capodin.json", "All files\t*"}
 	initial := fmt.aprintf("%s.capodin.json", editor.project_name)
 	defer delete(initial)
-	paths: [^]cstring
-	count := bui.BK_file_dialog(
-		"Save project",
-		1,
-		nil,
-		strings.clone_to_cstring(initial, context.temp_allocator),
-		cast([^]cstring)&filters[0],
-		len(filters),
-		0,
-		&paths,
-	)
-	if count > 0 && paths != nil && paths[0] != nil {
-		path := string(paths[0])
-		if !strings.has_suffix(path, ".capodin.json") {
-			path = fmt.aprintf("%s.capodin.json", path)
-			defer delete(path)
-		}
-		_ = editor_save_project(path)
+	if path, ok := ask_path("Save project", 1, filters[:], strings.clone_to_cstring(initial, context.temp_allocator)); ok {
+		defer delete(path)
+		suffixed := project_io.ensure_project_path(path)
+		defer delete(suffixed)
+		_ = editor_save_project(suffixed)
 	}
-	if paths != nil {
-		bui.BK_file_dialog_free(paths)
-	}
-	focus_main_window()
 }
 
 save_cap_project :: proc() {
-	paths: [^]cstring
-	count := bui.BK_file_dialog(
-		"Save Cap project",
-		2,
-		nil,
-		nil,
-		nil,
-		0,
-		0,
-		&paths,
-	)
-	if count > 0 && paths != nil && paths[0] != nil {
-		_ = editor_save_cap(string(paths[0]))
+	if path, ok := ask_path("Save Cap project", 2, nil); ok {
+		defer delete(path)
+		_ = editor_save_cap(path)
 	}
-	if paths != nil {
-		bui.BK_file_dialog_free(paths)
+}
+
+apply_recording_result :: proc(path, err: string) {
+	defer delete(path)
+	defer delete(err)
+	bui.set_str(app.record_button, "text", "Record")
+	if err != "" {
+		set_status("Recording failed: %s", err)
+	} else if path != "" {
+		note := recorder.session_note()
+		editor_load(path)
+		if note != "" {
+			set_status("Saved %s — %s", string(filepath.base(path)), note)
+		} else {
+			set_status("Saved %s", string(filepath.base(path)))
+		}
 	}
-	focus_main_window()
+	update_clock()
+}
+
+poll_recording :: proc() {
+	if recorder.session_capture_failed() &&
+	   recorder.session_active() &&
+	   !recorder.session_stop_pending() {
+		if recorder.session_stop_begin() {
+			bui.set_str(app.record_button, "text", "Saving…")
+			error_text := recorder.session_capture_error_text()
+			if error_text != "" {
+				set_status("Capture stopped: %s", error_text)
+			} else {
+				set_status("Capture stopped")
+			}
+		} else {
+			path, err := recorder.session_stop()
+			apply_recording_result(path, err)
+			return
+		}
+	}
+	switch recorder.session_finalize_poll() {
+	case .Done:
+		path, err := recorder.session_finalize_take()
+		apply_recording_result(path, err)
+	case .Running:
+		set_status("Saving the recording…")
+	case .None:
+	}
 }
 
 toggle_recording :: proc() {
 	if recorder.session_active() {
-		path, err := recorder.session_stop()
-		bui.set_str(app.record_button, "text", "Record")
-		if err != "" {
-			set_status("Recording failed: %s", err)
-		} else {
-			note := recorder.session_note()
-			editor_load(path)
-			if note != "" {
-				set_status("Saved %s — %s", string(filepath.base(path)), note)
-			} else {
-				set_status("Saved %s", string(filepath.base(path)))
+		if !recorder.session_stop_begin() {
+			if recorder.session_stop_pending() {
+				set_status("The recording is still being saved")
+				return
 			}
+			path, err := recorder.session_stop()
+			apply_recording_result(path, err)
+			return
 		}
+		bui.set_str(app.record_button, "text", "Saving…")
 	} else {
 		source, source_ok := selected_source()
 		if !source_ok {
-			set_status("%s", app_actions.missing_source_status(app_mode()))
+			set_status("%s", app_actions.missing_source_status(app.source_mode))
 			return
 		}
 
@@ -1035,6 +1041,7 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	if editor.transport.playing || diag_state_counter % 5 == 0 {
 		diag_window_state(win)
 	}
+	poll_recording()
 	if player_test_tick(win) {
 		return
 	}
@@ -1058,7 +1065,8 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	editor_autosave_tick()
 	export_job_update()
 	if win != nil {
-		bui.BK_window_timer(win, export_job_active() ? 250 : 1000)
+		fast := export_job_active() || recorder.session_stop_pending()
+		bui.BK_window_timer(win, fast ? 250 : 1000)
 	}
 	diag_mark_stage(.Idle)
 }
@@ -1103,6 +1111,11 @@ shutdown_editor_services :: proc() {
 }
 
 shutdown_app_window :: proc() {
+	if recorder.session_active() || recorder.session_stop_pending() {
+		path, err := recorder.session_stop()
+		delete(path)
+		delete(err)
+	}
 	shutdown_editor_services()
 	if app.win != nil {
 		bui.BK_window_free(app.win)
@@ -1110,9 +1123,30 @@ shutdown_app_window :: proc() {
 	}
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)
+	app.ctx = nil
+	app.root = nil
+	settings.settings_destroy()
+}
+
+LOGPIXELSX :: 88
+
+display_scale :: proc() -> f32 {
+	dc := win32.GetDC(nil)
+	if dc == nil {
+		return 1
+	}
+	defer {
+		_ = win32.ReleaseDC(nil, dc)
+	}
+	dpi := win32.GetDeviceCaps(dc, LOGPIXELSX)
+	if dpi <= 0 {
+		return 1
+	}
+	return f32(dpi) / 96.0
 }
 
 main :: proc() {
+	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 	defer harness.test_finish_process()
 	opts := options.from_env()
 	defer options.destroy(&opts)
@@ -1138,6 +1172,7 @@ main :: proc() {
 	if !harness.set_gates(parsed.args.gates[:parsed.args.gate_count]) {
 		os.exit(2)
 	}
+	harness.set_deny_skips(parsed.args.deny_skips)
 	ui_test_name := ""
 
 	switch parsed.command {
@@ -1214,9 +1249,6 @@ main :: proc() {
 	refresh_sources()
 	editor_init()
 	defer {
-		if recorder.session_active() {
-			_, _ = recorder.session_stop()
-		}
 		if app.displays != nil {
 			recorder.free_displays(app.displays)
 			app.displays = nil
@@ -1262,13 +1294,16 @@ main :: proc() {
 			}
 		}
 		fmt.println("BUI has no native window host on this platform")
-		bui.BK_context_free(app.ctx)
-		bui.BK_node_free(app.root)
+		shutdown_app_window()
 		return
 	}
 
 	bui.BUI_gpu_set_default(1)
-	app.win = bui.BK_window_new(app.ctx, "Cap Studio — Odin spike", 1180, 760)
+	scale := display_scale()
+	bui.BK_set_scale(scale)
+	width := c.int(f32(APP_WIDTH) * scale)
+	height := c.int(f32(APP_HEIGHT) * scale)
+	app.win = bui.BK_window_new(app.ctx, APP_TITLE, width, height)
 	player.win = app.win
 	callbacks := bui.BKWindowCallbacks {
 		on_timer = on_timer,

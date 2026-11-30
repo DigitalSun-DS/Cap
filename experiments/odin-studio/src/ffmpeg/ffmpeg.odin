@@ -2,9 +2,10 @@ package ffmpeg
 
 import "core:fmt"
 import "core:os"
-import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
+
+import "../child"
 
 SUITE_PATH :: "src/ffmpeg"
 
@@ -224,10 +225,13 @@ encoder_probe :: proc(kind: Encoder_Kind) -> bool {
 		"-f", "null",
 		"-",
 	}
-	state, stdout, stderr, err := os2.process_exec({command = args}, context.allocator)
-	delete(stdout)
-	delete(stderr)
-	return err == nil && state.exited && state.exit_code == 0
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		return false
+	}
+	return captured.state.exited && captured.state.exit_code == 0
 }
 
 encoder_pick :: proc() -> Encoder_Kind {

@@ -197,7 +197,6 @@ run :: proc(
 		out.width,
 		out.height,
 	)
-	harness.test_metric("drag_median_ms", median)
 	harness.test_metric("drag_p95_ms", p95)
 	harness.test_metric("drag_p50_ms", percentile(drag[:], 0.5))
 	harness.test_metric("drag_p99_ms", percentile(drag[:], 0.99))

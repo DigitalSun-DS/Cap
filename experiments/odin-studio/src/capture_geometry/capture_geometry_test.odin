@@ -24,17 +24,10 @@ test_intersect_contained_keeps_inner :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_area_and_contains :: proc(t: ^testing.T) {
+test_area_counts_pixels :: proc(t: ^testing.T) {
 	testing.expectf(t, area(Rect{0, 0, 4, 3}) == 12, "area multiplies width and height")
 	testing.expectf(t, area(Rect{0, 0, -4, 3}) == 0, "negative width has no area")
 	testing.expectf(t, area(Rect{0, 0, 4, -3}) == 0, "negative height has no area")
-
-	r := Rect{10, 20, 30, 40}
-	testing.expectf(t, contains(r, 10, 20), "the top-left corner is inside")
-	testing.expectf(t, contains(r, 39, 59), "the last pixel is inside")
-	testing.expectf(t, !contains(r, 40, 20), "the right edge is outside")
-	testing.expectf(t, !contains(r, 10, 60), "the bottom edge is outside")
-	testing.expectf(t, !contains(r, 9, 20), "left of the rect is outside")
 }
 
 @(test)

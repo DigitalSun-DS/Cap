@@ -70,7 +70,6 @@ Capture :: struct {
 	content:       []u8,
 	content_w:     int,
 	content_h:     int,
-	timeouts:      int,
 	has_frame:     bool,
 	lost:          bool,
 	error:         [512]u8,
@@ -410,33 +409,40 @@ capture_open_dxgi :: proc(c: ^Capture) -> string {
 	return ""
 }
 
-capture_open :: proc(c: ^Capture, source: Source) -> string {
+capture_open :: proc(c: ^Capture, source: Source) -> (err: string) {
 	c^ = Capture {
 		source  = source,
 		backend = .DXGI,
 	}
-	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 	capture_attach_input_desktop()
 	_ = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
 	capture_wake_display()
+
+	opened := false
+	defer if !opened {
+		_ = SetThreadExecutionState(ES_CONTINUOUS)
+	}
 
 	if source.kind == .Window {
 		if !win32.IsWindow(source.window) {
 			return "the selected window is not available"
 		}
 		restore_window(source.window)
-		time.sleep(60 * time.Millisecond)
+		wait_window_ready(source.window)
 		if source.follow_window {
-			if err := wgc_capture_open(c); err != "" {
-				return fmt.tprintf("window capture: %s", err)
+			if wgc_err := wgc_capture_open(c); wgc_err != "" {
+				return fmt.tprintf("window capture: %s", wgc_err)
 			}
 			c.backend = .WGC
 			c.fixed_crop = true
+			opened = true
 			return ""
 		}
 	}
 
-	return capture_open_dxgi(c)
+	err = capture_open_dxgi(c)
+	opened = err == ""
+	return
 }
 
 capture_prepare_staging :: proc(c: ^Capture, texture: ^d3d11.ITexture2D) -> string {
@@ -489,7 +495,6 @@ capture_poll_dxgi :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	hr := c.duplication->AcquireNextFrame(timeout_ms, &frame_info, &resource)
 
 	if hr == dxgi.ERROR_WAIT_TIMEOUT {
-		c.timeouts += 1
 		return false
 	}
 
@@ -601,6 +606,10 @@ capture_recreate :: proc(c: ^Capture) -> bool {
 			return true
 		}
 		if attempt == 1 {
+			com_release(rawptr(c.staging))
+			c.staging = nil
+			c.staging_w = 0
+			c.staging_h = 0
 			com_release(rawptr(c.ctx))
 			com_release(rawptr(c.device))
 			c.ctx = nil
