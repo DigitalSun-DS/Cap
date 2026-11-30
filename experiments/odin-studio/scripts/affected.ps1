@@ -1,0 +1,367 @@
+[CmdletBinding()]
+param(
+    [string[]]$Path = @(),
+    [switch]$Json,
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = "Stop"
+
+$studio = Split-Path -Parent $PSScriptRoot
+$repo = Split-Path -Parent (Split-Path -Parent $studio)
+$studioPrefix = "experiments/odin-studio/"
+
+$packageRows = [ordered]@{
+    "recorder" = @("record", "encode", "mux")
+    "recorder/session_engine" = @("record")
+    "recorder/session_state" = @("record")
+    "recorder/loop" = @("record-engine")
+    "recorder/queue" = @("record-engine")
+    "recorder/pacing" = @("record-engine")
+    "recorder/wav" = @("mic", "mux")
+    "recorder/audio_align" = @("audio", "record")
+    "mf" = @("decode", "decode-compare", "scrub")
+    "mf/format" = @("decode", "decode-compare")
+    "scrub" = @("scrub", "scrub-ffmpeg")
+    "media" = @("decode-ffmpeg", "player-engine", "scrub-engine")
+    "media_ffmpeg" = @("decode-ffmpeg", "player-engine", "scrub-engine")
+    "playback_engine" = @("player-engine", "player-cut")
+    "preview_audio_engine" = @("preview-audio-engine", "av-sync")
+    "player_state" = @("player-engine", "player-cut")
+    "scene" = @("export", "export-cut")
+    "export" = @("export", "export-cut", "export-ui")
+    "cap_project" = @("cap-project", "cap-write")
+    "model" = @("commands", "edit")
+    "editor_state" = @("commands", "shot")
+    "thumbs" = @("thumbs")
+    "render_check" = @("render")
+    "capture_geometry" = @("record")
+    "capture_options" = @("record")
+    "cli" = @("ui")
+    "options" = @("ui")
+    "settings" = @("ui")
+    "audio_sink" = @("audio")
+    "audio_ring" = @("audio")
+    "audio_graph" = @("audio")
+    "ppm" = @("decode-ffmpeg")
+    "bui" = @("smoke")
+    "project_io" = @("commands", "cap-write")
+}
+
+$appRows = [ordered]@{
+    "editor" = @("render", "commands", "ui", "export-ui", "lifecycle", "shot")
+    "main" = @("ui", "lifecycle", "commands", "smoke")
+    "player" = @("player", "player-cut", "player-seek")
+    "decode" = @("decode", "decode-compare", "scrub")
+    "decode_compare" = @("decode-compare")
+    "bench" = @("scrub")
+    "preview_audio" = @("audio")
+    "audio_devices" = @("audio", "list-audio-devices")
+    "area_select" = @("record")
+    "export_job" = @("export", "export-ui")
+    "render" = @("render", "shot")
+    "av_sync_test" = @("av-sync", "av-sync-cut")
+    "player_test" = @("player", "player-seek")
+    "rate_test" = @("rate")
+    "ui_tests" = @("ui")
+    "ui_dispatch_test" = @("ui")
+    "commands_test" = @("commands")
+    "export_ui_test" = @("export-ui")
+    "lifecycle_test" = @("lifecycle")
+    "render_test" = @("render")
+    "capture_test" = @("encode", "mic", "mux", "record")
+    "runners" = @("ui", "commands")
+}
+
+$tierZeroPrefixes = @(
+    "src/harness/",
+    "src/suite/",
+    "src/testargs/",
+    "src/headless/",
+    "tools/",
+    "scripts/",
+    "build.ps1"
+)
+
+function New-Result {
+    return [pscustomobject]@{
+        Packages = New-Object System.Collections.Generic.List[string]
+        Rows     = New-Object System.Collections.Generic.List[string]
+        TierZero = $false
+        Quick    = $false
+        Build    = $false
+        Notes    = New-Object System.Collections.Generic.List[string]
+    }
+}
+
+function Add-Row {
+    param($Result, [string]$Name)
+    if (-not $Result.Rows.Contains($Name)) {
+        $Result.Rows.Add($Name)
+    }
+}
+
+function Add-Package {
+    param($Result, [string]$Package)
+    if (-not $Result.Packages.Contains($Package)) {
+        $Result.Packages.Add($Package)
+    }
+}
+
+function Get-AffectedCommands {
+    param([string[]]$Paths)
+
+    $result = New-Result
+    foreach ($entry in $Paths) {
+        $normalized = ($entry -replace '\\', '/').Trim()
+        if ($normalized -eq "") { continue }
+        if (-not $normalized.StartsWith($studioPrefix)) {
+            [void]$result.Notes.Add("$normalized is outside experiments/odin-studio")
+            continue
+        }
+        $relative = $normalized.Substring($studioPrefix.Length)
+        if ($relative.StartsWith("src/lib/") -or $relative.StartsWith(".build/") -or $relative.StartsWith("goldens/")) {
+            continue
+        }
+        if ($relative.EndsWith(".md")) {
+            continue
+        }
+        if ($relative -eq "vendor/bui" -or $relative.StartsWith("vendor/bui/")) {
+            [void]$result.Notes.Add("vendor/bui is dirty (the build applies patches/bui-video-rate.patch); if its commit changed, run build.ps1 -NoRun")
+            continue
+        }
+        if ($relative -eq "build.ps1" -or $relative.StartsWith("scripts/") -or $relative.StartsWith("tools/") -or
+            $relative.StartsWith("src/harness/") -or $relative.StartsWith("src/suite/") -or
+            $relative.StartsWith("src/testargs/") -or $relative.StartsWith("src/headless/")) {
+            $result.TierZero = $true
+            continue
+        }
+        if ($relative.StartsWith("patches/")) {
+            $result.Build = $true
+            $result.Quick = $true
+            continue
+        }
+        if (-not $relative.StartsWith("src/")) {
+            $result.Quick = $true
+            continue
+        }
+
+        $inside = $relative.Substring("src/".Length)
+        if ($inside.Contains("/")) {
+            $package = $inside.Substring(0, $inside.LastIndexOf("/"))
+            $packageDir = Join-Path $studio (Join-Path "src" $package)
+            if (Test-Path -LiteralPath $packageDir) {
+                Add-Package $result "src/$package"
+            }
+            $rows = $packageRows[$package]
+            if ($null -ne $rows) {
+                foreach ($name in $rows) { Add-Row $result $name }
+            }
+            continue
+        }
+        if (-not $inside.EndsWith(".odin")) {
+            $result.Quick = $true
+            continue
+        }
+        $stem = [IO.Path]::GetFileNameWithoutExtension($inside)
+        $rows = $appRows[$stem]
+        if ($null -ne $rows) {
+            foreach ($name in $rows) { Add-Row $result $name }
+        } else {
+            $result.TierZero = $true
+            $result.Quick = $true
+        }
+    }
+    return $result
+}
+
+function Get-CommandList {
+    param($Result)
+    $commands = New-Object System.Collections.Generic.List[string]
+    foreach ($package in $Result.Packages) {
+        $commands.Add("odin test $package")
+    }
+    if ($Result.TierZero) {
+        $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 0")
+    }
+    if ($Result.Quick) {
+        $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1")
+    }
+    if ($Result.Rows.Count -gt 0) {
+        $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only `"$($Result.Rows -join ',')`"")
+    }
+    if ($Result.Build) {
+        $commands.Add("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -NoRun")
+    }
+    return $commands
+}
+
+function Get-KnownRows {
+    $headlessExe = Join-Path $studio ".build/cap-studio-headless.exe"
+    if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
+        return $null
+    }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = @(& $headlessExe --list-tests --json --all-tiers 2>$null)
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0 -or $output.Count -eq 0) {
+        return $null
+    }
+    $rows = ConvertFrom-Json -InputObject ([string]::Join("", $output))
+    $names = @{}
+    foreach ($row in @($rows)) {
+        $names[([string]$row.name).ToLowerInvariant()] = [string]$row.package
+    }
+    return $names
+}
+
+function Invoke-SelfTest {
+    $failures = New-Object System.Collections.ArrayList
+    function Expect-Contains {
+        param([string]$Label, $List, [string]$Value)
+        if (-not ($List -contains $Value)) {
+            [void]$failures.Add("$Label`: missing '$Value'")
+            return
+        }
+        Write-Host "ok  $Label"
+    }
+    function Expect-NotContains {
+        param([string]$Label, $List, [string]$Value)
+        if ($List -contains $Value) {
+            [void]$failures.Add("$Label`: unexpected '$Value'")
+            return
+        }
+        Write-Host "ok  $Label"
+    }
+
+    $docs = Get-AffectedCommands @("experiments/odin-studio/docs/testing.md")
+    $docsCommands = Get-CommandList $docs
+    Expect-NotContains "docs need no commands" $docsCommands "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1"
+
+    $player = Get-AffectedCommands @("experiments/odin-studio/src/player.odin")
+    Expect-Contains "a player edit selects the player rows" $player.Rows "player"
+
+    $editor = Get-AffectedCommands @("experiments/odin-studio/src/editor.odin")
+    Expect-Contains "an editor edit selects the render row" $editor.Rows "render"
+    Expect-Contains "an editor edit selects the commands row" $editor.Rows "commands"
+
+    $model = Get-AffectedCommands @("experiments/odin-studio/src/model/timeline.odin")
+    Expect-Contains "a model edit runs the model package" $model.Packages "src/model"
+
+    $harness = Get-AffectedCommands @("experiments/odin-studio/src/harness/harness.odin")
+    if (-not $harness.TierZero) {
+        [void]$failures.Add("a harness edit needs the tier 0 lane")
+    } else {
+        Write-Host "ok  a harness edit needs the tier 0 lane"
+    }
+
+    $scripts = Get-AffectedCommands @("experiments/odin-studio/scripts/check.ps1")
+    if (-not $scripts.TierZero) {
+        [void]$failures.Add("a check.ps1 edit needs the tier 0 lane")
+    } else {
+        Write-Host "ok  a check.ps1 edit needs the tier 0 lane"
+    }
+
+    $submodule = Get-AffectedCommands @("experiments/odin-studio/vendor/bui")
+    if ($submodule.Notes.Count -eq 0 -or $submodule.Build) {
+        [void]$failures.Add("a dirty BUI submodule is noted without a rebuild command")
+    } else {
+        Write-Host "ok  a dirty BUI submodule is noted without a rebuild command"
+    }
+
+    $outside = Get-AffectedCommands @("apps/web/package.json")
+    if ($outside.Notes.Count -eq 0) {
+        [void]$failures.Add("a path outside the experiment is noted")
+    } else {
+        Write-Host "ok  a path outside the experiment is noted"
+    }
+
+    $known = Get-KnownRows
+    if ($null -ne $known) {
+        foreach ($table in @($packageRows, $appRows)) {
+            foreach ($key in $table.Keys) {
+                foreach ($row in $table[$key]) {
+                    if (-not $known.ContainsKey($row.ToLowerInvariant())) {
+                        [void]$failures.Add("the affected table names unknown row '$row'")
+                    }
+                }
+            }
+        }
+        Write-Host "ok  every affected row exists in the registry"
+    } else {
+        Write-Host "ok  registry rows are unchecked (build the headless binary to validate)"
+    }
+
+    if ($failures.Count -gt 0) {
+        foreach ($failure in $failures) {
+            Write-Host "FAIL $failure" -ForegroundColor Red
+        }
+        Write-Host "affected-selftest: FAIL" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "affected-selftest: all checks passed"
+    exit 0
+}
+
+if ($SelfTest) {
+    Invoke-SelfTest
+}
+
+function Get-GitLines {
+    param([string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $lines = @(& git -C $repo @Arguments 2>$null)
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed"
+    }
+    return @($lines | Where-Object { $_ -ne "" })
+}
+
+if ($Path.Count -eq 0) {
+    $diff = @(Get-GitLines -Arguments @("diff", "--name-only", "HEAD"))
+    $untracked = @(Get-GitLines -Arguments @("ls-files", "--others", "--exclude-standard"))
+    $Path = @($diff + $untracked)
+}
+
+if ($Path.Count -eq 0) {
+    Write-Host "affected: no changed files"
+    exit 0
+}
+
+$affected = Get-AffectedCommands $Path
+$commands = @(Get-CommandList $affected)
+
+if ($Json) {
+    $payload = [pscustomobject]@{
+        paths    = @($Path)
+        packages = @($affected.Packages)
+        rows     = @($affected.Rows)
+        commands = @($commands)
+        notes    = @($affected.Notes)
+    }
+    Write-Host ($payload | ConvertTo-Json -Depth 4)
+    exit 0
+}
+
+Write-Host "changed: $($Path.Count) file(s)"
+if ($commands.Count -eq 0) {
+    Write-Host "affected: no checks needed"
+} else {
+    Write-Host "affected: suggested checks (cheapest first)"
+    foreach ($command in $commands) {
+        Write-Host "  $command"
+    }
+}
+foreach ($note in $affected.Notes) {
+    Write-Host "  note: $note"
+}
+exit 0

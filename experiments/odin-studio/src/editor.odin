@@ -19,6 +19,7 @@ import "history"
 import "job"
 import "model"
 import "preview_policy"
+import "project_io"
 import "scene"
 import "thumbs"
 
@@ -1692,9 +1693,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 
 	editor.project_name = strings.clone(name)
 	if editor.project_name == "" {
-		base := filepath.base(path)
-		stem := strings.trim_suffix(base, filepath.ext(base))
-		editor.project_name = strings.clone(stem)
+		editor.project_name = strings.clone(project_io.recording_name(path))
 	}
 	editor.project_path = ""
 	editor.dirty = false
@@ -1750,7 +1749,15 @@ editor_open_cap_project :: proc(path: string) {
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
-	set_status("Opened Cap project %s (Save will create a .capodin.json)", editor.project_name)
+	set_status(project_io.opened_status_format(.Cap), editor.project_name)
+}
+
+editor_probe_info :: proc(path: string) -> (info: project_io.Probe_Info, ok: bool) {
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
+	if probe_err != "" {
+		return {}, false
+	}
+	return {duration = duration, width = width, height = height, fps = fps, has_audio = has_audio}, true
 }
 
 editor_open_capodin_project :: proc(path: string) {
@@ -1761,26 +1768,7 @@ editor_open_capodin_project :: proc(path: string) {
 	}
 	editor_unload()
 	editor.timeline = timeline
-	for &source in editor.timeline.sources {
-		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 {
-			continue
-		}
-		duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
-		if probe_err != "" {
-			continue
-		}
-		if source.duration <= 0 {
-			source.duration = duration
-		}
-		if source.width <= 0 || source.height <= 0 {
-			source.width = width
-			source.height = height
-		}
-		if source.fps <= 0 {
-			source.fps = fps
-		}
-		source.has_audio = source.has_audio || has_audio
-	}
+	_ = project_io.fill_missing_source_info(&editor.timeline, editor_probe_info)
 	model.timeline_clamp(&editor.timeline)
 	editor.project_name = name
 	editor.project_path = strings.clone(path)
@@ -1801,13 +1789,15 @@ editor_open_capodin_project :: proc(path: string) {
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
-	set_status("Opened project %s", editor.project_name)
+	set_status(project_io.opened_status_format(.CapOdin), editor.project_name)
 }
 
 editor_open_project :: proc(path: string) {
-	if cap_project.cap_project_detect(path) {
+	kind := project_io.open_kind(cap_project.cap_project_detect(path))
+	switch kind {
+	case .Cap:
 		editor_open_cap_project(path)
-	} else {
+	case .CapOdin:
 		editor_open_capodin_project(path)
 	}
 }
@@ -1860,17 +1850,15 @@ editor_save_cap :: proc(directory: string) -> bool {
 		set_status("Choose a folder for the Cap project")
 		return false
 	}
-	name := cap_project.cap_project_sanitize_name(editor.project_name)
-	defer delete(name)
-	buf: [512]u8
-	folder := fmt.bprintf(buf[:len(buf) - 1], "%s.cap", name)
-	path := filepath.join([]string{directory, folder}, context.temp_allocator) or_else ""
-	if path == "" {
+	path, ok := project_io.cap_directory(directory, editor.project_name)
+	if !ok {
 		set_status("Save Cap failed: could not resolve the project path")
 		return false
 	}
-	ok, err := cap_project.cap_project_write(path, &editor.timeline, name)
-	if !ok {
+	name := cap_project.cap_project_sanitize_name(editor.project_name)
+	defer delete(name)
+	saved, err := cap_project.cap_project_write(path, &editor.timeline, name)
+	if !saved {
 		set_status("Save Cap failed: %s", err)
 		return false
 	}

@@ -99,7 +99,8 @@ if ($script:useOnly) {
     }
 }
 
-if (-not $PSBoundParameters.ContainsKey("Fixture") -or $Fixture -eq "") {
+$script:fixtureWasSet = $PSBoundParameters.ContainsKey("Fixture") -and $Fixture -ne ""
+if (-not $script:fixtureWasSet) {
     if ($script:tierIndex -le 1) {
         $Fixture = ".build/fixtures/tiny-320x180-30.mp4"
     } else {
@@ -427,8 +428,10 @@ function Invoke-VetCheck {
         return
     }
     $targets = @(
-        @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
-        @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-unused-procedures", "-vet-packages:main") }
+        @{ Name = "vet-src-release"; Arguments = @("check", "src", "-vet") },
+        @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-unused-procedures", "-vet-packages:main", "-define:SUITE=true") },
+        @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
+        @{ Name = "vet-aggregate"; Arguments = @("check", "tools/gen-aggregate", "-vet") }
     )
     foreach ($target in $targets) {
         $name = [string]$target.Name
@@ -459,8 +462,158 @@ function Invoke-VetCheck {
     }
 }
 
-function Invoke-SelfCheck {
-    $scriptPath = Join-Path $PSScriptRoot "check-selftest.ps1"
+function Get-CheckPlan {
+    param(
+        [string]$Fixture,
+        [bool]$FixtureWasSet,
+        [string]$OpenProject,
+        [string]$CapProject,
+        [switch]$Headless,
+        [switch]$DebugBuild,
+        [switch]$ReleaseBuild,
+        [switch]$Perf
+    )
+    $headlessExe = Join-Path $outDir "cap-studio-headless.exe"
+    if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
+        throw "the headless binary is missing: $headlessExe"
+    }
+    $arguments = @("--check-plan", "--tier", [string]$script:tierIndex)
+    if ($script:useOnly) {
+        $arguments += @("--only", ($script:onlyNames -join ","))
+    }
+    if ($FixtureWasSet) {
+        $arguments += @("--fixture", $Fixture)
+    }
+    if ($OpenProject -ne "") {
+        $arguments += @("--open-project", $OpenProject)
+    }
+    if ($CapProject -ne "") {
+        $arguments += @("--cap-project", $CapProject)
+    }
+    if ($Headless) { $arguments += "--headless" }
+    if ($DebugBuild) { $arguments += "--debug" }
+    if ($ReleaseBuild) { $arguments += "--release" }
+    if ($Perf) { $arguments += "--perf" }
+
+    $output = @(& $headlessExe @arguments 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $message = @($output | Where-Object { ([string]$_).StartsWith("check-plan:") }) | Select-Object -First 1
+        if ($null -eq $message) {
+            $message = "the headless binary could not plan this run"
+        }
+        $text = [string]$message
+        if ($text.StartsWith("check-plan: ")) {
+            $text = $text.Substring("check-plan: ".Length)
+        }
+        throw $text
+    }
+    $plan = @{ Required = @() }
+    foreach ($line in $output) {
+        $text = [string]$line
+        $split = $text.IndexOf("=")
+        if ($split -le 0) { continue }
+        $key = $text.Substring(0, $split)
+        $value = $text.Substring($split + 1)
+        if ($key -eq "require") {
+            $plan.Required += $value
+            continue
+        }
+        $plan[$key] = $value
+    }
+    if (-not $plan.ContainsKey("mode") -or -not $plan.ContainsKey("fixture")) {
+        throw "the headless binary did not return a run plan"
+    }
+    return [pscustomobject]@{
+        Mode           = [string]$plan["mode"]
+        Reason         = [string]$plan["reason"]
+        Fixture        = [string]$plan["fixture"]
+        CompareFixture = [string]$plan["compare_fixture"]
+        TinyFixture    = [string]$plan["tiny_fixture"]
+        CutProject     = [string]$plan["cut_project"]
+        TinyCutProject = [string]$plan["tiny_cut_project"]
+        Need           = [string]$plan["needs"]
+        Required       = @($plan.Required)
+    }
+}
+
+function Get-StaleProblems {
+    param(
+        [string]$RecordedMode,
+        [string]$RecordedDefines,
+        [bool]$BuildInfoPresent,
+        [bool]$HashesMatch,
+        [bool]$BuildKeyPresent,
+        [bool]$BuildKeyMatches,
+        [string]$NewestSource,
+        [bool]$SourceIsNewer,
+        [switch]$Headless
+    )
+    $headlessExe = Join-Path $outDir "cap-studio-headless.exe"
+    if ($RecordedMode -eq "") {
+        return @("the binary has no recorded build mode")
+    }
+    if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
+        return @("the headless binary is missing: $headlessExe")
+    }
+    $arguments = @(
+        "--check-stale",
+        "--recorded-mode", $RecordedMode,
+        "--requested-mode", $script:buildMode,
+        "--recorded-defines", $RecordedDefines,
+        "--requested-defines", $(if ($Headless) { "" } else { "suite" }),
+        "--build-info-present", (ConvertTo-FlagText $BuildInfoPresent),
+        "--hashes-match", (ConvertTo-FlagText $HashesMatch),
+        "--build-key-present", (ConvertTo-FlagText $BuildKeyPresent),
+        "--key-matches", (ConvertTo-FlagText $BuildKeyMatches),
+        "--newest-source", $NewestSource,
+        "--source-is-newer", (ConvertTo-FlagText $SourceIsNewer)
+    )
+    $output = @(& $headlessExe @arguments 2>&1)
+    foreach ($line in $output) {
+        $text = [string]$line
+        if (-not $text.StartsWith("stale=")) { continue }
+        $message = $text.Substring("stale=".Length)
+        if ($message -eq "none" -or $message -eq "") {
+            return @()
+        }
+        return @($message)
+    }
+    return @("the stale check did not report a result")
+}
+
+function Invoke-AggregateCheck {    $odin = Resolve-Odin
+    if ($odin -eq "") {
+        Write-Host "[aggregate] FAIL odin missing; tier 0 needs odin on PATH or at C:\development\tools\odin\odin.exe" -ForegroundColor Red
+        $script:runFailed = $true
+        return
+    }
+    $stdoutPath = Join-Path $script:runDir "aggregate.out.log"
+    $stderrPath = Join-Path $script:runDir "aggregate.err.log"
+    Write-Host "[aggregate] odin run tools/gen-aggregate -- -check"
+    $run = Invoke-ProcessWithTimeout -FilePath $odin -Arguments @("run", "tools/gen-aggregate", "--", "-check") -WorkingDirectory $studio -TimeoutSeconds $modelTimeout -StdOutPath $stdoutPath -StdErrPath $stderrPath -Environment $null
+    if ($run.TimedOut) {
+        Write-Host ("[aggregate] FAIL timeout after {0:0} s" -f $modelTimeout) -ForegroundColor Red
+        $script:runFailed = $true
+        return
+    }
+    if (-not $run.Started) {
+        Write-Host "[aggregate] FAIL not started: $($run.Error)" -ForegroundColor Red
+        $script:runFailed = $true
+        return
+    }
+    if ($null -eq $run.ExitCode -or $run.ExitCode -ne 0) {
+        $text = (Read-LogText $stdoutPath) + "`n" + (Read-LogText $stderrPath)
+        foreach ($line in @($text -split "`n" | Where-Object { $_ -match "stale|missing|Error" } | Select-Object -First 4)) {
+            Write-Host ("[aggregate] {0}" -f $line.Trim()) -ForegroundColor Red
+        }
+        Write-Host "[aggregate] FAIL; regenerate with: odin run tools/gen-aggregate" -ForegroundColor Red
+        $script:runFailed = $true
+        return
+    }
+    Write-Host ("[aggregate] PASS ({0:0.0} s)" -f $run.Seconds)
+}
+
+function Invoke-SelfCheck {    $scriptPath = Join-Path $PSScriptRoot "check-selftest.ps1"
     Write-Host "[selftest] $scriptPath"
     $stdoutPath = Join-Path $script:runDir "selftest.out.log"
     $stderrPath = Join-Path $script:runDir "selftest.err.log"
@@ -587,43 +740,6 @@ try {
     Stop-Check $_.Exception.Message
 }
 
-$script:buildMode = Select-BuildMode -TierIndex $script:tierIndex -UseOnly $script:useOnly -OnlyNames $script:onlyNames -Rows $script:registryRows -DebugBuild ([bool]$DebugBuild) -ReleaseBuild ([bool]$ReleaseBuild) -Perf ([bool]$Perf)
-if ($DebugBuild) {
-    $script:buildModeReason = "forced by -DebugBuild"
-} elseif ($ReleaseBuild) {
-    $script:buildModeReason = "forced by -ReleaseBuild"
-} elseif ($Perf) {
-    $script:buildModeReason = "forced by -Perf"
-} elseif ($script:useOnly -and @($script:registryRows | Where-Object { $script:onlyNames -contains ([string]$_.name).ToLowerInvariant() -and [bool]$_.realtime }).Count -gt 0) {
-    $script:buildModeReason = "auto: real-time -Only selection"
-} elseif ($script:useOnly) {
-    $script:buildModeReason = "auto: functional -Only selection"
-} else {
-    $script:buildModeReason = "auto: tier $($script:tierIndex)"
-}
-
-$registryNames = @($script:registryRows | ForEach-Object { ([string]$_.name).ToLowerInvariant() })
-$knownNames = @(@($script:packageChecks.Keys) + $registryNames | Select-Object -Unique)
-if ($script:useOnly) {
-    foreach ($name in $script:onlyNames) {
-        if ($knownNames -notcontains $name) {
-            Stop-Check "unknown -Only name '$name'; known names: $($knownNames -join ', ')"
-        }
-        $row = @($script:registryRows | Where-Object { ([string]$_.name).ToLowerInvariant() -eq $name }) | Select-Object -First 1
-        if ($Headless -and $null -ne $row -and [string]$row.scope -ne "headless") {
-            Stop-Check "-Only $name is scope '$($row.scope)'; -Headless runs headless rows only"
-        }
-    }
-}
-
-$script:onlyPackageNames = @($script:onlyNames | Where-Object { $script:packageChecks.Contains($_) })
-$script:onlySuiteNames = @($script:onlyNames | Where-Object { -not $script:packageChecks.Contains($_) })
-if ($script:useOnly) {
-    $script:modelOnly = ($script:onlySuiteNames.Count -eq 0)
-} else {
-    $script:modelOnly = ($Tier -eq "0")
-}
-
 if ($CapProject -and $OpenProject) {
     Stop-Check "use only one of -CapProject and -OpenProject"
 }
@@ -648,64 +764,33 @@ if ($script:useOnly -and $script:onlyNames -contains "cap-project" -and $script:
     Stop-Check "-Only cap-project needs -CapProject <dir>"
 }
 
-$script:fixturePath = Resolve-UserPath $Fixture $studio
-$defaultFixturePath = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4"))
-$script:compareFixturePath = $script:fixturePath
-if ([IO.Path]::GetFullPath($script:fixturePath) -eq $defaultFixturePath) {
-    $script:compareFixturePath = Join-Path (Split-Path -Parent $script:fixturePath) "bars-1080p60.mp4"
+$plan = $null
+try {
+    $plan = Get-CheckPlan -Fixture $Fixture -FixtureWasSet $script:fixtureWasSet -OpenProject $script:openProjectPath -CapProject $script:capProjectPath -Headless:([bool]$Headless) -DebugBuild:([bool]$DebugBuild) -ReleaseBuild:([bool]$ReleaseBuild) -Perf:([bool]$Perf)
+} catch {
+    Stop-Check $_.Exception.Message
 }
-$defaultFixtureDir = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures"))
-$script:cutProjectPath = Join-Path $defaultFixtureDir "cut-project.capodin.json"
-if ($script:openProjectPath -ne "") {
-    $script:cutProjectPath = $script:openProjectPath
-}
-$script:tinyCutProjectPath = Join-Path $defaultFixtureDir "cut-tiny-project.capodin.json"
-$script:tinyFilePath = Join-Path (Split-Path -Parent $script:fixturePath) "tiny-320x180-30.mp4"
+$script:buildMode = $plan.Mode
+$script:buildModeReason = $plan.Reason
+$script:fixturePath = $plan.Fixture
+$script:compareFixturePath = $plan.CompareFixture
+$script:tinyFilePath = $plan.TinyFixture
+$script:cutProjectPath = $plan.CutProject
+$script:tinyCutProjectPath = $plan.TinyCutProject
+$script:requiredFixtures = @($plan.Required)
+$script:modelOnly = ($script:requiredFixtures.Count -eq 0)
+
+$script:onlyPackageNames = @($script:onlyNames | Where-Object { $script:packageChecks.Contains($_) })
+$script:onlySuiteNames = @($script:onlyNames | Where-Object { -not $script:packageChecks.Contains($_) })
+
 if (-not $script:modelOnly) {
-    $selectedNeedsCut = $false
-    $selectedNeedsTinyCut = $false
-    $selectedNeedsTinyFile = $false
-    $selectedNeedsCompare = $false
-    foreach ($row in @($script:registryRows)) {
-        if (-not [bool]$row.json) { continue }
-        if ([string]$row.scope -eq "package") { continue }
-        if ($Headless -and [string]$row.scope -ne "headless") { continue }
-        if ([int]$row.tier -lt 1 -or [int]$row.tier -gt $script:tierIndex) { continue }
-        if ($script:useOnly -and -not ($script:onlyNames -contains ([string]$row.name).ToLowerInvariant())) { continue }
-        if ([string]$row.variant_of -ne "") { continue }
-        switch ([string]$row.source) {
-            "cut_project" { $selectedNeedsCut = $true }
-            "tiny_cut_project" { $selectedNeedsTinyCut = $true }
-            "tiny_file" { $selectedNeedsTinyFile = $true }
-            "compare_file" { $selectedNeedsCompare = $true }
-        }
-    }
-    $requiredFixtures = @($script:fixturePath)
-    if ($selectedNeedsTinyCut) {
-        $requiredFixtures += @(
-            $script:tinyCutProjectPath,
-            (Join-Path $defaultFixtureDir "tiny-b-320x180-30.mp4")
-        )
-    }
-    if ($selectedNeedsTinyFile -and $script:tinyFilePath -ne $script:fixturePath) {
-        $requiredFixtures += $script:tinyFilePath
-    }
-    if ($selectedNeedsCompare -and $script:compareFixturePath -ne $script:fixturePath) {
-        $requiredFixtures += $script:compareFixturePath
-    }
-    if ($selectedNeedsCut) {
-        $requiredFixtures += $script:cutProjectPath
-        if ($script:openProjectPath -eq "") {
-            $requiredFixtures += (Join-Path $defaultFixtureDir "sync-b-1080p60.mp4")
-        }
-    }
     try {
-        Initialize-Fixtures $requiredFixtures
-        Test-FixtureHashes $requiredFixtures
+        Initialize-Fixtures $script:requiredFixtures
+        Test-FixtureHashes $script:requiredFixtures
     } catch {
         $preflightErrors += $_.Exception.Message
     }
-    foreach ($requiredFixture in $requiredFixtures) {
+    foreach ($requiredFixture in $script:requiredFixtures) {
         if (-not (Test-Path -LiteralPath $requiredFixture -PathType Leaf)) {
             $preflightErrors += "fixture not found: $requiredFixture"
         }
@@ -739,6 +824,7 @@ if ($script:useOnly) {
 
 if ((-not $script:useOnly) -or ($script:onlyPackageNames.Count -gt 0)) {
     Invoke-VetCheck
+    Invoke-AggregateCheck
 }
 
 if (-not $script:useOnly) {
@@ -759,6 +845,11 @@ if ($canRun -and -not $script:modelOnly) {
         $recordedMode = ""
         if (Test-Path -LiteralPath $modeFile) {
             $recordedMode = (Get-Content -LiteralPath $modeFile -Raw).Trim()
+        }
+        $definesFile = Join-Path $outDir "cap-studio.defines"
+        $recordedDefines = ""
+        if (-not $Headless -and (Test-Path -LiteralPath $definesFile)) {
+            $recordedDefines = (Get-Content -LiteralPath $definesFile -Raw).Trim()
         }
         $buildInfoPresent = Test-Path -LiteralPath $buildInfoPath
         $expectedHashes = @()
@@ -799,7 +890,7 @@ if ($canRun -and -not $script:modelOnly) {
             $newestName = $newestSource.Name
             $sourceIsNewer = $newestSource.LastWriteTime -gt $exeItem.LastWriteTime
         }
-        $stale = @(Get-BuildSkipProblems -RecordedMode $recordedMode -RequestedMode $script:buildMode -BuildInfoPresent $buildInfoPresent -HashesMatch $hashesMatch -BuildKeyPresent $buildKeyPresent -BuildKeyMatches $keyMatches -NewestSource $newestName -SourceIsNewer $sourceIsNewer)
+        $stale = @(Get-StaleProblems -RecordedMode $recordedMode -RecordedDefines $recordedDefines -BuildInfoPresent $buildInfoPresent -HashesMatch $hashesMatch -BuildKeyPresent $buildKeyPresent -BuildKeyMatches $keyMatches -NewestSource $newestName -SourceIsNewer $sourceIsNewer -Headless:([bool]$Headless))
         if ($stale.Count -gt 0) {
             Write-Host "check.ps1: stale binary: $($stale -join '; '); rebuild without -SkipBuild" -ForegroundColor Red
             $script:runFailed = $true
@@ -819,6 +910,8 @@ if ($canRun -and -not $script:modelOnly) {
         $buildArguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $buildScript)
         if ($Headless) {
             $buildArguments += "-Headless"
+        } else {
+            $buildArguments += "-Suite"
         }
         if ($script:buildMode -eq "Release") {
             $buildArguments += "-Release"

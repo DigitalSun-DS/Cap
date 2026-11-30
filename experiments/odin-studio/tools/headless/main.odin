@@ -17,6 +17,10 @@ validate_registry :: proc() -> bool {
 main :: proc() {
 	defer harness.test_finish_process()
 
+	if planner_main(os.args[1:]) {
+		return
+	}
+
 	opts := options.from_env()
 	defer options.destroy(&opts)
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)

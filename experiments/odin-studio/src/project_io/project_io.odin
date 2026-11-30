@@ -1,0 +1,91 @@
+package project_io
+
+import "core:path/filepath"
+import "core:strings"
+
+import "../cap_project"
+import "../model"
+
+SUITE_PATH :: "src/project_io"
+
+Kind :: enum u8 {
+	Cap,
+	CapOdin,
+}
+
+Probe_Info :: struct {
+	duration:  f64,
+	width:     int,
+	height:    int,
+	fps:       int,
+	has_audio: bool,
+}
+
+Probe :: #type proc(path: string) -> (info: Probe_Info, ok: bool)
+
+open_kind :: proc(is_cap_project: bool) -> Kind {
+	return is_cap_project ? .Cap : .CapOdin
+}
+
+opened_status_format :: proc(kind: Kind) -> string {
+	switch kind {
+	case .Cap:
+		return "Opened Cap project %s (Save will create a .capodin.json)"
+	case .CapOdin:
+		return "Opened project %s"
+	}
+	return ""
+}
+
+recording_name :: proc(path: string) -> string {
+	if path == "" {
+		return ""
+	}
+	base := filepath.base(path)
+	return strings.trim_suffix(base, filepath.ext(base))
+}
+
+cap_folder_name :: proc(project_name: string) -> string {
+	sanitized := cap_project.cap_project_sanitize_name(project_name)
+	defer delete(sanitized)
+	return strings.concatenate({sanitized, ".cap"})
+}
+
+cap_directory :: proc(directory, project_name: string) -> (path: string, ok: bool) {
+	if directory == "" {
+		return "", false
+	}
+	folder := cap_folder_name(project_name)
+	defer delete(folder)
+	joined := filepath.join({directory, folder}, context.temp_allocator) or_else ""
+	if joined == "" {
+		return "", false
+	}
+	return joined, true
+}
+
+fill_missing_source_info :: proc(timeline: ^model.Timeline, probe: Probe) -> int {
+	filled := 0
+	for &source in timeline.sources {
+		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 {
+			continue
+		}
+		info, ok := probe(source.path)
+		if !ok {
+			continue
+		}
+		if source.duration <= 0 {
+			source.duration = info.duration
+		}
+		if source.width <= 0 || source.height <= 0 {
+			source.width = info.width
+			source.height = info.height
+		}
+		if source.fps <= 0 {
+			source.fps = info.fps
+		}
+		source.has_audio = source.has_audio || info.has_audio
+		filled += 1
+	}
+	return filled
+}

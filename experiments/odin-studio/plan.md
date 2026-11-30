@@ -60,8 +60,10 @@ Numbers are in [`docs/performance.md`](docs/performance.md).
 ### 1. Harden the MF scrub backend
 
 Done: hardware-only MF (no CPU readback), per-file fallback, `--decode-compare`,
-300 alternating seeks, HEVC/4:4:4/4:2:2 fallback, `CAP_MF_ADAPTER`, the rotated
-fixture, filmstrip/exact-frame behaviour, and the 1280×720 decode cap.
+the 300-seek case, HEVC/4:4:4/4:2:2 fallback, `CAP_MF_ADAPTER`, the rotated
+fixture, filmstrip/exact-frame behaviour, and the 1280×720 decode cap. Numbers
+and caveats are in [`docs/performance.md`](performance.md); feature status is in
+[`README.md`](README.md).
 
 Remaining:
 
@@ -80,7 +82,8 @@ Done: audio device clock authority, smooth video clock with large-jump snap,
 play start against the first frame, contiguous-cut session reuse, staged reader
 and prepared audio at a source cut, stale-frame handling on backward starts,
 scrub overlay containment, pipe-safe audio stop, multi-track Cap mixing,
-device enumeration/persistence, and the `--av-sync-test` phases.
+device enumeration/persistence, and the `--av-sync-test` phases. Feature status
+is in [`README.md`](README.md).
 
 Remaining:
 
@@ -97,7 +100,8 @@ and a clip boundary; devices survive restart; Cap tracks are audible.
 
 Done: the bounded queue, dedicated encoder worker, CFR tick claim, repeat,
 eviction, `CAP_RECORD_ENCODER_STALL_MS`, first-sample QPC offsets, pad/trim
-mixing, and the shared system-audio device picker.
+mixing, and the shared system-audio device picker. The 30 s stall row is in
+[`docs/performance.md`](performance.md).
 
 Remaining:
 
@@ -145,8 +149,22 @@ export rows carry content gates (`out_luma`, `rmse_src`, `ab_diff`,
 a decode failure, and `check.ps1 -Perf` passes `--deny-skips` so acceptance
 cannot pass without the hardware.
 
+Landed in the agent-loop pass: the suite host is a `-define:SUITE=true` build
+and a plain app build has no test surface (`src/build_config.odin`), with the
+kind recorded in `.build/cap-studio.defines` so `-SkipBuild` rejects the wrong
+binary; `tools/gen-aggregate` generates `tools/test-all/aggregate.odin` from the
+registry and `-check` fails drift; `src/runplan` owns build-mode selection,
+`-Only` validation, fixture needs and the stale verdict, served by
+`cap-studio-headless --check-plan` / `--check-stale`; `src/project_io` owns the
+project open kind, naming and source-metadata fill; and `scripts/affected.ps1`
+maps changed paths to the cheapest checks with a registry-validated self-test.
+
 Remaining:
 
+- The release app still compiles suite-named files because Odin cannot
+  conditionally import; only the dispatch and runner tables are gated. Full
+  exclusion needs the app as an importable package with a thin `main`, which is
+  a separate milestone, not a test-loop tweak.
 - Keep the tier-2 hardware suite on a local machine with a desktop, DXVA and an
   audio device; there is deliberately no GitHub CI.
 
@@ -260,11 +278,17 @@ The full catalogue is in [`README.md`](README.md). Handoff commands:
 ```powershell
 cd experiments/odin-studio
 
+# cheapest checks for the changed files
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/affected.ps1
+
 # pure suites, one build
 odin test tools/test-all -all-packages
 odin test src/recorder/session_engine
 odin test src/job
 odin test src/app_actions
+
+# regenerate the tier-0 aggregate after adding a package row
+odin run tools/gen-aggregate
 
 # fast agent gate: tier 0-1 plus the windowless app rows
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quick.ps1
@@ -288,6 +312,7 @@ odin check src/recorder/session_engine -no-entry-point
 # build
 powershell -NoProfile -File build.ps1 -NoRun
 powershell -NoProfile -File build.ps1 -NoRun -OdinOnly
+powershell -NoProfile -File build.ps1 -NoRun -Suite
 powershell -NoProfile -File build.ps1 -Headless -Release
 ```
 

@@ -17,10 +17,10 @@ run without BUI, MSVC, a GPU or a window.
 | Tier | Entry point | Runs in | Cost | Needs |
 |---|---|---|---|---|
 | 0 | `odin test tools/test-all -all-packages` | one process, all pure suites | ~2 s | Odin |
-| 0 | `check.ps1 -Tier 0` | registry build, tier 0, `-vet`, runner self-test | ~5 s | Odin |
+| 0 | `check.ps1 -Tier 0` | registry build, tier 0, both vet configurations, aggregate check, self-tests | ~5 s | Odin |
 | 1 | `check.ps1 -Tier 1 -Headless` | `cap-studio-headless.exe` | ~10 s | Odin, FFmpeg |
-| 1 | `check.ps1 -Only render` and the windowless app rows | `cap-studio.exe`, no window or GPU work | ~3 s | BUI build |
-| 2 | `check.ps1` | `cap-studio.exe` | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
+| 1 | `check.ps1 -Only render` and the windowless app rows | the `-Suite` app build, no window or GPU work | ~3 s | BUI build |
+| 2 | `check.ps1` | the `-Suite` app build (suite host) | serial, ~30-80 s | BUI build, GPU; window and audio for some rows |
 
 `scope` in the registry selects the binary and `tier` the needs class, so a
 `software` app row runs in the app binary with a locked desktop.
@@ -29,8 +29,8 @@ run without BUI, MSVC, a GPU or a window.
   import no `bui`, no `core:sys/windows`, no win32 bindings and no child
   process, so they run without a window, GPU, audio device or media tool. The
   inventory is the registry, not this file: `--list-tests --json` prints every
-  `scope: package` row, `tools/test-all` imports them and fails when a
-  registered suite is missing from its aggregate, and the aggregate also scans
+  `scope: package` row, the generated aggregate imports them and fails when a
+  registered suite is missing from it, and the aggregate also scans
   the source for direct spawns and inheritable `core:os.open` calls.
   `src/suite` is the first audited exception: it imports `os2` to spawn rows,
   and its tests cover only selection, argument construction and result parsing.
@@ -45,12 +45,17 @@ run without BUI, MSVC, a GPU or a window.
   fake at all. The fake lives in the package's own `_test.odin` (Odin cannot
   share test-only code across packages), so each package scripts only what its
   own decisions observe.
-- The tier-0 lane also runs `odin check src -vet` and
-  `odin check tools/headless -vet`, plus `-vet-unused-procedures` for
-  `package main`, so an unused import, a shadowed local or a dead proc fails the
-  cheapest lane instead of accumulating. `src/bui` discards its `bui_core`
-  foreign import on purpose: `bui_kit` links it and this subset binds no symbol
-  from it.
+- `check.ps1 -Tier 0` runs, in order: `odin test tools/test-all -all-packages`
+  with `-vet`, `odin check src -vet` in the release configuration,
+  `odin check src -vet -vet-unused-procedures -vet-packages:main -define:SUITE=true`
+  in the suite configuration,
+  `odin check tools/headless -vet -vet-unused-procedures -vet-packages:main`,
+  `odin run tools/gen-aggregate -- -check`, and `scripts/check-selftest.ps1`,
+  which also runs `scripts/affected.ps1 -SelfTest`. An unused import, a shadowed
+  local or a dead proc therefore fails the cheapest lane instead of
+  accumulating, and the same source is checked both without and with the suite
+  surface. `src/bui` discards its `bui_core` foreign import on purpose:
+  `bui_kit` links it and this subset binds no symbol from it.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
@@ -70,8 +75,9 @@ run without BUI, MSVC, a GPU or a window.
   `audio_db` catches a silent mix. The `cap-project` row only runs with
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
-- Tier 2 is the app binary. Windowless rows (`commands`, `lifecycle`, `ui`,
-  `export-ui`, `shot`, `render`, `decode`, `decode-compare`, `scrub`, `encode`,
+- Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `decode`,
+  `decode-compare`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
@@ -95,6 +101,20 @@ run without BUI, MSVC, a GPU or a window.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
+
+## Affected changes
+
+`scripts/affected.ps1` maps a change set to the cheapest checks:
+`odin test src/<package>` for a pure package, the tier 0 lane for registry,
+suite, tool, script and build edits, `check.ps1 -Only "<rows>"` for a package
+or app file with matching rows, `quick.ps1` for anything else, and
+`build.ps1 -NoRun` for a patch change (a dirty BUI submodule is reported as a
+note). With no arguments it
+reads `git diff --name-only HEAD` plus untracked files; pass paths explicitly,
+or `-Json` for a structured result. It is the recommended first command after a
+change set: run it, then the cheapest command it prints. `-SelfTest` asserts the
+mapping and, when `.build/cap-studio-headless.exe` exists, that every row name
+in the mapping is in the registry.
 
 ## Correctness scale versus measurement scale
 
@@ -157,8 +177,9 @@ runs one case.
 
 Registry tests keep the tables honest: every config names a spec, every app and
 headless spec has a config and a runner, names and flags are unique, variants
-match their base tier and scope, and `tools/test-all` imports every registered
-suite. `validate_registry` fails the binary if a runner and a row disagree.
+match their base tier and scope, and the generated `tools/test-all` aggregate
+imports every registered suite (tier 0 checks it is current).
+`validate_registry` fails the binary if a runner and a row disagree.
 
 ## Gates
 
@@ -203,8 +224,10 @@ agent has to interpret from `calls`.
    the lowest tier that can exercise it.
 2. Add the `TEST_SPECS` row and, if needed, the `TEST_CONFIGS` row.
 3. Add the runner (or a `variant_of` row) in the matching table.
-4. If it is a pure suite, import the package in `tools/test-all` and add its
-   `SUITE_PATH`.
+4. If it is a pure suite, add the package's `SUITE_PATH` constant and one
+   `TEST_SPECS` row, then run `odin run tools/gen-aggregate` to regenerate
+   `tools/test-all/aggregate.odin`. Do not hand-edit the aggregate: its header
+   says so, and tier 0's `-check` fails on a stale file.
 5. Add the export ceiling to `src/harness/thresholds.odin` only if it is a
    number, not a boolean.
 6. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
@@ -254,6 +277,12 @@ restores per-package isolation when a collision is suspected.
 
 - `build.ps1 -NoRun` builds the app; `-Release` selects `-o:speed`;
   `-OdinOnly` rebuilds only Odin against an existing `src/lib`.
+- `build.ps1 -NoRun -Suite` builds the suite host `check.ps1` drives:
+  `-define:SUITE=true` enables `--list-tests`, `--run-suite`, `--test` and the
+  windowless UI-test dispatch, and records `suite` in
+  `.build/cap-studio.defines`. A plain app build records `app`, has no suite
+  surface (those arguments exit 2 with `cli: this build has no test suite; use build.ps1 -Suite for --list-tests, --run-suite and --test`), and
+  `check.ps1 -SkipBuild` rejects it.
 - `build.ps1 -Headless` builds `cap-studio-headless.exe` with no BUI, MSVC or
   `src/lib`.
 - `build.ps1 -PrintKey` prints the BUI library key the next build would record.
@@ -265,10 +294,23 @@ restores per-package isolation when a collision is suspected.
   binary per build directory. With `-Headless -SkipBuild` it never rebuilds the
   binary it is about to test.
 - `check.ps1 -SkipBuild` fails instead of reusing a stale binary: it compares the
-  recorded mode, the BUI key and the source hashes. The recorded mode must match
+  recorded mode, the recorded defines kind (`suite` is required unless
+  `-Headless`), the BUI key and the source hashes. The recorded mode must match
   the mode the current selection would build. A skipped build passes its state to
   `--run-suite`, so `summary.txt` still records whether the binary was built this
   run or verified by `-SkipBuild`.
+- `src/runplan` owns the run policy; `check.ps1` passes it facts.
+  `tools/headless --check-plan` takes `--tier`, `--only`, `--fixture`,
+  `--open-project`, `--cap-project`, `--headless`, `--debug`, `--release` and
+  `--perf`, and prints `mode=`, `reason=`, `fixture=`, `compare_fixture=`,
+  `tiny_fixture=`, `cut_project=`, `tiny_cut_project=`, `needs=` and one
+  `require=` line per required fixture (absolute paths). An unknown or
+  out-of-scope `-Only` name exits 2 with a `check-plan: ...` message.
+- `tools/headless --check-stale` takes `--recorded-mode`, `--requested-mode`,
+  `--recorded-defines`, `--requested-defines`, `--build-info-present`,
+  `--hashes-match`, `--build-key-present`, `--key-matches`, `--newest-source`
+  and `--source-is-newer`; it prints `stale=none` or a `stale=` line with the
+  messages separated by `; `, and exits 1 when stale.
 - `-Only` picks the mode for you: a selection containing a `realtime` row builds
   Release, a functional selection builds Debug. `-Perf` and `-ReleaseBuild`
   force Release, `-DebugBuild` forces Debug. Debug builds are not performance
@@ -366,13 +408,14 @@ log names and `Overall: PASS|FAIL`; `summary.txt` carries the same report with
 the resolved fixture, project and gate mode.
 
 The PowerShell layer keeps only what cannot move: parameter parsing,
-`CAP_BUILD_DIR`/exe and fixture path resolution, build-mode selection from
-`--list-tests --json`, the tier 0 package runs, the runner self-test, fixture
-generation and hash verification, desktop-lock detection, build invocation and
-the `-SkipBuild` mode/BUI-key/source-hash check. It then calls `--run-suite`
-and passes its exit code through.
+`CAP_BUILD_DIR`/exe and fixture path resolution, the tier 0 package runs and
+self-tests, fixture generation and hash verification, desktop-lock detection,
+the named-mutex locks, build invocation and the facts for the stale verdict. It
+asks `--check-plan` for the mode and required fixtures, asks `--check-stale` to
+judge the recorded build, then calls `--run-suite` and passes its exit code
+through.
 
-`scripts/check-selftest.ps1` tests the remaining helpers (argument quoting,
-build-mode selection, staleness messages and the tier 0 summary parse). It
-runs as part of a full tier 0 pass; run it directly after editing
-`scripts/CheckLib.ps1`.
+`scripts/check-selftest.ps1` tests the remaining PowerShell helpers (argument
+quoting, path and flag helpers, suite summary parsing and the named locks) and
+runs `scripts/affected.ps1 -SelfTest`. It runs as part of a full tier 0 pass;
+run it directly after editing `scripts/CheckLib.ps1`.

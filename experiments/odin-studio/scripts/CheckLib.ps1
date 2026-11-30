@@ -40,41 +40,12 @@ function ConvertTo-InvariantText {
     return $Value.ToString($script:checkLibInvariant)
 }
 
-function Select-BuildMode {
-    param(
-        [int]$TierIndex,
-        [bool]$UseOnly,
-        [string[]]$OnlyNames,
-        $Rows,
-        [bool]$DebugBuild,
-        [bool]$ReleaseBuild,
-        [bool]$Perf
-    )
-    if ($DebugBuild) {
-        return "Debug"
+function ConvertTo-FlagText {
+    param([bool]$Value)
+    if ($Value) {
+        return "true"
     }
-    if ($ReleaseBuild -or $Perf) {
-        return "Release"
-    }
-    if ($TierIndex -le 1) {
-        return "Debug"
-    }
-    if ($UseOnly) {
-        $names = @($OnlyNames | ForEach-Object { ([string]$_).ToLowerInvariant() })
-        $selected = @()
-        if ($null -ne $Rows) {
-            $selected = @($Rows | Where-Object { $names -contains ([string]$_.name).ToLowerInvariant() })
-        }
-        if ($selected.Count -gt 0) {
-            foreach ($row in $selected) {
-                if ([bool]$row.realtime) {
-                    return "Release"
-                }
-            }
-            return "Debug"
-        }
-    }
-    return "Release"
+    return "false"
 }
 
 function Resolve-UserPath {
@@ -126,33 +97,6 @@ function Format-SuiteMeasured {
         return "$($Summary.Count) tests, $([Math]::Round($Summary.Duration * 1000, 1)) ms"
     }
     return "$($Summary.Count) tests, $([Math]::Round($Summary.Duration, 1)) us"
-}
-
-function Get-BuildSkipProblems {
-    param(
-        [string]$RecordedMode,
-        [string]$RequestedMode,
-        [bool]$BuildInfoPresent,
-        [bool]$HashesMatch,
-        [bool]$BuildKeyPresent,
-        [bool]$BuildKeyMatches,
-        [string]$NewestSource,
-        [bool]$SourceIsNewer
-    )
-    $stale = @()
-    if ($RecordedMode -ne $RequestedMode) {
-        $stale += "recorded mode '$RecordedMode' does not match the requested $RequestedMode"
-    }
-    if ($BuildInfoPresent -and -not $HashesMatch) {
-        $stale += "the source tree differs from the last build"
-    }
-    if ($BuildKeyPresent -and -not $BuildKeyMatches) {
-        $stale += "the BUI library key differs from the last build"
-    }
-    if ($SourceIsNewer -and $NewestSource -ne "") {
-        $stale += "$NewestSource is newer than the binary"
-    }
-    return $stale
 }
 
 $script:studioLockSuffixLimit = 96

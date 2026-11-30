@@ -6,6 +6,7 @@ param(
     [switch]$Release,
     [switch]$OdinOnly,
     [switch]$Headless,
+    [switch]$Suite,
     [switch]$PrintKey,
     [int]$LockWait = 0
 )
@@ -211,6 +212,11 @@ $mode = "run"
 if ($NoRun) { $mode = "build" }
 $odinArgs = @($mode, "src", "-out:$exe", $linkFlags)
 $buildMode = "Debug"
+$buildDefines = "app"
+if ($Suite) {
+    $odinArgs += "-define:SUITE=true"
+    $buildDefines = "suite"
+}
 if ($Release) {
     $odinArgs += "-o:speed"
     $buildMode = "Release"
@@ -233,6 +239,7 @@ try {
     if ($NoRun) {
         New-Item -ItemType Directory -Force $outDir | Out-Null
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.defines") -Value $buildDefines -Encoding ASCII
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
         $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII

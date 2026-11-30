@@ -40,9 +40,11 @@ change the Rust desktop app; it adds a parallel implementation under
   default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
-  `--run-suite` and `--all-tiers` are the machine interface. Windowless app
-  cases (`--shot`, `--render-test`, `--commands-test`) render and edit without a
-  window; the `render` scenes compare against committed goldens with per-scene
+  `--run-suite` and `--all-tiers` are the machine interface; the app binary
+  exposes them only in the `-Suite` build (see Build), and a plain app build
+  exits 2. Windowless app cases (`--shot`, `--render-test`,
+  `--commands-test`) render and edit without a window; the `render` scenes
+  compare against committed goldens with per-scene
   diff artifacts. The `ui`, `export-ui` and `lifecycle` rows drive real
   windowless app
   wiring: source toggles, record guards, device dropdowns, the export command
@@ -170,6 +172,9 @@ powershell -NoProfile -File build.ps1
 # compile only
 powershell -NoProfile -File build.ps1 -NoRun
 
+# compile only, with the test suite surface that check.ps1 drives
+powershell -NoProfile -File build.ps1 -NoRun -Suite
+
 # optimized build for performance probes
 powershell -NoProfile -File build.ps1 -Release -NoRun
 
@@ -183,7 +188,7 @@ powershell -NoProfile -File build.ps1 -PrintKey
 # tier 0-1 binary: no BUI, no MSVC, no src/lib (clean-checkout lane)
 powershell -NoProfile -File build.ps1 -Headless -Release
 
-# one build, one case
+# one build, one case; app cases need the -Suite build
 .\.build\cap-studio.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
 .\.build\cap-studio-headless.exe --list-tests
 .\.build\cap-studio-headless.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
@@ -195,7 +200,7 @@ $env:CAP_BUILD_DIR = ".build\agent-a"
 powershell -NoProfile -File scripts\fixtures.ps1
 powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 
-# non-interactive checks
+# non-interactive checks (app cases need the -Suite build)
 .\.build\cap-studio.exe --list-tests --json
 .\.build\cap-studio.exe --shot
 .\.build\cap-studio.exe --render-test
@@ -256,12 +261,19 @@ Remove-Item Env:CAP_DIAG
 run with it enabled measures the logging rather than playback. Use it to locate
 a hang, not to compare frame rates.
 
+`-NoRun` builds the plain app; `-NoRun -Suite` adds the test-suite surface
+(`--list-tests`, `--run-suite`, `--test` and the windowless UI-test dispatch).
+The build records `app` or `suite` in `.build/cap-studio.defines`; a plain app
+build exits 2 for those arguments, and `check.ps1 -SkipBuild` rejects a recorded
+kind that is not `suite`.
+
 ### One-command checks
 
-`scripts/check.ps1` is a launcher: it selects the build, runs the tier 0
-packages and the runner self-test, verifies fixtures and `-SkipBuild`
-staleness, then hands the scheduled rows to the binary's `--run-suite`, which
-lives in `src/suite`. The tiers, registry rows, gate contract, isolation
+`scripts/check.ps1` is a launcher: it asks the headless planner for the build
+mode and fixtures, runs the tier 0 packages and the runner self-test, verifies
+fixtures and `-SkipBuild` staleness, then hands the scheduled rows to the
+binary's `--run-suite`, which lives in `src/suite`. The tiers, registry rows,
+gate contract, isolation
 variables, the `--run-suite` contract and build-mode selection are specified in
 [`docs/testing.md`](docs/testing.md); this section only lists the commands.
 Every child has a timeout and its own `CAP_TEST_DIR` / `CAP_SETTINGS_PATH`,
@@ -269,6 +281,9 @@ logs and `summary.txt` land under `.build/checks/<timestamp>/`, and
 `-Only <name>` runs one case.
 
 ```powershell
+# map the current diff to the cheapest checks; run this first after a change
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\affected.ps1
+
 # fast agent gate: packages + software + windowless app rows (~24 s)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\quick.ps1
 
@@ -351,9 +366,11 @@ refuses a stale stamp instead of linking mismatched libs.
 build.ps1              CMake + odin driver; -Headless builds the tier 0-1 exe
 scripts/fixtures.ps1   deterministic fixture generator and verifier
 scripts/check.ps1      tiered runner launcher: build, tier 0, fixtures, --run-suite
-scripts/check-selftest.ps1  launcher helpers: quoting, build modes, staleness, summaries
+scripts/check-selftest.ps1  launcher helpers: quoting, summaries and the named locks
 scripts/quick.ps1      fast gate: tier 0-1 plus the windowless app rows
+scripts/affected.ps1   maps changed paths to the cheapest checks
 src/main.odin          app shell, source picker, recording actions
+src/build_config.odin  SUITE_ENABLED: gates the app's test-suite surface
 src/editor.odin        preview, timeline, playback, scrub coordination
 src/export_job.odin    background export worker and UI polling
 src/decode.odin        scrub BUI node, MF adapter, imbuf conversion and thread hooks
@@ -362,6 +379,8 @@ src/area_select.odin   full-screen layered area selector
 src/*_test.odin        app-scope windowless runners (commands, ui, export-ui, lifecycle, shot)
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
+src/project_io/        open kind, recording names, Cap folder targets, source metadata fill
+src/runplan/           build-mode selection, -Only validation, fixture needs, staleness
 src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/headless/          tier 1 runners shared by the app and the headless exe
 src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
@@ -373,6 +392,7 @@ src/render.odin        offscreen raster capture and PNG I/O
 src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
 goldens/render/        committed baseline PNGs for the render row
 tools/headless/        tier 0-1 entry point, no BUI or win32
+tools/gen-aggregate/   regenerates tools/test-all/aggregate.odin from the registry
 tools/test-all/        one -all-packages build of every pure suite
 vendor/bui             BUI, pinned v0.5.1
 docs/                  testing.md (the loop), architecture.md (design),
@@ -381,8 +401,8 @@ docs/                  testing.md (the loop), architecture.md (design),
 
 The package inventory is the registry, not this file: `--list-tests --json`
 prints every row, and a package with `@(test)` procs beside the code is a
-`scope: package` row. `docs/architecture.md` explains the structure and
-`AGENTS.md` routes a decision to its package.
+`scope: package` row. `docs/architecture.md` explains the structure and holds
+the package routing table.
 
 ## Scope
 

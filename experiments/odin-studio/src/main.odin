@@ -20,7 +20,6 @@ import "mf"
 import "options"
 import "recorder"
 import "settings"
-import "suite"
 
 App :: struct {
 	root:           ^bui.BKNode,
@@ -1150,18 +1149,38 @@ main :: proc() {
 			fmt.println("CANCELLED")
 		}
 		return
-	case .List_Tests:
-		if !validate_registry() {
-			os.exit(2)
-		}
-		if parsed.json {
-			if !harness.test_list_json(2, &parsed.args) {
-				os.exit(2)
+	case .List_Tests, .Run_Suite, .Run_Test:
+		when SUITE_ENABLED {
+			switch parsed.command {
+			case .List_Tests:
+				if !validate_registry() {
+					os.exit(2)
+				}
+				if parsed.json {
+					if !harness.test_list_json(2, &parsed.args) {
+						os.exit(2)
+					}
+				} else {
+					harness.test_list(2, parsed.args.list_all)
+				}
+				return
+			case .Run_Suite:
+				if !run_app_suite(&parsed.args, os.args[0]) {
+					os.exit(1)
+				}
+				return
+			case .Run_Test:
+				if dispatch_test(&parsed.args) == .Done {
+					return
+				}
+				ui_test_name = parsed.args.name
+				headless_playback = !ui_test_needs_window(ui_test_name)
+			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui:
 			}
 		} else {
-			harness.test_list(2, parsed.args.list_all)
+			fmt.eprintln("cli: this build has no test suite; use build.ps1 -Suite for --list-tests, --run-suite and --test")
+			os.exit(2)
 		}
-		return
 	case .Set_Output:
 		if !settings.settings_set_output(parsed.setting) {
 			fmt.eprintln("could not save the output device setting")
@@ -1183,17 +1202,6 @@ main :: proc() {
 			fmt.println("system audio device:", parsed.setting)
 		}
 		return
-	case .Run_Suite:
-		if !suite.run({args = &parsed.args, scopes = .App, exe = os.args[0]}) {
-			os.exit(1)
-		}
-		return
-	case .Run_Test:
-		if dispatch_test(&parsed.args) == .Done {
-			return
-		}
-		ui_test_name = parsed.args.name
-		headless_playback = !ui_test_needs_window(ui_test_name)
 	case .Ui:
 	}
 
@@ -1237,17 +1245,21 @@ main :: proc() {
 	// `BK_context_new` leaves the new context on the default (light) theme.
 	bui.BK_set_theme("dark")
 
-	switch run_ui_test(ui_test_name, &parsed.args, nil) {
-	case .Done:
-		shutdown_app_window()
-		return
-	case .Needs_Window, .Not_Found:
+	when SUITE_ENABLED {
+		switch run_ui_test(ui_test_name, &parsed.args, nil) {
+		case .Done:
+			shutdown_app_window()
+			return
+		case .Needs_Window, .Not_Found:
+		}
 	}
 
 	if bui.BK_window_supported() == 0 {
-		if ui_test_needs_window(ui_test_name) {
-			harness.test_begin(ui_test_name, .Hardware)
-			harness.test_abort("BUI has no native window host on this platform")
+		when SUITE_ENABLED {
+			if ui_test_needs_window(ui_test_name) {
+				harness.test_begin(ui_test_name, .Hardware)
+				harness.test_abort("BUI has no native window host on this platform")
+			}
 		}
 		fmt.println("BUI has no native window host on this platform")
 		bui.BK_context_free(app.ctx)

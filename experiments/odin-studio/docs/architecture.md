@@ -251,16 +251,18 @@ which code can run where.
 class, so a software `app` row runs in the app binary without a GPU.
 
 Tier 0 is every package with `@(test)` procs beside the code. The registry is
-the inventory (`--list-tests --json`); `tools/test-all` imports those packages
-and fails when a registered suite is missing from its aggregate. `src/thumbs` and
-`src/headless` are BUI-free but have no `@(test)`; the aggregate's source scan
-fails a direct spawn and an inheritable `core:os.open`. Background work has one
+the inventory (`--list-tests --json`); the generated `tools/test-all` aggregate
+imports those packages and fails when a registered suite is missing from it.
+`src/thumbs` and `src/headless` are BUI-free but have no `@(test)`; the
+aggregate's source scan fails a direct spawn and an inheritable `core:os.open`.
+Background work has one
 lifecycle: `src/job` owns the start/finish/take-once state, the cancel latch,
 owned output/error strings, the elapsed clock and the autosave policy;
 `export_job.odin` keeps the export thread,
 the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
-Decision ownership (which package holds which policy) is routed in
-[`../AGENTS.md`](../AGENTS.md); this file keeps only the structural rules.
+Decision ownership is the routing table under
+[Where decisions live](#where-decisions-live); this section keeps only the
+structural rules.
 `export` reaches FFmpeg only through `ffmpeg` and `child`, so it never links
 BUI, DXGI, Media Foundation or miniaudio, and it consumes
 `model.Timeline`/`scene.Segment` directly instead of mirroring them.
@@ -278,10 +280,11 @@ package owns the decisions over a port.
 Packages are imported with qualified names; the former `src/*_shim.odin` alias
 files were removed. `tools/headless` is a second `main` package over
 `harness`/`headless` that links no BUI, no win32 and no `src/lib`, so tier 1
-runs on a clean checkout with only Odin and FFmpeg. `tools/test-all` imports
-every pure package, collects each package's `SUITE_PATH`, and `check.ps1` runs
-it with `-all-packages`, so tier 0 pays one build and one process instead of one
-per package. The imports are compile-time sentinels: a missing import or a
+runs on a clean checkout with only Odin and FFmpeg. The generated
+`tools/test-all` aggregate imports every pure package, collects each package's
+`SUITE_PATH`, and `check.ps1` runs it with `-all-packages`, so tier 0 pays one
+build and one process instead of one per package. The imports are
+compile-time sentinels: a missing import or a
 missing registry row fails the suite instead of silently skipping tests. Odin has
 no incremental compilation, so at this size a package boundary does not save
 build time; its value is that the package can host `@(test)`, cannot reach BUI
@@ -299,8 +302,8 @@ specified in [`testing.md`](testing.md) and enforced by
 `src/harness/harness_test.odin` and `thresholds_test.odin`. The design point
 that belongs here: the scheduler is `src/suite`, a package over
 `harness`/`testargs`, and it holds no per-case knowledge, so adding a case edits
-no scheduling code. `check.ps1` keeps only the build, fixture, tier 0 and
-staleness work that needs PowerShell.
+no scheduling code. `check.ps1` keeps only the build, fixture and tier 0 work
+that needs PowerShell.
 
 Fixture content is a design decision: the sync pair is generated as Main
 profile without B-frames to match the capture encoder, `bars-1080p60.mp4` is
@@ -308,6 +311,79 @@ low-frequency so dense test patterns do not overstate the chroma-scaling
 difference, `cut-project.capodin.json` is the 1080p source-cut regression and
 `cut-tiny-project.capodin.json` is the fast 3 s cut. Generation and hash
 verification are described in [`testing.md`](testing.md).
+
+## Where decisions live
+
+This table is the routing source of truth for the experiment: a policy change
+goes to the package that owns it, and an app file (`editor.odin`, `player.odin`,
+`decode.odin`, `preview_audio.odin`, `main.odin`, `session.odin`,
+`export_job.odin`) keeps adapters and wiring only.
+
+| Package | Owns |
+|---|---|
+| `app_actions` | capture source picker, selection clamps and missing-source status |
+| `audio_graph` | preview audio filter and mix graph strings |
+| `audio_ring` | preview sample ring, zero-fill and starvation |
+| `audio_sink` | playback device port: open, start, stop, latency and position |
+| `bui` | hand-written Odin binding over the BUI kit C API (subset) |
+| `cap_project` | Cap project read/write, path remap and non-destructive save |
+| `capture_geometry` | capture rect, crop, display overlap and RGBA fit |
+| `capture_options` | fps and quality presets to capture options |
+| `child` | the only process-creation site: spawn, read, kill, reap and capture |
+| `cli` | shared command-line parsing and defaults |
+| `editor_state` | view math, hit tests, trim/scrub sessions, transport, tick plan and input mapping |
+| `export` | export graph, output naming and the export status text |
+| `ffmpeg` | tool paths and encoder arguments |
+| `harness` | the test registry, result JSON and metric gates |
+| `headless` | tier-1 runners shared by the app and the headless binary |
+| `history` | undo/redo snapshots |
+| `job` | background job lifecycle and autosave policy |
+| `media` | source port, error ownership and fallback selection |
+| `media_ffmpeg` | the FFmpeg PPM source adapter |
+| `mf` | Media Foundation/DXVA reader and decode adapters |
+| `mf/format` | MF frame index, PAR output size and row packing |
+| `model` | timeline model, project JSON and playback selection |
+| `options` | `CAP_*` environment parsing and defaults |
+| `playback_engine` | player pump, staged cut, clock and audio-start decisions |
+| `player_state` | player queue selection, draining and stage matching |
+| `ppm` | PPM header framing and ARGB packing |
+| `preview_audio_engine` | preview audio pump, slot activation and position |
+| `preview_policy` | preview sizing, rate and frame index |
+| `project_io` | open kind, recording names, Cap folder targets and source metadata fill |
+| `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
+| `recorder/audio_align` | mic/system offset alignment and mixing |
+| `recorder/loop` | capture and encoder pacing, eviction and frame repeat |
+| `recorder/pacing` | CFR frame counts and encoder tick scheduling |
+| `recorder/queue` | bounded capture queue eviction and release |
+| `recorder/session_engine` | capture start/stop sequence, cleanup and paths over a port table |
+| `recorder/session_state` | capture start/stop planning, output size and note precedence |
+| `recorder/wav` | WAV header and sample count |
+| `render_check` | RGBA image comparison and diff images |
+| `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
+| `scene` | output-time frame plan, audio track mapping and export segments |
+| `scrub` | scrub request, cache, prefetch and session reuse |
+| `settings` | settings persistence and `CAP_SETTINGS_PATH` |
+| `suite` | `--run-suite`: row selection, child spawn, timeout and report |
+| `testargs` | test argument defaults and the gate list |
+| `thumbs` | background JPEG filmstrip |
+
+`src/build_config.odin` defines `SUITE_ENABLED :: #config(SUITE, false)` and the
+suite code is gated on it: a plain `build.ps1 -NoRun` build has no
+`--list-tests`, `--run-suite` or `--test` surface and no windowless UI-test
+dispatch, and rejects those arguments with exit 2. `build.ps1 -NoRun -Suite`
+sets `-define:SUITE=true` and records `suite` in `.build/cap-studio.defines`;
+a plain build records `app`, so `check.ps1 -SkipBuild` can refuse a binary that
+cannot run the rows it is about to schedule. `check.ps1` always builds the app
+with `-Suite`; `build.ps1 -Headless` is unchanged.
+
+The run policy is split the same way: `src/runplan` owns build-mode selection
+and its reason, `-Only` name validation, registry-derived fixture needs, the
+default fixture per tier and the staleness verdict. `tools/headless` exposes
+that policy as `--check-plan` and `--check-stale`, and `scripts/check.ps1` only
+gathers the facts (paths, hashes, recorded mode and defines), generates
+fixtures, builds the planned binary and runs `--run-suite`. The named-mutex
+locks stay in PowerShell on purpose: a mutex's lifetime must match the
+PowerShell process, and a helper process would add a second failure mode.
 
 ## Risks
 
@@ -335,28 +411,11 @@ verification are described in [`testing.md`](testing.md).
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - `src/editor.odin`, `src/playback_engine`, `src/decode.odin` and
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
-  decisions live in `model` (timeline, playback selection and clock), `history`
-  (undo stack), `editor_state` (view, input-to-action mapping, trim/scrub
-  session, cut transition, the playing tick plan, the audio-master playhead
-  step, the prepared-cut
-  handoff and the playback transport's pending-start/anchor/restart state),
-  `scene` (frame plan,
-  audio track mapping and export segments), `playback_engine` (player pump,
-  queue, skip window, staged takeover and selection), `editor_state`
-  (the pending audio-start gate over `model.audio_start_due`),
-  `capture_geometry` (rect, crop, display overlap and RGBA fit),
-  `mf/format` (frame index, PAR output size and row packing),
-  `player_state` (queue selection/draining and staging matches),
-  `preview_policy` (sizing, rate and frame index), `preview_audio_engine`
-  (session slots, step-driven FFmpeg reader pump, activation and position),
-  `scrub` (requests, cache, session reuse and session matching),
-  `media` (source port and fallback), `audio_ring` (sample ring and starvation),
-  `audio_graph`, `capture_options`, `app_actions` (source picker and status),
-  `job` (background lifecycle and autosave), `recorder/audio_align`,
-  `recorder/pacing`, `recorder/session_state` and `recorder/session_engine`;
-  `main` applies them and keeps the BUI wiring. The player's
-  reader, clock, threads and both adapters are behind `media`/`playback_engine`
-  and exercised at tier 0/1 with fakes and a real FFmpeg source. The prepared cut
+  decisions are in the packages routed in
+  [Where decisions live](#where-decisions-live); `main` applies them and keeps
+  the BUI wiring. The player's reader, clock, threads and both adapters are
+  behind `media`/`playback_engine` and exercised at tier 0/1 with fakes and a
+  real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure
   restart are tier-0 tested; `editor.odin` only supplies the real callbacks. The
   scrub cache and session decisions are in `src/scrub` (tier-0 fake suite plus

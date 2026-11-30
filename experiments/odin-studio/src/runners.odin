@@ -7,6 +7,7 @@ import "harness"
 import "headless"
 import "recorder"
 import "settings"
+import "suite"
 import "testargs"
 
 encode_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
@@ -189,4 +190,8 @@ validate_registry :: proc() -> bool {
 		ok = false
 	}
 	return ok
+}
+
+run_app_suite :: proc(args: ^testargs.Args, exe: string) -> bool {
+	return suite.run({args = args, scopes = .App, exe = exe})
 }

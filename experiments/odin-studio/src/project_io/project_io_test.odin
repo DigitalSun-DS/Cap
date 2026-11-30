@@ -1,0 +1,120 @@
+package project_io
+
+import "core:strings"
+import "core:testing"
+
+import "../model"
+
+probe_complete :: proc(path: string) -> (Probe_Info, bool) {
+	return {duration = 1, width = 2, height = 3, fps = 4, has_audio = true}, true
+}
+
+probe_filled :: proc(path: string) -> (Probe_Info, bool) {
+	return {duration = 12.5, width = 1920, height = 1080, fps = 60, has_audio = true}, true
+}
+
+probe_partial_source :: proc(path: string) -> (Probe_Info, bool) {
+	if path == "broken.mp4" {
+		return {}, false
+	}
+	return {duration = 5, width = 1920, height = 1080, fps = 30}, true
+}
+
+@(test)
+test_open_kind_follows_the_detected_layout :: proc(t: ^testing.T) {
+	testing.expect_value(t, open_kind(true), Kind.Cap)
+	testing.expect_value(t, open_kind(false), Kind.CapOdin)
+}
+
+@(test)
+test_opened_status_names_the_cap_write_rule :: proc(t: ^testing.T) {
+	cap_status := opened_status_format(.Cap)
+	testing.expect(t, strings.contains(cap_status, ".capodin.json"), "a Cap import says Save writes a .capodin.json")
+	testing.expect(t, strings.has_prefix(cap_status, "Opened Cap project %s"), "a Cap import names the project")
+	testing.expect_value(t, opened_status_format(.CapOdin), "Opened project %s")
+}
+
+@(test)
+test_recording_name_uses_the_file_stem :: proc(t: ^testing.T) {
+	testing.expect_value(t, recording_name("clip.mp4"), "clip")
+	testing.expect_value(t, recording_name("recordings/demo.mov"), "demo")
+	testing.expect_value(t, recording_name("clip"), "clip")
+	testing.expect_value(t, recording_name(""), "")
+}
+
+@(test)
+test_cap_folder_name_sanitizes_and_appends_the_extension :: proc(t: ^testing.T) {
+	name := cap_folder_name("My Project")
+	defer delete(name)
+	testing.expect_value(t, name, "My Project.cap")
+
+	unsafe_name := cap_folder_name("a/b:c")
+	defer delete(unsafe_name)
+	testing.expect_value(t, unsafe_name, "a_b_c.cap")
+
+	empty := cap_folder_name("")
+	defer delete(empty)
+	testing.expect(t, strings.has_suffix(empty, ".cap"), "an empty name still gets the extension")
+	testing.expect(t, len(empty) > len(".cap"), "an empty name falls back to the default name")
+}
+
+@(test)
+test_cap_directory_joins_and_rejects_an_empty_root :: proc(t: ^testing.T) {
+	_, ok := cap_directory("", "Project")
+	testing.expect(t, !ok, "an empty directory has no target")
+
+	path, joined := cap_directory("C:/Exports", "Project")
+	testing.expect(t, joined, "a directory and a name resolve")
+	testing.expect(t, strings.has_suffix(path, "Project.cap"), "the target keeps the .cap folder name")
+}
+
+@(test)
+test_fill_missing_source_info_leaves_complete_sources_alone :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "complete.mp4", 10, 1920, 1080, 30, false)
+
+	filled := fill_missing_source_info(&timeline, probe_complete)
+	testing.expect_value(t, filled, 0)
+	testing.expect_value(t, timeline.sources[0].width, 1920)
+	testing.expect_value(t, timeline.sources[0].fps, 30)
+	testing.expect(t, !timeline.sources[0].has_audio, "a complete source keeps its audio flag")
+}
+
+@(test)
+test_fill_missing_source_info_fills_every_missing_field :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "empty.mp4", 0, 0, 0, 0, false)
+
+	filled := fill_missing_source_info(&timeline, probe_filled)
+	testing.expect_value(t, filled, 1)
+	source := timeline.sources[0]
+	testing.expect_value(t, source.duration, 12.5)
+	testing.expect_value(t, source.width, 1920)
+	testing.expect_value(t, source.height, 1080)
+	testing.expect_value(t, source.fps, 60)
+	testing.expect(t, source.has_audio, "the probe audio flag is merged")
+}
+
+@(test)
+test_fill_missing_source_info_keeps_known_fields_and_a_failed_probe :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "partial.mp4", 0, 640, 360, 0, true)
+	_ = model.timeline_add_source(&timeline, "broken.mp4", 0, 0, 0, 0, false)
+
+	filled := fill_missing_source_info(&timeline, probe_partial_source)
+	testing.expect_value(t, filled, 1)
+
+	partial := timeline.sources[0]
+	testing.expect_value(t, partial.width, 640)
+	testing.expect_value(t, partial.height, 360)
+	testing.expect_value(t, partial.duration, 5)
+	testing.expect_value(t, partial.fps, 30)
+	testing.expect(t, partial.has_audio, "a known audio flag stays on")
+
+	broken := timeline.sources[1]
+	testing.expect_value(t, broken.duration, 0)
+	testing.expect_value(t, broken.width, 0)
+}

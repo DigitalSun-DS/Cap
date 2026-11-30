@@ -1,0 +1,291 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
+
+import "../../src/runplan"
+import "../../src/suite"
+
+MAX_ONLY :: 32
+
+Plan_Args :: struct {
+	tier:         int,
+	only:         [MAX_ONLY]string,
+	only_count:   int,
+	fixture:      string,
+	open_project: string,
+	cap_project:  string,
+	headless:     bool,
+	debug:        bool,
+	release:      bool,
+	perf:         bool,
+}
+
+planner_main :: proc(args: []string) -> bool {
+	command := ""
+	for argument in args {
+		switch argument {
+		case "--check-plan":
+			command = "plan"
+		case "--check-stale":
+			command = "stale"
+		}
+	}
+	switch command {
+	case "":
+		return false
+	case "plan":
+		check_plan(args)
+	case "stale":
+		check_stale(args)
+	}
+	return true
+}
+
+check_plan :: proc(args: []string) {
+	plan := Plan_Args{tier = 2}
+	index := 0
+	for index < len(args) {
+		argument := args[index]
+		index += 1
+		switch argument {
+		case "--check-plan":
+		case "--tier":
+			value := plan_value(args, &index, argument)
+			tier, parsed := strconv.parse_int(value)
+			if !parsed || tier < 0 || tier > 2 {
+				plan_fail("--tier must be 0, 1 or 2")
+			}
+			plan.tier = tier
+		case "--only":
+			value := plan_value(args, &index, argument)
+			for name in strings.split(value, ",", context.temp_allocator) {
+				trimmed := strings.trim_space(name)
+				if trimmed == "" {
+					continue
+				}
+				if plan.only_count >= MAX_ONLY {
+					plan_fail("--only has too many names")
+				}
+				plan.only[plan.only_count] = trimmed
+				plan.only_count += 1
+			}
+		case "--fixture":
+			plan.fixture = plan_value(args, &index, argument)
+		case "--open-project":
+			plan.open_project = plan_value(args, &index, argument)
+		case "--cap-project":
+			plan.cap_project = plan_value(args, &index, argument)
+		case "--headless":
+			plan.headless = true
+		case "--debug":
+			plan.debug = true
+		case "--release":
+			plan.release = true
+		case "--perf":
+			plan.perf = true
+		case:
+			plan_fail("unknown planner argument %s", argument)
+		}
+	}
+
+	request := runplan.Request {
+		tier    = plan.tier,
+		only    = plan.only[:plan.only_count],
+		debug   = plan.debug,
+		release = plan.release,
+		perf    = plan.perf,
+	}
+	if request.debug && request.release {
+		plan_fail("use only one of --debug and --release")
+	}
+	if name, status := runplan.check_only(request.only, plan.headless); status != .Ok {
+		switch status {
+		case .Unknown:
+			plan_fail("unknown -Only name '%s'", name)
+		case .Wrong_Scope:
+			plan_fail("-Only %s is not a headless row; -Headless runs headless and package rows only", name)
+		case .Ok:
+		}
+	}
+
+	decision := runplan.select_mode(request)
+	reason_buf: [128]u8
+	reason := runplan.rule_text(decision, plan.tier, reason_buf[:])
+	fmt.printf("mode=%s\n", runplan.mode_name(decision.mode))
+	fmt.printf("reason=%s\n", reason)
+
+	if plan.fixture == "" {
+		plan.fixture = runplan.default_fixture(plan.tier)
+	}
+	paths := suite.resolve_paths(".", plan.fixture, plan.open_project, plan.cap_project)
+	fmt.printf("fixture=%s\n", paths.fixture)
+	fmt.printf("compare_fixture=%s\n", paths.compare_fixture)
+	fmt.printf("tiny_fixture=%s\n", paths.tiny_fixture)
+	fmt.printf("cut_project=%s\n", paths.cut_project)
+	fmt.printf("tiny_cut_project=%s\n", paths.tiny_cut_project)
+	fmt.printf("needs=%s\n", needs_text(request, plan.headless))
+
+	if runplan.selected_row_count(request, plan.headless) == 0 {
+		return
+	}
+	required: [MAX_ONLY]string
+	required_count := 0
+	require(&required, &required_count, paths.fixture)
+	needs := runplan.fixture_needs(request, plan.headless)
+	directory := filepath.dir(paths.fixture, context.temp_allocator)
+	if .Tiny_File in needs && paths.tiny_fixture != paths.fixture {
+		require(&required, &required_count, paths.tiny_fixture)
+	}
+	if .Compare_File in needs && paths.compare_fixture != paths.fixture {
+		require(&required, &required_count, paths.compare_fixture)
+	}
+	if .Tiny_Cut_Project in needs {
+		require(&required, &required_count, paths.tiny_cut_project)
+		require(&required, &required_count, join_or_empty(directory, "tiny-b-320x180-30.mp4"))
+	}
+	if .Cut_Project in needs {
+		require(&required, &required_count, paths.cut_project)
+		if plan.open_project == "" {
+			require(&required, &required_count, join_or_empty(directory, "sync-b-1080p60.mp4"))
+		}
+	}
+	for required_index in 0 ..< required_count {
+		fmt.printf("require=%s\n", required[required_index])
+	}
+}
+
+check_stale :: proc(args: []string) {
+	record := runplan.Build_Record {
+		recorded_mode  = .Debug,
+		requested_mode = .Debug,
+	}
+	index := 0
+	for index < len(args) {
+		argument := args[index]
+		index += 1
+		switch argument {
+		case "--check-stale":
+		case "--recorded-mode", "--requested-mode":
+			value := plan_value(args, &index, argument)
+			mode, parsed := runplan.mode_from_name(value)
+			if !parsed {
+				plan_fail("%s must be Debug or Release", argument)
+			}
+			if argument == "--recorded-mode" {
+				record.recorded_mode = mode
+			} else {
+				record.requested_mode = mode
+			}
+		case "--recorded-defines", "--requested-defines", "--newest-source":
+			value := plan_value(args, &index, argument)
+			switch argument {
+			case "--recorded-defines":
+				record.recorded_defines = value
+			case "--requested-defines":
+				record.requested_defines = value
+			case "--newest-source":
+				record.newest_source = value
+			}
+		case "--build-info-present", "--hashes-match", "--build-key-present", "--key-matches", "--source-is-newer":
+			value := plan_value(args, &index, argument)
+			flag, parsed := parse_flag(value)
+			if !parsed {
+				plan_fail("%s must be true or false", argument)
+			}
+			switch argument {
+			case "--build-info-present":
+				record.build_info_present = flag
+			case "--hashes-match":
+				record.hashes_match = flag
+			case "--build-key-present":
+				record.build_key_present = flag
+			case "--key-matches":
+				record.key_matches = flag
+			case "--source-is-newer":
+				record.source_is_newer = flag
+			}
+		case:
+			plan_fail("unknown planner argument %s", argument)
+		}
+	}
+	text, count := runplan.stale_message(record)
+	if count == 0 {
+		fmt.println("stale=none")
+		return
+	}
+	fmt.printf("stale=%s\n", text)
+	delete(text)
+	os.exit(1)
+}
+
+fixtures := [len(runplan.Fixture)]runplan.Fixture {
+	.Cut_Project,
+	.Tiny_Cut_Project,
+	.Tiny_File,
+	.Compare_File,
+}
+
+needs_text :: proc(request: runplan.Request, headless: bool) -> string {
+	needs := runplan.fixture_needs(request, headless)
+	builder := strings.builder_make(context.temp_allocator)
+	for fixture in fixtures {
+		if !(fixture in needs) {
+			continue
+		}
+		if strings.builder_len(builder) > 0 {
+			strings.write_string(&builder, ",")
+		}
+		strings.write_string(&builder, runplan.fixture_name(fixture))
+	}
+	return strings.to_string(builder)
+}
+
+require :: proc(list: ^[MAX_ONLY]string, count: ^int, path: string) {
+	if path == "" {
+		return
+	}
+	for index in 0 ..< count^ {
+		if list[index] == path {
+			return
+		}
+	}
+	if count^ >= MAX_ONLY {
+		plan_fail("too many required fixtures")
+	}
+	list[count^] = path
+	count^ += 1
+}
+
+plan_value :: proc(args: []string, index: ^int, flag: string) -> string {
+	if index^ >= len(args) {
+		plan_fail("%s needs a value", flag)
+	}
+	value := args[index^]
+	index^ += 1
+	return value
+}
+
+parse_flag :: proc(value: string) -> (flag: bool, ok: bool) {
+	switch value {
+	case "true", "True", "1":
+		return true, true
+	case "false", "False", "0":
+		return false, true
+	}
+	return false, false
+}
+
+join_or_empty :: proc(directory, name: string) -> string {
+	return filepath.join({directory, name}, context.temp_allocator) or_else ""
+}
+
+plan_fail :: proc(format: string, args: ..any) {
+	fmt.eprintf("check-plan: ")
+	fmt.eprintf(format, ..args)
+	fmt.eprintln()
+	os.exit(2)
+}
