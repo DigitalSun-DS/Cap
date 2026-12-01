@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../cursor"
@@ -13,7 +14,12 @@ import "../jsonfile"
 SUITE_PATH :: "src/model"
 
 MIN_CLIP_SECONDS :: 0.1
-PROJECT_VERSION :: 2
+MIN_ZOOM_SECONDS :: 0.1
+MIN_ZOOM_AMOUNT :: 1
+MAX_ZOOM_AMOUNT :: 5
+DEFAULT_ZOOM_AMOUNT :: 2
+MAX_ZOOM_REGIONS :: 256
+PROJECT_VERSION :: 3
 MAX_MEDIA_TRACKS :: 8
 MAX_AUDIO_TRACKS :: 12
 
@@ -60,9 +66,17 @@ Timeline_Track :: struct {
 	gain:   f32,
 }
 
+Zoom_Region :: struct {
+	start:   f64  `json:"start"`,
+	end:     f64  `json:"end"`,
+	amount:  f64  `json:"amount"`,
+	instant: bool `json:"instant,omitempty"`,
+}
+
 Timeline :: struct {
-	sources: [dynamic]Timeline_Source,
-	tracks:  [dynamic]Timeline_Track,
+	sources:      [dynamic]Timeline_Source,
+	tracks:       [dynamic]Timeline_Track,
+	zoom_regions: [dynamic]Zoom_Region,
 }
 
 clip_source_span :: proc(clip: Timeline_Clip) -> f64 {
@@ -318,6 +332,55 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 	for &track in timeline.tracks {
 		track_clamp(&track, timeline.sources[:])
 	}
+	duration := timeline_duration(timeline)
+	if duration <= 0 {
+		resize(&timeline.zoom_regions, 0)
+		return
+	}
+	kept := 0
+	for region in timeline.zoom_regions {
+		clamped, ok := zoom_region_clamp(region, duration)
+		if !ok {
+			continue
+		}
+		timeline.zoom_regions[kept] = clamped
+		kept += 1
+	}
+	resize(&timeline.zoom_regions, kept)
+	slice.sort_by(timeline.zoom_regions[:], zoom_region_compare)
+	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
+		resize(&timeline.zoom_regions, MAX_ZOOM_REGIONS)
+	}
+}
+
+zoom_region_compare :: proc(a, b: Zoom_Region) -> bool {
+	return a.start < b.start
+}
+
+zoom_amount :: proc(amount: f64) -> f64 {
+	value := amount
+	if math.is_nan(value) || math.is_inf(value) || value <= 0 {
+		value = DEFAULT_ZOOM_AMOUNT
+	}
+	return clamp(value, MIN_ZOOM_AMOUNT, MAX_ZOOM_AMOUNT)
+}
+
+zoom_region_clamp :: proc(region: Zoom_Region, duration: f64) -> (Zoom_Region, bool) {
+	if math.is_nan(region.start) || math.is_inf(region.start) ||
+	   math.is_nan(region.end) || math.is_inf(region.end) {
+		return {}, false
+	}
+	start := max(region.start, 0)
+	end := max(region.end, start + MIN_ZOOM_SECONDS)
+	amount := zoom_amount(region.amount)
+	if duration > 0 {
+		start = min(start, max(duration - MIN_ZOOM_SECONDS, 0))
+		end = min(end, duration)
+		if end - start < MIN_ZOOM_SECONDS - 1e-9 {
+			return {}, false
+		}
+	}
+	return Zoom_Region{start = start, end = end, amount = amount, instant = region.instant}, true
 }
 
 timeline_can_remove_track :: proc(timeline: ^Timeline, index: int) -> bool {
@@ -553,6 +616,7 @@ timeline_clear :: proc(timeline: ^Timeline) {
 	}
 	delete(timeline.sources)
 	delete(timeline.tracks)
+	delete(timeline.zoom_regions)
 	timeline^ = {}
 }
 
@@ -610,6 +674,9 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 		append(&destination.tracks, Timeline_Track{})
 		track_copy(&destination.tracks[len(destination.tracks) - 1], &track)
 	}
+	if len(source.zoom_regions) > 0 {
+		append(&destination.zoom_regions, ..source.zoom_regions[:])
+	}
 }
 
 Project_Source :: struct {
@@ -650,11 +717,12 @@ Project_Track :: struct {
 }
 
 Project_File :: struct {
-	version: int             `json:"version"`,
-	name:    string          `json:"name"`,
-	sources: []Project_Source `json:"sources"`,
-	tracks:  []Project_Track `json:"tracks,omitempty"`,
-	clips:   []Project_Clip  `json:"clips,omitempty"`,
+	version:     int             `json:"version"`,
+	name:        string          `json:"name"`,
+	sources:     []Project_Source `json:"sources"`,
+	tracks:      []Project_Track `json:"tracks,omitempty"`,
+	clips:       []Project_Clip  `json:"clips,omitempty"`,
+	zoomRegions: []Zoom_Region   `json:"zoomRegions,omitempty"`,
 }
 
 project_path_is_absolute :: proc(path: string) -> bool {
@@ -724,11 +792,19 @@ project_parse_kind :: proc(text: string) -> (kind: Track_Kind, ok: bool) {
 }
 
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
+	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
+		return false, fmt.tprintf(
+			"the timeline has %d zoom regions (max %d)",
+			len(timeline.zoom_regions),
+			MAX_ZOOM_REGIONS,
+		)
+	}
 	file := Project_File {
-		version = PROJECT_VERSION,
-		name    = name,
-		sources = make([]Project_Source, len(timeline.sources)),
-		tracks  = make([]Project_Track, len(timeline.tracks)),
+		version     = PROJECT_VERSION,
+		name        = name,
+		sources     = make([]Project_Source, len(timeline.sources)),
+		tracks      = make([]Project_Track, len(timeline.tracks)),
+		zoomRegions = timeline.zoom_regions[:],
 	}
 	clip_total := 0
 	for &track in timeline.tracks {
@@ -823,6 +899,13 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			return {}, "", false, "the project has a source without a path"
 		}
 	}
+	if len(file.zoomRegions) > MAX_ZOOM_REGIONS {
+		return {}, "", false, fmt.tprintf(
+			"the project has %d zoom regions (max %d)",
+			len(file.zoomRegions),
+			MAX_ZOOM_REGIONS,
+		)
+	}
 
 	for source in file.sources {
 		resolved := project_resolve_source(path, source.path)
@@ -912,6 +995,9 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	if timeline_clip_count(&timeline) == 0 {
 		timeline_clear(&timeline)
 		return {}, "", false, "the project has no clips"
+	}
+	if len(file.zoomRegions) > 0 {
+		append(&timeline.zoom_regions, ..file.zoomRegions)
 	}
 	if timeline_media_track(&timeline) < 0 {
 		timeline_clear(&timeline)

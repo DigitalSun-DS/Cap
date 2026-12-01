@@ -29,8 +29,8 @@ change the Rust desktop app; it adds a parallel implementation under
   MF/DXVA
   exact-frame scrub texture cache (no CPU readback), preview audio for embedded
   tracks and audio tracks,
-  zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v2 with a v1
-  migration), opening Rust Cap
+  zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v3; v1 and
+  v2 migrate on load), opening Rust Cap
   project directories (`recording-meta.json` plus an optional
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
   project directory. A finished recording loads automatically. A Cap project
@@ -84,8 +84,9 @@ desktop (UAC), lock screen or exclusive fullscreen content can hide or block the
 overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale. The
 cursor is burned in; timestamped samples and clicks are also saved beside the
-recording for the zoom milestone, but there are no cursor effects or zoom
-regions yet. The timeline
+recording for the zoom milestone. Zoom regions are generated from those clicks
+and follow the recorded cursor in `src/scene`, but preview and export do not
+draw them and the editor has no region controls yet. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
 top with a bounded pool of two extra decoders, so an upper lane draws over the
@@ -96,7 +97,7 @@ active lane has no clip at that time. Layers are transparent-free today: opacity
 comes from `scene` and is always 1 until transitions exist. The playhead and
 scrub span the program duration, not the active lane. Export renders the primary
 media track. Odin projects save
-as `.capodin.json` (v2; v1 files migrate on load). Rust Cap project
+as `.capodin.json` (v3; v1 and v2 files migrate on load). Rust Cap project
 directories open without being written back; **Save Cap…** writes a new
 display-only Cap project directory with the timeline clips, remapped recording
 segments and hardlinked or copied media. It points each segment's `mic` at the
@@ -168,6 +169,7 @@ Requirements:
 ```powershell
 # pure package tests: no build, window, GPU or FFmpeg
 odin test src/model        # timeline math, project JSON, playback selection
+odin test src/scene        # layer/audio plan, auto zoom regions and cursor-follow anchor
 odin test src/cursor       # cursor samples/clicks, sampler policy and sidecar JSON
 odin test src/editor_state # view math, hit testing, trim sessions, cut transitions, playing tick
 odin test src/app_actions  # source picker, selection clamps and capture status

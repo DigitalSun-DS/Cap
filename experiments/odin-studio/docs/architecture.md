@@ -221,7 +221,10 @@ phase list.
 The Odin app writes a versioned `.capodin.json` containing sources and
 source-range clips. Sources may also carry the per-source microphone/system
 audio fields and an optional source-time cursor track (samples and clicks in
-normalized frame coordinates). Paths are absolute, a relative path is resolved
+normalized frame coordinates). The timeline carries output-time zoom regions:
+start, end, amount and an instant/glide flag. Version 3 adds the regions;
+v1 and v2 files load unchanged with no regions. Paths are absolute, a relative
+path is resolved
 against the project file, and saves are atomic. It deliberately copies the Rust
 clip semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
 offsets). Cap project directories can be opened read-only through
@@ -389,14 +392,14 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
-| `history` | undo/redo snapshots over every track |
+| `history` | undo/redo snapshots over every track and the timeline zoom regions |
 | `job` | background job lifecycle and autosave policy |
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `model` | track timeline model, track/clip mutations, project JSON v2 with v1 migration, and playback selection |
+| `model` | track timeline model, track/clip mutations, project JSON v3 (v1/v2 migrate) with timeline zoom regions, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |
@@ -415,7 +418,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/wav` | WAV header and sample count |
 | `render_check` | RGBA image comparison and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping and export segments |
+| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions and the cursor-follow zoom resolver |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |

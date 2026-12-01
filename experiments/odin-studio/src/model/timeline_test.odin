@@ -1,6 +1,7 @@
 package model
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
@@ -215,6 +216,47 @@ test_clamp_enforces_minimum_clip :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_zoom_region_clamp :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = track_add_clip(track, source, 0, 4, 1)
+
+	append(
+		&timeline.zoom_regions,
+		Zoom_Region{start = 3, end = 4, amount = 1.5, instant = true},
+		Zoom_Region{start = -2, end = 20, amount = 9},
+		Zoom_Region{start = 1, end = 2, amount = 0},
+		Zoom_Region{start = 2, end = 2.05, amount = 2},
+	)
+	timeline_clamp(&timeline)
+	expect_equal(t, len(timeline.zoom_regions), 4, "every region grows to the minimum span")
+	region := timeline.zoom_regions[0]
+	expect_near(t, region.start, 0, "a negative start clamps to zero")
+	expect_near(t, region.end, 4, "an end clamps to the timeline duration")
+	expect_near(t, region.amount, MAX_ZOOM_AMOUNT, "an amount clamps to the maximum")
+	expect_near(t, timeline.zoom_regions[1].amount, DEFAULT_ZOOM_AMOUNT, "zero uses the default amount")
+	expect_near(t, timeline.zoom_regions[2].end, 2 + MIN_ZOOM_SECONDS, "a tiny region grows")
+	expect_near(t, timeline.zoom_regions[3].amount, 1.5, "a valid amount is kept")
+	expect_near(t, timeline.zoom_regions[1].start, 1, "regions are sorted by start")
+
+	empty: Timeline
+	defer timeline_clear(&empty)
+	append(&empty.zoom_regions, Zoom_Region{start = 0, end = 1, amount = 2})
+	timeline_clamp(&empty)
+	expect_equal(t, len(empty.zoom_regions), 0, "an empty timeline drops regions")
+
+	clamped, ok := zoom_region_clamp(Zoom_Region{start = 10, end = 20, amount = 2}, 10)
+	testing.expect(t, ok, "a region at the end keeps its minimum span")
+	expect_near(t, clamped.start, 10 - MIN_ZOOM_SECONDS, "a late region backs off to its minimum")
+	expect_near(t, clamped.end, 10, "a late region stops at the duration")
+
+	_, nan_ok := zoom_region_clamp(Zoom_Region{start = math.nan_f64(), end = 2, amount = 2}, 10)
+	testing.expect(t, !nan_ok, "a non-finite region is rejected")
+}
+
+@(test)
 test_copy_preserves_tracks :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
@@ -225,6 +267,7 @@ test_copy_preserves_tracks :: proc(t: ^testing.T) {
 	audio.muted = true
 	_ = track_add_clip(media, source, 0, 4, 1, "shot")
 	_ = track_add_clip(audio, source, 2, 8, 2)
+	append(&timeline.zoom_regions, Zoom_Region{start = 0.5, end = 2, amount = 2.5, instant = true})
 
 	copied: Timeline
 	defer timeline_clear(&copied)
@@ -233,6 +276,9 @@ test_copy_preserves_tracks :: proc(t: ^testing.T) {
 	expect_equal(t, len(copied.tracks), 2, "both tracks are copied")
 	expect_equal(t, len(copied.tracks[0].clips), 1, "media clips are copied")
 	expect_equal(t, len(copied.tracks[1].clips), 1, "audio clips are copied")
+	expect_equal(t, len(copied.zoom_regions), 1, "zoom regions are copied")
+	expect_near(t, copied.zoom_regions[0].amount, 2.5, "zoom amount is copied")
+	testing.expect(t, copied.zoom_regions[0].instant, "the instant flag is copied")
 	testing.expect(t, copied.tracks[0].name == "Video 1", "track names are copied")
 	testing.expect(t, copied.tracks[1].name == "Music", "explicit names are copied")
 	testing.expect(t, copied.tracks[1].muted, "mute is copied")
@@ -295,6 +341,11 @@ test_project_round_trip :: proc(t: ^testing.T) {
 		start    = 0.125,
 		gain     = 0,
 	}
+	append(
+		&timeline.zoom_regions,
+		Zoom_Region{start = 0.5, end = 2.5, amount = 2.25},
+		Zoom_Region{start = 3, end = 5, amount = 4, instant = true},
+	)
 
 	ok, err := project_save(project, &timeline, "model-test")
 	if !testing.expectf(t, ok, "save project: %s", err) {
@@ -325,6 +376,12 @@ test_project_round_trip :: proc(t: ^testing.T) {
 	expect_near(t, f64(loaded.sources[0].mic.gain), 0.5, "mic gain")
 	expect_near(t, loaded.sources[0].system.duration, 1.5, "system duration")
 	expect_near(t, loaded.sources[0].system.start, 0.125, "system start")
+	expect_equal(t, len(loaded.zoom_regions), 2, "zoom regions round trip")
+	expect_near(t, loaded.zoom_regions[0].start, 0.5, "zoom region start")
+	expect_near(t, loaded.zoom_regions[0].end, 2.5, "zoom region end")
+	expect_near(t, loaded.zoom_regions[0].amount, 2.25, "zoom region amount")
+	expect_near(t, loaded.zoom_regions[1].start, 3, "second zoom region start")
+	testing.expect(t, loaded.zoom_regions[1].instant, "zoom instant flag round trips")
 
 	loaded.tracks[0].clips[0].speed = 2
 	expect_near(t, track_duration(&loaded.tracks[0]), 4, "speed survives a reload")
@@ -374,6 +431,116 @@ test_project_migrates_v1_clips :: proc(t: ^testing.T) {
 	expect_near(t, loaded.tracks[0].clips[0].source_in, 1, "the first v1 clip keeps its range")
 	expect_near(t, loaded.tracks[0].clips[1].speed, 2, "the second v1 clip keeps its speed")
 	expect_near(t, timeline_duration(&loaded), 6, "the migrated duration is preserved")
+}
+
+@(test)
+test_project_loads_v2_tracks :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-v2.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-v2.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	data := fmt.aprintf(
+		`{{"version":2,"name":"v2","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":1.0,"end":5.0}}]}}]}}`,
+		escaped,
+	)
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write v2 project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load v2 project: %s", err) {
+		return
+	}
+	testing.expect(t, name == "v2", "the v2 project name is kept")
+	expect_equal(t, len(loaded.tracks), 1, "the v2 track loads")
+	expect_equal(t, len(loaded.tracks[0].clips), 1, "the v2 clip loads")
+	expect_near(t, loaded.tracks[0].clips[0].source_in, 1, "the v2 clip keeps its range")
+	expect_equal(t, len(loaded.zoom_regions), 0, "a v2 project has no zoom regions")
+}
+
+@(test)
+test_project_save_writes_v3_and_omits_empty_regions :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-v3.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-v3.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, media, 10, 1920, 1080, 30, true)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, source, 0, 4, 1)
+
+	ok, err := project_save(project, &timeline, "v3")
+	if !testing.expectf(t, ok, "save project: %s", err) {
+		return
+	}
+	data, read_ok := os.read_entire_file(project, context.allocator)
+	defer delete(data)
+	if !testing.expect(t, read_ok, "read the saved project") {
+		return
+	}
+	text := string(data)
+	testing.expect(t, strings.contains(text, "\"version\": 3"), "new projects are version 3")
+	testing.expect(t, !strings.contains(text, "zoomRegions"), "an empty region list is omitted")
+}
+
+@(test)
+test_zoom_region_cap :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	project := test_temp_path(dir, "model-test-cap.capodin.json")
+	defer delete(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, true)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, source, 0, 20, 1)
+	for index in 0 ..< MAX_ZOOM_REGIONS + 10 {
+		start := f64(index) * 0.05
+		append(&timeline.zoom_regions, Zoom_Region{start = start, end = start + 0.2, amount = 2})
+	}
+
+	ok, err := project_save(project, &timeline, "cap")
+	testing.expect(t, !ok, "an over-cap timeline does not save silently")
+	testing.expectf(t, strings.contains(err, "zoom regions"), "unexpected error: %s", err)
+
+	timeline_clamp(&timeline)
+	expect_equal(t, len(timeline.zoom_regions), MAX_ZOOM_REGIONS, "clamp caps the region list")
+	ok, err = project_save(project, &timeline, "cap")
+	if !testing.expectf(t, ok, "a capped timeline saves: %s", err) {
+		return
+	}
+	defer os.remove(project)
 }
 
 @(test)

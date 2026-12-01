@@ -108,22 +108,24 @@ Consequences:
   scrub cache and audio-mastered playback. The timeline draws every media and
   audio lane with track headers; clips move between media lanes, track headers
   reorder by drag, and add/remove track buttons live in the project row.
-  Projects store ordered media and audio tracks (schema v2, v1 migrates on
-  load); the track-aware clamps, load state and edit guards live in
-  `src/editor_core`, and the `multi-track` tier-1 row loads, saves and
-  round-trips a two-media/two-audio project. Preview composites the visible
-  upper media tracks through the bounded `src/composite` decoder pool;
+  Projects store ordered media and audio tracks plus timeline zoom regions
+  (schema v3; v1 and v2 migrate on load); the track-aware clamps, load state and
+  edit guards live in `src/editor_core`, and the `multi-track` tier-1 row loads,
+  saves and round-trips a two-media/two-audio project. Preview composites the
+  visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 3, cursor-follow zoom.** Item 3's capture slice is done: every
-  recording now saves timestamped cursor samples and clicks beside the video,
-  and projects carry them per source. The next slice is Cap's auto-region rules
-  over that track, then the cursor anchor resolver in `scene`. Item 1.75 is
-  done too: the pool has per-slot generations, UI-thread texture retirement,
-  one program selector, idle release and a bounded retry; `composite-pool`
-  gates real decoders and the opaque draw plan, `lifecycle-multi` gates reader
-  release, and `player-multi` gates `composite_reads_per_frame`. Run one
-  windowed `player,player-cut,player-multi` pass on an active desktop before
-  relying on the draw-path numbers.
+- **Next: item 3, cursor-follow zoom.** Capture, auto regions and the anchor
+  resolver are done. Every recording saves timestamped cursor samples and
+  clicks beside the video, projects carry them per source, `scene` generates
+  Cap's click regions and resolves the cursor cluster into `{scale, centre,
+  viewport}`. The next slice is the editor surface (create/drag/amount/instant)
+  and the preview/export GPU zoom draw. Item 1.75 is done too: the pool has
+  per-slot generations, UI-thread texture retirement, one program selector,
+  idle release and a bounded retry; `composite-pool` gates real decoders and the
+  opaque draw plan, `lifecycle-multi` gates reader release, and `player-multi`
+  gates `composite_reads_per_frame`. Run one windowed
+  `player,player-cut,player-multi` pass on an active desktop before relying on
+  the draw-path numbers.
 
 ### Performance
 
@@ -156,8 +158,11 @@ rows, `render`, the `player-multi` two-media-track composite and
   only. Export renders the primary media track; audio tracks are mixed in
   preview.
 - No zoom or transition rendering in preview or export. Cursor samples and
-  clicks are recorded beside a recording and stored per project source, but
-  there are no zoom regions or anchor resolution yet.
+  clicks are recorded beside a recording and stored per project source. Zoom
+  regions persist in the project and `scene` resolves the cursor-followed
+  `{scale, centre, viewport}`, but the editor has no region controls and the
+  preview/export draw paths do not consume the resolver yet; transitions have
+  no model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -235,7 +240,8 @@ full player row.
   preview-audio FFmpeg adapter no longer caps the mix at three inputs.
 - Done: project schema v2 (`tracks` with kind/name/mute/hidden/lock/gain and
   clips) with a deterministic v1 migration into one media track; loading a v1
-  file never rewrites it. Undo/redo snapshots every track.
+  file never rewrites it. Schema v3 adds timeline zoom regions; v1 and v2 files
+  load unchanged. Undo/redo snapshots every track and its zoom regions.
 - Done: the editor edits and previews one active track (the first media track on
   open); `editor_state` is track-scoped and `scene` resolves the preview layer
   for that track. Export renders the primary media track.
@@ -494,25 +500,52 @@ written, tested and checked without a package-main-wide edit.
   locked; it now reports `cursor_samples`, `cursor_clicks` and `cursor_sidecar`,
   so the next hardware run validates the sampling path.
 
-#### Remaining
+#### Auto regions and anchor resolver — done
 
-- **Auto regions use Cap's rules as the reference:** a click opens a range from
-  300 ms before to 2.5 s after; ranges merge at a gap of ≤2.5 s; clicks in the
-  final second are ignored; a range stops 800 ms before the end; minimum 100 ms;
-  ranges land only in free space; whole milliseconds. Constants live in
-  `src/scene` with tests.
-- **The anchor follows the cursor:** cluster cursor positions inside the region
-  so the cluster fits the zoomed viewport, interpolate between clusters, clamp
-  the viewport to the frame edges. Distant clusters glide; scale and centre are
-  spring-smoothed with an instant option. A region without cursor samples
-  centres on the frame.
-- **No manual anchor picking.** Create a region (or auto-generate), drag edges,
-  set the amount (1.0–5.0), toggle instant/glide.
-- `scene` owns the pure resolver `{scale, centre, viewport}`; preview and export
-  consume the same result. Zoom is one GPU quad transform, no CPU resample.
+- Done: **Cap's auto-region rules.** `src/scene/zoom.odin` opens a click range
+  from 300 ms before to 2.5 s after, ignores clicks in the final second, stops
+  800 ms before the end, merges ranges whose gap is ≤2.5 s (the later end wins),
+  grows each merged range to at least 100 ms, places it only in free space and
+  floors times to whole milliseconds. `auto_zoom_regions` works in one time
+  base; `auto_zoom_regions_for_track` maps each source-time click through a
+  media track's clip speed into output time and applies the final-second and
+  end-clamp rules to that track's duration.
+- Done: **Timeline region storage.** `model.Zoom_Region` is an output-time
+  `{start, end, amount, instant}`; schema v3 writes optional `zoomRegions`, v1
+  and v2 load unchanged, and `timeline_clear`/`timeline_copy`/`timeline_clamp`
+  own the region list; `history` snapshots carry it too. Load clamps amounts to
+  1–5 and spans to at least 100 ms and the timeline duration, sorts by start and
+  caps the list at 256 regions; clamp and auto generation enforce the same cap,
+  and save/load reject a project above it instead of truncating.
+- Done: **The anchor follows the cursor.** `zoom_timeline_build` maps recorded
+  samples through the program layer into output time, greedily clusters them in
+  boxes sized to 50% × 70% of the zoomed viewport, and `zoom_at` returns
+  `{scale, centre, viewport}`. Cluster re-aims and the region entry/exit use a
+  deterministic critically damped step response (2 Hz); `instant` snaps instead.
+  The viewport derives from the travel-space centre and is always clamped inside
+  the frame; a region without usable samples centres on the frame.
+- Remaining: **No manual anchor picking.** Create a region (or auto-generate),
+  drag edges, set the amount (1.0–5.0), toggle instant/glide. The editor surface
+  and the preview/export draw path are not wired yet; currently a project can
+  carry regions but no UI creates them and nothing renders the resolved view.
+  Preview and export must consume the same `scene` result; zoom is one GPU quad
+  transform, no CPU resample.
 
 Done when a zoom region follows the recorded cursor identically in preview and
 export, and the player holds its frame budget with zoom active.
+
+Validation: `odin test src/model` 43/43, `odin test src/scene` 36/36,
+`odin test src/history` 11/11,
+`odin test tools/test-all -all-packages` 711/711, `check.ps1 -Tier 0` PASS (both
+vet lanes), `check.ps1 -Tier 1 -Headless` PASS (12 rows; export/export-cut
+unchanged), `-Only "commands,edit,export,export-cut"` PASS. The `export` default
+bench repeated green on wall (0.71 s median vs 0.745 baseline, −5%) and content
+(ab_diff/out_luma/rmse/audio unchanged), but `export/app cpu_s` reported
+0.047 s vs the 0.015625 s baseline; that metric also measured 0.047 s on two of
+the three runs that recorded the baseline, and this slice does not touch the
+export path, so it is recorded as baseline noise rather than re-saved.
+`player-multi` needs one unlocked-desktop pass; the desktop was locked for this
+run. The validation used the Release bench build.
 
 ### 4. Export polish
 

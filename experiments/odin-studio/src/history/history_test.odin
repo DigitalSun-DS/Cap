@@ -17,11 +17,13 @@ make_timeline :: proc() -> model.Timeline {
 test_snapshot_round_trips_names_and_ranges :: proc(t: ^testing.T) {
 	timeline := make_timeline()
 	defer model.timeline_clear(&timeline)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 2.5, amount = 2.5, instant = true})
 
 	snapshot := take(&timeline)
 	defer free(&snapshot)
 	testing.expect(t, len(snapshot.tracks) == 1, "the media track is captured")
 	testing.expect(t, len(snapshot.tracks[0].clips) == 2, "every clip is captured")
+	testing.expect(t, len(snapshot.zoom_regions) == 1, "zoom regions are captured")
 	testing.expect(
 		t,
 		raw_data(snapshot.tracks[0].clips[0].name) != raw_data(timeline.tracks[0].clips[0].name),
@@ -30,9 +32,11 @@ test_snapshot_round_trips_names_and_ranges :: proc(t: ^testing.T) {
 
 	timeline.tracks[0].clips[0].source_out = 1
 	timeline.tracks[0].clips[1].source_in = 2
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 3, end = 4, amount = 1.5})
 	testing.expect(t, snapshot.tracks[0].clips[0].source_out == 5, "the snapshot does not follow later edits")
 	testing.expect(t, snapshot.tracks[0].clips[1].source_in == 5, "every clip's range is frozen")
 	testing.expect(t, snapshot.tracks[0].clips[1].name == "second", "the snapshot keeps the original name")
+	testing.expect(t, len(snapshot.zoom_regions) == 1, "the snapshot does not follow later regions")
 
 	apply(&snapshot, &timeline)
 	testing.expect(t, len(snapshot.tracks) == 0, "apply consumes the snapshot")
@@ -40,6 +44,9 @@ test_snapshot_round_trips_names_and_ranges :: proc(t: ^testing.T) {
 	testing.expect(t, timeline.tracks[0].clips[0].source_out == 5, "apply restores the range")
 	testing.expect(t, timeline.tracks[0].clips[1].name == "second", "apply restores the name")
 	testing.expect(t, timeline.tracks[0].clips[1].speed == 2, "apply restores the speed")
+	testing.expect(t, len(timeline.zoom_regions) == 1, "apply restores the zoom regions")
+	testing.expect(t, timeline.zoom_regions[0].amount == 2.5, "apply restores the zoom amount")
+	testing.expect(t, timeline.zoom_regions[0].instant, "apply restores the instant flag")
 }
 
 @(test)

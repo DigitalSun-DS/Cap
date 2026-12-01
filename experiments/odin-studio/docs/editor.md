@@ -106,8 +106,8 @@ a plain running sum.
   reordering it; mute, hide and gain stay available.
 - **Add / remove tracks**: **+ Video**, **+ Audio** and **Remove track** in the
   project row. The last media lane cannot be removed, adding is capped at 8 media
-  and 12 audio lanes, and undo/redo restores the track list and clamps the active
-  lane to a real media track.
+  and 12 audio lanes, and undo/redo restores the track list and zoom regions, and
+  clamps the active lane to a real media track.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range of the active track's clip; there is no gap and later
   clips move because output offsets are derived. The minimum source span is
@@ -302,7 +302,7 @@ user chooses:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "name": "capture-20261126-190343",
   "sources": [
     {
@@ -332,6 +332,10 @@ user chooses:
         { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 6.0 }
       ]
     }
+  ],
+  "zoomRegions": [
+    { "start": 1.2, "end": 3.7, "amount": 2.0 },
+    { "start": 4.5, "end": 5.4, "amount": 1.6, "instant": true }
   ]
 }
 ```
@@ -340,8 +344,20 @@ user chooses:
 `muted`/`hidden`/`locked` appear when set. Every track's `clips` use the same
 `recordingSegment`/`timescale`/`start`/`end`/`name` shape. `version` 1 files
 with a flat top-level `clips` list still load: they migrate into one media track
-named `Video 1`, and the original file is never rewritten by the load. A
-project with no clips on any track, or with no media track, is rejected.
+named `Video 1`, and the original file is never rewritten by the load. Version 2
+files load as v3 with no zoom regions. A project with no clips on any track, or
+with no media track, is rejected.
+
+Zoom regions are timeline-level output seconds. `amount` clamps to 1.0–5.0;
+`instant` is optional and defaults to the spring glide. Times are clamped to at
+least 100 ms and to the timeline duration when a project loads, the list is
+sorted by start, and more than 256 regions is rejected on save or load. Clamp
+and auto generation enforce the same cap before a save can see it. `src/scene`
+generates the Cap-style
+regions from a recording's clicks, and `auto_zoom_regions_for_track` maps those
+source-time clicks through a media track's clip speeds into output time; its
+final-second and end-clamp rules use that track's duration, not a longer
+neighbouring lane.
 
 Paths are absolute. Relative source paths are resolved against the project file
 when loading. Sources may also carry `micPath`, `micStart`, `micDuration`,
@@ -563,7 +579,7 @@ editor-relevant cases.
 `odin test src/cursor` covers the capture sampler policy, the track bounds and
 clamp, the sidecar path and the JSON round trip. `odin test src/model` covers
 the pure per-track math, track removal/reorder,
-clip take/insert/move, project schema v2, the v1→v2 migration, the
+clip take/insert/move, project schema v3 (v1/v2 migration), the
 audio-only-project rejection and the playback clock/frame-selection rules.
 `odin test src/editor_state` covers timeline view math, the multi-lane layout
 and surface hit test, header zones, snapping, clip/track drag sessions, trim
@@ -577,7 +593,10 @@ their fixed messages, and the track add/remove/reorder, clip-move and
 locked-track guards with the active-track clamp. `odin test src/scene` pins the
 output-time layer plan (bottom-to-top, hidden tracks skipped), the program-track
 audio mapping (embedded, mic/system and audio tracks with gain/mute) and
-`track_segments`/export segments. `odin test src/player_state` pins queue
+`track_segments`/export segments, plus the zoom regions: Cap-style click
+padding/merge/free-space placement and the cursor-cluster anchor resolver
+(`scale`, `centre`, `viewport`) with spring and instant modes. `odin test
+src/player_state` pins queue
 selection, draining and stage matching, and `odin test src/preview_audio_engine`
 pins the session pump, audio slot activation and position, with a fake reader
 and a fake sink. `preview-audio-engine` at tier 1 runs the same pump over the
