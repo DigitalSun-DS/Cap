@@ -7,13 +7,14 @@ import "../model"
 tick_timeline :: proc(different_sources: bool) -> model.Timeline {
 	timeline: model.Timeline
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	if different_sources {
 		_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
-		_ = model.timeline_add_clip(&timeline, 0, 0, 4, 1)
-		_ = model.timeline_add_clip(&timeline, 1, 0, 4, 1)
+		_ = model.track_add_clip(track, 0, 0, 4, 1)
+		_ = model.track_add_clip(track, 1, 0, 4, 1)
 	} else {
-		_ = model.timeline_add_clip(&timeline, 0, 0, 4, 1)
-		_ = model.timeline_add_clip(&timeline, 0, 4, 8, 1)
+		_ = model.track_add_clip(track, 0, 0, 4, 1)
+		_ = model.track_add_clip(track, 0, 4, 8, 1)
 	}
 	return timeline
 }
@@ -28,10 +29,12 @@ tick_playing :: proc(anchor: f64, now: f64, pending: bool) -> Transport {
 test_tick_plan_is_inert_while_paused :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport: Transport
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, playhead = 1},
 		transport_time(1),
@@ -46,16 +49,18 @@ test_tick_plan_is_inert_while_paused :: proc(t: ^testing.T) {
 test_tick_plan_pauses_without_video_or_clip :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(0, 0, false)
 
-	plan := tick_plan(&timeline, transport, {has_video = false, active_clip = 0}, transport_time(0.1))
+	plan := tick_plan(track, timeline.sources[:], transport, {has_video = false, active_clip = 0}, transport_time(0.1))
 	testing.expect(t, plan.pause == .No_Video, "a missing video pauses")
 
-	plan = tick_plan(&timeline, transport, {has_video = true, active_clip = -1}, transport_time(0.1))
+	plan = tick_plan(track, timeline.sources[:], transport, {has_video = true, active_clip = -1}, transport_time(0.1))
 	testing.expect(t, plan.pause == .No_Clip, "a missing clip pauses")
 
 	plan = tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, player_error = true},
 		transport_time(0.1),
@@ -67,10 +72,12 @@ test_tick_plan_pauses_without_video_or_clip :: proc(t: ^testing.T) {
 test_tick_plan_prepares_a_source_cut_within_the_lead :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(1.7, 1.7, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, playhead = 1.7},
 		transport_time(1.7),
@@ -85,10 +92,12 @@ test_tick_plan_prepares_a_source_cut_within_the_lead :: proc(t: ^testing.T) {
 test_tick_plan_does_not_prepare_outside_the_lead_or_when_prepared :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(1.4, 1.4, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, playhead = 1.4},
 		transport_time(1.4),
@@ -97,7 +106,8 @@ test_tick_plan_does_not_prepare_outside_the_lead_or_when_prepared :: proc(t: ^te
 
 	prepared := Prepared_Run{valid = true, clip = 1, start = 4, end = 8}
 	plan = tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, playhead = 1.7, prepared = prepared},
 		transport_time(1.7),
@@ -109,6 +119,7 @@ test_tick_plan_does_not_prepare_outside_the_lead_or_when_prepared :: proc(t: ^te
 test_tick_plan_waits_for_a_pending_audio_start :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(0, 10, true)
 	input := Tick_Input {
 		has_video            = true,
@@ -119,11 +130,11 @@ test_tick_plan_waits_for_a_pending_audio_start :: proc(t: ^testing.T) {
 		audio_buffered       = 1,
 	}
 
-	plan := tick_plan(&timeline, transport, input, transport_time(10.01))
+	plan := tick_plan(track, timeline.sources[:], transport, input, transport_time(10.01))
 	testing.expect(t, !plan.start_audio, "a pending start waits for the minimum elapsed time")
 	testing.expect(t, plan.step.action == .Hold, "the playhead holds while audio is pending")
 
-	plan = tick_plan(&timeline, transport, input, transport_time(10.1))
+	plan = tick_plan(track, timeline.sources[:], transport, input, transport_time(10.1))
 	testing.expect(t, plan.start_audio, "a presented frame past the minimum starts audio")
 	testing.expect(t, plan.step.action == .Follow_Wall, "the released step follows the wall anchor")
 	testing.expect(t, abs(plan.step.playhead - 0.1) < 1e-9, "the wall playhead advances")
@@ -133,10 +144,12 @@ test_tick_plan_waits_for_a_pending_audio_start :: proc(t: ^testing.T) {
 test_tick_plan_starts_audio_at_the_max_wait :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(0, 20, true)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0},
 		transport_time(20.6),
@@ -149,10 +162,12 @@ test_tick_plan_starts_audio_at_the_max_wait :: proc(t: ^testing.T) {
 test_tick_plan_advances_a_contiguous_run :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(3.9, 0, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -171,11 +186,13 @@ test_tick_plan_advances_a_contiguous_run :: proc(t: ^testing.T) {
 test_tick_plan_uses_a_prepared_cut :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(3.9, 0, false)
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 1, start = 4, end = 8}
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -193,7 +210,8 @@ test_tick_plan_uses_a_prepared_cut :: proc(t: ^testing.T) {
 	testing.expect(t, plan.cut == .Use_Prepared, "a staged reader and audio session are used")
 
 	plan = tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -214,10 +232,12 @@ test_tick_plan_uses_a_prepared_cut :: proc(t: ^testing.T) {
 test_tick_plan_restarts_without_a_prepared_run :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(3.9, 0, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -236,11 +256,13 @@ test_tick_plan_finishes_at_the_last_clip :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 4, 1)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 4, 1)
 	transport := tick_playing(3.9, 0, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -258,11 +280,13 @@ test_tick_plan_finishes_at_the_last_clip :: proc(t: ^testing.T) {
 test_tick_plan_passes_the_audio_restart_flag :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(1, 0, false)
 	transport_mark_restart(&transport, transport_time(0))
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -281,10 +305,12 @@ test_tick_plan_passes_the_audio_restart_flag :: proc(t: ^testing.T) {
 test_tick_plan_start_audio_advances_a_contiguous_run :: proc(t: ^testing.T) {
 	timeline := tick_timeline(false)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(3.9, 0, true)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -307,10 +333,12 @@ test_tick_plan_start_audio_advances_a_contiguous_run :: proc(t: ^testing.T) {
 test_tick_plan_prepares_then_uses_the_prepared_cut :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(1.7, 1.7, false)
 
 	first := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{has_video = true, active_clip = 0, playhead = 1.7},
 		transport_time(1.7),
@@ -326,7 +354,8 @@ test_tick_plan_prepares_then_uses_the_prepared_cut :: proc(t: ^testing.T) {
 		end       = first.prepare.end,
 	}
 	second := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,
@@ -345,10 +374,12 @@ test_tick_plan_prepares_then_uses_the_prepared_cut :: proc(t: ^testing.T) {
 test_tick_plan_never_prepares_at_the_cut_boundary :: proc(t: ^testing.T) {
 	timeline := tick_timeline(true)
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	transport := tick_playing(3.9, 0, false)
 
 	plan := tick_plan(
-		&timeline,
+		track,
+		timeline.sources[:],
 		transport,
 		{
 			has_video = true,

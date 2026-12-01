@@ -184,13 +184,13 @@ av_sync_sample :: proc(now: time.Time, audio_ms, video_ms: ^f64) -> bool {
 		audio_ms^ = max(audio_ms^, abs(position - elapsed) * 1000)
 		measured = true
 	}
-	if editor.active_clip >= 0 && editor.active_clip < len(editor.timeline.clips) &&
+	if editor.active_clip >= 0 && editor.active_clip < editor_clip_count() &&
 	   player_has_frame() &&
 	   time.duration_seconds(time.since(av_sync_video_anchor)) >= AV_SYNC_VIDEO_SETTLE_SECONDS {
-		if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok &&
-		   frame.layers[0].clip == editor.active_clip {
-			expected := frame.layers[0].source_time
-			video_ms^ = max(video_ms^, abs(player_presented_time() - expected) * 1000)
+		if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok {
+			if layer, visible := editor_frame_layer(frame); visible && layer.clip == editor.active_clip {
+				video_ms^ = max(video_ms^, abs(player_presented_time() - layer.source_time) * 1000)
+			}
 		}
 	}
 	return measured
@@ -217,11 +217,12 @@ av_sync_handle_clip_change :: proc(now: time.Time) {
 }
 
 av_sync_find_cut :: proc() -> bool {
-	for clip, index in editor.timeline.clips {
+	clips := editor_track_clips()
+	for clip, index in clips {
 		if index == 0 {
 			continue
 		}
-		previous := editor.timeline.clips[index - 1]
+		previous := clips[index - 1]
 		if previous.source == clip.source {
 			continue
 		}
@@ -236,7 +237,7 @@ av_sync_find_cut :: proc() -> bool {
 			continue
 		}
 		av_sync_cut_clip = index
-		av_sync_cut_boundary = model.timeline_clip_start(&editor.timeline, index)
+		av_sync_cut_boundary = model.track_clip_start(editor_track(), index)
 		return true
 	}
 	return false

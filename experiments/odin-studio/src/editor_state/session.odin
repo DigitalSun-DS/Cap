@@ -42,16 +42,21 @@ trim_begin :: proc(index: int, begin: bool, anchor: f64, clip: model.Timeline_Cl
 	}
 }
 
-trim_update :: proc(session: ^Trim_Session, timeline: ^model.Timeline, now: f64) -> Trim_Update {
-	if session.mode == .None || session.clip < 0 || session.clip >= len(timeline.clips) {
+trim_update :: proc(
+	session: ^Trim_Session,
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
+	now: f64,
+) -> Trim_Update {
+	if session.mode == .None || track == nil || session.clip < 0 || session.clip >= len(track.clips) {
 		return {}
 	}
 	delta := trim_delta(session.anchor, now, model.clip_speed(session.origin))
 	applied: bool
 	if session.mode == .Start {
-		applied = model.timeline_trim_start(timeline, session.clip, session.origin.source_in + delta)
+		applied = model.track_trim_start(track, sources, session.clip, session.origin.source_in + delta)
 	} else {
-		applied = model.timeline_trim_end(timeline, session.clip, session.origin.source_out + delta)
+		applied = model.track_trim_end(track, sources, session.clip, session.origin.source_out + delta)
 	}
 	if !applied && !session.changed {
 		return {}
@@ -59,14 +64,14 @@ trim_update :: proc(session: ^Trim_Session, timeline: ^model.Timeline, now: f64)
 	session.changed = true
 	if session.mode == .Start {
 		return {
-			source_time = timeline.clips[session.clip].source_in,
-			playhead    = model.timeline_clip_start(timeline, session.clip),
+			source_time = track.clips[session.clip].source_in,
+			playhead    = model.track_clip_start(track, session.clip),
 			changed     = true,
 		}
 	}
 	return {
-		source_time = timeline.clips[session.clip].source_out,
-		playhead    = model.timeline_clip_end(timeline, session.clip),
+		source_time = track.clips[session.clip].source_out,
+		playhead    = model.track_clip_end(track, session.clip),
 		changed     = true,
 	}
 }
@@ -89,25 +94,25 @@ run_continues :: proc(previous, next: model.Timeline_Clip) -> bool {
 		abs(next.source_in - previous.source_out) < 0.0005
 }
 
-run_span :: proc(timeline: ^model.Timeline, output: f64) -> (end: f64, last: int) {
-	index, _ := model.timeline_at(timeline, output)
-	if index < 0 || index >= len(timeline.clips) {
+run_span :: proc(track: ^model.Timeline_Track, output: f64) -> (end: f64, last: int) {
+	index, _ := model.track_at(track, output)
+	if index < 0 || index >= len(track.clips) {
 		return output, -1
 	}
-	end = model.timeline_clip_end(timeline, index)
+	end = model.track_clip_end(track, index)
 	last = index
-	for next_index := index + 1; next_index < len(timeline.clips); next_index += 1 {
-		if !run_continues(timeline.clips[next_index - 1], timeline.clips[next_index]) {
+	for next_index := index + 1; next_index < len(track.clips); next_index += 1 {
+		if !run_continues(track.clips[next_index - 1], track.clips[next_index]) {
 			break
 		}
-		end += model.clip_duration(timeline.clips[next_index])
+		end += model.clip_duration(track.clips[next_index])
 		last = next_index
 	}
 	return
 }
 
-run_end :: proc(timeline: ^model.Timeline, output: f64) -> f64 {
-	end, _ := run_span(timeline, output)
+run_end :: proc(track: ^model.Timeline_Track, output: f64) -> f64 {
+	end, _ := run_span(track, output)
 	return end
 }
 
@@ -118,20 +123,21 @@ Prepare_Candidate :: struct {
 }
 
 prepare_candidate :: proc(
-	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
 	output: f64,
 	active_clip: int,
 	lead := CUT_PREPARE_LEAD,
 ) -> (candidate: Prepare_Candidate, ok: bool) {
-	run, last := run_span(timeline, output)
+	run, last := run_span(track, output)
 	if run <= output || run - output > lead {
 		return {}, false
 	}
-	next := next_clip(timeline, last)
+	next := next_clip(track, sources, last)
 	if !next.ok || next.index <= active_clip || !boundary_at(next.start, run) {
 		return {}, false
 	}
-	return {clip = next.index, start = next.start, end = run_end(timeline, next.start)}, true
+	return {clip = next.index, start = next.start, end = run_end(track, next.start)}, true
 }
 
 Prepared_Run :: struct {
@@ -150,21 +156,22 @@ Cut_Action :: enum {
 }
 
 cut_action :: proc(
-	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
 	active_clip: int,
 	audio_run_end: f64,
 	prepared: Prepared_Run,
 	audio_active, staged_ready, pending_ready: bool,
 ) -> Cut_Action {
-	next := next_clip(timeline, active_clip)
+	next := next_clip(track, sources, active_clip)
 	if next.index < 0 {
 		return .Finish
 	}
 	if !next.ok {
 		return .Restart
 	}
-	clip := timeline.clips[active_clip]
-	following := timeline.clips[next.index]
+	clip := track.clips[active_clip]
+	following := track.clips[next.index]
 	if audio_active &&
 	   audio_run_end > next.start + CUT_BOUNDARY_TOLERANCE &&
 	   run_continues(clip, following) {

@@ -28,8 +28,8 @@ editor_sync_playhead :: proc() {
 	}
 	lower := 0.0
 	if editor.transport.playing && editor.active_clip >= 0 &&
-	   editor.active_clip < len(editor.timeline.clips) {
-		lower = model.timeline_clip_start(&editor.timeline, editor.active_clip)
+	   editor.active_clip < editor_clip_count() {
+		lower = model.track_clip_start(editor_track(), editor.active_clip)
 	}
 	position, ok := editor_state.playhead_sample(
 		editor.transport.playing,
@@ -53,7 +53,10 @@ editor_player_target :: proc(path: ^string, source_time: ^f64, speed: ^f64) -> b
 	if !ok {
 		return false
 	}
-	layer := frame.layers[0]
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		return false
+	}
 	source := &editor.timeline.sources[layer.source]
 	path^ = source.path
 	source_time^ = layer.source_time
@@ -70,7 +73,10 @@ editor_show_time :: proc(
 	if !ok {
 		return -1, 0
 	}
-	layer := frame.layers[0]
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		return -1, 0
+	}
 	clip_index = layer.clip
 	source_time = layer.source_time
 	editor_set_active_source(layer.source)
@@ -92,7 +98,7 @@ editor_show_time :: proc(
 }
 
 editor_scrub_to :: proc(x: f32) {
-	if editor.timeline_node == nil || len(editor.timeline.clips) == 0 {
+	if editor.timeline_node == nil || editor_clip_count() == 0 {
 		return
 	}
 	width := timeline_node_width()
@@ -104,7 +110,10 @@ editor_scrub_to :: proc(x: f32) {
 	if !ok {
 		return
 	}
-	layer := frame.layers[0]
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		return
+	}
 	editor_set_active_source(layer.source)
 	editor.active_clip = layer.clip
 	editor.playhead = t
@@ -119,7 +128,7 @@ editor_scrub_to :: proc(x: f32) {
 }
 
 editor_begin_scrub :: proc(x: f32) {
-	if len(editor.timeline.clips) == 0 {
+	if editor_clip_count() == 0 {
 		return
 	}
 	pause := editor_state.scrub_begin(&editor.scrub, editor.transport.playing)
@@ -141,7 +150,9 @@ editor_begin_scrub :: proc(x: f32) {
 			editor_show_scrub()
 		}
 		if frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
-			editor_refresh_thumb(frame.layers[0].source_time)
+			if layer, has_layer := editor_frame_layer(frame); has_layer {
+				editor_refresh_thumb(layer.source_time)
+			}
 		}
 	}
 }
@@ -152,7 +163,9 @@ editor_end_scrub :: proc() {
 	}
 	source_time := 0.0
 	if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok {
-		source_time = frame.layers[0].source_time
+		if layer, has_layer := editor_frame_layer(frame); has_layer {
+			source_time = layer.source_time
+		}
 	}
 	end := editor_state.scrub_end(&editor.scrub, time.now(), source_time)
 	_, _ = editor_show_time(editor.playhead, true, end.hold)
@@ -192,7 +205,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 }
 
 editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bool {
-	run_end := editor_state.run_end(&editor.timeline, output)
+	run_end := editor_state.run_end(editor_track(), output)
 	tracks := scene.audio_at(&editor.timeline, output, run_end)
 	if tracks.count == 0 {
 		preview_audio_stop()
@@ -203,9 +216,14 @@ editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bo
 		preview_audio_stop()
 		return false
 	}
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		preview_audio_stop()
+		return false
+	}
 	if !preview_audio_play(
 		tracks.tracks[:tracks.count],
-		frame.layers[0].speed,
+		layer.speed,
 		output,
 		max(run_end - output, 0.01),
 		wait,
@@ -225,7 +243,7 @@ editor_clear_prepared :: proc() {
 }
 
 editor_prepare_candidate :: proc(candidate: editor_state.Prepare_Candidate) {
-	clip := editor.timeline.clips[candidate.clip]
+	clip := editor_track_clips()[candidate.clip]
 	source := &editor.timeline.sources[clip.source]
 	tracks := scene.audio_at(&editor.timeline, candidate.start, candidate.end)
 	has_audio := tracks.count > 0
@@ -271,7 +289,7 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor_clear_prepared()
 	player_hold_clock(false)
 	duration := editor_duration()
-	if duration <= 0 || len(editor.timeline.clips) == 0 {
+	if duration <= 0 || editor_clip_count() == 0 {
 		diag_log("editor_play_from: empty timeline")
 		return
 	}
@@ -285,7 +303,10 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	if !ok {
 		return
 	}
-	layer := frame.layers[0]
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		return
+	}
 	set_source_start := time.tick_now()
 	editor_set_active_source(layer.source)
 	cut_timing_span("editor.set_active_source", set_source_start)
@@ -359,7 +380,7 @@ editor_toggle_play :: proc() {
 	diag_mark_ui()
 	diag_mark_stage(.Toggle_Play)
 	diag_log("editor_toggle_play playing=%v scrubbing=%v", editor.transport.playing, editor.scrubbing)
-	if len(editor.timeline.clips) == 0 {
+	if editor_clip_count() == 0 {
 		diag_log("editor_toggle_play: empty timeline")
 		return
 	}
@@ -413,11 +434,12 @@ editor_handoff :: proc() -> editor_state.Handoff {
 }
 
 editor_cut_observations :: proc() -> (staged_ready: bool, pending_ready: bool) {
-	next := editor_state.next_clip(&editor.timeline, editor.active_clip)
+	track := editor_track()
+	next := editor_state.next_clip(track, editor.timeline.sources[:], editor.active_clip)
 	if !editor.prepared.valid || !next.ok {
 		return
 	}
-	clip := editor.timeline.clips[next.index]
+	clip := track.clips[next.index]
 	source := &editor.timeline.sources[clip.source]
 	return player_staged_ready(source.path, clip.source_in),
 		!editor.prepared.has_audio || preview_audio_pending_ready()
@@ -426,7 +448,7 @@ editor_cut_observations :: proc() -> (staged_ready: bool, pending_ready: bool) {
 editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 	diag_log("editor_advance_playing clip=%d action=%v", editor.active_clip, action)
 	cut_timing_mark("editor.advance_playing clip=%d action=%v", editor.active_clip, action)
-	next := editor_state.next_clip(&editor.timeline, editor.active_clip)
+	next := editor_state.next_clip(editor_track(), editor.timeline.sources[:], editor.active_clip)
 	switch action {
 	case .Finish:
 		editor_state.transport_stop(&editor.transport)
@@ -447,7 +469,8 @@ editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 	case .Use_Prepared:
 		outcome := editor_state.activate_prepared(
 			editor_handoff(),
-			&editor.timeline,
+			editor_track(),
+			editor.timeline.sources[:],
 			editor.active_clip,
 			editor.prepared,
 		)
@@ -513,8 +536,10 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	if editor.transport.playing {
 		now := time.now()
 		staged_ready, pending_ready := editor_cut_observations()
+		track := editor_track()
 		plan := editor_state.tick_plan(
-			&editor.timeline,
+			track,
+			editor.timeline.sources[:],
 			editor.transport,
 			{
 				has_video = editor.video != nil,
@@ -556,8 +581,8 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			return
 		}
 
-		clip := editor.timeline.clips[editor.active_clip]
-		clip_start := model.timeline_clip_start(&editor.timeline, editor.active_clip)
+		clip := track.clips[editor.active_clip]
+		clip_start := model.track_clip_start(track, editor.active_clip)
 		clip_end := clip_start + model.clip_duration(clip)
 
 		if plan.has_prepare {
@@ -598,7 +623,8 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 
 	if editor.scrubbing {
 		frame, visible := scene.frame_at(&editor.timeline, editor.scrub_time)
-		if visible && !editor_scrub_exact_current(frame.layers[0].source_time) {
+		layer, has_layer := editor_frame_layer(frame)
+		if visible && has_layer && !editor_scrub_exact_current(layer.source_time) {
 			editor_state.scrub_reset_exact(&editor.scrub)
 			if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
 				if frame, frame_at, ok := decode_take_source(editor.active_source); ok {

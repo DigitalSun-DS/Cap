@@ -49,7 +49,9 @@ run_player_seek_test :: proc(
 	editor_show_time(target, true)
 	expected := 0.0
 	if frame, frame_ok := scene.frame_at(&editor.timeline, target); frame_ok {
-		expected = frame.layers[0].source_time
+		if layer, layer_ok := scene.layer_for_track(frame, editor.track); layer_ok {
+			expected = layer.source_time
+		}
 	}
 	start := time.now()
 	for time.duration_seconds(time.since(start)) < 2 {
@@ -114,7 +116,7 @@ player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
 }
 
 player_media_ready :: proc() -> bool {
-	return len(editor.timeline.clips) > 0 && editor.video != nil
+	return editor_clip_count() > 0 && editor.video != nil
 }
 
 player_ready :: proc() -> bool {
@@ -248,8 +250,9 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			preview_audio_position(),
 		)
 		expected_fps := 60.0
-		if editor.active_clip >= 0 && editor.active_clip < len(editor.timeline.clips) {
-			clip := editor.timeline.clips[editor.active_clip]
+		clips := editor_track_clips()
+		if editor.active_clip >= 0 && editor.active_clip < len(clips) {
+			clip := clips[editor.active_clip]
 			if clip.source >= 0 && clip.source < len(editor.timeline.sources) {
 				source_fps := editor.timeline.sources[clip.source].fps
 				if source_fps > 0 {
@@ -289,7 +292,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("lag_p95_ms", stats.lag[1])
 		harness.test_metric("lag_max_ms", stats.lag[3])
 		harness.test_metric("active_clip", f64(editor.active_clip))
-		harness.test_metric("clips", f64(len(editor.timeline.clips)))
+		harness.test_metric("clips", f64(editor_clip_count()))
 		harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
 		harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
 		if passed {

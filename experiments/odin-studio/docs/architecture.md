@@ -348,14 +348,14 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
-| `history` | undo/redo snapshots |
+| `history` | undo/redo snapshots over every track |
 | `job` | background job lifecycle and autosave policy |
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `model` | timeline model, project JSON and playback selection |
+| `model` | track timeline model, project JSON v2 with v1 migration, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |
@@ -374,7 +374,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/wav` | WAV header and sample count |
 | `render_check` | RGBA image comparison and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | output-time frame plan, audio track mapping and export segments |
+| `scene` | per-track output-time frame layers (bottom-to-top), audio track mapping and export segments |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |
@@ -453,7 +453,8 @@ PowerShell process, and a helper process would add a second failure mode.
   and repeat loop is `src/recorder/loop` (tier 0 plus `record-engine` at tier 1);
   the DXGI/WGC, miniaudio and FFmpeg adapters still need a tier-2 machine. Plan
   item 9 tracks the remaining adapters.
-- Preview/export parity now shares `scene.segments` for the clip-range mapping,
+- Preview/export parity now shares `scene.segments` for the primary media
+  track's clip-range mapping,
   so the old mirrored types cannot drift; pixel parity for transitions, camera
   and overlays still needs the compositor and a real-media export check. The
   `render` goldens cover the window layout and timeline, not playback: a

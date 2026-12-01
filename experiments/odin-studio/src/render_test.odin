@@ -36,13 +36,15 @@ render_two_clips :: proc() {
 	render_clear_editor()
 	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, true)
 	_ = model.timeline_add_source(&editor.timeline, "C:/media/outro.mp4", 3, 1280, 720, 30, false)
-	_ = model.timeline_add_clip(&editor.timeline, 0, 0, 4, 1, "Intro")
-	_ = model.timeline_add_clip(&editor.timeline, 1, 0.5, 3, 1, "Outro")
+	track := model.timeline_ensure_media_track(&editor.timeline)
+	editor.track = track
+	_ = model.timeline_add_clip(&editor.timeline, track, 0, 0, 4, 1, "Intro")
+	_ = model.timeline_add_clip(&editor.timeline, track, 1, 0.5, 3, 1, "Outro")
 	editor.selected = 0
 	editor.active_clip = 0
 	editor.playhead = 2
 	editor.view_start = 0
-	editor.view_seconds = model.timeline_duration(&editor.timeline)
+	editor.view_seconds = editor_duration()
 	editor_refresh_speed()
 	editor_update_labels()
 }
@@ -58,11 +60,11 @@ render_zoom :: proc() {
 
 render_trim :: proc() {
 	editor.selected = 0
-	editor.trim = editor_state.trim_begin(0, false, 4, editor.timeline.clips[0])
-	update := editor_state.trim_update(&editor.trim, &editor.timeline, 3.6)
+	editor.trim = editor_state.trim_begin(0, false, 4, editor_track_clips()[0])
+	update := editor_state.trim_update(&editor.trim, editor_track(), editor.timeline.sources[:], 3.6)
 	editor.playhead = update.playhead
 	editor.view_start = 0
-	editor.view_seconds = model.timeline_duration(&editor.timeline)
+	editor.view_seconds = editor_duration()
 	editor_update_labels()
 }
 

@@ -103,9 +103,11 @@ Consequences:
   directory.
 - Feature status is in [`README.md`](README.md) (Status); this file does not
   repeat the inventory.
-- The editor is still a single video track with a flat clip list: trim, split,
-  ripple delete, undo/redo, speed presets, scrub cache and audio-mastered
-  playback. That model is the starting point for the multi-track work below.
+- The editor edits one active media track with a per-track clip list: trim,
+  split, ripple delete, undo/redo (snapshotting every track), speed presets,
+  scrub cache and audio-mastered playback. Projects store ordered media and
+  audio tracks (schema v2, v1 migrates on load); multi-lane editing and the
+  multi-decoder compositor are the following items.
 
 ### Performance
 
@@ -130,8 +132,10 @@ rows, `render` and `--export-test` pass as recorded in
 
 ### Known limits
 
-- One video track: clips are a flat list, and preview decodes one source at a
-  time. Overlapping video tracks and per-track audio mixing do not exist yet.
+- One active media track: the project stores ordered media and audio tracks,
+  but the editor draws one lane and previews/edits the active track (the first
+  media track). Overlapping video tracks are not composited yet and export
+  renders the primary media track; audio tracks are mixed in preview.
 - No zoom or transition rendering in preview or export.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
@@ -196,15 +200,27 @@ benchmark shows the improvement on both adapters. The V1 measurement is the
 Intel UHD 630; the RTX 2060 was verified for the copy probe, not yet for the
 full player row.
 
-### 1. Multi-track timeline model
+### 1. Multi-track timeline model (in progress)
 
-- `model.Timeline` gains ordered `tracks` of kind media (video) or audio, each
-  with its own clip list, name, mute/hidden/locked state and gain.
-- Output time maps per track; `scene.frame_at` returns layers bottom-to-top with
-  their track; `scene.audio_at` returns per-track audio with gain/mute.
-- Project schema v2 with a migration from the flat clip list; autosave/undo
-  over the new shape.
-- Pure tests in `src/model` and `src/scene`.
+- Done: `model.Timeline` is an ordered `tracks` list of media (video) or audio
+  tracks, each with its own gapless clip list, name, mute/hidden/lock state and
+  gain. Per-track math is `track_at`, `track_clip_start`/`end` and
+  `track_duration`; `timeline_duration` is the longest media track, and a track
+  that ends early contributes no layer or audio after its end.
+- Done: `scene.frame_at` returns visible media layers bottom-to-top with their
+  track index (`top_layer`, `layer_for_track`), `track_segments`/`segments`
+  project a track for export, and `audio_at` mixes the primary media track's
+  embedded audio plus one entry per unmuted audio track with its gain. The
+  preview-audio FFmpeg adapter no longer caps the mix at three inputs.
+- Done: project schema v2 (`tracks` with kind/name/mute/hidden/lock/gain and
+  clips) with a deterministic v1 migration into one media track; loading a v1
+  file never rewrites it. Undo/redo snapshots every track.
+- Done: the editor edits and previews one active track (the first media track on
+  open); `editor_state` is track-scoped and `scene` resolves the preview layer
+  for that track. Export renders the primary media track.
+- Remaining: multi-lane timeline UI, add/remove/reorder tracks, clip moves
+  between tracks and the bounded multi-decoder compositor. The multi-track
+  export render plan is item 4.
 
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
@@ -287,8 +303,11 @@ Remaining:
 - Player acceptance robustness: the 60 s `drops=0` bar failed twice on run-to-run
   noise before a clean pass. Allow a small drop budget (for example one dropped
   frame) or run the acceptance twice and take the better result.
-- Retire the stale `scrub-ffmpeg/bench` case left in
-  `benchmarks/baseline-default.json`; it is ignored unless selected.
+- Retire the stale benchmark entries left in `benchmarks/baseline-default.json`:
+  `scrub-ffmpeg/bench`, and the `export`, `export-cut`, `player-cut` and
+  `av-sync-cut` cases whose recorded fixture is `sync-a-1080p60.mp4` while the
+  current rows use the tiny or cut-project fixture, so the comparison reports
+  INCOMPARABLE. Re-save only those cases after one measured run.
 
 ### 8. Packaging and docs
 

@@ -117,8 +117,9 @@ adopt_source_duration :: proc(timeline: ^model.Timeline, source_index: int, dura
 	}
 	changed := timeline.sources[source_index].duration != duration
 	timeline.sources[source_index].duration = duration
-	if len(timeline.clips) == 1 {
-		clip := &timeline.clips[0]
+	clips := model.timeline_media_clips(timeline)
+	if len(clips) == 1 {
+		clip := &clips[0]
 		if clip.source == source_index && clip.source_out <= 1.01 && clip.source_out != duration {
 			clip.source_out = duration
 			changed = true

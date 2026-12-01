@@ -11,9 +11,10 @@ expect_near :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 three_clips :: proc() -> model.Timeline {
 	timeline: model.Timeline
 	source := model.timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, false)
-	_ = model.timeline_add_clip(&timeline, source, 0, 2, 1)
-	_ = model.timeline_add_clip(&timeline, source, 4, 8, 1)
-	_ = model.timeline_add_clip(&timeline, source, 10, 13, 1)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, source, 0, 2, 1)
+	_ = model.track_add_clip(track, source, 4, 8, 1)
+	_ = model.track_add_clip(track, source, 10, 13, 1)
 	return timeline
 }
 
@@ -108,26 +109,27 @@ test_zoom_clamps_the_range_and_the_start :: proc(t: ^testing.T) {
 test_hit_finds_edges_bodies_and_misses :: proc(t: ^testing.T) {
 	timeline := three_clips()
 	defer model.timeline_clear(&timeline)
-	view := fit(model.timeline_duration(&timeline))
+	track := model.timeline_track(&timeline, 0)
+	view := fit(model.track_duration(track))
 	width := f32(800)
-	track := width - TIMELINE_INSET * 2
+	track_w := width - TIMELINE_INSET * 2
 
-	start_x := x_at(view, 0, track) + TIMELINE_INSET
-	body_x := x_at(view, 1, track) + TIMELINE_INSET
-	edge_x := x_at(view, 6, track) + TIMELINE_INSET
+	start_x := x_at(view, 0, track_w) + TIMELINE_INSET
+	body_x := x_at(view, 1, track_w) + TIMELINE_INSET
+	edge_x := x_at(view, 6, track_w) + TIMELINE_INSET
 
-	start_hit := hit(&timeline, view, start_x, width)
+	start_hit := hit(track, view, start_x, width)
 	testing.expect(t, start_hit.index == 0 && start_hit.edge == -1, "the first clip's start edge wins")
 
-	body_hit := hit(&timeline, view, body_x, width)
+	body_hit := hit(track, view, body_x, width)
 	testing.expect(t, body_hit.index == 0 && body_hit.edge == 0, "the middle of a clip is its body")
 
-	edge_hit := hit(&timeline, view, edge_x, width)
+	edge_hit := hit(track, view, edge_x, width)
 	testing.expect(t, edge_hit.index == 1 && edge_hit.edge == 1, "the end of the second clip wins its handle")
 
-	miss := hit(&timeline, view, 4000, width)
+	miss := hit(track, view, 4000, width)
 	testing.expect(t, miss.index == -1, "outside the track is a miss")
-	testing.expect(t, hit(&timeline, view, 0, 10).index == -1, "a track narrower than the inset is a miss")
+	testing.expect(t, hit(track, view, 0, 10).index == -1, "a track narrower than the inset is a miss")
 }
 
 @(test)

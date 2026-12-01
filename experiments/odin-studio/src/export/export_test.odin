@@ -29,9 +29,10 @@ test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
 	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, false)
 	_ = model.timeline_add_source(&timeline, "c.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_clip(&timeline, 0, 1, 3, 1)
-	_ = model.timeline_add_clip(&timeline, 1, 0, 2, 2)
-	_ = model.timeline_add_clip(&timeline, 2, 0.5, 4.5, 0.5)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 1, 3, 1)
+	_ = model.timeline_add_clip(&timeline, track, 1, 0, 2, 2)
+	_ = model.timeline_add_clip(&timeline, track, 2, 0.5, 4.5, 0.5)
 
 	graph := test_graph(t, &timeline)
 	defer delete(graph)
@@ -50,8 +51,9 @@ test_filter_graph_splits_two_sources_into_clips :: proc(t: ^testing.T) {
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
 	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_clip(&timeline, 0, 1, 3, 1)
-	_ = model.timeline_add_clip(&timeline, 1, 2, 4, 0.5)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 1, 3, 1)
+	_ = model.timeline_add_clip(&timeline, track, 1, 2, 4, 0.5)
 
 	graph := test_graph(t, &timeline)
 	defer delete(graph)
@@ -68,7 +70,8 @@ test_filter_graph_guards_invalid_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 2, 0)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 2, 0)
 
 	graph := test_graph(t, &timeline)
 	defer delete(graph)
@@ -105,9 +108,10 @@ test_segments_output_duration_sums_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 2, 1)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 4, 2)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 1, 0.5)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 2, 1)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 4, 2)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 1, 0.5)
 
 	segments, ok := scene.segments(&timeline)
 	testing.expect(t, ok, "the timeline projects segments")

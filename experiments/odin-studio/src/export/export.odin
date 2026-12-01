@@ -212,8 +212,11 @@ render_controlled :: proc(
 	view_clips := make([dynamic]model.Timeline_Clip, len(clips), context.allocator)
 	defer delete(view_clips)
 	copy(view_clips[:], clips)
+	view_tracks := make([dynamic]model.Timeline_Track, 1, context.allocator)
+	defer delete(view_tracks)
+	view_tracks[0] = {kind = .Media, clips = view_clips}
 
-	segments, segments_ok := scene.segments(&model.Timeline{sources = view_sources, clips = view_clips})
+	segments, segments_ok := scene.segments(&model.Timeline{sources = view_sources, tracks = view_tracks})
 	defer delete(segments)
 	if !segments_ok {
 		return false, fmt.aprintf("the timeline has no exportable segments")

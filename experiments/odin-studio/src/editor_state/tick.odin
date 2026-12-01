@@ -40,7 +40,8 @@ Tick_Plan :: struct {
 }
 
 tick_plan :: proc(
-	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
 	transport: Transport,
 	input: Tick_Input,
 	now: time.Time,
@@ -53,7 +54,7 @@ tick_plan :: proc(
 		plan.pause = .No_Video
 		return plan
 	}
-	if input.active_clip < 0 || input.active_clip >= len(timeline.clips) {
+	if track == nil || input.active_clip < 0 || input.active_clip >= len(track.clips) {
 		plan.pause = .No_Clip
 		return plan
 	}
@@ -63,7 +64,7 @@ tick_plan :: proc(
 	}
 
 	if !input.prepared.valid {
-		if candidate, ok := prepare_candidate(timeline, input.playhead, input.active_clip); ok {
+		if candidate, ok := prepare_candidate(track, sources, input.playhead, input.active_clip); ok {
 			plan.prepare = candidate
 			plan.has_prepare = true
 		}
@@ -80,8 +81,8 @@ tick_plan :: proc(
 		eof = input.audio_eof,
 	})
 
-	clip_start := model.timeline_clip_start(timeline, input.active_clip)
-	clip_end := clip_start + model.clip_duration(timeline.clips[input.active_clip])
+	clip_start := model.track_clip_start(track, input.active_clip)
+	clip_end := clip_start + model.clip_duration(track.clips[input.active_clip])
 	audio_active := input.audio_active || plan.start_audio
 	plan.step = playhead_step({
 		audio_active = audio_active,
@@ -95,11 +96,12 @@ tick_plan :: proc(
 		clip_end = clip_end,
 		play_anchor = state.play_anchor_output,
 		elapsed = elapsed,
-		duration = model.timeline_duration(timeline),
+		duration = model.track_duration(track),
 	})
 	if plan.step.action == .Advance {
 		plan.cut = cut_action(
-			timeline,
+			track,
+			sources,
 			input.active_clip,
 			input.audio_run_end,
 			input.prepared,

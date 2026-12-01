@@ -7,8 +7,23 @@ shared output→source projection in `src/scene/` (`scene.segments`).
 ## Model
 
 A project has one or more **sources** (MP4 files) and an ordered list of
-**clips**. A clip references a source and stores a half-open source range plus a
-playback speed:
+**tracks**. A track is a media (video) track or an audio track and owns an
+ordered clip list, a name, mute/hidden/lock state and (for audio) a gain:
+
+```odin
+Timeline_Track :: struct {
+	name:   string,
+	kind:   Track_Kind, // .Media or .Audio
+	clips:  [dynamic]Timeline_Clip,
+	muted:  bool,
+	hidden: bool,
+	locked: bool,
+	gain:   f32,
+}
+```
+
+A clip references a source and stores a half-open source range plus a playback
+speed:
 
 ```odin
 Timeline_Clip :: struct {
@@ -20,8 +35,8 @@ Timeline_Clip :: struct {
 }
 ```
 
-The timeline is gapless: clip output positions are derived from the order, not
-stored. For clip `i`:
+Each track is gapless: clip output positions are derived from the order inside
+that track, not stored. For clip `i` on a track:
 
 ```text
 duration_i = (source_out_i - source_in_i) / speed_i
@@ -29,36 +44,54 @@ start_i    = sum(duration_0 .. duration_(i-1))
 source(t)  = source_in_i + (t - start_i) * speed_i
 ```
 
-A playhead is global output time. `timeline_at` finds the clip containing that
-time and returns the source time; at exactly a clip boundary the next clip wins.
-The last frame of the timeline maps to `source_out` of the last clip.
+Tracks all start at output zero; track order is composite order for media
+tracks (first media track is the bottom layer) and mix order for audio tracks.
+`timeline_duration` is the longest media track. A track that ends earlier than
+the program simply has no layer/audio after its end, so a shorter upper track
+reveals the track below it.
 
-This matches the Rust `TimelineSegment` math (`(end - start) / timescale`) and
-the derived `clipTimelineOffsets`. Transitions and fullscreen text holds are not
-implemented, so output offsets are a plain running sum.
+A playhead is global output time. `track_at` finds the clip containing that time
+on one track and returns the source time; at exactly a clip boundary the next
+clip wins. `scene.frame_at` returns every visible media track's layer
+bottom-to-top (with its `track` index), `scene.layer_for_track` selects the
+active editor track and `scene.top_layer` the topmost one.
+`scene.audio_at` returns the embedded audio of the primary media track plus one
+track per unmuted audio track, each with its gain.
+
+The editor currently edits and previews one **active track** (the first media
+track on open). Multi-lane editing, drag between tracks and multi-decoder
+compositing are the following milestones; the project model and the scene
+projection already carry the tracks.
+
+Transitions and fullscreen text holds are not implemented, so output offsets are
+a plain running sum.
 
 ## Editing
 
 - **Seek / scrub**: click or drag inside the track. During a drag the preview
   holds the paused player frame, then shows exact decoded frames at the drawn
   preview size; release commits one exact `player_show` seek after the player
-  presents the final position.
+  presents the final position. The scrub resolves the layer for the active track
+  at that time.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
-  writes the source range; there is no gap and later clips move because output
-  offsets are derived. The minimum source span is 0.1 s (Rust also has a
-  zoom-dependent 20 px floor and transition clearance).
-- **Split**: `S` or the Split button cuts at the playhead. The boundary source
-  time becomes the first clip's `source_out` and the second clip's `source_in`.
-  Splits closer than the minimum span to either edge are rejected.
+  writes the source range of the active track's clip; there is no gap and later
+  clips move because output offsets are derived. The minimum source span is
+  0.1 s (Rust also has a zoom-dependent 20 px floor and transition clearance).
+- **Split**: `S` or the Split button cuts the active track at the playhead. The
+  boundary source time becomes the first clip's `source_out` and the second
+  clip's `source_in`. Splits closer than the minimum span to either edge are
+  rejected.
 - **Delete**: `Delete`, Backspace or the Delete button removes the selected clip
-  and closes the gap (ripple delete). The last remaining clip cannot be deleted,
-  matching Rust's guard.
+  from the active track and closes the gap (ripple delete). The last remaining
+  clip of that track cannot be deleted, matching Rust's guard.
 - **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
-  Snapshots contain the clip list only, capped at 64 entries, and live in
-  `src/history` (`Stack`). An edit pushes its snapshot at pointer-down and clears
-  redo only when the edit commits; a cancelled trim or a rejected split drops the
-  snapshot and keeps redo. Playhead and selection are not restored; they are
-  clamped to the new timeline. The headless `edit` runner uses the same stack.
+  Snapshots contain every track with its clip list, name and mute/hidden/lock/
+  gain state, capped at 64 entries, and live in `src/history` (`Stack`). An edit
+  pushes its snapshot at pointer-down and clears redo only when the edit
+  commits; a cancelled trim or a rejected split drops the snapshot and keeps
+  redo. Playhead and selection are not restored; they are clamped to the new
+  timeline. The headless `edit` runner uses the same stack.
+
 - **Project shortcuts**: `Ctrl+S` saves, `Ctrl+E` opens the export dialog and
   `Ctrl+O` opens a recording. The same actions are on the buttons. BUI's global
   bindings only fire when no widget has focus, so the timeline also handles the
@@ -84,11 +117,12 @@ Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
 widget. The node supplies the MF/DXVA reader adapter and the frame draw;
 `src/playback_engine` owns the worker, the open/seek/read pump and the frame
-queues. `scene.frame_at` maps the output playhead to the active source
-and layer; `editor_player_target`, `editor_show_time` and `editor_scrub_to`
-consume it instead of re-deriving the mapping. `scene.segments` maps the same
-timeline to clip ranges for export, and a parity test samples both projections at
-segment boundaries and midpoints.
+queues. `scene.frame_at` returns the visible media layers bottom-to-top and the
+editor draws the layer for its active track (`editor_frame_layer`);
+`editor_player_target`, `editor_show_time` and `editor_scrub_to` consume that
+layer instead of re-deriving the mapping.
+`scene.segments` maps the primary media track to clip ranges for export, and a
+parity test samples both projections at segment boundaries and midpoints.
 
 Playback:
 
@@ -231,7 +265,7 @@ user chooses:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "name": "capture-20261126-190343",
   "sources": [
     {
@@ -243,12 +277,34 @@ user chooses:
       "hasAudio": true
     }
   ],
-  "clips": [
-    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.0 },
-    { "recordingSegment": 0, "timescale": 1.0, "start": 3.0, "end": 6.0 }
+  "tracks": [
+    {
+      "kind": "media",
+      "name": "Video 1",
+      "gain": 1,
+      "clips": [
+        { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.0 },
+        { "recordingSegment": 0, "timescale": 1.0, "start": 3.0, "end": 6.0 }
+      ]
+    },
+    {
+      "kind": "audio",
+      "name": "Music",
+      "gain": 0.8,
+      "clips": [
+        { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 6.0 }
+      ]
+    }
   ]
 }
 ```
+
+`kind` is `media` or `audio`; `name` and `gain` are always written, and
+`muted`/`hidden`/`locked` appear when set. Every track's `clips` use the same
+`recordingSegment`/`timescale`/`start`/`end`/`name` shape. `version` 1 files
+with a flat top-level `clips` list still load: they migrate into one media track
+named `Video 1`, and the original file is never rewritten by the load. A
+project with no clips on any track is rejected.
 
 Paths are absolute. Relative source paths are resolved against the project file
 when loading. Sources may also carry `micPath`, `micStart`, `micDuration`,
@@ -408,9 +464,10 @@ source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
-`src/export/` renders the timeline with one FFmpeg `filter_complex`. It takes the
-clip ranges from `scene.segments` (the same projection preview samples with
-`frame_at`), opens one input per segment and builds:
+`src/export/` renders the primary media track with one FFmpeg
+`filter_complex`. It takes the clip ranges from `scene.segments` (the same
+projection preview samples with `frame_at`), opens one input per segment and
+builds:
 
 ```text
 [k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
@@ -447,7 +504,9 @@ so the export always has an AAC track.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a
-deliberate first export slice. The shared `scene.segments` projection keeps the
+deliberate first export slice. It renders the primary media track; upper video
+tracks, audio-track gain/mute and zoom join the shared `scene` render plan in
+the export-polish milestone. The shared `scene.segments` projection keeps the
 output→source mapping aligned with preview; transitions, camera and overlays
 still need the compositor.
 
@@ -456,15 +515,16 @@ still need the compositor.
 The full command catalogue is in [`../README.md`](../README.md); these are the
 editor-relevant cases.
 
-`odin test src/model` covers the pure math, the JSON round-trip (including
-relative source paths becoming absolute on save) and the playback clock and
-frame-selection rules. `odin test src/editor_state` covers timeline view math,
-hit testing, trim deltas and presets, the input-to-action mapping (press, motion,
-release, wheel and every key binding), the trim/scrub sessions, the playing tick
-plan (pause, prepare, audio start, playhead step and cut selection) and playback
-cut decisions, without a window. `odin test src/scene` pins the output-time
-layer plan, the output-run audio track mapping and export segments,
-`odin test src/player_state` pins queue
+`odin test src/model` covers the pure per-track math, project schema v2, the
+v1→v2 migration and the playback clock/frame-selection rules.
+`odin test src/editor_state` covers timeline view math, hit testing, trim
+deltas and presets (on the active track), the input-to-action mapping (press,
+motion, release, wheel and every key binding), the trim/scrub sessions, the
+playing tick plan (pause, prepare, audio start, playhead step and cut selection)
+and playback cut decisions, without a window. `odin test src/scene` pins the
+output-time layer plan (bottom-to-top, hidden tracks skipped), the output-run
+audio track mapping (embedded, mic/system and audio tracks with gain/mute) and
+`track_segments`/export segments. `odin test src/player_state` pins queue
 selection, draining and stage matching, and `odin test src/preview_audio_engine`
 pins the session pump, audio slot activation and position, with a fake reader
 and a fake sink. `preview-audio-engine` at tier 1 runs the same pump over the

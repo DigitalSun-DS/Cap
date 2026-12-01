@@ -67,9 +67,13 @@ export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 	if entry == nil {
 		return false, fmt.aprintf("no export job")
 	}
+	clips := model.timeline_media_clips(&entry.timeline)
+	if len(clips) == 0 {
+		return false, fmt.aprintf("nothing to export")
+	}
 	return export.render_controlled(
 		entry.timeline.sources[:],
-		entry.timeline.clips[:],
+		clips,
 		entry.engine.output,
 		cast(^export.Render_Control)control,
 		export_job_options,
@@ -111,7 +115,7 @@ export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool
 	}
 	export_job.control = {}
 	job.bind(&export_job.engine, export_job_port())
-	if len(timeline.clips) == 0 {
+	if len(model.timeline_media_clips(timeline)) == 0 {
 		job.shutdown(&export_job.engine)
 		return false, "nothing to export"
 	}
@@ -164,7 +168,8 @@ export_job_shutdown :: proc() {
 }
 
 export_timeline :: proc() {
-	#partial switch export.command(export_job_active(), len(editor.timeline.clips)) {
+	clip_count := len(model.timeline_media_clips(&editor.timeline))
+	#partial switch export.command(export_job_active(), clip_count) {
 	case .Cancel:
 		export_job_cancel()
 		set_status("Cancelling export…")

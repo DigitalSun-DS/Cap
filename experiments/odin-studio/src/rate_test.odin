@@ -33,7 +33,7 @@ run_video_rate_test :: proc(win: ^bui.BKWindow, path: string, speed: f64) {
 	}
 	editor.selected = 0
 	editor_set_speed(speed_preset_index(speed))
-	clip := editor.timeline.clips[0]
+	clip := editor_track_clips()[0]
 	fmt.println("rate-test speed", model.clip_speed(clip), "duration", editor_duration())
 	editor_play_from(0)
 	fmt.println("rate-test start video", player_presented_time(), "playhead", editor.playhead)
@@ -91,7 +91,7 @@ rate_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			bui.BK_window_quit()
 			return true
 		}
-		speed := model.clip_speed(editor.timeline.clips[0])
+		speed := model.clip_speed(editor_track_clips()[0])
 		wall_s := rate_test_ref_valid ? time.duration_seconds(time.since(rate_test_ref_time)) : 0
 		expected_s := speed * wall_s
 		rate_ratio := 0.0

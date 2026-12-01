@@ -22,10 +22,13 @@ change the Rust desktop app; it adds a parallel implementation under
     system audio with AAC mux. Capture feeds a bounded frame queue with a
     dedicated encoder worker, so an encoder stall does not stall capture;
     mic/loopback start offsets are aligned from their first callbacks.
-- **Editor** — multi-clip timeline with source-range clips, trimming, split,
-  delete, undo/redo, speed presets, a JPEG filmstrip plus warm MF/DXVA
-  exact-frame scrub texture cache (no CPU readback), preview audio for embedded tracks,
-  zoom/Fit, Play/Pause, project save/open (`.capodin.json`), opening Rust Cap
+- **Editor** — ordered media and audio tracks with source-range clips,
+  trimming, split, delete, undo/redo, speed presets, a JPEG filmstrip plus warm
+  MF/DXVA
+  exact-frame scrub texture cache (no CPU readback), preview audio for embedded
+  tracks and audio tracks,
+  zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v2 with a v1
+  migration), opening Rust Cap
   project directories (`recording-meta.json` plus an optional
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
   project directory. A finished recording loads automatically. A Cap project
@@ -33,6 +36,9 @@ change the Rust desktop app; it adds a parallel implementation under
   `.capodin.json`. Source-changing cuts stage the next reader and prebuffer the
   next audio session ahead of the boundary, so a prepared cut reopens neither
   side; preview follows the audio clock through play, pause and those cuts.
+  Editing and preview target one active track (the first media track) until the
+  multi-lane timeline lands; every track and its state survive save/open and
+  undo.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
   forces an encoder; export may use x264, while capture accepts only NVENC,
@@ -68,15 +74,19 @@ scaling, HDR and color-managed displays have not been exercised. A secure
 desktop (UAC), lock screen or exclusive fullscreen content can hide or block the
 overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale, and the
-cursor is burned in with no cursor effects or click metadata. Odin projects save
-as `.capodin.json`. Rust Cap project
+cursor is burned in with no cursor effects or click metadata. The timeline
+stores ordered media and audio tracks, but only the active media track has a
+lane, edits and a single-decoder preview; upper video tracks are not composited
+in preview yet and export renders the primary media track. Odin projects save
+as `.capodin.json` (v2; v1 files migrate on load). Rust Cap project
 directories open without being written back; **Save Cap…** writes a new
 display-only Cap project directory with the timeline clips, remapped recording
 segments and hardlinked or copied media. It points each segment's `mic` at the
 same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
 separate mic/system tracks and the other Cap tracks, and Save still writes
 `.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
-mixes embedded source audio with Cap microphone and system tracks; contiguous
+mixes the primary media track's embedded audio, any unmuted audio-track clips
+and Cap microphone and system tracks; contiguous
 same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a
 reader reopen. Preview video is a custom BUI node (`src/player.odin`):

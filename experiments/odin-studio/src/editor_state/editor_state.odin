@@ -74,13 +74,13 @@ Hit :: struct {
 	edge:  int,
 }
 
-hit :: proc(timeline: ^model.Timeline, view: View, x, width: f32) -> Hit {
+hit :: proc(track: ^model.Timeline_Track, view: View, x, width: f32) -> Hit {
 	track_w := width - TIMELINE_INSET * 2
-	if track_w <= 0 {
+	if track_w <= 0 || track == nil {
 		return {-1, 0}
 	}
-	for clip, index in timeline.clips {
-		start := model.timeline_clip_start(timeline, index)
+	for clip, index in track.clips {
+		start := model.track_clip_start(track, index)
 		end := start + model.clip_duration(clip)
 		x0 := x_at(view, start, track_w) + TIMELINE_INSET
 		x1 := x_at(view, end, track_w) + TIMELINE_INSET

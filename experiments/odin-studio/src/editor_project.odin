@@ -37,7 +37,8 @@ editor_load_recording :: proc(path: string, name: string = "") {
 		if clip_duration <= 0 {
 			clip_duration = 1
 		}
-		_ = model.timeline_add_clip(&editor.timeline, source_index, 0, clip_duration, 1)
+		editor.track = model.timeline_ensure_media_track(&editor.timeline)
+		_ = model.timeline_add_clip(&editor.timeline, editor.track, source_index, 0, clip_duration, 1)
 	}
 
 	editor.project_name = strings.clone(name)
@@ -79,16 +80,26 @@ editor_open_cap_project :: proc(path: string) {
 
 	editor_unload()
 	editor.timeline = timeline
+	editor.track = model.timeline_media_track(&editor.timeline)
+	if editor.track < 0 {
+		editor.track = 0
+	}
 	editor.project_name = name
 	editor.project_path = ""
 	editor.dirty = false
 	editor.selected = 0
 	editor.active_clip = 0
-	editor.active_source = editor.timeline.clips[0].source
+	editor.active_source = -1
+	if clips := editor_track_clips(); len(clips) > 0 {
+		editor.active_source = clips[0].source
+	}
 	editor.playhead = 0
 	editor.preview_media = -1
 	editor.did_fit = true
-	editor.waiting_duration = editor.timeline.sources[editor.active_source].duration <= 0
+	editor.waiting_duration =
+		editor.active_source >= 0 &&
+		editor.active_source < len(editor.timeline.sources) &&
+		editor.timeline.sources[editor.active_source].duration <= 0
 
 	editor_media_load(editor.active_source)
 	editor_set_active_source(editor.active_source)
@@ -119,16 +130,26 @@ editor_open_capodin_project :: proc(path: string) {
 	editor.timeline = timeline
 	_ = project_io.fill_missing_source_info(&editor.timeline, editor_probe_info)
 	model.timeline_clamp(&editor.timeline)
+	editor.track = model.timeline_media_track(&editor.timeline)
+	if editor.track < 0 {
+		editor.track = 0
+	}
 	editor.project_name = name
 	editor.project_path = strings.clone(path)
 	editor.dirty = false
 	editor.selected = 0
 	editor.active_clip = 0
-	editor.active_source = editor.timeline.clips[0].source
+	editor.active_source = -1
+	if clips := editor_track_clips(); len(clips) > 0 {
+		editor.active_source = clips[0].source
+	}
 	editor.playhead = 0
 	editor.preview_media = -1
 	editor.did_fit = true
-	editor.waiting_duration = editor.timeline.sources[editor.active_source].duration <= 0
+	editor.waiting_duration =
+		editor.active_source >= 0 &&
+		editor.active_source < len(editor.timeline.sources) &&
+		editor.timeline.sources[editor.active_source].duration <= 0
 
 	editor_media_load(editor.active_source)
 	editor_set_active_source(editor.active_source)

@@ -119,7 +119,7 @@ shortcut_action :: proc(combo: string) -> (Action, bool) {
 }
 
 timeline_action :: proc(
-	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
 	view: View,
 	drag: Drag_Mode,
 	event: Input_Event,
@@ -127,10 +127,10 @@ timeline_action :: proc(
 ) -> Action {
 	switch event.kind {
 	case .Press:
-		if event.button != 1 || len(timeline.clips) == 0 {
+		if event.button != 1 || track == nil || len(track.clips) == 0 {
 			return {}
 		}
-		target := hit(timeline, view, event.x, width)
+		target := hit(track, view, event.x, width)
 		if target.index < 0 {
 			return {kind = .Begin_Scrub, index = -1, x = event.x, handled = true}
 		}
@@ -152,7 +152,7 @@ timeline_action :: proc(
 			return {kind = .Trim_To, x = event.x, handled = true}
 		case .None:
 		}
-		target := hit(timeline, view, event.x, width)
+		target := hit(track, view, event.x, width)
 		return {kind = .Hover_Edge, index = target.index, edge = target.edge}
 	case .Release:
 		switch drag {

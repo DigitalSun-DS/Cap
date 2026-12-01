@@ -86,8 +86,9 @@ make_recorder :: proc() -> Handoff_Recorder {
 
 cut_timeline :: proc() -> model.Timeline {
 	timeline := source_timeline(2)
-	add_clip(&timeline, 0, 0, 4, 1)
-	add_clip(&timeline, 1, 1, 3, 1)
+	track := model.timeline_track(&timeline, 0)
+	add_clip(track, 0, 0, 4, 1)
+	add_clip(track, 1, 1, 3, 1)
 	return timeline
 }
 
@@ -95,10 +96,11 @@ cut_timeline :: proc() -> model.Timeline {
 test_activate_prepared_switches_audio_then_reader :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 1, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Activated, "the prepared run activates")
 	testing.expect(t, outcome.clip == 1, "the next clip becomes active")
 	testing.expect(t, outcome.start == 4, "the outcome carries the boundary")
@@ -116,11 +118,12 @@ test_activate_prepared_switches_audio_then_reader :: proc(t: ^testing.T) {
 test_audio_failure_restarts_without_switching :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	recorder.audio_ok = false
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 1, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Restarted, "a failed activation restarts")
 	testing.expect(t, recorder.count == 2, "only the failed audio and the restart run")
 	testing.expect(t, recorder.calls[0] == .Activate, "the audio was tried")
@@ -132,11 +135,12 @@ test_audio_failure_restarts_without_switching :: proc(t: ^testing.T) {
 test_reader_failure_restarts_after_activating_audio :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	recorder.switch_ok = false
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 1, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Restarted, "a failed reader switch restarts")
 	testing.expect(t, recorder.count == 3, "audio, switch and restart run")
 	testing.expect(t, recorder.calls[2] == .Restart, "the restart follows the failed switch")
@@ -147,10 +151,11 @@ test_reader_failure_restarts_after_activating_audio :: proc(t: ^testing.T) {
 test_video_only_run_anchors_the_clock_instead_of_audio :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	prepared := Prepared_Run{valid = true, has_audio = false, clip = 1, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Activated, "a video-only run activates")
 	testing.expect(t, recorder.count == 3, "stop, anchor and switch run")
 	testing.expect(t, recorder.calls[0] == .Stop, "the old audio stops")
@@ -162,10 +167,11 @@ test_video_only_run_anchors_the_clock_instead_of_audio :: proc(t: ^testing.T) {
 test_invalid_prepared_run_restarts :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	prepared := Prepared_Run{valid = false, has_audio = true, clip = 1, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Restarted, "an invalid prepared run restarts")
 	testing.expect(t, recorder.count == 1 && recorder.calls[0] == .Restart, "only the restart runs")
 	testing.expect(t, recorder.start == 4, "the restart happens at the next boundary")
@@ -175,10 +181,11 @@ test_invalid_prepared_run_restarts :: proc(t: ^testing.T) {
 test_mismatched_prepared_run_restarts :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 0, start = 4, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 0, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 0, prepared)
 	testing.expect(t, outcome.kind == .Restarted, "a prepared run for another clip restarts")
 	testing.expect(t, recorder.count == 1 && recorder.calls[0] == .Restart, "only the restart runs")
 	testing.expect(t, recorder.start == 4, "the restart happens at the next boundary")
@@ -188,53 +195,61 @@ test_mismatched_prepared_run_restarts :: proc(t: ^testing.T) {
 test_end_of_timeline_restarts_without_switching :: proc(t: ^testing.T) {
 	timeline := cut_timeline()
 	defer model.timeline_clear(&timeline)
+	track := model.timeline_track(&timeline, 0)
 	recorder := make_recorder()
 	prepared := Prepared_Run{valid = true, has_audio = true, clip = 2, start = 6, end = 6}
 
-	outcome := activate_prepared(recorder_handoff(&recorder), &timeline, 1, prepared)
+	outcome := activate_prepared(recorder_handoff(&recorder), track, timeline.sources[:], 1, prepared)
 	testing.expect(t, outcome.kind == .Restarted, "there is no next clip")
 	testing.expect(t, recorder.count == 1 && recorder.calls[0] == .Restart, "only the restart runs")
-	testing.expect(t, recorder.start == model.timeline_duration(&timeline), "the restart targets the end")
+	testing.expect(t, recorder.start == model.track_duration(track), "the restart targets the end")
 }
 
 @(test)
 test_next_clip_reports_the_boundary_and_the_last_clip :: proc(t: ^testing.T) {
 	timeline := source_timeline(2)
 	defer model.timeline_clear(&timeline)
-	add_clip(&timeline, 0, 0, 2, 1)
-	add_clip(&timeline, 1, 1, 3, 1)
+	track := model.timeline_track(&timeline, 0)
+	add_clip(track, 0, 0, 2, 1)
+	add_clip(track, 1, 1, 3, 1)
 
-	next := next_clip(&timeline, 0)
+	next := next_clip(track, timeline.sources[:], 0)
 	testing.expect(t, next.ok, "a valid next clip is usable")
 	testing.expect(t, next.index == 1, "the next index follows the active clip")
 	expect_near(t, next.start, 2, "the next boundary is the clip start")
 
-	last := next_clip(&timeline, 1)
+	last := next_clip(track, timeline.sources[:], 1)
 	testing.expect(t, last.index == -1 && !last.ok, "the last clip has no next clip")
 
 	empty: model.Timeline
 	defer model.timeline_clear(&empty)
-	missing := next_clip(&empty, 0)
+	empty_track := model.timeline_track(&empty, model.timeline_add_track(&empty, .Media))
+	missing := next_clip(empty_track, empty.sources[:], 0)
 	testing.expect(t, missing.index == -1 && !missing.ok, "an empty timeline has no next clip")
-	testing.expect(t, cut_action(&empty, 0, 0, {}, false, false, false) == .Finish, "an empty timeline finishes")
+	testing.expect(
+		t,
+		cut_action(empty_track, empty.sources[:], 0, 0, {}, false, false, false) == .Finish,
+		"an empty timeline finishes",
+	)
 }
 
 @(test)
 test_next_clip_requires_a_clip_longer_than_the_tolerance :: proc(t: ^testing.T) {
 	timeline := source_timeline(1)
 	defer model.timeline_clear(&timeline)
-	add_clip(&timeline, 0, 0, 2, 1)
-	add_clip(&timeline, 0, 2, 2 + CUT_BOUNDARY_TOLERANCE, 1)
+	track := model.timeline_track(&timeline, 0)
+	add_clip(track, 0, 0, 2, 1)
+	add_clip(track, 0, 2, 2 + CUT_BOUNDARY_TOLERANCE, 1)
 
-	short := next_clip(&timeline, 0)
+	short := next_clip(track, timeline.sources[:], 0)
 	testing.expect(t, short.index == 1 && !short.ok, "a clip exactly at the tolerance is not usable")
 	expect_near(t, short.start, 2, "the unusable boundary is still reported")
 
-	timeline.clips[1].source_out = 2 + CUT_BOUNDARY_TOLERANCE * 2
-	testing.expect(t, next_clip(&timeline, 0).ok, "a clip just longer than the tolerance is usable")
+	track.clips[1].source_out = 2 + CUT_BOUNDARY_TOLERANCE * 2
+	testing.expect(t, next_clip(track, timeline.sources[:], 0).ok, "a clip just longer than the tolerance is usable")
 
-	timeline.clips[1].source = 4
-	invalid := next_clip(&timeline, 0)
+	track.clips[1].source = 4
+	invalid := next_clip(track, timeline.sources[:], 0)
 	testing.expect(t, invalid.index == -1 && !invalid.ok, "a missing source has no usable next clip")
 }
 
@@ -245,8 +260,9 @@ test_boundary_tolerance_is_inclusive :: proc(t: ^testing.T) {
 
 	timeline := source_timeline(2)
 	defer model.timeline_clear(&timeline)
-	add_clip(&timeline, 0, 0, 2, 1)
-	add_clip(&timeline, 1, 0, 2, 1)
+	track := model.timeline_track(&timeline, 0)
+	add_clip(track, 0, 0, 2, 1)
+	add_clip(track, 1, 0, 2, 1)
 
 	prepared := Prepared_Run {
 		valid     = true,
@@ -257,14 +273,14 @@ test_boundary_tolerance_is_inclusive :: proc(t: ^testing.T) {
 	}
 	testing.expect(
 		t,
-		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Use_Prepared,
+		cut_action(track, timeline.sources[:], 0, 0, prepared, false, true, true) == .Use_Prepared,
 		"a prepared run at the tolerance is used",
 	)
 
 	prepared.start = 2 + CUT_BOUNDARY_TOLERANCE * 2
 	testing.expect(
 		t,
-		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Restart,
+		cut_action(track, timeline.sources[:], 0, 0, prepared, false, true, true) == .Restart,
 		"a prepared run past the tolerance restarts",
 	)
 }
@@ -273,29 +289,30 @@ test_boundary_tolerance_is_inclusive :: proc(t: ^testing.T) {
 test_next_clip_agrees_with_cut_action :: proc(t: ^testing.T) {
 	timeline := source_timeline(2)
 	defer model.timeline_clear(&timeline)
-	add_clip(&timeline, 0, 0, 2, 1)
-	add_clip(&timeline, 1, 0, 2, 1)
+	track := model.timeline_track(&timeline, 0)
+	add_clip(track, 0, 0, 2, 1)
+	add_clip(track, 1, 0, 2, 1)
 	prepared := Prepared_Run{valid = true, has_audio = false, clip = 1, start = 2, end = 4}
 
-	testing.expect(t, next_clip(&timeline, 0).ok, "the next clip is usable")
+	testing.expect(t, next_clip(track, timeline.sources[:], 0).ok, "the next clip is usable")
 	testing.expect(
 		t,
-		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Use_Prepared,
+		cut_action(track, timeline.sources[:], 0, 0, prepared, false, true, true) == .Use_Prepared,
 		"a usable next clip is used",
 	)
 
-	timeline.clips[1].source_out = CUT_BOUNDARY_TOLERANCE
-	testing.expect(t, !next_clip(&timeline, 0).ok, "the next clip is too short to use")
+	track.clips[1].source_out = CUT_BOUNDARY_TOLERANCE
+	testing.expect(t, !next_clip(track, timeline.sources[:], 0).ok, "the next clip is too short to use")
 	testing.expect(
 		t,
-		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Restart,
+		cut_action(track, timeline.sources[:], 0, 0, prepared, false, true, true) == .Restart,
 		"an unusable next clip restarts",
 	)
 
-	testing.expect(t, next_clip(&timeline, 1).index == -1, "the last clip has no next clip")
+	testing.expect(t, next_clip(track, timeline.sources[:], 1).index == -1, "the last clip has no next clip")
 	testing.expect(
 		t,
-		cut_action(&timeline, 1, 0, prepared, false, true, true) == .Finish,
+		cut_action(track, timeline.sources[:], 1, 0, prepared, false, true, true) == .Finish,
 		"the last clip finishes",
 	)
 }

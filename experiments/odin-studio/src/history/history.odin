@@ -8,8 +8,18 @@ SUITE_PATH :: "src/history"
 
 MAX_SNAPSHOTS :: 64
 
+Snapshot_Track :: struct {
+	name:   string,
+	kind:   model.Track_Kind,
+	clips:  []model.Timeline_Clip,
+	muted:  bool,
+	hidden: bool,
+	locked: bool,
+	gain:   f32,
+}
+
 Snapshot :: struct {
-	clips: []model.Timeline_Clip,
+	tracks: []Snapshot_Track,
 }
 
 Stack :: struct {
@@ -19,33 +29,63 @@ Stack :: struct {
 
 take :: proc(timeline: ^model.Timeline) -> Snapshot {
 	snapshot := Snapshot {
-		clips = make([]model.Timeline_Clip, len(timeline.clips)),
+		tracks = make([]Snapshot_Track, len(timeline.tracks)),
 	}
-	for clip, index in timeline.clips {
-		snapshot.clips[index] = clip
-		snapshot.clips[index].name = strings.clone(clip.name)
+	for &track, track_index in timeline.tracks {
+		captured := &snapshot.tracks[track_index]
+		captured.name = strings.clone(track.name)
+		captured.kind = track.kind
+		captured.muted = track.muted
+		captured.hidden = track.hidden
+		captured.locked = track.locked
+		captured.gain = track.gain
+		captured.clips = make([]model.Timeline_Clip, len(track.clips))
+		for clip, clip_index in track.clips {
+			captured.clips[clip_index] = clip
+			captured.clips[clip_index].name = strings.clone(clip.name)
+		}
 	}
 	return snapshot
 }
 
 free :: proc(snapshot: ^Snapshot) {
-	for clip in snapshot.clips {
-		delete(clip.name)
+	for &track in snapshot.tracks {
+		for clip in track.clips {
+			delete(clip.name)
+		}
+		delete(track.clips)
+		delete(track.name)
 	}
-	delete(snapshot.clips)
+	delete(snapshot.tracks)
 	snapshot^ = {}
 }
 
 apply :: proc(snapshot: ^Snapshot, timeline: ^model.Timeline) {
-	for clip in timeline.clips {
-		delete(clip.name)
+	for &track in timeline.tracks {
+		for clip in track.clips {
+			delete(clip.name)
+		}
+		delete(track.clips)
+		delete(track.name)
 	}
-	delete(timeline.clips)
-	timeline.clips = nil
-	for clip in snapshot.clips {
-		append(&timeline.clips, clip)
+	delete(timeline.tracks)
+	timeline.tracks = nil
+	for &captured in snapshot.tracks {
+		track := model.Timeline_Track {
+			name   = captured.name,
+			kind   = captured.kind,
+			muted  = captured.muted,
+			hidden = captured.hidden,
+			locked = captured.locked,
+			gain   = captured.gain,
+		}
+		for clip in captured.clips {
+			append(&track.clips, clip)
+		}
+		delete(captured.clips)
+		append(&timeline.tracks, track)
 	}
-	delete(snapshot.clips)
+	delete(snapshot.tracks)
 	snapshot^ = {}
 }
 

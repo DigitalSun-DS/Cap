@@ -97,8 +97,9 @@ editor_refresh_speed :: proc() {
 		return
 	}
 	index := 2
-	if editor.selected >= 0 && editor.selected < len(editor.timeline.clips) {
-		index = speed_preset_index(model.clip_speed(editor.timeline.clips[editor.selected]))
+	clips := editor_track_clips()
+	if editor.selected >= 0 && editor.selected < len(clips) {
+		index = speed_preset_index(model.clip_speed(clips[editor.selected]))
 	}
 	if int(bui.get_num(editor.speed_dropdown, "value")) != index {
 		bui.set_num(editor.speed_dropdown, "value", f64(index))
@@ -107,12 +108,13 @@ editor_refresh_speed :: proc() {
 
 editor_set_speed :: proc(preset: int) {
 	index := clamp(preset, 0, len(editor_state.PRESETS) - 1)
-	if editor.selected < 0 || editor.selected >= len(editor.timeline.clips) {
+	if editor.selected < 0 || editor.selected >= editor_clip_count() {
 		editor_refresh_speed()
 		set_status("Select a clip to change its speed")
 		return
 	}
-	clip := &editor.timeline.clips[editor.selected]
+	track := editor_track()
+	clip := &track.clips[editor.selected]
 	speed := editor_state.PRESETS[index]
 	if abs(model.clip_speed(clip^) - speed) < 0.0001 {
 		return
@@ -131,10 +133,11 @@ editor_set_speed :: proc(preset: int) {
 }
 
 editor_clip_source :: proc(index: int) -> ^model.Timeline_Source {
-	if index < 0 || index >= len(editor.timeline.clips) {
+	clips := editor_track_clips()
+	if index < 0 || index >= len(clips) {
 		return nil
 	}
-	source_index := editor.timeline.clips[index].source
+	source_index := clips[index].source
 	if source_index < 0 || source_index >= len(editor.timeline.sources) {
 		return nil
 	}
@@ -142,10 +145,11 @@ editor_clip_source :: proc(index: int) -> ^model.Timeline_Source {
 }
 
 editor_clip_name :: proc(index: int) -> string {
-	if index < 0 || index >= len(editor.timeline.clips) {
+	clips := editor_track_clips()
+	if index < 0 || index >= len(clips) {
 		return ""
 	}
-	clip := editor.timeline.clips[index]
+	clip := clips[index]
 	if clip.name != "" {
 		return clip.name
 	}
@@ -213,8 +217,8 @@ editor_zoom_center :: proc(factor: f64) {
 }
 
 editor_history_clamp :: proc() {
-	editor.selected = clamp(editor.selected, -1, len(editor.timeline.clips) - 1)
-	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
+	editor.selected = clamp(editor.selected, -1, editor_clip_count() - 1)
+	editor.active_clip = clamp(editor.active_clip, 0, editor_clip_count() - 1)
 	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 }
 
@@ -224,7 +228,7 @@ editor_push_undo :: proc() {
 
 editor_commit_edit :: proc() {
 	model.timeline_clamp(&editor.timeline)
-	if len(editor.timeline.clips) == 0 {
+	if editor_clip_count() == 0 {
 		editor.selected = -1
 		editor.active_clip = -1
 		editor.playhead = 0
@@ -237,8 +241,8 @@ editor_commit_edit :: proc() {
 		editor_invalidate_timeline()
 		return
 	}
-	editor.selected = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
-	editor.active_clip = clamp(editor.active_clip, 0, len(editor.timeline.clips) - 1)
+	editor.selected = clamp(editor.selected, 0, editor_clip_count() - 1)
+	editor.active_clip = clamp(editor.active_clip, 0, editor_clip_count() - 1)
 	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 	editor.dirty = true
 	editor.last_edit = time.now()
@@ -248,14 +252,14 @@ editor_commit_edit :: proc() {
 }
 
 editor_split_at_playhead :: proc() {
-	if len(editor.timeline.clips) == 0 {
+	if editor_clip_count() == 0 {
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
-	new_index, ok := model.timeline_split(&editor.timeline, editor.playhead)
+	new_index, ok := model.timeline_split(&editor.timeline, editor.track, editor.playhead)
 	if !ok {
 		history.stack_drop(&editor.undo)
 		set_status("Split needs the playhead inside a clip")
@@ -272,11 +276,11 @@ editor_split_at_playhead :: proc() {
 }
 
 editor_delete_selected :: proc() {
-	if editor.selected < 0 || editor.selected >= len(editor.timeline.clips) {
+	if editor.selected < 0 || editor.selected >= editor_clip_count() {
 		set_status("Select a clip to delete")
 		return
 	}
-	if len(editor.timeline.clips) <= 1 {
+	if editor_clip_count() <= 1 {
 		set_status("Keep at least one clip")
 		return
 	}
@@ -284,11 +288,11 @@ editor_delete_selected :: proc() {
 		editor_pause()
 	}
 	editor_push_undo()
-	if !model.timeline_delete(&editor.timeline, editor.selected) {
+	if !model.timeline_delete(&editor.timeline, editor.track, editor.selected) {
 		history.stack_drop(&editor.undo)
 		return
 	}
-	editor.active_clip = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
+	editor.active_clip = clamp(editor.selected, 0, editor_clip_count() - 1)
 	editor.selected = editor.active_clip
 	editor.playhead = min(editor.playhead, editor_duration())
 	history.clear_redo(&editor.redo)
@@ -339,14 +343,14 @@ editor_redo :: proc() {
 }
 
 editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
-	if index < 0 || index >= len(editor.timeline.clips) {
+	if index < 0 || index >= editor_clip_count() {
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	width := timeline_node_width()
-	editor.trim = editor_state.trim_begin(index, begin, timeline_time_at(x, width), editor.timeline.clips[index])
+	editor.trim = editor_state.trim_begin(index, begin, timeline_time_at(x, width), editor_track_clips()[index])
 	editor.selected = index
 	editor_push_undo()
 	editor.last_thumb = -1
@@ -359,14 +363,20 @@ editor_drag_trim :: proc(x: f32) {
 		return
 	}
 	width := timeline_node_width()
-	update := editor_state.trim_update(&editor.trim, &editor.timeline, timeline_time_at(x, width))
+	update := editor_state.trim_update(
+		&editor.trim,
+		editor_track(),
+		editor.timeline.sources[:],
+		timeline_time_at(x, width),
+	)
 	if !update.changed {
 		return
 	}
 	editor.playhead = update.playhead
 	editor.active_clip = editor.trim.clip
 	editor.scrub_time = update.source_time
-	editor_set_active_source(editor.timeline.clips[editor.trim.clip].source)
+	clips := editor_track_clips()
+	editor_set_active_source(clips[editor.trim.clip].source)
 
 	set := editor_active_thumbs()
 	if set != nil && thumbs.thumbs_ready(set) {
@@ -379,7 +389,7 @@ editor_drag_trim :: proc(x: f32) {
 			editor_show_video()
 		}
 		if time.since(editor.last_seek) > 100 * time.Millisecond {
-			src := &editor.timeline.sources[editor.timeline.clips[editor.trim.clip].source]
+			src := &editor.timeline.sources[clips[editor.trim.clip].source]
 			player_show(src.path, update.source_time, src.width, src.height)
 			editor.last_seek = time.now()
 		}
@@ -422,9 +432,10 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	bui.BUI_raster_round_rect(r, x, y, w, h, 4, &background[0])
 
 	duration := editor_duration()
-	if len(editor.timeline.clips) == 0 || duration <= 0 {
+	track := editor_track()
+	if track == nil || len(track.clips) == 0 || duration <= 0 {
 		message := "No recording loaded — record a clip or open one"
-		if len(editor.timeline.clips) > 0 {
+		if track != nil && len(track.clips) > 0 {
 			message = "Loading recording…"
 		}
 		size := f32(11)
@@ -451,8 +462,8 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 
 	bar_y := y + TIMELINE_TRACK_TOP
 	bar_h := f32(TIMELINE_TRACK_HEIGHT)
-	for clip, index in editor.timeline.clips {
-		start := model.timeline_clip_start(&editor.timeline, index)
+	for clip, index in track.clips {
+		start := model.track_clip_start(track, index)
 		end := start + model.clip_duration(clip)
 		if end < editor.view_start || start > view_end {
 			continue
@@ -530,7 +541,7 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 	}
 
 	action := editor_state.timeline_action(
-		&editor.timeline,
+		editor_track(),
 		editor_view(),
 		drag,
 		{

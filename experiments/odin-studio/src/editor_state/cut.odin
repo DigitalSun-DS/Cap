@@ -10,16 +10,20 @@ Next_Clip :: struct {
 	ok:    bool,
 }
 
-next_clip :: proc(timeline: ^model.Timeline, active: int) -> Next_Clip {
+next_clip :: proc(
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
+	active: int,
+) -> Next_Clip {
 	index := active + 1
-	if active < 0 || index >= len(timeline.clips) {
+	if track == nil || active < 0 || index >= len(track.clips) {
 		return {index = -1}
 	}
-	clip := timeline.clips[index]
-	if clip.source < 0 || clip.source >= len(timeline.sources) {
+	clip := track.clips[index]
+	if clip.source < 0 || clip.source >= len(sources) {
 		return {index = -1}
 	}
-	start := model.timeline_clip_start(timeline, index)
+	start := model.track_clip_start(track, index)
 	if model.clip_duration(clip) <= CUT_BOUNDARY_TOLERANCE {
 		return {index = index, start = start}
 	}
@@ -53,14 +57,15 @@ Handoff :: struct {
 
 activate_prepared :: proc(
 	handoff: Handoff,
-	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
+	sources: []model.Timeline_Source,
 	active_clip: int,
 	prepared: Prepared_Run,
 ) -> Prepared_Outcome {
-	candidate := next_clip(timeline, active_clip)
+	candidate := next_clip(track, sources, active_clip)
 	start := candidate.start
 	if candidate.index < 0 {
-		start = model.timeline_duration(timeline)
+		start = model.track_duration(track)
 	}
 	outcome := Prepared_Outcome {
 		kind  = .Restarted,
@@ -72,8 +77,8 @@ activate_prepared :: proc(
 		boundary_at(candidate.start, prepared.start)
 	activated := false
 	if usable {
-		next := timeline.clips[candidate.index]
-		source := &timeline.sources[next.source]
+		next := track.clips[candidate.index]
+		source := &sources[next.source]
 		audio_ok := true
 		if prepared.has_audio {
 			if handoff.activate_audio != nil {

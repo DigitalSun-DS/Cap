@@ -161,12 +161,13 @@ test_adopt_source_duration_extends_a_single_placeholder_clip :: proc(t: ^testing
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 1, 1)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 1, 1)
 
 	changed := adopt_source_duration(&timeline, 0, 12.5)
 	testing.expect(t, changed, "the probed duration is adopted")
 	testing.expect_value(t, timeline.sources[0].duration, 12.5)
-	testing.expect_value(t, timeline.clips[0].source_out, 12.5)
+	testing.expect_value(t, model.timeline_track(&timeline, track).clips[0].source_out, 12.5)
 }
 
 @(test)
@@ -174,14 +175,15 @@ test_adopt_source_duration_leaves_a_multi_clip_timeline_alone :: proc(t: ^testin
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 1, 1)
-	_ = model.timeline_add_clip(&timeline, 0, 1, 2, 1)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 1, 1)
+	_ = model.timeline_add_clip(&timeline, track, 0, 1, 2, 1)
 
 	changed := adopt_source_duration(&timeline, 0, 12.5)
 	testing.expect(t, changed, "the source duration changes")
 	testing.expect_value(t, timeline.sources[0].duration, 12.5)
-	testing.expect_value(t, timeline.clips[0].source_out, 1)
-	testing.expect_value(t, timeline.clips[1].source_out, 2)
+	testing.expect_value(t, model.timeline_track(&timeline, track).clips[0].source_out, 1)
+	testing.expect_value(t, model.timeline_track(&timeline, track).clips[1].source_out, 2)
 }
 
 @(test)
@@ -189,7 +191,8 @@ test_adopt_source_duration_ignores_invalid_input :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 60, true)
-	_ = model.timeline_add_clip(&timeline, 0, 0, 2, 1)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 0, 0, 2, 1)
 
 	testing.expect(t, !adopt_source_duration(&timeline, -1, 5), "a negative index is ignored")
 	testing.expect(t, !adopt_source_duration(&timeline, 1, 5), "an out-of-range index is ignored")
@@ -197,7 +200,7 @@ test_adopt_source_duration_ignores_invalid_input :: proc(t: ^testing.T) {
 	testing.expect(t, !adopt_source_duration(&timeline, 0, -2), "a negative duration is ignored")
 	testing.expect(t, !adopt_source_duration(&timeline, 0, 2), "the same duration changes nothing")
 	testing.expect_value(t, timeline.sources[0].duration, 2)
-	testing.expect_value(t, timeline.clips[0].source_out, 2)
+	testing.expect_value(t, model.timeline_track(&timeline, track).clips[0].source_out, 2)
 }
 
 @(test)
@@ -206,10 +209,11 @@ test_adopt_source_duration_does_not_extend_another_source_clip :: proc(t: ^testi
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "first.mp4", 0, 1920, 1080, 60, true)
 	_ = model.timeline_add_source(&timeline, "second.mp4", 2, 1920, 1080, 60, true)
-	_ = model.timeline_add_clip(&timeline, 1, 0, 1, 1)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, 1, 0, 1, 1)
 
 	changed := adopt_source_duration(&timeline, 0, 12.5)
 	testing.expect(t, changed, "the source duration changes")
 	testing.expect_value(t, timeline.sources[0].duration, 12.5)
-	testing.expect_value(t, timeline.clips[0].source_out, 1)
+	testing.expect_value(t, model.timeline_track(&timeline, track).clips[0].source_out, 1)
 }

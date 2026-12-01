@@ -148,7 +148,11 @@ export_truth :: proc(
 			fmt.eprintfln("export truth: the timeline has no frame at %.3f", at)
 			return {}, false
 		}
-		layer := frame.layers[0]
+		layer, has_layer := scene.layer_for_track(frame, model.timeline_media_track(timeline))
+		if !has_layer {
+			fmt.eprintfln("export truth: the media track has no layer at %.3f", at)
+			return {}, false
+		}
 		if layer.source < 0 || layer.source >= len(timeline.sources) {
 			fmt.eprintfln("export truth: frame at %.3f names source %d", at, layer.source)
 			return {}, false

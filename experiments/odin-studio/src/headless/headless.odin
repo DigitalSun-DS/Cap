@@ -38,10 +38,11 @@ run_project :: proc(path: string, keep := false) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	track := model.timeline_add_track(&timeline, .Media)
 	mid := clamp(duration * 0.5, 0, max(duration - model.MIN_CLIP_SECONDS, 0))
-	_ = model.timeline_add_clip(&timeline, source, 0, mid, 1)
+	_ = model.timeline_add_clip(&timeline, track, source, 0, mid, 1)
 	if duration > mid + model.MIN_CLIP_SECONDS {
-		_ = model.timeline_add_clip(&timeline, source, mid, duration, 1)
+		_ = model.timeline_add_clip(&timeline, track, source, mid, duration, 1)
 	}
 
 	project_path := harness.test_path("project-test.capodin.json")
@@ -62,10 +63,13 @@ run_project :: proc(path: string, keep := false) {
 		return
 	}
 	harness.test_metric("sources", f64(len(loaded.sources)))
-	harness.test_metric("clips", f64(len(loaded.clips)))
+	harness.test_metric("clips", f64(len(model.timeline_media_clips(&loaded))))
 	harness.test_metric("duration_s", model.timeline_duration(&loaded))
 	_ = harness.test_require(len(loaded.sources) == len(timeline.sources), "the source count changed")
-	_ = harness.test_require(len(loaded.clips) == len(timeline.clips), "the clip count changed")
+	_ = harness.test_require(
+		len(model.timeline_media_clips(&loaded)) == len(model.timeline_media_clips(&timeline)),
+		"the clip count changed",
+	)
 	_ = harness.test_require(abs(model.timeline_duration(&loaded) - model.timeline_duration(&timeline)) < 1e-6, "the duration changed")
 	harness.test_end()
 }
@@ -89,9 +93,10 @@ run_export :: proc(path: string, name := "export") {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	track := model.timeline_add_track(&timeline, .Media)
 	mid := duration * 0.5
-	_ = model.timeline_add_clip(&timeline, source, 0, mid, 1)
-	_ = model.timeline_add_clip(&timeline, source, mid, duration, 1)
+	_ = model.timeline_add_clip(&timeline, track, source, 0, mid, 1)
+	_ = model.timeline_add_clip(&timeline, track, source, mid, duration, 1)
 	export_timeline(&timeline)
 }
 
@@ -118,7 +123,7 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	defer delete(output)
 
 	started := time.now()
-	ok, err := export.render(timeline.sources[:], timeline.clips[:], output, headless_export_options)
+	ok, err := export.render(timeline.sources[:], model.timeline_media_clips(timeline), output, headless_export_options)
 	wall_s := time.duration_seconds(time.since(started))
 	if !harness.test_require(ok, "render: %s", err) {
 		delete(err)
@@ -469,11 +474,12 @@ run_edit :: proc(path: string) {
 	defer history.stack_clear(&redo)
 
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	track := model.timeline_add_track(&timeline, .Media)
 	full := min(duration, 3.0)
-	_ = model.timeline_add_clip(&timeline, source, 0, full, 1)
+	_ = model.timeline_add_clip(&timeline, track, source, 0, full, 1)
 
 	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.timeline_trim_end(&timeline, 0, full * 0.8), "trim the clip") {
+	if !harness.test_require(model.timeline_trim_end(&timeline, track, 0, full * 0.8), "trim the clip") {
 		harness.test_end()
 		return
 	}
@@ -485,12 +491,12 @@ run_edit :: proc(path: string) {
 
 	history.record(&undo, &redo, &timeline)
 	split_at := trimmed * 0.5
-	new_index, split_ok := model.timeline_split(&timeline, split_at)
+	new_index, split_ok := model.timeline_split(&timeline, track, split_at)
 	if !harness.test_require(split_ok && new_index == 1, "split at the playhead") {
 		harness.test_end()
 		return
 	}
-	if !harness.test_require(len(timeline.clips) == 2, "the split adds a clip") {
+	if !harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "the split adds a clip") {
 		harness.test_end()
 		return
 	}
@@ -500,23 +506,23 @@ run_edit :: proc(path: string) {
 	)
 
 	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.timeline_delete(&timeline, 1), "delete the selected clip") {
+	if !harness.test_require(model.timeline_delete(&timeline, track, 1), "delete the selected clip") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(timeline.clips) == 1, "the delete removes the clip")
+	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 1, "the delete removes the clip")
 
 	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the delete") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(timeline.clips) == 2, "undo restores the deleted clip")
+	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "undo restores the deleted clip")
 
 	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the split") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(timeline.clips) == 1, "undo merges the split")
+	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 1, "undo merges the split")
 	_ = harness.test_require(
 		abs(model.timeline_duration(&timeline) - trimmed) < 1e-6,
 		"undo restores the trimmed duration",
@@ -526,7 +532,7 @@ run_edit :: proc(path: string) {
 		harness.test_end()
 		return
 	}
-	if !harness.test_require(len(timeline.clips) == 2, "redo splits again") {
+	if !harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "redo splits again") {
 		harness.test_end()
 		return
 	}
@@ -546,16 +552,17 @@ run_edit :: proc(path: string) {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(loaded.clips) == 2, "the saved project keeps both clips")
+	loaded_clips := model.timeline_media_clips(&loaded)
+	_ = harness.test_require(len(loaded_clips) == 2, "the saved project keeps both clips")
 	_ = harness.test_require(
-		len(loaded.clips) == 2 &&
-		abs(loaded.clips[0].source_in) < 1e-9 &&
-		abs(loaded.clips[0].source_out - split_at) < 1e-6 &&
-		abs(loaded.clips[1].source_in - split_at) < 1e-6,
+		len(loaded_clips) == 2 &&
+		abs(loaded_clips[0].source_in) < 1e-9 &&
+		abs(loaded_clips[0].source_out - split_at) < 1e-6 &&
+		abs(loaded_clips[1].source_in - split_at) < 1e-6,
 		"the saved ranges survive the round trip",
 	)
 
-	harness.test_metric("clips", f64(len(timeline.clips)))
+	harness.test_metric("clips", f64(len(model.timeline_media_clips(&timeline))))
 	harness.test_metric("duration_s", model.timeline_duration(&timeline))
 	harness.test_metric("undo_depth", f64(len(undo.items)))
 	harness.test_metric("redo_depth", f64(len(redo.items)))
@@ -599,10 +606,10 @@ run_cap_project :: proc(path: string) {
 	}
 
 	harness.test_metric("sources", f64(len(timeline.sources)))
-	harness.test_metric("clips", f64(len(timeline.clips)))
+	harness.test_metric("clips", f64(len(model.timeline_media_clips(&timeline))))
 	harness.test_metric("duration_s", model.timeline_duration(&timeline))
 	_ = harness.test_require(len(timeline.sources) > 0, "the project has no sources")
-	_ = harness.test_require(len(timeline.clips) > 0, "the project has no clips")
+	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) > 0, "the project has no clips")
 	_ = harness.test_require(model.timeline_duration(&timeline) > 0, "the project has no duration")
 
 	for source, index in timeline.sources {
@@ -652,8 +659,9 @@ run_cap_write :: proc(source_path: string) {
 		first_out = second_in
 	}
 	second_out := min(3.0, duration)
-	_ = model.timeline_add_clip(&timeline, source, 0, first_out, 1)
-	_ = model.timeline_add_clip(&timeline, source, second_in, second_out, 1, "tail")
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = model.timeline_add_clip(&timeline, track, source, 0, first_out, 1)
+	_ = model.timeline_add_clip(&timeline, track, source, second_in, second_out, 1, "tail")
 
 	root := harness.test_path(fmt.tprintf("cap-write-%d", time.time_to_unix_nano(time.now())))
 	defer delete(root)
@@ -774,41 +782,42 @@ run_cap_write :: proc(source_path: string) {
 			loaded_media = resolved
 		}
 	}
+	loaded_clips := model.timeline_media_clips(&loaded)
 	_ = harness.test_require(
 		loaded_media != "" && placed_media != "" && strings.equal_fold(loaded_media, placed_media),
 		"sources.path: %s does not resolve to the written source",
 		(len(loaded.sources) == 1 ? loaded.sources[0].path : ""),
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2,
+		len(loaded_clips) == 2,
 		"clips: expected 2 clips, got %d",
-		len(loaded.clips),
+		len(loaded_clips),
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && abs(loaded.clips[0].source_in) < 1e-9,
+		len(loaded_clips) == 2 && abs(loaded_clips[0].source_in) < 1e-9,
 		"clips[0].source_in: expected 0",
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && abs(loaded.clips[0].source_out - first_out) < 1e-9,
+		len(loaded_clips) == 2 && abs(loaded_clips[0].source_out - first_out) < 1e-9,
 		"clips[0].source_out: expected %.6f",
 		first_out,
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && abs(loaded.clips[1].source_in - second_in) < 1e-9,
+		len(loaded_clips) == 2 && abs(loaded_clips[1].source_in - second_in) < 1e-9,
 		"clips[1].source_in: expected %.6f",
 		second_in,
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && abs(loaded.clips[1].source_out - second_out) < 1e-9,
+		len(loaded_clips) == 2 && abs(loaded_clips[1].source_out - second_out) < 1e-9,
 		"clips[1].source_out: expected %.6f",
 		second_out,
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && loaded.clips[0].name == "",
+		len(loaded_clips) == 2 && loaded_clips[0].name == "",
 		"clips[0].name: expected an empty name",
 	)
 	_ = harness.test_require(
-		len(loaded.clips) == 2 && loaded.clips[1].name == "tail",
+		len(loaded_clips) == 2 && loaded_clips[1].name == "tail",
 		"clips[1].name: expected \"tail\"",
 	)
 
@@ -824,7 +833,7 @@ run_cap_write :: proc(source_path: string) {
 	_ = harness.test_require(media_duration > 0, "the written media has no duration")
 	_ = harness.test_require(media_width == width && media_height == height, "the written media changed size")
 
-	harness.test_metric("clips", f64(len(loaded.clips)))
+	harness.test_metric("clips", f64(len(loaded_clips)))
 	harness.test_metric("sources", f64(len(loaded.sources)))
 	harness.test_metric("media_duration_s", media_duration)
 	harness.test_metric("audio", has_audio ? 1 : 0)

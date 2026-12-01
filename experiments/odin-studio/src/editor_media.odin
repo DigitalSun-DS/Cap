@@ -276,7 +276,10 @@ editor_request_scrub_frame :: proc() {
 	if !ok {
 		return
 	}
-	layer := frame.layers[0]
+	layer, has_layer := editor_frame_layer(frame)
+	if !has_layer {
+		return
+	}
 	source := &editor.timeline.sources[layer.source]
 	decode_request(
 		layer.source,

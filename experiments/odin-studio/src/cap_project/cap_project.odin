@@ -367,6 +367,10 @@ cap_project_load :: proc(path: string) -> (timeline: model.Timeline, name: strin
 		source = -1
 	}
 
+	media_track := model.timeline_track(
+		&importer.timeline,
+		model.timeline_add_track(&importer.timeline, .Media, "Video 1"),
+	)
 	if len(config.timeline.segments) == 0 {
 		for _, segment_index in segments {
 			source, source_err := cap_importer_source(&importer, segment_index)
@@ -378,7 +382,7 @@ cap_project_load :: proc(path: string) -> (timeline: model.Timeline, name: strin
 			if duration <= 0 {
 				continue
 			}
-			_ = model.timeline_add_clip(&importer.timeline, source, 0, duration, 1)
+			_ = model.track_add_clip(media_track, source, 0, duration, 1)
 		}
 	} else {
 		for clip in config.timeline.segments {
@@ -390,8 +394,8 @@ cap_project_load :: proc(path: string) -> (timeline: model.Timeline, name: strin
 				model.timeline_clear(&importer.timeline)
 				return {}, "", false, source_err
 			}
-			_ = model.timeline_add_clip(
-				&importer.timeline,
+			_ = model.track_add_clip(
+				media_track,
 				source,
 				clip.start,
 				clip.end,
@@ -401,7 +405,7 @@ cap_project_load :: proc(path: string) -> (timeline: model.Timeline, name: strin
 		}
 	}
 
-	if len(importer.timeline.clips) == 0 {
+	if model.timeline_clip_count(&importer.timeline) == 0 {
 		model.timeline_clear(&importer.timeline)
 		return {}, "", false, "the Cap project has no usable clips"
 	}
@@ -496,7 +500,7 @@ cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string)
 	if path == "" {
 		return false, "the project path is empty"
 	}
-	if len(timeline.clips) == 0 {
+	if model.timeline_clip_count(timeline) == 0 {
 		return false, "the timeline has no clips"
 	}
 	if os.exists(path) {
@@ -511,7 +515,8 @@ cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string)
 	source_count := len(timeline.sources)
 	used := make([]bool, source_count, context.temp_allocator)
 	source_paths := make([]string, source_count, context.temp_allocator)
-	for clip, clip_index in timeline.clips {
+	clips := model.timeline_media_clips(timeline)
+	for clip, clip_index in clips {
 		if clip.source < 0 || clip.source >= source_count {
 			return false, fmt.tprintf("clip %d references missing source %d", clip_index, clip.source)
 		}
@@ -570,10 +575,10 @@ cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string)
 
 	config_segments := make(
 		[]Cap_Writer_Timeline_Segment,
-		len(timeline.clips),
+		len(clips),
 		context.temp_allocator,
 	)
-	for clip, clip_index in timeline.clips {
+	for clip, clip_index in clips {
 		config_segments[clip_index] = Cap_Writer_Timeline_Segment {
 			recordingSegment = segment_of[clip.source],
 			timescale = model.clip_speed(clip),

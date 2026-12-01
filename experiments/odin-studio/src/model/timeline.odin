@@ -12,7 +12,12 @@ import "../jsonfile"
 SUITE_PATH :: "src/model"
 
 MIN_CLIP_SECONDS :: 0.1
-PROJECT_VERSION :: 1
+PROJECT_VERSION :: 2
+
+Track_Kind :: enum u8 {
+	Media,
+	Audio,
+}
 
 Timeline_Audio_Track :: struct {
 	path:     string,
@@ -41,9 +46,19 @@ Timeline_Clip :: struct {
 	name:       string,
 }
 
+Timeline_Track :: struct {
+	name:   string,
+	kind:   Track_Kind,
+	clips:  [dynamic]Timeline_Clip,
+	muted:  bool,
+	hidden: bool,
+	locked: bool,
+	gain:   f32,
+}
+
 Timeline :: struct {
 	sources: [dynamic]Timeline_Source,
-	clips:   [dynamic]Timeline_Clip,
+	tracks:  [dynamic]Timeline_Track,
 }
 
 clip_source_span :: proc(clip: Timeline_Clip) -> f64 {
@@ -65,45 +80,72 @@ clip_duration :: proc(clip: Timeline_Clip) -> f64 {
 	return clip_source_span(clip) / clip_speed(clip)
 }
 
-timeline_duration :: proc(timeline: ^Timeline) -> f64 {
+track_duration :: proc(track: ^Timeline_Track) -> f64 {
+	if track == nil {
+		return 0
+	}
 	total := 0.0
-	for clip in timeline.clips {
+	for clip in track.clips {
 		total += clip_duration(clip)
 	}
 	return total
 }
 
-timeline_clip_start :: proc(timeline: ^Timeline, index: int) -> f64 {
+timeline_duration :: proc(timeline: ^Timeline) -> f64 {
+	if timeline == nil {
+		return 0
+	}
+	total := 0.0
+	for &track in timeline.tracks {
+		if track.kind != .Media {
+			continue
+		}
+		total = max(total, track_duration(&track))
+	}
+	return total
+}
+
+track_clip_start :: proc(track: ^Timeline_Track, index: int) -> f64 {
+	if track == nil {
+		return 0
+	}
 	start := 0.0
-	for i in 0 ..< min(index, len(timeline.clips)) {
-		start += clip_duration(timeline.clips[i])
+	for i in 0 ..< min(index, len(track.clips)) {
+		start += clip_duration(track.clips[i])
 	}
 	return start
 }
 
-timeline_at :: proc(timeline: ^Timeline, output: f64) -> (index: int, source_time: f64) {
-	if len(timeline.clips) == 0 {
+track_clip_end :: proc(track: ^Timeline_Track, index: int) -> f64 {
+	if track == nil || index < 0 || index >= len(track.clips) {
+		return 0
+	}
+	return track_clip_start(track, index) + clip_duration(track.clips[index])
+}
+
+track_at :: proc(track: ^Timeline_Track, output: f64) -> (index: int, source_time: f64) {
+	if track == nil || len(track.clips) == 0 {
 		return -1, 0
 	}
 	remaining := max(output, 0)
-	for clip, i in timeline.clips {
+	for clip, i in track.clips {
 		duration := clip_duration(clip)
-		if remaining < duration || i == len(timeline.clips) - 1 {
-			local := clamp(remaining, 0, duration)
-			source_time = clip.source_in + local * clip_speed(clip)
+		if remaining < duration {
+			source_time = clip.source_in + remaining * clip_speed(clip)
 			return i, clamp(source_time, clip.source_in, clip.source_out)
 		}
 		remaining -= duration
 	}
-	last := len(timeline.clips) - 1
-	return last, timeline.clips[last].source_out
+	return -1, 0
 }
 
-timeline_clip_end :: proc(timeline: ^Timeline, index: int) -> f64 {
-	if index < 0 || index >= len(timeline.clips) {
-		return 0
+track_at_clamped :: proc(track: ^Timeline_Track, output: f64) -> (index: int, source_time: f64) {
+	index, source_time = track_at(track, output)
+	if index >= 0 || track == nil || len(track.clips) == 0 {
+		return index, source_time
 	}
-	return timeline_clip_start(timeline, index) + clip_duration(timeline.clips[index])
+	last := len(track.clips) - 1
+	return last, track.clips[last].source_out
 }
 
 timeline_add_source :: proc(
@@ -133,14 +175,95 @@ timeline_add_source :: proc(
 	return len(timeline.sources) - 1
 }
 
-timeline_add_clip :: proc(
-	timeline: ^Timeline,
+track_kind_name :: proc(kind: Track_Kind) -> string {
+	switch kind {
+	case .Media:
+		return "Video"
+	case .Audio:
+		return "Audio"
+	}
+	return "Track"
+}
+
+timeline_add_track :: proc(timeline: ^Timeline, kind: Track_Kind, name: string = "") -> int {
+	label := name
+	owned := false
+	if label == "" {
+		count := 0
+		for &track in timeline.tracks {
+			if track.kind == kind {
+				count += 1
+			}
+		}
+		label = fmt.aprintf("%s %d", track_kind_name(kind), count + 1)
+		owned = true
+	}
+	append(
+		&timeline.tracks,
+		Timeline_Track {
+			name = owned ? label : strings.clone(label),
+			kind = kind,
+			gain = 1,
+		},
+	)
+	return len(timeline.tracks) - 1
+}
+
+timeline_ensure_media_track :: proc(timeline: ^Timeline) -> int {
+	for &track, index in timeline.tracks {
+		if track.kind == .Media {
+			return index
+		}
+	}
+	return timeline_add_track(timeline, .Media)
+}
+
+timeline_track :: proc(timeline: ^Timeline, index: int) -> ^Timeline_Track {
+	if timeline == nil || index < 0 || index >= len(timeline.tracks) {
+		return nil
+	}
+	return &timeline.tracks[index]
+}
+
+timeline_media_track :: proc(timeline: ^Timeline) -> int {
+	if timeline == nil {
+		return -1
+	}
+	for &track, index in timeline.tracks {
+		if track.kind == .Media {
+			return index
+		}
+	}
+	return -1
+}
+
+timeline_media_clips :: proc(timeline: ^Timeline) -> []Timeline_Clip {
+	track := timeline_track(timeline, timeline_media_track(timeline))
+	if track == nil {
+		return nil
+	}
+	return track.clips[:]
+}
+
+timeline_clip_count :: proc(timeline: ^Timeline) -> int {
+	if timeline == nil {
+		return 0
+	}
+	total := 0
+	for &track in timeline.tracks {
+		total += len(track.clips)
+	}
+	return total
+}
+
+track_add_clip :: proc(
+	track: ^Timeline_Track,
 	source: int,
 	source_in, source_out, speed: f64,
 	name: string = "",
 ) -> int {
 	append(
-		&timeline.clips,
+		&track.clips,
 		Timeline_Clip {
 			source = source,
 			source_in = max(source_in, 0),
@@ -149,17 +272,34 @@ timeline_add_clip :: proc(
 			name = strings.clone(name),
 		},
 	)
-	return len(timeline.clips) - 1
+	return len(track.clips) - 1
 }
 
-timeline_clamp :: proc(timeline: ^Timeline) {
-	for &clip in timeline.clips {
-		if clip.source < 0 || clip.source >= len(timeline.sources) {
+timeline_add_clip :: proc(
+	timeline: ^Timeline,
+	track_index: int,
+	source: int,
+	source_in, source_out, speed: f64,
+	name: string = "",
+) -> int {
+	track := timeline_track(timeline, track_index)
+	if track == nil {
+		return -1
+	}
+	return track_add_clip(track, source, source_in, source_out, speed, name)
+}
+
+track_clamp :: proc(track: ^Timeline_Track, sources: []Timeline_Source) {
+	if track == nil {
+		return
+	}
+	for &clip in track.clips {
+		if clip.source < 0 || clip.source >= len(sources) {
 			clip.source = 0
 		}
 		source_duration := 0.0
-		if len(timeline.sources) > 0 {
-			source_duration = timeline.sources[clip.source].duration
+		if len(sources) > 0 {
+			source_duration = sources[clip.source].duration
 		}
 		clip.speed = normalize_speed(clip.speed)
 		minimum := MIN_CLIP_SECONDS * clip.speed
@@ -176,14 +316,26 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 			}
 		}
 	}
+	if track.kind == .Audio {
+		track.gain = clamp(track.gain, 0, 4)
+	}
 }
 
-timeline_split :: proc(timeline: ^Timeline, output: f64) -> (new_index: int, ok: bool) {
-	index, source_time := timeline_at(timeline, output)
+timeline_clamp :: proc(timeline: ^Timeline) {
+	if timeline == nil {
+		return
+	}
+	for &track in timeline.tracks {
+		track_clamp(&track, timeline.sources[:])
+	}
+}
+
+track_split :: proc(track: ^Timeline_Track, output: f64) -> (new_index: int, ok: bool) {
+	index, source_time := track_at(track, output)
 	if index < 0 {
 		return -1, false
 	}
-	clip := timeline.clips[index]
+	clip := track.clips[index]
 	minimum := MIN_CLIP_SECONDS * clip_speed(clip)
 	if source_time <= clip.source_in + minimum || source_time >= clip.source_out - minimum {
 		return -1, false
@@ -192,33 +344,46 @@ timeline_split :: proc(timeline: ^Timeline, output: f64) -> (new_index: int, ok:
 	right := clip
 	right.source_in = source_time
 	right.name = strings.clone(clip.name)
-	timeline.clips[index].source_out = source_time
+	track.clips[index].source_out = source_time
 
-	append(&timeline.clips, Timeline_Clip{})
-	for i := len(timeline.clips) - 1; i > index + 1; i -= 1 {
-		timeline.clips[i] = timeline.clips[i - 1]
+	append(&track.clips, Timeline_Clip{})
+	for i := len(track.clips) - 1; i > index + 1; i -= 1 {
+		track.clips[i] = track.clips[i - 1]
 	}
-	timeline.clips[index + 1] = right
+	track.clips[index + 1] = right
 	return index + 1, true
 }
 
-timeline_delete :: proc(timeline: ^Timeline, index: int) -> bool {
-	if index < 0 || index >= len(timeline.clips) {
+timeline_split :: proc(timeline: ^Timeline, track_index: int, output: f64) -> (new_index: int, ok: bool) {
+	return track_split(timeline_track(timeline, track_index), output)
+}
+
+track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
+	if track == nil || index < 0 || index >= len(track.clips) {
 		return false
 	}
-	delete(timeline.clips[index].name)
-	for i in index ..< len(timeline.clips) - 1 {
-		timeline.clips[i] = timeline.clips[i + 1]
+	delete(track.clips[index].name)
+	for i in index ..< len(track.clips) - 1 {
+		track.clips[i] = track.clips[i + 1]
 	}
-	pop(&timeline.clips)
+	pop(&track.clips)
 	return true
 }
 
-timeline_trim_start :: proc(timeline: ^Timeline, index: int, source_in: f64) -> bool {
-	if index < 0 || index >= len(timeline.clips) {
+timeline_delete :: proc(timeline: ^Timeline, track_index: int, index: int) -> bool {
+	return track_delete(timeline_track(timeline, track_index), index)
+}
+
+track_trim_start :: proc(
+	track: ^Timeline_Track,
+	sources: []Timeline_Source,
+	index: int,
+	source_in: f64,
+) -> bool {
+	if track == nil || index < 0 || index >= len(track.clips) {
 		return false
 	}
-	clip := &timeline.clips[index]
+	clip := &track.clips[index]
 	maximum := clip.source_out - MIN_CLIP_SECONDS * clip_speed(clip^)
 	next := clamp(source_in, 0, max(maximum, 0))
 	if abs(next - clip.source_in) < 1e-9 {
@@ -228,13 +393,30 @@ timeline_trim_start :: proc(timeline: ^Timeline, index: int, source_in: f64) -> 
 	return true
 }
 
-timeline_trim_end :: proc(timeline: ^Timeline, index: int, source_out: f64) -> bool {
-	if index < 0 || index >= len(timeline.clips) {
+timeline_trim_start :: proc(
+	timeline: ^Timeline,
+	track_index: int,
+	index: int,
+	source_in: f64,
+) -> bool {
+	return track_trim_start(timeline_track(timeline, track_index), timeline.sources[:], index, source_in)
+}
+
+track_trim_end :: proc(
+	track: ^Timeline_Track,
+	sources: []Timeline_Source,
+	index: int,
+	source_out: f64,
+) -> bool {
+	if track == nil || index < 0 || index >= len(track.clips) {
 		return false
 	}
-	clip := &timeline.clips[index]
+	clip := &track.clips[index]
 	minimum := clip.source_in + MIN_CLIP_SECONDS * clip_speed(clip^)
-	ceiling := timeline.sources[clip.source].duration
+	ceiling := 0.0
+	if clip.source >= 0 && clip.source < len(sources) {
+		ceiling = sources[clip.source].duration
+	}
 	if ceiling <= 0 {
 		ceiling = source_out
 	}
@@ -246,19 +428,56 @@ timeline_trim_end :: proc(timeline: ^Timeline, index: int, source_out: f64) -> b
 	return true
 }
 
+timeline_trim_end :: proc(
+	timeline: ^Timeline,
+	track_index: int,
+	index: int,
+	source_out: f64,
+) -> bool {
+	return track_trim_end(timeline_track(timeline, track_index), timeline.sources[:], index, source_out)
+}
+
 timeline_clear :: proc(timeline: ^Timeline) {
+	if timeline == nil {
+		return
+	}
 	for source in timeline.sources {
 		delete(source.path)
 		delete(source.name)
 		delete(source.mic.path)
 		delete(source.system.path)
 	}
-	for clip in timeline.clips {
-		delete(clip.name)
+	for &track in timeline.tracks {
+		for clip in track.clips {
+			delete(clip.name)
+		}
+		delete(track.clips)
+		delete(track.name)
 	}
 	delete(timeline.sources)
-	delete(timeline.clips)
+	delete(timeline.tracks)
 	timeline^ = {}
+}
+
+track_copy :: proc(destination: ^Timeline_Track, source: ^Timeline_Track) {
+	destination.name = strings.clone(source.name)
+	destination.kind = source.kind
+	destination.muted = source.muted
+	destination.hidden = source.hidden
+	destination.locked = source.locked
+	destination.gain = source.gain
+	for clip in source.clips {
+		append(
+			&destination.clips,
+			Timeline_Clip {
+				source = clip.source,
+				source_in = clip.source_in,
+				source_out = clip.source_out,
+				speed = clip.speed,
+				name = strings.clone(clip.name),
+			},
+		)
+	}
 }
 
 timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
@@ -289,17 +508,9 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 			},
 		)
 	}
-	for clip in source.clips {
-		append(
-			&destination.clips,
-			Timeline_Clip {
-				source = clip.source,
-				source_in = clip.source_in,
-				source_out = clip.source_out,
-				speed = clip.speed,
-				name = strings.clone(clip.name),
-			},
-		)
+	for &track in source.tracks {
+		append(&destination.tracks, Timeline_Track{})
+		track_copy(&destination.tracks[len(destination.tracks) - 1], &track)
 	}
 }
 
@@ -328,11 +539,22 @@ Project_Clip :: struct {
 	name:             string  `json:"name,omitempty"`,
 }
 
+Project_Track :: struct {
+	kind:   string         `json:"kind"`,
+	name:   string         `json:"name"`,
+	clips:  []Project_Clip `json:"clips"`,
+	muted:  bool           `json:"muted,omitempty"`,
+	hidden: bool           `json:"hidden,omitempty"`,
+	locked: bool           `json:"locked,omitempty"`,
+	gain:   f32            `json:"gain"`,
+}
+
 Project_File :: struct {
 	version: int             `json:"version"`,
 	name:    string          `json:"name"`,
 	sources: []Project_Source `json:"sources"`,
-	clips:   []Project_Clip   `json:"clips"`,
+	tracks:  []Project_Track `json:"tracks,omitempty"`,
+	clips:   []Project_Clip  `json:"clips,omitempty"`,
 }
 
 project_path_is_absolute :: proc(path: string) -> bool {
@@ -381,16 +603,42 @@ project_absolute_source :: proc(path: string, owned: ^[dynamic]string) -> string
 	return absolute
 }
 
+project_track_kind :: proc(kind: Track_Kind) -> string {
+	switch kind {
+	case .Media:
+		return "media"
+	case .Audio:
+		return "audio"
+	}
+	return "media"
+}
+
+project_parse_kind :: proc(text: string) -> (kind: Track_Kind, ok: bool) {
+	switch text {
+	case "", "media", "video":
+		return .Media, true
+	case "audio":
+		return .Audio, true
+	}
+	return .Media, false
+}
+
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
 	file := Project_File {
 		version = PROJECT_VERSION,
 		name    = name,
 		sources = make([]Project_Source, len(timeline.sources)),
-		clips   = make([]Project_Clip, len(timeline.clips)),
+		tracks  = make([]Project_Track, len(timeline.tracks)),
 	}
+	clip_total := 0
+	for &track in timeline.tracks {
+		clip_total += len(track.clips)
+	}
+	clip_storage := make([]Project_Clip, clip_total)
 	defer {
 		delete(file.sources)
-		delete(file.clips)
+		delete(file.tracks)
+		delete(clip_storage)
 	}
 
 	owned_paths: [dynamic]string
@@ -419,13 +667,28 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 			systemGain     = source.system.gain,
 		}
 	}
-	for clip, i in timeline.clips {
-		file.clips[i] = Project_Clip {
-			recordingSegment = clip.source,
-			timescale        = clip_speed(clip),
-			start            = clip.source_in,
-			end              = clip.source_out,
-			name             = clip.name,
+
+	offset := 0
+	for &track, i in timeline.tracks {
+		clips := clip_storage[offset:offset + len(track.clips)]
+		for clip, j in track.clips {
+			clips[j] = Project_Clip {
+				recordingSegment = clip.source,
+				timescale        = clip_speed(clip),
+				start            = clip.source_in,
+				end              = clip.source_out,
+				name             = clip.name,
+			}
+		}
+		offset += len(track.clips)
+		file.tracks[i] = Project_Track {
+			kind   = project_track_kind(track.kind),
+			name   = track.name,
+			clips  = clips,
+			muted  = track.muted,
+			hidden = track.hidden,
+			locked = track.locked,
+			gain   = track.gain,
 		}
 	}
 
@@ -488,20 +751,53 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 		delete(resolved)
 	}
 
-	for clip in file.clips {
-		if clip.recordingSegment < 0 || clip.recordingSegment >= len(file.sources) {
-			continue
+	if len(file.tracks) > 0 {
+		for track in file.tracks {
+			kind, kind_ok := project_parse_kind(track.kind)
+			if !kind_ok {
+				timeline_clear(&timeline)
+				return {}, "", false, fmt.tprintf("unknown track kind %q", track.kind)
+			}
+			index := timeline_add_track(&timeline, kind, track.name)
+			loaded := &timeline.tracks[index]
+			loaded.muted = track.muted
+			loaded.hidden = track.hidden
+			loaded.locked = track.locked
+			if track.gain > 0 {
+				loaded.gain = clamp(track.gain, 0, 4)
+			}
+			for clip in track.clips {
+				if clip.recordingSegment < 0 || clip.recordingSegment >= len(file.sources) {
+					continue
+				}
+				_ = track_add_clip(
+					loaded,
+					clip.recordingSegment,
+					clip.start,
+					clip.end,
+					clip.timescale,
+					clip.name,
+				)
+			}
 		}
-		_ = timeline_add_clip(
-			&timeline,
-			clip.recordingSegment,
-			clip.start,
-			clip.end,
-			clip.timescale,
-			clip.name,
-		)
+	} else if len(file.clips) > 0 {
+		track := timeline_track(&timeline, timeline_add_track(&timeline, .Media, "Video 1"))
+		for clip in file.clips {
+			if clip.recordingSegment < 0 || clip.recordingSegment >= len(file.sources) {
+				continue
+			}
+			_ = track_add_clip(
+				track,
+				clip.recordingSegment,
+				clip.start,
+				clip.end,
+				clip.timescale,
+				clip.name,
+			)
+		}
 	}
-	if len(timeline.clips) == 0 {
+
+	if timeline_clip_count(&timeline) == 0 {
 		timeline_clear(&timeline)
 		return {}, "", false, "the project has no clips"
 	}
@@ -518,4 +814,3 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	}
 	return timeline, name, true, ""
 }
-

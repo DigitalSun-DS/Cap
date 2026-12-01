@@ -11,7 +11,7 @@ import "testargs"
 commands_wait_for_timeline :: proc() -> bool {
 	deadline := time.now()
 	for time.since(deadline) < 5 * time.Second {
-		if !editor.waiting_duration && len(editor.timeline.clips) > 0 && editor_duration() > 0 {
+		if !editor.waiting_duration && editor_clip_count() > 0 && editor_duration() > 0 {
 			return true
 		}
 		timeline_frame(nil, editor.timeline_node)
@@ -38,8 +38,8 @@ run_commands_test :: proc(args: ^testargs.Args) {
 
 	duration := editor_duration()
 	harness.test_metric("duration_s", duration)
-	harness.test_metric("clips", f64(len(editor.timeline.clips)))
-	if !harness.test_require(len(editor.timeline.clips) == 1, "the source should open as one clip") {
+	harness.test_metric("clips", f64(editor_clip_count()))
+	if !harness.test_require(editor_clip_count() == 1, "the source should open as one clip") {
 		harness.test_end()
 		return
 	}
@@ -47,18 +47,18 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	editor.playhead = duration * 0.5
 	editor.selected = 0
 	editor_split_at_playhead()
-	split_clips := f64(len(editor.timeline.clips))
+	split_clips := f64(editor_clip_count())
 	harness.test_metric("split_clips", split_clips)
 	_ = harness.test_require(split_clips == 2, "split at the playhead should produce two clips")
 	_ = harness.test_require(abs(editor_duration() - duration) < 0.001, "split should preserve the duration")
 
 	editor.selected = 1
 	editor_delete_selected()
-	harness.test_metric("delete_clips", f64(len(editor.timeline.clips)))
-	_ = harness.test_require(len(editor.timeline.clips) == 1, "delete should remove the selected clip")
+	harness.test_metric("delete_clips", f64(editor_clip_count()))
+	_ = harness.test_require(editor_clip_count() == 1, "delete should remove the selected clip")
 
 	editor_undo()
-	undo_clips := f64(len(editor.timeline.clips))
+	undo_clips := f64(editor_clip_count())
 	harness.test_metric("undo_clips", undo_clips)
 	_ = harness.test_require(undo_clips == 2, "undo should restore the deleted clip")
 
@@ -83,19 +83,19 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	_ = harness.test_require(trimmed < before_trim - 0.001, "dragging the end handle should shorten the clip")
 
 	harness.test_metric("undo_depth", f64(len(editor.undo.items)))
-	clips_before_save := len(editor.timeline.clips)
+	clips_before_save := editor_clip_count()
 	save_path := harness.test_path("commands.capodin.json")
 	defer delete(save_path)
 	if harness.test_require(editor_save_project(save_path, true), "the project should save") {
 		editor_open_project(save_path)
-		harness.test_metric("reload_clips", f64(len(editor.timeline.clips)))
+		harness.test_metric("reload_clips", f64(editor_clip_count()))
 		_ = harness.test_require(
-			len(editor.timeline.clips) == clips_before_save,
+			editor_clip_count() == clips_before_save,
 			"the saved project should reopen with the same clips",
 		)
 	}
 
-	event_clips := len(editor.timeline.clips)
+	event_clips := editor_clip_count()
 	editor.selected = 0
 	delete_event := bui.BKCustomEvent {
 		type   = bui.BK_CUSTOM_KEY,
@@ -103,7 +103,7 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	}
 	_ = timeline_event(nil, editor.timeline_node, &delete_event)
 	_ = harness.test_require(
-		len(editor.timeline.clips) == event_clips - 1,
+		editor_clip_count() == event_clips - 1,
 		"a Delete key event should remove the selected clip",
 	)
 	undo_event := bui.BKCustomEvent {
@@ -113,13 +113,13 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	}
 	_ = timeline_event(nil, editor.timeline_node, &undo_event)
 	_ = harness.test_require(
-		len(editor.timeline.clips) == event_clips,
+		editor_clip_count() == event_clips,
 		"a Ctrl+Z key event should restore the clip",
 	)
 
 	editor.selected = 0
 	editor_delete_selected()
-	saved_clips := len(editor.timeline.clips)
+	saved_clips := editor_clip_count()
 	save_project()
 	save_status := ui_status()
 	harness.test_metric("save_direct", save_status == "Saved project commands.capodin.json" ? 1 : 0)
@@ -131,14 +131,14 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	reloaded, reloaded_name, reload_ok, _ := model.project_load(save_path)
 	defer model.timeline_clear(&reloaded)
 	defer delete(reloaded_name)
-	harness.test_metric("save_direct_clips", f64(len(reloaded.clips)))
+	harness.test_metric("save_direct_clips", f64(model.timeline_clip_count(&reloaded)))
 	_ = harness.test_require(
-		reload_ok && len(reloaded.clips) == saved_clips,
+		reload_ok && model.timeline_clip_count(&reloaded) == saved_clips,
 		"a direct save rewrites the project file",
 	)
 	editor_undo()
 	_ = harness.test_require(
-		len(editor.timeline.clips) == event_clips,
+		editor_clip_count() == event_clips,
 		"undo restores the clip after a direct save",
 	)
 

@@ -305,6 +305,9 @@ Both numbers live in `src/harness/thresholds.odin` and are reported as
 now covers play, pause/resume and a source-changing cut. A 12 s cut-project run
 measured 7.3 ms audio-clock and 13.3 ms video-follow error; pause measured
 5.2 ms audio / 13.3 ms video, and the cut measured 5.8 ms audio / 10.0 ms video.
+The pause audio error is audio-callback phase noise: a five-pass default-scale
+re-check on 2026-12-01 measured 5.45–7.81 ms (median 6.18), so only the 150 ms
+comparison tolerance and the 50 ms acceptance limit are meaningful.
 The cut gap is reported from the probe's 25 ms tick, so 41–55 ms is its floor;
 `CAP_CUT_TIMING=1` shows the audio session swap at 0.01 ms and the reader switch
 at ~8 ms. All limits are 50 ms.

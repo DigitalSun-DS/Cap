@@ -6,6 +6,7 @@ import "bui"
 import "editor_state"
 import "history"
 import "model"
+import "scene"
 import "thumbs"
 
 Drag_Mode :: enum {
@@ -24,6 +25,7 @@ Media :: struct {
 
 Editor :: struct {
 	timeline:       model.Timeline,
+	track:          int,
 	media:          [dynamic]^Media,
 	selected:       int,
 	active_clip:    int,
@@ -98,8 +100,35 @@ TIMELINE_TRACK_HEIGHT :: 38
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
 
+editor_track :: proc() -> ^model.Timeline_Track {
+	return model.timeline_track(&editor.timeline, editor.track)
+}
+
+editor_track_clips :: proc() -> []model.Timeline_Clip {
+	track := editor_track()
+	if track == nil {
+		return nil
+	}
+	return track.clips[:]
+}
+
+editor_clip_count :: proc() -> int {
+	track := editor_track()
+	if track == nil {
+		return 0
+	}
+	return len(track.clips)
+}
+
+editor_frame_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
+	if layer, ok := scene.layer_for_track(frame, editor.track); ok {
+		return layer, true
+	}
+	return scene.top_layer(frame)
+}
+
 editor_duration :: proc() -> f64 {
-	return model.timeline_duration(&editor.timeline)
+	return model.track_duration(editor_track())
 }
 
 editor_display_time :: proc() -> f64 {
@@ -120,6 +149,7 @@ editor_reset :: proc() {
 	}
 	editor.dirty = false
 	editor.last_edit = {}
+	editor.track = 0
 	editor.selected = -1
 	editor.active_clip = -1
 	editor.active_source = -1

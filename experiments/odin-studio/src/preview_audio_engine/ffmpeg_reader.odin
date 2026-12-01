@@ -33,15 +33,14 @@ ffmpeg_spawn :: proc(data: rawptr, tracks: []Track, speed, output_span: f64) -> 
 	if state == nil {
 		return false
 	}
-	valid: [3]int
-	valid_count := 0
+	valid: [dynamic]int
+	defer delete(valid)
 	for track, index in tracks {
 		if track.path != "" && track.span > 0 && track.gain > 0 {
-			valid[valid_count] = index
-			valid_count += 1
+			append(&valid, index)
 		}
 	}
-	if valid_count == 0 {
+	if len(valid) == 0 {
 		return false
 	}
 
@@ -56,7 +55,7 @@ ffmpeg_spawn :: proc(data: rawptr, tracks: []Track, speed, output_span: f64) -> 
 	defer delete(args)
 
 	append(&args, ffmpeg.ffmpeg_path(), "-hide_banner", "-loglevel", "error")
-	for index in valid[:valid_count] {
+	for index in valid {
 		track := tracks[index]
 		start := fmt.aprintf("%.6f", max(track.start, 0))
 		span := fmt.aprintf("%.6f", track.span)
@@ -68,7 +67,7 @@ ffmpeg_spawn :: proc(data: rawptr, tracks: []Track, speed, output_span: f64) -> 
 	defer if tempo != "" {
 		delete(tempo)
 	}
-	graph := audio_graph.graph(tracks, valid[:valid_count], tempo, output_span)
+	graph := audio_graph.graph(tracks, valid[:], tempo, output_span)
 	defer delete(graph)
 
 	channels := fmt.aprintf("%d", CHANNELS)
