@@ -4,6 +4,7 @@ import "core:path/filepath"
 import "core:strings"
 
 import "../cap_project"
+import "../cursor"
 import "../model"
 
 SUITE_PATH :: "src/project_io"
@@ -126,4 +127,40 @@ adopt_source_duration :: proc(timeline: ^model.Timeline, source_index: int, dura
 		}
 	}
 	return changed
+}
+
+attach_recording_cursor :: proc(source: ^model.Timeline_Source) -> bool {
+	if source == nil || source.path == "" {
+		return false
+	}
+	path := cursor.sidecar_path(source.path)
+	defer delete(path)
+	if path == "" {
+		return false
+	}
+	track, found, _ := cursor.read_file(path)
+	if !found {
+		cursor.track_destroy(&track)
+		return false
+	}
+	cursor.track_clamp(&track, source.duration)
+	cursor.track_destroy(&source.cursor)
+	source.cursor = track
+	return !cursor.track_empty(source.cursor)
+}
+
+attach_missing_cursors :: proc(timeline: ^model.Timeline) -> int {
+	if timeline == nil {
+		return 0
+	}
+	attached := 0
+	for &source in timeline.sources {
+		if !cursor.track_empty(source.cursor) {
+			continue
+		}
+		if attach_recording_cursor(&source) {
+			attached += 1
+		}
+	}
+	return attached
 }

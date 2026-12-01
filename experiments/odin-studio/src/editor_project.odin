@@ -32,6 +32,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 	)
 	editor_media_load(source_index)
 	if source_index >= 0 && source_index < len(editor.timeline.sources) {
+		_ = project_io.attach_recording_cursor(&editor.timeline.sources[source_index])
 		source := &editor.timeline.sources[source_index]
 		load := editor_core.recording_load(&editor.timeline, source_index, source.duration)
 		editor.track = load.track
@@ -119,6 +120,7 @@ editor_open_capodin_project :: proc(path: string) {
 	editor.timeline = timeline
 	_ = project_io.fill_missing_source_info(&editor.timeline, editor_probe_info)
 	model.timeline_clamp(&editor.timeline)
+	_ = project_io.attach_missing_cursors(&editor.timeline)
 	load := editor_core.project_load(&editor.timeline)
 	editor.track = load.track
 	editor.selected_track = load.track

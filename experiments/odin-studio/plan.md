@@ -114,12 +114,14 @@ Consequences:
   round-trips a two-media/two-audio project. Preview composites the visible
   upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 3, cursor-follow zoom.** Item 1.75 is done: the pool has per-slot
-  generations, UI-thread texture retirement, one program selector, idle release
-  and a bounded retry; `composite-pool` gates real decoders and the opaque draw
-  plan, `lifecycle-multi` gates reader release, and `player-multi` gates
-  `composite_reads_per_frame`. The zoom item starts with capture recording
-  timestamped cursor samples, because the anchor follows the cursor. Run one
+- **Next: item 3, cursor-follow zoom.** Item 3's capture slice is done: every
+  recording now saves timestamped cursor samples and clicks beside the video,
+  and projects carry them per source. The next slice is Cap's auto-region rules
+  over that track, then the cursor anchor resolver in `scene`. Item 1.75 is
+  done too: the pool has per-slot generations, UI-thread texture retirement,
+  one program selector, idle release and a bounded retry; `composite-pool`
+  gates real decoders and the opaque draw plan, `lifecycle-multi` gates reader
+  release, and `player-multi` gates `composite_reads_per_frame`. Run one
   windowed `player,player-cut,player-multi` pass on an active desktop before
   relying on the draw-path numbers.
 
@@ -153,7 +155,9 @@ rows, `render`, the `player-multi` two-media-track composite and
   preview, trim/split/delete and playback still edit the active media track
   only. Export renders the primary media track; audio tracks are mixed in
   preview.
-- No zoom or transition rendering in preview or export.
+- No zoom or transition rendering in preview or export. Cursor samples and
+  clicks are recorded beside a recording and stored per project source, but
+  there are no zoom regions or anchor resolution yet.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -452,9 +456,46 @@ written, tested and checked without a package-main-wide edit.
 
 ### 3. Cursor-follow zoom
 
-- **Capture records cursor events first:** position samples and button presses
-  with QPC timestamps, stored in the project and remapped through trim/split/
-  retime. Without cursor data there is nothing to follow.
+#### Capture cursor samples — done
+
+- Done: `src/cursor` owns the track (`Sample{time,x,y}` with normalized 0..1
+  frame coordinates and `Click{time,button}` with left/right/middle), the
+  capture sampler policy, the enum/JSON conversion and the sidecar path. A
+  stationary cursor keeps one sample per 0.1 s, a move keeps a sample once it is
+  0.0005 of the frame, and presses inside one 10 ms window collapse. The first
+  sample never reports a click, so a button already held at start is not a
+  phantom. The track is capped at 200,000 samples and drops its oldest quarter
+  when full, so a very long recording degrades to a shorter history rather than
+  growing without bound.
+- Done: `src/recorder/cursor_track.odin` samples once per delivered capture
+  frame from `GetCursorInfo` and maps the screen point through the frame's real
+  rectangle (DXGI crop plus output origin, or the WGC window bounds). A cursor
+  outside the captured rectangle by more than 2% is skipped, so an area or
+  window recording does not collect off-screen movement. Button presses come
+  from `GetAsyncKeyState`'s press-since-last-call bit.
+- Done: `session_engine` gained a `write_cursor` port; the stop sequence writes
+  `<stem>.cursor.json` beside the final MP4 after the mux/rename succeeds. A
+  failed sidecar write sets the recording note and keeps the recording.
+- Done: `model.Timeline_Source` owns the track; `timeline_clear`/
+  `timeline_copy` free and deep-copy it, `project_save`/`project_load` carry
+  optional `cursorSamples`/`cursorClicks` arrays, and opening a recording or a
+  project attaches a missing track from its sidecar through
+  `project_io.attach_recording_cursor`/`attach_missing_cursors`. Times are
+  source seconds, so trim, split and retime need no rewrite: a clip's source
+  window selects the samples that belong to it.
+- Validation: `odin test src/cursor` 14/14, `src/model` 39/39, `src/project_io`
+  17/17 and `src/recorder/session_engine` 19/19; `odin test tools/test-all
+  -all-packages` 695/695; `check.ps1 -Tier 0` PASS (both vet lanes);
+  `check.ps1 -Tier 1 -Headless` PASS (12 rows, including `multi-track`,
+  `project` and `record-engine`); `commands`, `cap-write`, `lifecycle`,
+  `export-ui`, `edit` and `mux` PASS; the `shot,record-engine` default bench
+  compares green (shot drag median 47.0 ms, p95 86.5 ms, 59–60 of 60 accepted;
+  record-engine unchanged). `record` was not run because the desktop was
+  locked; it now reports `cursor_samples`, `cursor_clicks` and `cursor_sidecar`,
+  so the next hardware run validates the sampling path.
+
+#### Remaining
+
 - **Auto regions use Cap's rules as the reference:** a click opens a range from
   300 ms before to 2.5 s after; ranges merge at a gap of ≤2.5 s; clicks in the
   final second are ignored; a range stops 800 ms before the end; minimum 100 ms;

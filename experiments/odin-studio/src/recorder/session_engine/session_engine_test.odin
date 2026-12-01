@@ -27,6 +27,7 @@ Event :: enum u8 {
 	Mic_Samples,
 	System_Samples,
 	Write_Wav,
+	Write_Cursor,
 	Mux,
 	Move_File,
 	Remove_File,
@@ -56,6 +57,7 @@ Fake :: struct {
 	finish_ok:     bool,
 	finish_err:    string,
 	wav_err:       string,
+	cursor_note:   string,
 	mux_ok:        bool,
 	mux_err:       string,
 	move_err:      string,
@@ -94,6 +96,7 @@ fake_ports :: proc() -> Ports {
 		mic_samples = fake_mic_samples,
 		system_samples = fake_system_samples,
 		write_wav = fake_write_wav,
+		write_cursor = fake_write_cursor,
 		mux = fake_mux,
 		move_file = fake_move_file,
 		remove_file = fake_remove_file,
@@ -258,6 +261,12 @@ fake_write_wav :: proc(
 	record(f, .Write_Wav)
 	f.written_wav = true
 	return f.wav_err
+}
+
+fake_write_cursor :: proc(data: rawptr, video: string) -> string {
+	f := cast(^Fake)data
+	record(f, .Write_Cursor)
+	return f.cursor_note
 }
 
 fake_mux :: proc(data: rawptr, video, audio, final: string) -> (ok: bool, err: string) {
@@ -541,6 +550,7 @@ test_stop_writes_audio_and_muxes :: proc(t: ^testing.T) {
 		.Mux,
 		.Remove_File,
 		.Remove_File,
+		.Write_Cursor,
 	})
 }
 
@@ -562,6 +572,25 @@ test_stop_without_audio_renames_the_video :: proc(t: ^testing.T) {
 	testing.expect(t, !f.muxed, "nothing is muxed")
 	testing.expect(t, f.moved, "the video is renamed")
 	testing.expectf(t, f.removed_count == 1, "only the audio partial is removed, got %d", f.removed_count)
+	testing.expect(t, has_event(&f, .Write_Cursor), "the cursor sidecar is written after the rename")
+}
+
+@(test)
+test_cursor_sidecar_note_reaches_the_state :: proc(t: ^testing.T) {
+	f := new_fake()
+	f.enc_frames = 30
+	f.cursor_note = "could not save the cursor track"
+	defer delete(f.events)
+	state: State
+	defer destroy(&state)
+	ports := fake_ports()
+	attach(&f, &ports)
+	start_ready(t, &f, &ports, &state)
+
+	path, err := stop(&state, &ports)
+	testing.expectf(t, err == "", "stop still succeeds: %s", err)
+	testing.expect(t, strings.contains(path, "capture-20260101-120000.mp4"), "the recording path survives")
+	testing.expect_value(t, note_text(&state), "could not save the cursor track")
 }
 
 @(test)

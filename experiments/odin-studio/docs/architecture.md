@@ -21,6 +21,8 @@ The short version:
   window** toggle can be turned off to record the window's screen region
   through DXGI instead.
 - **Cursor** is part of WGC window capture; for DXGI it is composited with GDI.
+  Every recording also saves a timestamped cursor track beside the video for
+  the zoom milestone (see [`capture.md`](capture.md#cursor-track)).
 - **Encoder** is FFmpeg over a raw BGRA pipe. Capture requires a hardware H.264
   encoder (NVENC, Quick Sync or AMF) and fails with a clear error if none is
   available; x264 is export/diagnostic only. Keyframes are every second.
@@ -39,7 +41,8 @@ The short version:
   capture spawn and the readiness handshake with a timeout, encoder and loop
   setup, audio start and note precedence, ordered partial release on every
   failure leg, path naming, and the stop sequence (loop finish, worker joins,
-  encoder finish, audio alignment, WAV, mux/rename and partial cleanup).
+  encoder finish, audio alignment, WAV, mux/rename, the cursor sidecar and
+  partial cleanup).
   `session.odin` supplies the adapters; a fake table scripts the ordering, so
   the recorder's start/stop failure paths run at tier 0. The real-time
   `record` row remains the hardware acceptance check.
@@ -216,9 +219,11 @@ phase list.
 ## Project format
 
 The Odin app writes a versioned `.capodin.json` containing sources and
-source-range clips. Paths are absolute, a relative path is resolved against the
-project file, and saves are atomic. It deliberately copies the Rust clip
-semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
+source-range clips. Sources may also carry the per-source microphone/system
+audio fields and an optional source-time cursor track (samples and clicks in
+normalized frame coordinates). Paths are absolute, a relative path is resolved
+against the project file, and saves are atomic. It deliberately copies the Rust
+clip semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
 offsets). Cap project directories can be opened read-only through
 `cap_project.odin`; the existing directory format keeps old Studio recordings
 openable during the transition, and a Cap writer is the next persistence step.
@@ -377,6 +382,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool and composite order above the program track |
+| `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, and track add/remove/reorder and clip-move guards with the active-track clamp |
 | `editor_state` | view math, multi-lane layout and surface hit test, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |

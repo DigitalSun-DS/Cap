@@ -22,6 +22,8 @@ change the Rust desktop app; it adds a parallel implementation under
     system audio with AAC mux. Capture feeds a bounded frame queue with a
     dedicated encoder worker, so an encoder stall does not stall capture;
     mic/loopback start offsets are aligned from their first callbacks.
+    Timestamped cursor samples and clicks are saved beside the recording as a
+    `.cursor.json` sidecar for the zoom milestone.
 - **Editor** — ordered media and audio tracks with source-range clips,
   trimming, split, delete, undo/redo, speed presets, a JPEG filmstrip plus warm
   MF/DXVA
@@ -80,8 +82,10 @@ on a single 1920x1080 display at 100% scaling; multiple monitors, mixed-DPI
 scaling, HDR and color-managed displays have not been exercised. A secure
 desktop (UAC), lock screen or exclusive fullscreen content can hide or block the
 overlay, and another topmost window can cover it. Window resizes are scaled to
-the initial output size with DXGI cursors composited before the scale, and the
-cursor is burned in with no cursor effects or click metadata. The timeline
+the initial output size with DXGI cursors composited before the scale. The
+cursor is burned in; timestamped samples and clicks are also saved beside the
+recording for the zoom milestone, but there are no cursor effects or zoom
+regions yet. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
 top with a bounded pool of two extra decoders, so an upper lane draws over the
@@ -164,6 +168,7 @@ Requirements:
 ```powershell
 # pure package tests: no build, window, GPU or FFmpeg
 odin test src/model        # timeline math, project JSON, playback selection
+odin test src/cursor       # cursor samples/clicks, sampler policy and sidecar JSON
 odin test src/editor_state # view math, hit testing, trim sessions, cut transitions, playing tick
 odin test src/app_actions  # source picker, selection clamps and capture status
 odin test src/job          # background job lifecycle and autosave policy
@@ -442,6 +447,7 @@ src/*_test.odin        app-scope windowless runners (commands, ui, export-ui, li
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
 src/project_io/        open kind, recording names, Cap folder targets, source metadata fill
+src/cursor/            cursor samples/clicks, capture sampler policy and the sidecar format
 src/runplan/           build-mode selection, -Only validation, fixture needs, staleness
 src/suite/             --run-suite: row selection, child spawn, timeout and report
 src/bench_report/      benchmark metric contract, aggregation, comparison and baseline merge

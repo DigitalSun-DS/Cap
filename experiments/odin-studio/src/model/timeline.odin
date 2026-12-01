@@ -7,6 +7,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
+import "../cursor"
 import "../jsonfile"
 
 SUITE_PATH :: "src/model"
@@ -38,6 +39,7 @@ Timeline_Source :: struct {
 	has_audio: bool,
 	mic:       Timeline_Audio_Track,
 	system:    Timeline_Audio_Track,
+	cursor:    cursor.Track,
 }
 
 Timeline_Clip :: struct {
@@ -535,11 +537,12 @@ timeline_clear :: proc(timeline: ^Timeline) {
 	if timeline == nil {
 		return
 	}
-	for source in timeline.sources {
+	for &source in timeline.sources {
 		delete(source.path)
 		delete(source.name)
 		delete(source.mic.path)
 		delete(source.system.path)
+		cursor.track_destroy(&source.cursor)
 	}
 	for &track in timeline.tracks {
 		for clip in track.clips {
@@ -601,6 +604,7 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 				},
 			},
 		)
+		cursor.track_copy(&destination.sources[len(destination.sources) - 1].cursor, item.cursor)
 	}
 	for &track in source.tracks {
 		append(&destination.tracks, Timeline_Track{})
@@ -623,6 +627,8 @@ Project_Source :: struct {
 	systemStart:    f64    `json:"systemStart,omitempty"`,
 	systemDuration: f64    `json:"systemDuration,omitempty"`,
 	systemGain:     f32    `json:"systemGain,omitempty"`,
+	cursorSamples:  [][3]f64 `json:"cursorSamples,omitempty"`,
+	cursorClicks:   [][2]f64 `json:"cursorClicks,omitempty"`,
 }
 
 Project_Clip :: struct {
@@ -730,6 +736,10 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 	}
 	clip_storage := make([]Project_Clip, clip_total)
 	defer {
+		for &source in file.sources {
+			delete(source.cursorSamples)
+			delete(source.cursorClicks)
+		}
 		delete(file.sources)
 		delete(file.tracks)
 		delete(clip_storage)
@@ -759,6 +769,8 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 			systemStart    = source.system.start,
 			systemDuration = source.system.duration,
 			systemGain     = source.system.gain,
+			cursorSamples  = cursor.encode_samples(source.cursor),
+			cursorClicks   = cursor.encode_clicks(source.cursor),
 		}
 	}
 
@@ -842,6 +854,12 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			source.systemDuration,
 			source.systemGain,
 		)
+		cursor.decode(
+			&timeline.sources[source_index].cursor,
+			source.cursorSamples,
+			source.cursorClicks,
+		)
+		cursor.track_clamp(&timeline.sources[source_index].cursor, source.duration)
 		delete(resolved)
 	}
 

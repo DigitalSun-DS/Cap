@@ -324,6 +324,7 @@ has_name :: proc(names: []string, name: string) -> bool {
 
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Pure, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
+	{"cursor", "", .Pure, .Package, "src/cursor", "odin", "cursor samples, clicks and the capture sampler policy", false, .None},
 	{"editor-state", "", .Pure, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
 	{"editor-core", "", .Pure, .Package, "src/editor_core", "odin", "editor commit/history clamps, load state and edit guards", false, .None},
 	{"scene", "", .Pure, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},

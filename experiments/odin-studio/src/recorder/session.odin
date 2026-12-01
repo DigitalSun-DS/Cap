@@ -16,6 +16,8 @@ import "loop"
 import "session_engine"
 import "wav"
 
+import "../cursor"
+
 ENCODER_STOP_TIMEOUT :: 5 * time.Second
 
 Start_Options :: struct {
@@ -45,6 +47,7 @@ Session :: struct {
 	mic:            Mic,
 	system_audio:   System_Audio,
 	capture:        Capture,
+	cursor:         cursor.Recorder,
 	loop:           loop.Loop,
 	worker:         ^thread.Thread,
 	enc_worker:     ^thread.Thread,
@@ -101,7 +104,10 @@ session_stamp :: proc() -> string {
 
 capture_loop_frame :: proc(data: rawptr) -> []u8 {
 	capture := cast(^Capture)data
-	_ = capture_poll(capture, 5)
+	if capture_poll(capture, 5) && session.start_tick._nsec != 0 {
+		elapsed := time.duration_seconds(time.tick_since(session.start_tick))
+		cursor_capture_sample(&session.cursor, capture, elapsed)
+	}
 	return capture_buffer(capture)
 }
 
@@ -405,6 +411,20 @@ session_write_wav :: proc(
 	return ""
 }
 
+session_write_cursor :: proc(data: rawptr, video: string) -> string {
+	s := cast(^Session)data
+	if cursor.track_empty(s.cursor.track) {
+		return ""
+	}
+	path := cursor.sidecar_path(video)
+	defer delete(path)
+	ok, err := cursor.write_file(path, s.cursor.track)
+	if !ok {
+		return port_error_text(s, "cursor: %s", err)
+	}
+	return ""
+}
+
 session_mux :: proc(
 	data: rawptr,
 	video, audio, final: string,
@@ -456,6 +476,7 @@ session_ports :: proc() -> session_engine.Ports {
 		mic_samples = session_mic_samples,
 		system_samples = session_system_samples,
 		write_wav = session_write_wav,
+		write_cursor = session_write_cursor,
 		mux = session_mux,
 		move_file = session_move_file,
 		remove_file = session_remove_file,
@@ -478,6 +499,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	sync.atomic_store(&session.capture_failed, false)
 	sync.atomic_store(&session.encoder_done, false)
 	session.capture_error[0] = 0
+	cursor.recorder_reset(&session.cursor)
 
 	dir := recordings_dir()
 	defer delete(dir)

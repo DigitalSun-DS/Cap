@@ -12,6 +12,8 @@ import "recorder"
 import "recorder/wav"
 import "settings"
 
+import "cursor"
+
 record_stall_ms: int
 
 stat_size :: proc(path: string) -> f64 {
@@ -140,14 +142,22 @@ run_record_test :: proc(start: recorder.Start_Options, seconds: int) {
 		return
 	}
 	time.sleep(time.Duration(seconds) * time.Second)
-	_, stop_err := recorder.session_stop()
+	final, stop_err := recorder.session_stop()
+	defer delete(final)
 	defer delete(stop_err)
 	stats := recorder.session_stats()
 	encoded := stats.encoded_frames
 	expected := f64(seconds) * f64(start.fps)
+	sidecar := cursor.sidecar_path(final)
+	defer delete(sidecar)
+	track, cursor_found, _ := cursor.read_file(sidecar)
+	defer cursor.track_destroy(&track)
 	harness.test_metric("captured", f64(stats.captured_frames))
 	harness.test_metric("encoded", f64(encoded))
 	harness.test_metric("drops", f64(stats.queue_drops))
+	harness.test_metric("cursor_samples", f64(len(track.samples)))
+	harness.test_metric("cursor_clicks", f64(len(track.clicks)))
+	harness.test_metric("cursor_sidecar", cursor_found ? 1 : 0)
 	harness.test_metric("fps", f64(start.fps))
 	harness.test_metric("seconds", f64(seconds))
 	_ = harness.test_require(stop_err == "", "record stop: %s", stop_err)

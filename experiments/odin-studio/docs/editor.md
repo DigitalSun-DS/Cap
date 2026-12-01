@@ -346,8 +346,15 @@ project with no clips on any track, or with no media track, is rejected.
 Paths are absolute. Relative source paths are resolved against the project file
 when loading. Sources may also carry `micPath`, `micStart`, `micDuration`,
 `micGain` and the matching `system*` fields; they are optional, so pre-audio
-projects still load. Saving writes a `.tmp` file and atomically renames it over
-the destination. Loading fails rather than silently dropping missing media. After an
+projects still load. `cursorSamples` (`[[time, x, y], ...]`) and `cursorClicks`
+(`[[time, button], ...]`) are optional too: times are source seconds and
+positions are frame fractions. A recording opened directly loads them from
+`<stem>.cursor.json` through `project_io.attach_recording_cursor`, and opening a
+project fills a source that has no inline cursor arrays from the same sidecar.
+The project embeds the same arrays so trims, splits and retimes never rewrite
+them.
+Saving writes a `.tmp` file and atomically renames it over the destination.
+Loading fails rather than silently dropping missing media. After an
 edit, a project that already has a path is autosaved in the background once it
 has been idle for two seconds; the status line stays quiet for autosaves. A Cap
 import has no `.capodin.json` path, so it never autosaves over Cap files.
@@ -553,7 +560,9 @@ camera and overlays match.
 The full command catalogue is in [`../README.md`](../README.md); these are the
 editor-relevant cases.
 
-`odin test src/model` covers the pure per-track math, track removal/reorder,
+`odin test src/cursor` covers the capture sampler policy, the track bounds and
+clamp, the sidecar path and the JSON round trip. `odin test src/model` covers
+the pure per-track math, track removal/reorder,
 clip take/insert/move, project schema v2, the v1→v2 migration, the
 audio-only-project rejection and the playback clock/frame-selection rules.
 `odin test src/editor_state` covers timeline view math, the multi-lane layout

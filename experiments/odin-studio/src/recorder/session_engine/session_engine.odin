@@ -83,6 +83,7 @@ Ports :: struct {
 	system_samples:       proc(data: rawptr) -> []i16,
 
 	write_wav:            proc(data: rawptr, path: string, samples: []i16, channels, rate: int) -> string,
+	write_cursor:         proc(data: rawptr, video: string) -> string,
 	mux:                  proc(data: rawptr, video, audio, final: string) -> (ok: bool, err: string),
 	move_file:            proc(data: rawptr, from, to: string) -> string,
 	remove_file:          proc(data: rawptr, path: string),
@@ -481,6 +482,10 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 			set_error(s, "rename: %s", rename_err)
 			return "", error_text(s)
 		}
+	}
+
+	if note := ports.write_cursor(ports.data, s.paths.final); note != "" {
+		set_note(s, note)
 	}
 
 	s.active = false

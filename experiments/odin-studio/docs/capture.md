@@ -111,6 +111,44 @@ frame. Let the overlay disappear before the first capture. The 2 px border is
 drawn inside the reported rectangle, so the full area is available once it is
 gone.
 
+## Cursor track
+
+The cursor is still burned into the frame, but a recording also keeps a
+timestamped cursor track for the zoom milestone. `src/recorder/cursor_track.odin`
+samples once per delivered capture frame: `GetCursorInfo` gives the screen point and
+the frame's real rectangle maps it to normalized 0..1 coordinates (DXGI crop plus
+output origin, or the WGC window bounds). A point outside the captured rectangle
+by more than 2% is skipped. Button presses come from `GetAsyncKeyState`'s
+press-since-last-call bit, so a press between two frames is not lost.
+
+`src/cursor` owns the policy and the file shape. A stationary cursor keeps one
+sample per 0.1 s; a move keeps one once it reaches 0.0005 of the frame. Presses
+within 10 ms collapse, the first sample never reports a click, and the track is
+capped at 200,000 samples (the oldest quarter is dropped when it fills). Names
+and JSON conversion live there so the recorder and the model cannot drift.
+
+The sidecar is `<recording stem>.cursor.json` next to the MP4:
+
+```json
+{
+  "version": 1,
+  "cursorSamples": [[0.5, 0.25, 0.5], [0.533, 0.251, 0.5]],
+  "cursorClicks": [[0.7, 0]]
+}
+```
+
+Times are source seconds (millisecond precision) and positions are frame
+fractions; button 0/1/2 is left/right/middle. The stop sequence writes it after
+the final MP4 is in place, and a sidecar failure only adds a recording note. The
+project embeds the same arrays per source as optional `cursorSamples` and
+`cursorClicks` fields. Because both are source-time, trim, split and retime do
+not rewrite them: a clip's source window selects the samples that belong to it.
+A source without the fields simply has no cursor data.
+
+Both hooks are the standard Windows polling APIs: a non-elevated recorder does
+not observe input in an elevated window, and injected input is not
+distinguished from a real click.
+
 ## Encoder and pacing
 
 `src/recorder/encoder.odin` pipes raw BGRA frames to FFmpeg. Capture requires a

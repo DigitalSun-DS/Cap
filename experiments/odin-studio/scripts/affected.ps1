@@ -35,6 +35,7 @@ $packageRows = [ordered]@{
     "export" = @("export", "export-cut", "export-ui")
     "cap_project" = @("cap-project", "cap-write")
     "model" = @("commands", "edit")
+    "cursor" = @()
     "editor_core" = @("commands", "edit")
     "editor_state" = @("commands", "shot")
     "thumbs" = @("thumbs")

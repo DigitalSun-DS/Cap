@@ -8,6 +8,8 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
+import "../cursor"
+
 expect_near :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 	testing.expectf(t, abs(actual - expected) < 1e-9, "%s: got %v, want %v", label, actual, expected)
 }
@@ -677,6 +679,56 @@ test_timeline_move_clip :: proc(t: ^testing.T) {
 	testing.expect(t, bottom.clips[2].name == "c", "the same-track move lands at the final index")
 	testing.expect(t, !timeline_move_clip(&timeline, 1, 0, 1, 0), "a same-track move onto itself fails")
 	testing.expect(t, !timeline_move_clip(&timeline, 1, 0, 1, 3), "a same-track move out of range fails")
+}
+
+@(test)
+test_project_cursor_round_trip :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-cursor.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-cursor.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, media, 6, 1920, 1080, 30, false)
+	_ = timeline_add_track(&timeline, .Media)
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 6, 1)
+	append(&timeline.sources[source].cursor.samples, cursor.Sample{time = 0.5, x = 0.25, y = 0.5})
+	append(&timeline.sources[source].cursor.samples, cursor.Sample{time = 1.5, x = 0.75, y = 0.25})
+	append(&timeline.sources[source].cursor.clicks, cursor.Click{time = 1, button = .Left})
+
+	ok, err := project_save(project, &timeline, "cursor")
+	if !testing.expectf(t, ok, "save project: %s", err) {
+		return
+	}
+
+	loaded, name, loaded_ok, load_err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, loaded_ok, "load project: %s", load_err) {
+		return
+	}
+
+	testing.expect_value(t, len(loaded.sources[0].cursor.samples), 2)
+	testing.expect_value(t, loaded.sources[0].cursor.samples[1].x, f32(0.75))
+	testing.expect_value(t, len(loaded.sources[0].cursor.clicks), 1)
+	testing.expect_value(t, loaded.sources[0].cursor.clicks[0].button, cursor.Button.Left)
+
+	copied: Timeline
+	defer timeline_clear(&copied)
+	timeline_copy(&copied, &loaded)
+	testing.expect_value(t, len(copied.sources[0].cursor.samples), 2)
+	copied.sources[0].cursor.samples[0].x = 0.9
+	testing.expect_value(t, loaded.sources[0].cursor.samples[0].x, f32(0.25))
 }
 
 @(test)

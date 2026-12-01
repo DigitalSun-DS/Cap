@@ -12,6 +12,7 @@ import "../../src/capture_options"
 import "../../src/child"
 import "../../src/cli"
 import "../../src/composite"
+import "../../src/cursor"
 import "../../src/editor_core"
 import "../../src/editor_state"
 import "../../src/export"
@@ -59,6 +60,7 @@ SUITE_PATHS := [?]string {
 	child.SUITE_PATH,
 	cli.SUITE_PATH,
 	composite.SUITE_PATH,
+	cursor.SUITE_PATH,
 	editor_core.SUITE_PATH,
 	editor_state.SUITE_PATH,
 	export.SUITE_PATH,
