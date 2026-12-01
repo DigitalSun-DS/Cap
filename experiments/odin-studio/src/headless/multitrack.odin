@@ -35,6 +35,30 @@ multi_track_shape :: proc(timeline: ^model.Timeline) -> Multi_Track_Shape {
 	return shape
 }
 
+multi_track_zoom_scale :: proc(timeline: ^model.Timeline) -> f64 {
+	frame, has_frame := scene.frame_at(timeline, multi_track_sample)
+	layer, has_layer := scene.layer_for_track(frame, 0)
+	if !has_frame || !has_layer || len(timeline.zoom_regions) == 0 {
+		return 0
+	}
+	zoom := scene.zoom_timeline_build(timeline, layer, timeline.zoom_regions[0])
+	defer scene.zoom_timeline_destroy(&zoom)
+	return scene.zoom_at(zoom, multi_track_sample).scale
+}
+
+multi_track_zoom :: proc(timeline: ^model.Timeline, label: string) -> bool {
+	ok := true
+	source := timeline.sources[0]
+	ok = harness.test_require(len(source.cursor.samples) >= 10, "%s: %d cursor samples, expected at least 10", label, len(source.cursor.samples)) && ok
+	ok = harness.test_require(len(source.cursor.clicks) >= 1, "%s: %d cursor clicks, expected at least 1", label, len(source.cursor.clicks)) && ok
+	ok = harness.test_require(len(timeline.zoom_regions) >= 1, "%s: no zoom regions", label) && ok
+	if !ok {
+		return false
+	}
+	scale := multi_track_zoom_scale(timeline)
+	return harness.test_require(scale > 1.5, "%s: zoom scale %.2f did not pass identity", label, scale) && ok
+}
+
 multi_track_check :: proc(timeline: ^model.Timeline, label: string) -> bool {
 	shape := multi_track_shape(timeline)
 	ok := true
@@ -58,6 +82,7 @@ multi_track_check :: proc(timeline: ^model.Timeline, label: string) -> bool {
 		ok = harness.test_require(abs(track.gain - gains[index]) < 1e-6, "%s: track %d gain %.3f, expected %.3f", label, index, track.gain, gains[index]) && ok
 		ok = harness.test_require(len(track.clips) == 1, "%s: track %d has %d clips, expected 1", label, index, len(track.clips)) && ok
 	}
+	ok = multi_track_zoom(timeline, label) && ok
 	return ok
 }
 
@@ -151,6 +176,10 @@ run_multi_track :: proc(path: string) {
 	harness.test_metric("audio_tracks", f64(shape.audio_tracks))
 	harness.test_metric("clips", f64(shape.clips))
 	harness.test_metric("duration_s", shape.duration)
+	harness.test_metric("cursor_samples", f64(len(timeline.sources[0].cursor.samples)))
+	harness.test_metric("cursor_clicks", f64(len(timeline.sources[0].cursor.clicks)))
+	harness.test_metric("zoom_regions", f64(len(timeline.zoom_regions)))
+	harness.test_metric("zoom_scale", multi_track_zoom_scale(&timeline))
 
 	if !multi_track_check(&timeline, "load") {
 		harness.test_end()

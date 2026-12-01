@@ -25,6 +25,7 @@ Drag_Mode :: enum u8 {
 	Trim,
 	Move,
 	Track_Move,
+	Zoom,
 }
 
 Input_Event :: struct {
@@ -50,6 +51,10 @@ Action_Kind :: enum u8 {
 	End_Move,
 	Track_Move_To,
 	End_Track_Move,
+	Deselect_Zoom,
+	Begin_Zoom,
+	Zoom_To,
+	End_Zoom,
 	Select_Track,
 	Toggle_Track_Mute,
 	Toggle_Track_Hidden,
@@ -172,6 +177,19 @@ timeline_action :: proc(
 				return {}
 			}
 			return {kind = .Begin_Scrub, track = -1, index = -1, x = event.x, y = event.y, handled = true}
+		case .Zoom:
+			if target.region < 0 {
+				return {kind = .Deselect_Zoom, handled = true}
+			}
+			return {
+				kind = .Begin_Zoom,
+				index = target.region,
+				edge = target.edge,
+				x = event.x,
+				y = event.y,
+				time = time_at(view, event.x - layout.header_width, width - layout.header_width),
+				handled = true,
+			}
 		case .Header:
 			return header_action(target, event.x, event.y)
 		case .Track:
@@ -214,6 +232,8 @@ timeline_action :: proc(
 			return {kind = .Move_To, x = event.x, y = event.y, handled = true}
 		case .Track_Move:
 			return {kind = .Track_Move_To, y = event.y, handled = true}
+		case .Zoom:
+			return {kind = .Zoom_To, x = event.x, handled = true}
 		case .None:
 		}
 		target := surface_hit(timeline, layout, view, event.x, event.y, width)
@@ -228,6 +248,8 @@ timeline_action :: proc(
 			return {kind = .End_Move, handled = true}
 		case .Track_Move:
 			return {kind = .End_Track_Move, handled = true}
+		case .Zoom:
+			return {kind = .End_Zoom, handled = true}
 		case .None:
 		}
 		return {}

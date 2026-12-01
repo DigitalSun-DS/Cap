@@ -156,11 +156,79 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	)
 
 	commands_multi_track()
+	commands_zoom()
 
 	shot_path := harness.test_path("commands.png")
 	defer delete(shot_path)
 	render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
 	harness.test_end()
+}
+
+commands_zoom :: proc() {
+	if editor_duration() <= 0 || editor_clip_count() == 0 {
+		return
+	}
+	start_regions := len(editor.timeline.zoom_regions)
+	editor.playhead = editor_duration() * 0.5
+	editor_add_zoom()
+	harness.test_metric("zoom_regions", f64(len(editor.timeline.zoom_regions)))
+	_ = harness.test_require(
+		len(editor.timeline.zoom_regions) == start_regions + 1 && editor.zoom_selected >= 0,
+		"a zoom region is added at the playhead and selected",
+	)
+	if len(editor.timeline.zoom_regions) == 0 {
+		return
+	}
+
+	editor_cycle_zoom_amount()
+	harness.test_metric("zoom_amount", editor.timeline.zoom_regions[editor.zoom_selected].amount)
+	_ = harness.test_require(
+		editor.timeline.zoom_regions[editor.zoom_selected].amount > model.DEFAULT_ZOOM_AMOUNT,
+		"cycling raises the zoom amount",
+	)
+
+	editor_toggle_zoom_instant()
+	harness.test_metric("zoom_instant", editor.timeline.zoom_regions[editor.zoom_selected].instant ? 1 : 0)
+	_ = harness.test_require(
+		editor.timeline.zoom_regions[editor.zoom_selected].instant,
+		"the instant toggle switches the region",
+	)
+
+	editor_fit()
+	editor.timeline_draw_w = 1000
+	layout := editor_layout()
+	width := timeline_node_width()
+	view := editor_view()
+	track_w := width - layout.header_width - editor_state.TIMELINE_INSET * 2
+	left := layout.header_width + editor_state.TIMELINE_INSET
+	lane_y := editor_state.zoom_lane_top(layout) + editor_state.ZOOM_LANE_HEIGHT * 0.5
+	end_before := editor.timeline.zoom_regions[editor.zoom_selected].end
+	from_x := left + editor_state.x_at(view, end_before, track_w)
+	to_x := left + editor_state.x_at(view, end_before - 0.25, track_w)
+	commands_timeline_event(bui.BK_CUSTOM_PRESS, from_x, lane_y)
+	commands_timeline_event(bui.BK_CUSTOM_MOTION, (from_x + to_x) * 0.5, lane_y)
+	commands_timeline_event(bui.BK_CUSTOM_MOTION, to_x, lane_y)
+	commands_timeline_event(bui.BK_CUSTOM_RELEASE, to_x, lane_y)
+	editor.timeline_draw_w = 0
+	harness.test_metric("zoom_drag_end", editor.timeline.zoom_regions[editor.zoom_selected].end)
+	_ = harness.test_require(
+		editor.timeline.zoom_regions[editor.zoom_selected].end < end_before,
+		"dragging the right handle shortens the region",
+	)
+
+	editor_undo()
+	harness.test_metric("zoom_undo_end", editor.timeline.zoom_regions[editor.zoom_selected].end)
+	_ = harness.test_require(
+		editor.timeline.zoom_regions[editor.zoom_selected].end > end_before - 0.01,
+		"undo restores the region span",
+	)
+
+	editor_remove_zoom()
+	harness.test_metric("zoom_after_remove", f64(len(editor.timeline.zoom_regions)))
+	_ = harness.test_require(
+		len(editor.timeline.zoom_regions) == start_regions,
+		"the zoom region is removed",
+	)
 }
 
 commands_timeline_event :: proc(kind: c.int, x, y: f32) {

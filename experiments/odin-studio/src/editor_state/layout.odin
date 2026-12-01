@@ -10,6 +10,8 @@ TRACK_ROW_MAX :: f32(38)
 SNAP_PIXELS :: f32(8)
 MOVE_SLOP :: f32(3)
 HEADER_BUTTON_HEIGHT :: f32(14)
+ZOOM_LANE_HEIGHT :: f32(18)
+ZOOM_LANE_GAP :: f32(4)
 
 header_button :: f32(18)
 header_gain :: f32(36)
@@ -24,6 +26,10 @@ Layout :: struct {
 
 make_layout :: proc(row_top, row_height: f32) -> Layout {
 	return {row_top = row_top, row_height = row_height, header_width = HEADER_WIDTH}
+}
+
+zoom_lane_top :: proc(layout: Layout) -> f32 {
+	return max(layout.row_top - ZOOM_LANE_HEIGHT - ZOOM_LANE_GAP, 0)
 }
 
 fit_layout :: proc(row_top, height: f32, count: int) -> Layout {
@@ -113,6 +119,7 @@ header_button_band :: proc(local_y, row_height: f32) -> bool {
 Surface :: enum u8 {
 	None,
 	Ruler,
+	Zoom,
 	Header,
 	Track,
 }
@@ -123,6 +130,7 @@ Surface_Hit :: struct {
 	clip:    int,
 	edge:    int,
 	part:    Track_Part,
+	region:  int,
 }
 
 surface_hit :: proc(
@@ -131,12 +139,22 @@ surface_hit :: proc(
 	view: View,
 	x, y, width: f32,
 ) -> Surface_Hit {
-	miss := Surface_Hit{surface = .None, track = -1, clip = -1}
+	miss := Surface_Hit{surface = .None, track = -1, clip = -1, region = -1}
 	if timeline == nil || len(timeline.tracks) == 0 || width <= 0 || x < 0 || x > width {
 		return miss
 	}
+	if y < zoom_lane_top(layout) {
+		return {surface = .Ruler, track = -1, clip = -1, region = -1}
+	}
 	if y < layout.row_top {
-		return {surface = .Ruler, track = -1, clip = -1}
+		region_hit := zoom_hit(timeline, view, x - layout.header_width, width - layout.header_width)
+		return {
+			surface = .Zoom,
+			track = -1,
+			clip = -1,
+			edge = region_hit.edge,
+			region = region_hit.index,
+		}
 	}
 	row := track_row_at(layout, y, len(timeline.tracks))
 	if row < 0 {
@@ -154,10 +172,17 @@ surface_hit :: proc(
 			track = row,
 			clip = -1,
 			part = part,
+			region = -1,
 		}
 	}
 	clip_hit := hit(track, view, x - layout.header_width, width - layout.header_width)
-	return {surface = .Track, track = row, clip = clip_hit.index, edge = clip_hit.edge}
+	return {
+		surface = .Track,
+		track = row,
+		clip = clip_hit.index,
+		edge = clip_hit.edge,
+		region = -1,
+	}
 }
 
 Snap :: struct {

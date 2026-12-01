@@ -108,6 +108,17 @@ a plain running sum.
   project row. The last media lane cannot be removed, adding is capped at 8 media
   and 12 audio lanes, and undo/redo restores the track list and zoom regions, and
   clamps the active lane to a real media track.
+- **Zoom lane**: the band above the tracks shows output-time zoom regions.
+  **+ Zoom** adds a 2 s region around the playhead (clamped to the timeline),
+  **Zoom amount** cycles 1.5, 2, 3, 4 and 5×, **Glide/Instant** switches the
+  spring entry for an instant cut, and **Remove zoom** deletes the selected
+  region. Dragging a region's left or right handle retimes that edge; dragging
+  the body moves the whole span. The minimum span is 0.1 s and the span stays
+  inside the timeline. Regions are sorted by start and capped at 256 by the
+  model. The anchor is never picked by hand: `src/scene` derives it from the
+  recorded cursor samples of the program layer. A glide keeps the region active
+  for up to 0.75 s after its end while the spring decays; an instant region
+  stops at its end.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range of the active track's clip; there is no gap and later
   clips move because output offsets are derived. The minimum source span is
@@ -566,7 +577,10 @@ This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a
 deliberate first export slice. It renders the primary media track; upper video
 tracks, audio-track gain/mute and zoom join the shared `scene` render plan in
-the export-polish milestone. The shared `scene.segments` projection keeps the
+the export-polish milestone. Preview already consumes the zoom plan: the player
+resolves the region at the published output time and samples `zoom_source_rect`
+through the same `BUI_raster_image` call, one source-rect blit per layer. The
+shared `scene.segments` projection keeps the
 output→source mapping aligned with preview; preview composites the upper media
 tracks with `src/composite`, and export needs the same plan before transitions,
 camera and overlays match.
@@ -584,18 +598,21 @@ audio-only-project rejection and the playback clock/frame-selection rules.
 `odin test src/editor_state` covers timeline view math, the multi-lane layout
 and surface hit test, header zones, snapping, clip/track drag sessions, trim
 deltas and presets (on the active track), the input-to-action mapping (press,
-motion, release, wheel and every key binding), the trim/scrub sessions, the
+motion, release, wheel and every key binding), the trim/scrub sessions, the zoom
+lane hit test and edge/body drag session, the
 playing tick plan (pause, prepare, audio start, playhead step and cut selection)
 and playback cut decisions, without a window. `odin test src/editor_core` pins
 the commit/history and selection/playhead clamps, the load-path track and active
 source, the waiting-duration rule, the split/delete/speed/history guards with
-their fixed messages, and the track add/remove/reorder, clip-move and
-locked-track guards with the active-track clamp. `odin test src/scene` pins the
+their fixed messages, the track add/remove/reorder, clip-move and
+locked-track guards with the active-track clamp, and the zoom add span/amount
+cycle. `odin test src/scene` pins the
 output-time layer plan (bottom-to-top, hidden tracks skipped), the program-track
 audio mapping (embedded, mic/system and audio tracks with gain/mute) and
 `track_segments`/export segments, plus the zoom regions: Cap-style click
-padding/merge/free-space placement and the cursor-cluster anchor resolver
-(`scale`, `centre`, `viewport`) with spring and instant modes. `odin test
+padding/merge/free-space placement, the cursor-cluster anchor resolver
+(`scale`, `centre`, `viewport`) with spring and instant modes, the active-region
+selection and the source-pixel crop rect. `odin test
 src/player_state` pins queue
 selection, draining and stage matching, and `odin test src/preview_audio_engine`
 pins the session pump, audio slot activation and position, with a fake reader

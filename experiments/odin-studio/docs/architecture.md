@@ -66,7 +66,8 @@ missing-source status); `src/editor.odin` holds the editor state types, globals,
 `editor_reset` and the unload lifecycle; `src/editor_timeline.odin` the custom
 timeline node, its events and the split/delete/speed/undo adapters;
 `src/editor_tracks.odin` the multi-lane header draw, track add/remove/reorder and
-clip drag/drop adapters;
+clip drag/drop adapters; `src/editor_zoom.odin` the zoom lane draw and the
+region add/amount/instant/drag adapters;
 `src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
 handoff and the playing tick; `src/editor_media.odin` media load and attach,
 filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
@@ -155,6 +156,20 @@ falling back to the default adapter. The engine queues four decoded frames,
 advances the clock at clip speed and corrects it toward the audio device
 position. A seek repositions the reader and drains to the requested frame off
 the render thread.
+
+Zoom is one draw transform, not a second renderer. `player.odin` resolves the
+region that owns the published output time (`scene.zoom_region_at`), caches one
+`scene.zoom_timeline_build` per program layer and region, and asks
+`scene.zoom_at` for `{scale, centre, viewport}` on each publish. The draw passes
+`scene.zoom_source_rect(view, w, h)` as the `src` argument of the existing
+`BUI_raster_image` call, so the program and every composite layer sample the
+same crop with no CPU resample and no extra texture. The cache key is the
+program layer (track/clip/source), the clip's output start, source range and
+speed, plus the region value; a rebuild re-anchors the clusters after any edit
+that moves them. `editor_reset`/`player_clear` drop the cache so a new document
+never reuses another document's clusters. An edit requests one frame, which
+re-crops the texture already on screen. A region with
+no cursor samples centres the frame.
 The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
 a `src/scrub` service over the same source port for scrubbing. During a drag the
 editor:
@@ -386,8 +401,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool and composite order above the program track |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
-| `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, and track add/remove/reorder and clip-move guards with the active-track clamp |
-| `editor_state` | view math, multi-lane layout and surface hit test, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
+| `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
+| `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
@@ -418,7 +433,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/wav` | WAV header and sample count |
 | `render_check` | RGBA image comparison and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions and the cursor-follow zoom resolver |
+| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |

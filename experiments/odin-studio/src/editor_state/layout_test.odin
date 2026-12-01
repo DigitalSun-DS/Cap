@@ -111,8 +111,11 @@ test_surface_hit_classifies_ruler_header_and_tracks :: proc(t: ^testing.T) {
 	width := f32(800)
 	region := width - HEADER_WIDTH
 
-	ruler := surface_hit(&timeline, layout, view, 400, 10, width)
-	testing.expect(t, ruler.surface == .Ruler, "above the first row is the ruler")
+	ruler := surface_hit(&timeline, layout, view, 400, 4, width)
+	testing.expect(t, ruler.surface == .Ruler, "above the zoom lane is the ruler")
+
+	lane := surface_hit(&timeline, layout, view, 400, 10, width)
+	testing.expect(t, lane.surface == .Zoom, "the band above the rows is the zoom lane")
 
 	label := surface_hit(&timeline, layout, view, 20, 45, width)
 	testing.expect(t, label.surface == .Header && label.track == 0, "the header names its track")

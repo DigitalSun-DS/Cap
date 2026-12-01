@@ -45,9 +45,26 @@ editor_cancel_drag :: proc() {
 		}
 		history.stack_drop(&editor.undo)
 	}
+	if editor.zoom_drag.active {
+		if editor.zoom_drag.moved &&
+		   editor.zoom_drag.index >= 0 &&
+		   editor.zoom_drag.index < len(editor.timeline.zoom_regions) {
+			if moved, reverted := model.timeline_zoom_set_span(
+				&editor.timeline,
+				editor.zoom_drag.index,
+				editor.zoom_drag.origin_start,
+				editor.zoom_drag.origin_end,
+			); reverted {
+				editor.zoom_selected = moved
+				editor_zoom_changed()
+			}
+		}
+		history.stack_drop(&editor.undo)
+	}
 	editor.trim = {}
 	editor.move = {}
 	editor.track_move = {}
+	editor.zoom_drag = {}
 	editor.drag_mode = .None
 }
 

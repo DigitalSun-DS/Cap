@@ -403,6 +403,14 @@ source). `player-multi` is not a benchmark row: the player bench cases cover the
 single-layer path, and a 1080p two-layer fixture is the remaining measurement
 item.
 
+Zoom adds no pass. The resolved `{scale, centre, viewport}` becomes the `src`
+pixel rect of the same filtered `BUI_raster_image` call, so the draw count,
+texture set and fill are unchanged; the only extra work is one allocation-free
+`zoom_at` per presented frame and a cached cluster build per region/layer.
+`player-zoom` reports `zoom_scale_max`, `zoom_travel`, `zoom_draws` and
+`zoom_src_min` (the smallest crop area actually passed to the raster); its
+windowed cadence needs one unlocked-desktop run before it is frozen here.
+
 ## Capture queue
 
 The capture loop copies due frames into a bounded queue (four ready slots plus

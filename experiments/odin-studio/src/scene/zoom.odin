@@ -18,6 +18,7 @@ ZOOM_SPRING_HZ :: 2.0
 CLUSTER_WIDTH :: 0.5
 CLUSTER_HEIGHT :: 0.7
 ZOOM_EPSILON :: 1e-9
+ZOOM_TAIL_SECONDS :: 0.75
 
 Zoom_Point :: struct {
 	x: f64,
@@ -254,6 +255,8 @@ zoom_timeline_build :: proc(
 	cluster_width := CLUSTER_WIDTH / amount
 	cluster_height := CLUSTER_HEIGHT / amount
 	samples := timeline.sources[clip.source].cursor.samples
+	clip_start := model.track_clip_start(track, layer.clip)
+	speed := model.clip_speed(clip)
 
 	min_x, max_x, min_y, max_y := 0.0, 0.0, 0.0, 0.0
 	start := 0.0
@@ -266,14 +269,14 @@ zoom_timeline_build :: proc(
 		   !zoom_finite(f64(sample.y)) {
 			continue
 		}
-		if sample.time < clip.source_in - ZOOM_EPSILON ||
-		   sample.time > clip.source_out + ZOOM_EPSILON {
+		if sample.time < clip.source_in - ZOOM_EPSILON {
 			continue
 		}
-		output, mapped := layer_output_time(timeline, layer, f64(sample.time))
-		if !mapped {
-			continue
+		// Cursor samples are time-ordered (the sidecar decode sorts them).
+		if sample.time > clip.source_out + ZOOM_EPSILON {
+			break
 		}
+		output := clip_start + max(f64(sample.time) - clip.source_in, 0) / speed
 		x, y := f64(sample.x), f64(sample.y)
 		if output < region.start - ZOOM_EPSILON {
 			last_x, last_y = x, y
@@ -341,6 +344,53 @@ zoom_timeline_destroy :: proc(zoom: ^Zoom_Timeline) {
 	}
 	delete(zoom.clusters)
 	zoom^ = {}
+}
+
+// The region that owns `output`: the latest-started region whose span or glide
+// tail still covers it. Regions are sorted by start after a clamp, but the scan
+// also tolerates an unsorted list so a caller can resolve a live edit.
+zoom_region_at :: proc(timeline: ^model.Timeline, output: f64) -> (region: model.Zoom_Region, index: int, ok: bool) {
+	index = -1
+	if timeline == nil || !zoom_finite(output) {
+		return
+	}
+	for candidate, candidate_index in timeline.zoom_regions {
+		if !zoom_finite(candidate.start) || !zoom_finite(candidate.end) ||
+		   candidate.end <= candidate.start || output < candidate.start - ZOOM_EPSILON {
+			continue
+		}
+		limit := candidate.end
+		if !candidate.instant {
+			limit += ZOOM_TAIL_SECONDS
+		}
+		if output > limit + ZOOM_EPSILON {
+			continue
+		}
+		if index >= 0 && candidate.start < region.start {
+			continue
+		}
+		region = candidate
+		index = candidate_index
+		ok = true
+	}
+	return
+}
+
+// The part of a frame a zoomed draw samples, in pixels. Identity is the full
+// frame, so callers can pass the result to every draw unconditionally.
+zoom_source_rect :: proc(view: Zoom_View, width, height: int) -> [4]f32 {
+	full := [4]f32{0, 0, f32(width), f32(height)}
+	if width <= 0 || height <= 0 {
+		return full
+	}
+	span := clamp(f32(view.viewport.width), 0, 1)
+	vertical := clamp(f32(view.viewport.height), 0, 1)
+	if span <= 0 || vertical <= 0 {
+		return full
+	}
+	x := clamp(f32(view.viewport.x), 0, 1 - span)
+	y := clamp(f32(view.viewport.y), 0, 1 - vertical)
+	return {x * f32(width), y * f32(height), span * f32(width), vertical * f32(height)}
 }
 
 zoom_at :: proc(zoom: Zoom_Timeline, output: f64) -> Zoom_View {

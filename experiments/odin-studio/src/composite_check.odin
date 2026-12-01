@@ -78,6 +78,22 @@ run_composite_test :: proc(project_path: string) {
 		return
 	}
 
+	zoom_scale := 0.0
+	zoom_travel := 0.0
+	if region, _, has_region := scene.zoom_region_at(&timeline, COMPOSITE_SAMPLE); has_region {
+		zoom := scene.zoom_timeline_build(&timeline, frame.layers[0], region)
+		defer scene.zoom_timeline_destroy(&zoom)
+		min_centre, max_centre := 1.0, 0.0
+		span := max(region.end - region.start, 0.001)
+		for step in 0 ..< 7 {
+			view := scene.zoom_at(zoom, region.start + span * (0.2 + f64(step) * 0.1))
+			zoom_scale = max(zoom_scale, view.scale)
+			min_centre = min(min_centre, view.centre.x)
+			max_centre = max(max_centre, view.centre.x)
+		}
+		zoom_travel = max(max_centre - min_centre, 0)
+	}
+
 	composite.update(&service, covers[:count])
 	composite.pump(&service)
 	before: [composite.FOLLOWERS]u64
@@ -150,6 +166,8 @@ run_composite_test :: proc(project_path: string) {
 	harness.test_metric("distinct", f64(distinct_textures))
 	harness.test_metric("opaque_draws", f64(opaque_draws))
 	harness.test_metric("translucent_draws", f64(translucent_draws))
+	harness.test_metric("zoom_scale", zoom_scale)
+	harness.test_metric("zoom_travel", zoom_travel)
 	harness.test_metric("readers", f64(readers_after))
 	fmt.printf(
 		"composite-test layers=%d valid=%d reads=%d/%d swaps=%d readers=%d\n",
@@ -166,6 +184,8 @@ run_composite_test :: proc(project_path: string) {
 	_ = harness.test_require(distinct_textures == count, "the two layers use distinct textures")
 	_ = harness.test_require(opaque_top, "an opaque top layer is the only draw")
 	_ = harness.test_require(both_drawn, "a translucent top layer draws the pair")
+	_ = harness.test_require(zoom_scale >= 1.5, "the project resolves a zoomed source view")
+	_ = harness.test_require(zoom_travel >= 0.1, "the zoom anchor follows the recorded cursor")
 	_ = harness.test_require(readers_after == 0, "shutdown released both readers")
 	harness.test_end()
 }

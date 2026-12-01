@@ -43,7 +43,12 @@ change the Rust desktop app; it adds a parallel implementation under
   tracks, and use the header buttons for hide/mute, lock and audio gain. Click a
   header to select it (a media label also becomes the edit lane); **Remove
   track** removes the selected lane. Add and remove track buttons sit in the
-  project row. Editing targets one active media track (the first media track on
+  project row. A zoom lane above the tracks shows the output-time zoom regions;
+  **+ Zoom** adds one around the playhead, dragging an edge or the body retimes
+  it, **Zoom amount** cycles 1.5–5×, **Glide/Instant** switches the entry, and
+  **Remove zoom** deletes it. Preview draws every layer through the region's
+  cursor-followed source crop as one GPU source-rect blit. Editing targets one
+  active media track (the first media track on
   open, or the lane you click); preview draws the active track as the program
   layer and composites the visible layers above it with a bounded two-reader
   pool (`src/composite`), so an upper lane covers the one below;
@@ -84,9 +89,11 @@ desktop (UAC), lock screen or exclusive fullscreen content can hide or block the
 overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale. The
 cursor is burned in; timestamped samples and clicks are also saved beside the
-recording for the zoom milestone. Zoom regions are generated from those clicks
-and follow the recorded cursor in `src/scene`, but preview and export do not
-draw them and the editor has no region controls yet. The timeline
+recording for the zoom milestone. The click-derived region rule and the
+cursor-following anchor live in `src/scene`; the editor's zoom lane creates and
+edits regions manually (+ Zoom) and preview draws the resolved crop.
+Auto-generation from clicks is not wired to a button yet. Export still ignores
+zoom regions. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
 top with a bounded pool of two extra decoders, so an upper lane draws over the

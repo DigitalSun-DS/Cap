@@ -397,6 +397,12 @@ function New-MultiTrackProject {
             hasAudio = $true
         }
     }
+    $sources[0]["cursorSamples"] = @(
+        @(0.0, 0.2, 0.45), @(0.2, 0.25, 0.46), @(0.4, 0.35, 0.5), @(0.6, 0.45, 0.55),
+        @(0.8, 0.55, 0.6), @(1.0, 0.65, 0.62), @(1.2, 0.75, 0.6), @(1.4, 0.8, 0.55),
+        @(1.6, 0.7, 0.5), @(1.8, 0.55, 0.45), @(2.0, 0.45, 0.4)
+    )
+    $sources[0]["cursorClicks"] = @(, @(0.8, 0))
     $tracks = @(
         [ordered]@{
             kind = "media"
@@ -424,10 +430,11 @@ function New-MultiTrackProject {
         }
     )
     $project = [ordered]@{
-        version = 2
+        version = 3
         name = "multi-track-project"
         sources = $sources
         tracks = $tracks
+        zoomRegions = @([ordered]@{ start = 0.2; end = 1.8; amount = 2 })
     }
     return ($project | ConvertTo-Json -Depth 6)
 }
@@ -504,7 +511,7 @@ if ($Verify) {
     if (-not (Test-Path -LiteralPath $multiTrackPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $multiTrackPath")
     } else {
-        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 2
+        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 3
     }
 
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems

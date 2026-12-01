@@ -103,7 +103,12 @@ run without BUI, MSVC, a GPU or a window.
   and shutdown must release both readers. The same row checks the draw plan
   against those real frames: an opaque top layer is a single blit and a
   translucent top layer draws both, so the opaque-layer skip is covered without
-  a window. `ui` dispatches real clicks and
+  a window. It also resolves the project's zoom region through the real loader
+  and the cursor samples (`zoom_scale>=1.5`, `zoom_travel>=0.1`), so the fixture
+  and anchor resolver are gated even with a locked desktop. The `multi-track`
+  tier-1 row checks the same fixture's inline cursor samples/clicks and zoom
+  region survive load and save/reload. `ui` dispatches real
+  clicks and
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
   `shot` drives a 60-step scrub over the real editor loop and reports
@@ -117,12 +122,21 @@ run without BUI, MSVC, a GPU or a window.
   and an audio lane, splits and deletes on the new lane, drives a real
   press/motion/release clip drag between lanes, clicks an audio mute header,
   drags a header to reorder tracks and checks the locked/removal paths, so only
-  the native file dialog itself is left untested. `player-multi` plays the
+  the native file dialog itself is left untested. `commands` also drives the
+  zoom lane: add at the playhead, cycle the amount, toggle instant, drag the
+  right handle through a real press/motion/release, undo the span and remove the
+  region. `player-multi` plays the
   two-media-track project and gates on `layers`, `layer_draws`,
   `layer_draws_max` and `composite_reads_per_frame`: the upper lane must present
   a decoded frame from its own decoder while the program layer runs, and the
   pool must read about once per presented frame, so one frozen decode cannot
-  pass on redraws alone.
+  pass on redraws alone. `player-zoom` plays the same project and gates
+  `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10` and
+  `zoom_src_min=0.9` (a maximum): the resolved view must leave identity, the
+  anchor must
+  follow the recorded cursor, the preview must draw through the source crop, and
+  the crop actually passed to `BUI_raster_image` must be smaller than the frame,
+  not `nil`.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the

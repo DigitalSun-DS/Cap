@@ -15,6 +15,7 @@ Drag_Mode :: enum {
 	Scrub,
 	Move,
 	Track_Move,
+	Zoom,
 }
 
 Media :: struct {
@@ -75,6 +76,10 @@ Editor :: struct {
 	add_video_button: ^bui.BKNode,
 	add_audio_button: ^bui.BKNode,
 	remove_track_button: ^bui.BKNode,
+	zoom_add_button: ^bui.BKNode,
+	zoom_amount_button: ^bui.BKNode,
+	zoom_instant_button: ^bui.BKNode,
+	zoom_remove_button: ^bui.BKNode,
 	open_project_button: ^bui.BKNode,
 	save_button:    ^bui.BKNode,
 	save_cap_button: ^bui.BKNode,
@@ -87,6 +92,12 @@ Editor :: struct {
 	trim:           editor_state.Trim_Session,
 	move:           editor_state.Move_Session,
 	track_move:     editor_state.Track_Drag_Session,
+	zoom_drag:      editor_state.Zoom_Session,
+	zoom_selected:  int,
+	zoom_label_valid: bool,
+	zoom_label_selected: int,
+	zoom_label_amount: f64,
+	zoom_label_instant: bool,
 	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
 	last_label:     time.Time,
@@ -153,6 +164,7 @@ editor_display_time :: proc() -> f64 {
 
 editor_reset :: proc() {
 	model.timeline_clear(&editor.timeline)
+	player_drop_zoom()
 	history.stack_clear(&editor.undo)
 	history.stack_clear(&editor.redo)
 	if editor.project_path != "" {
@@ -185,6 +197,9 @@ editor_reset :: proc() {
 	editor.trim = {}
 	editor.move = {}
 	editor.track_move = {}
+	editor.zoom_drag = {}
+	editor.zoom_selected = -1
+	editor.zoom_label_valid = false
 	editor.scrub = {}
 	editor.scrub_texture = nil
 	editor.scrub_key = 0
@@ -268,4 +283,5 @@ editor_init :: proc() {
 	editor.last_thumb = -1
 	editor_update_play_button()
 	editor_update_labels()
+	editor_refresh_zoom_controls()
 }

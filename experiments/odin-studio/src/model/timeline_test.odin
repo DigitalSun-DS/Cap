@@ -257,6 +257,75 @@ test_zoom_region_clamp :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_zoom_region_mutations :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = track_add_clip(track, source, 0, 10, 1)
+
+	late, added := timeline_zoom_add(&timeline, Zoom_Region{start = 6, end = 8, amount = 2})
+	testing.expect(t, added && late == 0, "the first region lands at zero")
+	early, early_ok := timeline_zoom_add(&timeline, Zoom_Region{start = 1, end = 3, amount = 9})
+	testing.expect(t, early_ok && early == 0, "an earlier region is inserted first")
+	expect_equal(t, len(timeline.zoom_regions), 2, "both regions are kept")
+	expect_near(t, timeline.zoom_regions[0].amount, MAX_ZOOM_AMOUNT, "add clamps the amount")
+	expect_near(t, timeline.zoom_regions[1].start, 6, "the later region follows the earlier one")
+
+	moved, moved_ok := timeline_zoom_set_span(&timeline, 0, 8.5, 9.5)
+	testing.expectf(t, moved_ok && moved == 1, "a span that crosses a neighbour re-sorts (moved %d, ok %v)", moved, moved_ok)
+	expect_near(t, timeline.zoom_regions[1].start, 8.5, "the moved region keeps its new start")
+	_, reversed_ok := timeline_zoom_set_span(&timeline, 1, 4, 2)
+	testing.expect(t, reversed_ok, "a reversed span is repaired")
+	expect_near(t, timeline.zoom_regions[0].end, 4 + MIN_ZOOM_SECONDS, "a reversed span keeps the minimum")
+
+	_, bad_span := timeline_zoom_set_span(&timeline, 5, 0, 1)
+	testing.expect(t, !bad_span, "an out-of-range span edit fails")
+
+	changed := timeline_zoom_set_amount(&timeline, 0, 1.5)
+	testing.expect(t, changed, "a new amount is applied")
+	testing.expect(t, !timeline_zoom_set_amount(&timeline, 0, 1.5), "an unchanged amount reports no edit")
+	toggled := timeline_zoom_set_instant(&timeline, 0, true)
+	testing.expect(t, toggled && timeline.zoom_regions[0].instant, "the instant flag toggles on")
+	testing.expect(t, !timeline_zoom_set_instant(&timeline, 0, true), "an unchanged flag reports no edit")
+
+	testing.expect(t, timeline_zoom_remove(&timeline, 0), "a region is removed")
+	expect_equal(t, len(timeline.zoom_regions), 1, "remove drops one region")
+	testing.expect(t, !timeline_zoom_remove(&timeline, 4), "an out-of-range remove fails")
+
+	empty: Timeline
+	defer timeline_clear(&empty)
+	_, none := timeline_zoom_add(&empty, Zoom_Region{start = 0, end = 1, amount = 2})
+	testing.expect(t, !none, "an empty timeline takes no regions")
+}
+
+@(test)
+test_zoom_span_edit_keeps_duplicate_identity :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = track_add_clip(track, source, 0, 10, 1)
+	append(
+		&timeline.zoom_regions,
+		Zoom_Region{start = 1, end = 2, amount = 2},
+		Zoom_Region{start = 1, end = 2, amount = 2},
+	)
+
+	moved, ok := timeline_zoom_set_span(&timeline, 1, 1.5, 2.5)
+	testing.expect(t, ok && moved == 1, "the second duplicate keeps its identity")
+	expect_near(t, timeline.zoom_regions[0].start, 1, "the untouched duplicate stays put")
+	expect_near(t, timeline.zoom_regions[0].end, 2, "the untouched duplicate keeps its span")
+	expect_near(t, timeline.zoom_regions[1].start, 1.5, "the edited duplicate moves")
+	expect_near(t, timeline.zoom_regions[1].end, 2.5, "the edited duplicate keeps its new span")
+
+	first, first_ok := timeline_zoom_set_span(&timeline, 0, 0.5, 1.4)
+	testing.expect(t, first_ok && first == 0, "an earlier duplicate stays first")
+	expect_near(t, timeline.zoom_regions[0].start, 0.5, "the earlier duplicate starts first")
+	expect_near(t, timeline.zoom_regions[1].start, 1.5, "the later duplicate follows")
+}
+
+@(test)
 test_copy_preserves_tracks :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)

@@ -354,7 +354,16 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 }
 
 zoom_region_compare :: proc(a, b: Zoom_Region) -> bool {
-	return a.start < b.start
+	if a.start != b.start {
+		return a.start < b.start
+	}
+	if a.end != b.end {
+		return a.end < b.end
+	}
+	if a.amount != b.amount {
+		return a.amount < b.amount
+	}
+	return a.instant && !b.instant
 }
 
 zoom_amount :: proc(amount: f64) -> f64 {
@@ -381,6 +390,91 @@ zoom_region_clamp :: proc(region: Zoom_Region, duration: f64) -> (Zoom_Region, b
 		}
 	}
 	return Zoom_Region{start = start, end = end, amount = amount, instant = region.instant}, true
+}
+
+timeline_zoom_add :: proc(timeline: ^Timeline, region: Zoom_Region) -> (index: int, ok: bool) {
+	if timeline == nil || len(timeline.zoom_regions) >= MAX_ZOOM_REGIONS {
+		return -1, false
+	}
+	duration := timeline_duration(timeline)
+	if duration <= 0 {
+		return -1, false
+	}
+	clamped, valid := zoom_region_clamp(region, duration)
+	if !valid {
+		return -1, false
+	}
+	index = len(timeline.zoom_regions)
+	for candidate, candidate_index in timeline.zoom_regions {
+		if candidate.start > clamped.start {
+			index = candidate_index
+			break
+		}
+	}
+	append(&timeline.zoom_regions, Zoom_Region{})
+	for position := len(timeline.zoom_regions) - 1; position > index; position -= 1 {
+		timeline.zoom_regions[position] = timeline.zoom_regions[position - 1]
+	}
+	timeline.zoom_regions[index] = clamped
+	return index, true
+}
+
+timeline_zoom_remove :: proc(timeline: ^Timeline, index: int) -> bool {
+	if timeline == nil || index < 0 || index >= len(timeline.zoom_regions) {
+		return false
+	}
+	ordered_remove(&timeline.zoom_regions, index)
+	return true
+}
+
+timeline_zoom_set_span :: proc(timeline: ^Timeline, index: int, start, end: f64) -> (moved: int, ok: bool) {
+	if timeline == nil || index < 0 || index >= len(timeline.zoom_regions) {
+		return -1, false
+	}
+	region := timeline.zoom_regions[index]
+	clamped, valid := zoom_region_clamp(
+		Zoom_Region{start = start, end = end, amount = region.amount, instant = region.instant},
+		timeline_duration(timeline),
+	)
+	if !valid {
+		return -1, false
+	}
+	moved = 0
+	for candidate, candidate_index in timeline.zoom_regions {
+		if candidate_index == index {
+			continue
+		}
+		if zoom_region_compare(candidate, clamped) ||
+		   (!zoom_region_compare(clamped, candidate) && candidate_index < index) {
+			moved += 1
+		}
+	}
+	timeline.zoom_regions[index] = clamped
+	slice.stable_sort_by(timeline.zoom_regions[:], zoom_region_compare)
+	return moved, true
+}
+
+timeline_zoom_set_amount :: proc(timeline: ^Timeline, index: int, amount: f64) -> bool {
+	if timeline == nil || index < 0 || index >= len(timeline.zoom_regions) {
+		return false
+	}
+	clamped := zoom_amount(amount)
+	if clamped == timeline.zoom_regions[index].amount {
+		return false
+	}
+	timeline.zoom_regions[index].amount = clamped
+	return true
+}
+
+timeline_zoom_set_instant :: proc(timeline: ^Timeline, index: int, instant: bool) -> bool {
+	if timeline == nil || index < 0 || index >= len(timeline.zoom_regions) {
+		return false
+	}
+	if timeline.zoom_regions[index].instant == instant {
+		return false
+	}
+	timeline.zoom_regions[index].instant = instant
+	return true
 }
 
 timeline_can_remove_track :: proc(timeline: ^Timeline, index: int) -> bool {

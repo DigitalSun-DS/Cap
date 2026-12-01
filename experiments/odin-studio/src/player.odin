@@ -91,6 +91,26 @@ Player :: struct {
 	frame_valid: bool,
 	program_layer: scene.Layer,
 	program_valid: bool,
+	zoom: scene.Zoom_Timeline,
+	zoom_valid: bool,
+	zoom_track: int,
+	zoom_clip: int,
+	zoom_source: int,
+	zoom_clip_start: f64,
+	zoom_source_in: f64,
+	zoom_source_out: f64,
+	zoom_speed: f64,
+	zoom_start: f64,
+	zoom_end: f64,
+	zoom_amount: f64,
+	zoom_instant: bool,
+	zoom_view: scene.Zoom_View,
+	zoom_active: bool,
+	zoom_scale_max: f64,
+	zoom_centre_min: f64,
+	zoom_centre_max: f64,
+	zoom_draws: u64,
+	zoom_src_min: f64,
 	composite_error_shown: bool,
 	initialized: bool,
 	hold_clock: bool,
@@ -234,6 +254,8 @@ player_init :: proc(win: ^bui.BKWindow) {
 	player.win = win
 	player.tick_origin = time.tick_now()
 	player.tick_origin_set = true
+	player.zoom_centre_min = 1
+	player.zoom_src_min = 1
 	for index in 0 ..< 2 {
 		cell := new(Player_Cell)
 		_ = player_cell_reader(cell)
@@ -313,6 +335,9 @@ player_shutdown :: proc() {
 	player.node = nil
 	player.win = nil
 	player.initialized = false
+	scene.zoom_timeline_destroy(&player.zoom)
+	player.zoom_valid = false
+	player.zoom_active = false
 	player.render_valid = false
 	player.render_period = 0
 	player.frame_valid = false
@@ -390,6 +415,7 @@ player_clear :: proc() {
 	player_error_shown = false
 	playback_engine.clear(&player.engine)
 	composite.release_all(&player.compositor)
+	player_drop_zoom()
 }
 
 player_live_readers :: proc() -> int {
@@ -464,6 +490,11 @@ player_stats_reset :: proc() {
 	player.layer_draws = 0
 	player.layer_draws_max = 0
 	player.layer_plan_max = 0
+	player.zoom_scale_max = 0
+	player.zoom_centre_min = 1
+	player.zoom_centre_max = 0
+	player.zoom_draws = 0
+	player.zoom_src_min = 1
 }
 
 player_stats :: proc() -> Player_Stats {
@@ -592,6 +623,7 @@ player_publish_composite :: proc(playing: bool) {
 	composite.collect_retired(&player.compositor)
 	if editor.scrub_shown || editor.scrubbing {
 		player.frame_valid = false
+		player_drop_zoom()
 		composite.update(&player.compositor, nil)
 		return
 	}
@@ -610,6 +642,7 @@ player_publish_composite :: proc(playing: bool) {
 	frame, has_frame := scene.frame_at(&editor.timeline, output)
 	if !has_frame {
 		player.frame_valid = false
+		player_drop_zoom()
 		composite.update(&player.compositor, nil)
 		return
 	}
@@ -624,9 +657,93 @@ player_publish_composite :: proc(playing: bool) {
 	player.frame_program = program_track
 	player.frame_valid = true
 	player.layer_plan_max = max(player.layer_plan_max, frame.count)
+	player_resolve_zoom(frame, output, program_track)
 	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
 		player.composite_error_shown = true
 		set_status("An upper video track needs a hardware decoder that is not available")
+	}
+}
+
+// Resolves the zoom region that owns the published output time. The cluster
+// build allocates, so it is cached by the program layer and the region; the
+// per-frame resolver stays allocation-free.
+player_resolve_zoom :: proc(frame: scene.Frame, output: f64, program_track: int) {
+	region, _, has_region := scene.zoom_region_at(&editor.timeline, output)
+	layer: scene.Layer
+	has_layer := false
+	if program, has_program := scene.layer_for_track(frame, program_track); has_program {
+		layer = program
+		has_layer = true
+	} else if top, has_top := scene.top_layer(frame); has_top {
+		layer = top
+		has_layer = true
+	}
+	if !has_region || !has_layer {
+		player_drop_zoom()
+		return
+	}
+	clip := model.Timeline_Clip{}
+	clip_start := 0.0
+	if track := model.timeline_track(&editor.timeline, layer.track); track != nil &&
+	   layer.clip >= 0 && layer.clip < len(track.clips) {
+		clip = track.clips[layer.clip]
+		clip_start = model.track_clip_start(track, layer.clip)
+	}
+	speed := model.clip_speed(clip)
+	if !player.zoom_valid ||
+	   player.zoom_track != layer.track ||
+	   player.zoom_clip != layer.clip ||
+	   player.zoom_source != layer.source ||
+	   player.zoom_clip_start != clip_start ||
+	   player.zoom_source_in != clip.source_in ||
+	   player.zoom_source_out != clip.source_out ||
+	   player.zoom_speed != speed ||
+	   player.zoom_start != region.start ||
+	   player.zoom_end != region.end ||
+	   player.zoom_amount != region.amount ||
+	   player.zoom_instant != region.instant {
+		scene.zoom_timeline_destroy(&player.zoom)
+		player.zoom = scene.zoom_timeline_build(&editor.timeline, layer, region)
+		player.zoom_valid = true
+		player.zoom_track = layer.track
+		player.zoom_clip = layer.clip
+		player.zoom_source = layer.source
+		player.zoom_clip_start = clip_start
+		player.zoom_source_in = clip.source_in
+		player.zoom_source_out = clip.source_out
+		player.zoom_speed = speed
+		player.zoom_start = region.start
+		player.zoom_end = region.end
+		player.zoom_amount = region.amount
+		player.zoom_instant = region.instant
+	}
+	view := scene.zoom_at(player.zoom, output)
+	player.zoom_view = view
+	player.zoom_active = view.scale > 1.0005
+	player.zoom_scale_max = max(player.zoom_scale_max, view.scale)
+	player.zoom_centre_min = min(player.zoom_centre_min, view.centre.x)
+	player.zoom_centre_max = max(player.zoom_centre_max, view.centre.x)
+}
+
+player_drop_zoom :: proc() {
+	if player.zoom_valid {
+		scene.zoom_timeline_destroy(&player.zoom)
+	}
+	player.zoom_valid = false
+	player.zoom_active = false
+	player.zoom_view = scene.zoom_identity()
+}
+
+// A live region edit changes the resolved view but not the decoded frame, so a
+// frame request is enough to redraw the same texture through the new crop. The
+// cache key rebuilds the clusters only when the layer or region changed.
+player_zoom_changed :: proc() {
+	if !player.initialized {
+		return
+	}
+	if player.node != nil {
+		bui.BK_custom_request_frame(player.node, 0)
+		bui.BK_node_invalidate(player.node)
 	}
 }
 
@@ -656,13 +773,17 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if rect[2] <= 0 || rect[3] <= 0 {
 		return
 	}
+	zoom: ^scene.Zoom_View
+	if player.zoom_active {
+		zoom = &player.zoom_view
+	}
 	if !player.frame_valid {
 		if !player_direct_picture() {
 			return
 		}
 		black := [4]f32{0, 0, 0, 1}
 		bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
-		player_draw_program(r, rect, 1)
+		player_draw_program(r, rect, 1, zoom)
 		return
 	}
 	draws: [scene.MAX_LAYERS]Player_Draw
@@ -676,7 +797,7 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	for index in 0 ..< count {
 		draw := draws[index]
 		if draw.program {
-			player_draw_program(r, rect, draw.layer.opacity)
+			player_draw_program(r, rect, draw.layer.opacity, zoom)
 			continue
 		}
 		player_draw_texture(
@@ -687,6 +808,7 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 			draw.decoded.width,
 			draw.decoded.height,
 			draw.layer.opacity,
+			zoom,
 		)
 		drawn += 1
 	}
@@ -752,10 +874,10 @@ player_direct_picture :: proc() -> bool {
 	return has_argb && len(argb) > 0 && width > 0 && height > 0
 }
 
-player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32) {
+player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32, zoom: ^scene.Zoom_View) {
 	if texture, key, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
 		player.gpu_draws += 1
-		player_draw_texture(r, rect, texture, key, tex_w, tex_h, opacity)
+		player_draw_texture(r, rect, texture, key, tex_w, tex_h, opacity, zoom)
 		return
 	}
 	argb, width, height, seq, ok := playback_engine.presented(&player.engine)
@@ -770,7 +892,7 @@ player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32) {
 		format = bui.BUI_PIXMAP_ARGB,
 		stream = PLAYER_STREAM,
 	}
-	player_draw_pixmap(r, rect, &pixmap, opacity)
+	player_draw_pixmap(r, rect, &pixmap, opacity, zoom)
 }
 
 player_draw_texture :: proc(
@@ -780,6 +902,7 @@ player_draw_texture :: proc(
 	key: u64,
 	width, height: int,
 	opacity: f32,
+	zoom: ^scene.Zoom_View,
 ) {
 	if texture == nil || width <= 0 || height <= 0 {
 		return
@@ -791,7 +914,7 @@ player_draw_texture :: proc(
 		key = key,
 		format = bui.BUI_PIXMAP_TEXTURE,
 	}
-	player_draw_pixmap(r, rect, &pixmap, opacity)
+	player_draw_pixmap(r, rect, &pixmap, opacity, zoom)
 }
 
 player_draw_pixmap :: proc(
@@ -799,6 +922,7 @@ player_draw_pixmap :: proc(
 	rect: [4]c.int,
 	pixmap: ^bui.BuiPixmap,
 	opacity: f32,
+	zoom: ^scene.Zoom_View,
 ) {
 	w := f32(rect[2])
 	h := f32(rect[3])
@@ -814,5 +938,13 @@ player_draw_pixmap :: proc(
 	}
 	x := f32(rect[0]) + (w - draw_w) * 0.5
 	y := f32(rect[1]) + (h - draw_h) * 0.5
-	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
+	if zoom == nil {
+		bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
+		return
+	}
+	src := scene.zoom_source_rect(zoom^, int(pixmap.w), int(pixmap.h))
+	pixels := f64(max(int(pixmap.w), 1)) * f64(max(int(pixmap.h), 1))
+	player.zoom_src_min = min(player.zoom_src_min, f64(src[2]) * f64(src[3]) / pixels)
+	player.zoom_draws += 1
+	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, &src[0], opacity, 0)
 }

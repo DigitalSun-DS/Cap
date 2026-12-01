@@ -155,6 +155,7 @@ editor_update_labels :: proc() {
 	}
 	editor.last_label = time.now()
 	editor_refresh_speed()
+	editor_refresh_zoom_controls()
 }
 
 editor_invalidate_timeline :: proc() {
@@ -216,6 +217,8 @@ editor_history_clamp :: proc() {
 	editor.selected = clamped.selected
 	editor.active_clip = clamped.active_clip
 	editor.playhead = clamped.playhead
+	editor_clamp_zoom()
+	editor_refresh_zoom_controls()
 }
 
 editor_push_undo :: proc() {
@@ -234,6 +237,8 @@ editor_commit_edit :: proc() {
 	editor.selected = commit.clamp.selected
 	editor.active_clip = commit.clamp.active_clip
 	editor.playhead = commit.clamp.playhead
+	editor_clamp_zoom()
+	editor_refresh_zoom_controls()
 	if model.timeline_clip_count(&editor.timeline) == 0 {
 		editor_state.transport_stop(&editor.transport)
 		player_hold_clock(false)
@@ -483,6 +488,8 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 		t += step
 	}
 
+	editor_draw_zoom_lane(r, x, y, w, layout)
+
 	for &track, index in editor.timeline.tracks {
 		row_y := y + layout.row_top + f32(index) * layout.row_height
 		if row_y >= y + h {
@@ -542,6 +549,8 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 		drag = .Move
 	case .Track_Move:
 		drag = .Track_Move
+	case .Zoom:
+		drag = .Zoom
 	case .None:
 	}
 	if editor.trim.mode != .None {
@@ -609,6 +618,16 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_drag_track(action.y)
 	case .End_Track_Move:
 		editor_end_track_drag()
+	case .Deselect_Zoom:
+		editor.zoom_selected = -1
+		editor_refresh_zoom_controls()
+		editor_invalidate_timeline()
+	case .Begin_Zoom:
+		editor_begin_zoom(action.index, action.edge, action.time)
+	case .Zoom_To:
+		editor_drag_zoom(action.x)
+	case .End_Zoom:
+		editor_end_zoom()
 	case .Select_Track:
 		editor_cancel_drag()
 		editor_select_track(action.track)
@@ -649,7 +668,9 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_redo()
 	case .Deselect:
 		editor.selected = -1
+		editor.zoom_selected = -1
 		editor_refresh_speed()
+		editor_refresh_zoom_controls()
 		editor_invalidate_timeline()
 	case .Home:
 		editor_pause()

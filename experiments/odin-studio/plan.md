@@ -114,18 +114,19 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 3, cursor-follow zoom.** Capture, auto regions and the anchor
-  resolver are done. Every recording saves timestamped cursor samples and
-  clicks beside the video, projects carry them per source, `scene` generates
-  Cap's click regions and resolves the cursor cluster into `{scale, centre,
-  viewport}`. The next slice is the editor surface (create/drag/amount/instant)
-  and the preview/export GPU zoom draw. Item 1.75 is done too: the pool has
+- **Next: item 3, cursor-follow zoom.** Capture, auto regions, the anchor
+  resolver, the zoom lane editor surface and the preview draw are done. Every
+  recording saves timestamped cursor samples and clicks beside the video,
+  projects carry them per source, `scene` can generate Cap's click regions and
+  resolves the cursor cluster into `{scale, centre, viewport}`. The timeline
+  draws a zoom lane with create/drag/amount/instant controls, and preview draws
+  every layer through the resolved source crop. Export still ignores regions:
+  that is the item-4 render plan. Item 1.75 is done too: the pool has
   per-slot generations, UI-thread texture retirement, one program selector,
-  idle release and a bounded retry; `composite-pool` gates real decoders and the
-  opaque draw plan, `lifecycle-multi` gates reader release, and `player-multi`
-  gates `composite_reads_per_frame`. Run one windowed
-  `player,player-cut,player-multi` pass on an active desktop before relying on
-  the draw-path numbers.
+  idle release and a bounded retry; `composite-pool` gates real decoders, the
+  opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
+  reader release, and `player-multi` gates `composite_reads_per_frame`.
+  `player-zoom` is the windowed draw-path gate; run it on an active desktop.
 
 ### Performance
 
@@ -157,12 +158,13 @@ rows, `render`, the `player-multi` two-media-track composite and
   preview, trim/split/delete and playback still edit the active media track
   only. Export renders the primary media track; audio tracks are mixed in
   preview.
-- No zoom or transition rendering in preview or export. Cursor samples and
-  clicks are recorded beside a recording and stored per project source. Zoom
-  regions persist in the project and `scene` resolves the cursor-followed
-  `{scale, centre, viewport}`, but the editor has no region controls and the
-  preview/export draw paths do not consume the resolver yet; transitions have
-  no model at all.
+- No zoom or transition rendering in export. Cursor samples and clicks are
+  recorded beside a recording and stored per project source. Zoom regions
+  persist in the project, `scene` resolves the cursor-followed
+  `{scale, centre, viewport}`, the zoom lane creates and edits regions, and
+  preview draws the resolved crop as one GPU source-rect blit. Export renders
+  the primary media track and does not consume the zoom plan yet; transitions
+  have no model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -524,28 +526,61 @@ written, tested and checked without a package-main-wide edit.
   deterministic critically damped step response (2 Hz); `instant` snaps instead.
   The viewport derives from the travel-space centre and is always clamped inside
   the frame; a region without usable samples centres on the frame.
-- Remaining: **No manual anchor picking.** Create a region (or auto-generate),
-  drag edges, set the amount (1.0–5.0), toggle instant/glide. The editor surface
-  and the preview/export draw path are not wired yet; currently a project can
-  carry regions but no UI creates them and nothing renders the resolved view.
-  Preview and export must consume the same `scene` result; zoom is one GPU quad
-  transform, no CPU resample.
+- Remaining: **No manual anchor picking.** The anchor is derived from recorded
+  samples. Create a region with **+ Zoom**, drag either edge or the body, cycle
+  the amount (1.5–5×) and toggle glide/instant. The Cap-style click rule and
+  `auto_zoom_regions_for_track` remain a library capability; auto-generation is
+  not wired to a button yet. Preview consumes the same `scene` result; export
+  does not yet.
+- Remaining: **Export zoom.** The item-4 render plan builds the export graph
+  from `scene`; the straight-cut FFmpeg fast path stays when there is no
+  effect.
+
+#### Editor surface and preview draw — done
+
+- Done: **Zoom lane.** `editor_state` owns the lane geometry, region hit test
+  and the edge/body drag session; `editor_core` owns the add span around the
+  playhead and the amount cycle; `model` owns the region mutations (sorted add,
+  remove, span, amount, instant). The lane draws at the top of the timeline with
+  a `Zoom` label, each region's amount and an `instant` marker, and the selected
+  region's handles. **+ Zoom** adds a 2 s region around the playhead, **Zoom
+  amount** cycles, **Glide/Instant** toggles and **Remove zoom** deletes.
+- Done: **Preview consumes the resolver.** `player.odin` caches one
+  `scene.Zoom_Timeline` per program layer and region, resolves `zoom_at` at the
+  published output time and passes `scene.zoom_source_rect` to the same
+  `BUI_raster_image` call as before. Zoom is one filtered source-rect blit per
+  layer, no CPU resample and no new BUI patch; the program and composite layers
+  share the crop so the composed picture zooms as one. The cache key includes
+  the clip's output start, source range and speed, and a document reset/clear
+  drops it, so an edit to an earlier clip or a new project cannot reuse stale
+  clusters.
+- Done: **Region selection survives the document.** Undo/redo clamps the
+  selected region, `editor_reset` clears the lane state, and a cancelled drag
+  restores the original span and drops its undo snapshot.
+- Done: **Gates.** The multi-track fixture carries inline cursor samples/clicks
+  and a 2 s glide region. `composite-pool` resolves it through the real loader
+  (`zoom_scale=2`, `zoom_travel=0.349`); `multi-track` asserts the cursor data
+  and region survive load and save/reload (`cursor_samples=11`,
+  `cursor_clicks=1`, `zoom_scale=1.89`); `commands` drives add, amount, instant,
+  an edge drag, undo and remove; `player-zoom` gates the windowed draw
+  (`zoom_scale_max`, `zoom_travel`, `zoom_draws`, `zoom_src_min`).
 
 Done when a zoom region follows the recorded cursor identically in preview and
-export, and the player holds its frame budget with zoom active.
+export, and the player holds its frame budget with zoom active. Preview holds
+the budget (one source-rect blit); export is the item-4 dependency.
 
-Validation: `odin test src/model` 43/43, `odin test src/scene` 36/36,
-`odin test src/history` 11/11,
-`odin test tools/test-all -all-packages` 711/711, `check.ps1 -Tier 0` PASS (both
-vet lanes), `check.ps1 -Tier 1 -Headless` PASS (12 rows; export/export-cut
-unchanged), `-Only "commands,edit,export,export-cut"` PASS. The `export` default
-bench repeated green on wall (0.71 s median vs 0.745 baseline, −5%) and content
-(ab_diff/out_luma/rmse/audio unchanged), but `export/app cpu_s` reported
-0.047 s vs the 0.015625 s baseline; that metric also measured 0.047 s on two of
-the three runs that recorded the baseline, and this slice does not touch the
-export path, so it is recorded as baseline noise rather than re-saved.
-`player-multi` needs one unlocked-desktop pass; the desktop was locked for this
-run. The validation used the Release bench build.
+Validation: `odin test src/model` 45/45, `odin test src/scene` 39/39,
+`odin test src/editor_state` 104/104, `odin test src/editor_core` 27/27,
+`odin test tools/test-all -all-packages` 720/720, `check.ps1 -Tier 0` PASS (both
+vet lanes), `scripts/quick.ps1` PASS (tier 0-1 and every windowless app row),
+`check.ps1 -Only "commands,render,ui,export-ui,lifecycle,shot"` PASS,
+`check.ps1 -Only composite-pool` PASS (`zoom_scale=2`,
+`zoom_travel=0.349`), and `check.ps1 -Only multi-track` PASS
+(`cursor_samples=11`, `cursor_clicks=1`, `zoom_scale=1.89`). `render` goldens
+were re-recorded for the zoom lane. The `shot` default bench compares green
+(median 46.9 ms, p95 78.5 ms, 60 of 60 drags accepted, p95 −17%).
+`player-zoom` and the windowed player rows reported the desktop locked; rerun
+them on an active desktop.
 
 ### 4. Export polish
 

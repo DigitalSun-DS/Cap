@@ -282,6 +282,70 @@ test_zoom_scale_springs_unless_instant :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_zoom_region_at_picks_the_active_region :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	_, _, none := zoom_region_at(&timeline, 1)
+	testing.expect(t, !none, "a timeline without regions has no active region")
+
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 2, amount = 2})
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 3, end = 4, amount = 3, instant = true})
+
+	_, _, before := zoom_region_at(&timeline, 0.5)
+	testing.expect(t, !before, "no region is active well before a region")
+	region, index, inside := zoom_region_at(&timeline, 1.5)
+	testing.expect(t, inside && index == 0, "the first region owns its span")
+	expect_close(t, region.amount, 2, "the active region carries its amount")
+	_, _, tail := zoom_region_at(&timeline, 2.5)
+	testing.expect(t, tail, "a glide keeps its region active through the tail")
+	_, _, gap := zoom_region_at(&timeline, 2.9)
+	testing.expect(t, !gap, "past the tail no region is active")
+	_, second_index, second := zoom_region_at(&timeline, 3.5)
+	testing.expect(t, second && second_index == 1, "the later region owns its own span")
+	_, _, snapped := zoom_region_at(&timeline, 4.1)
+	testing.expect(t, !snapped, "an instant region has no glide tail")
+}
+
+@(test)
+test_zoom_region_at_prefers_the_later_overlap :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 4, amount = 2})
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 2, end = 3, amount = 4, instant = true})
+	region, index, ok := zoom_region_at(&timeline, 2.5)
+	testing.expect(t, ok && index == 1, "the latest-started overlap wins")
+	expect_close(t, region.amount, 4, "the winning overlap keeps its amount")
+	outside, first, first_ok := zoom_region_at(&timeline, 3.5)
+	testing.expect(t, first_ok && first == 0, "the outer region resumes after the inner one ends")
+	expect_close(t, outside.amount, 2, "the outer region keeps its amount")
+}
+
+@(test)
+test_zoom_source_rect_tracks_the_viewport :: proc(t: ^testing.T) {
+	full := zoom_source_rect(zoom_identity(), 1920, 1080)
+	expect_close(t, f64(full[0]), 0, "identity starts at the left edge")
+	expect_close(t, f64(full[1]), 0, "identity starts at the top edge")
+	expect_close(t, f64(full[2]), 1920, "identity keeps the full width")
+	expect_close(t, f64(full[3]), 1080, "identity keeps the full height")
+
+	view := zoom_identity()
+	view.viewport = {x = 0.25, y = 0.1, width = 0.5, height = 0.5}
+	rect := zoom_source_rect(view, 1920, 1080)
+	expect_close(t, f64(rect[0]), 480, "the source rect follows the viewport x")
+	expect_close(t, f64(rect[1]), 108, "the source rect follows the viewport y")
+	expect_close(t, f64(rect[2]), 960, "the source rect follows the viewport width")
+	expect_close(t, f64(rect[3]), 540, "the source rect follows the viewport height")
+
+	outside := zoom_identity()
+	outside.viewport = {x = 0.9, y = -0.2, width = 0.5, height = 0.5}
+	clamped := zoom_source_rect(outside, 100, 100)
+	expect_close(t, f64(clamped[0]), 50, "a viewport past the right edge clamps in")
+	expect_close(t, f64(clamped[1]), 0, "a viewport above the frame clamps down")
+	expect_close(t, f64(clamped[2]), 50, "the clamped rect keeps its width")
+	expect_close(t, f64(zoom_source_rect(outside, 0, 0)[2]), 0, "an empty frame stays empty")
+}
+
+@(test)
 test_zoom_maps_samples_through_clip_speed :: proc(t: ^testing.T) {
 	timeline := make_timeline(1)
 	defer model.timeline_clear(&timeline)

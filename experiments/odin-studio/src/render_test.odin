@@ -50,6 +50,9 @@ render_two_clips :: proc() {
 }
 
 render_zoom :: proc() {
+	append(&editor.timeline.zoom_regions, model.Zoom_Region{start = 1.2, end = 2.2, amount = 2})
+	append(&editor.timeline.zoom_regions, model.Zoom_Region{start = 2.4, end = 3.2, amount = 3, instant = true})
+	editor.zoom_selected = 0
 	editor.selected = 1
 	editor.playhead = 2.5
 	editor.view_start = 1

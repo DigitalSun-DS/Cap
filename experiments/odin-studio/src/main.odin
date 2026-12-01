@@ -376,12 +376,37 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.add(project_row, project_spacer)
 	bui.add(body, project_row)
 
+	zoom_row := bui.node("row")
+	bui.set_num(zoom_row, "spacing", 6)
+	bui.add(zoom_row, label("Zoom"))
+
+	editor.zoom_add_button = button("+ Zoom")
+	bui.set_num(editor.zoom_add_button, "weight", 0)
+	bui.add(zoom_row, editor.zoom_add_button)
+
+	editor.zoom_amount_button = button("Zoom amount")
+	bui.set_num(editor.zoom_amount_button, "weight", 0)
+	bui.add(zoom_row, editor.zoom_amount_button)
+
+	editor.zoom_instant_button = button("Glide")
+	bui.set_num(editor.zoom_instant_button, "weight", 0)
+	bui.add(zoom_row, editor.zoom_instant_button)
+
+	editor.zoom_remove_button = button("Remove zoom")
+	bui.set_num(editor.zoom_remove_button, "weight", 0)
+	bui.add(zoom_row, editor.zoom_remove_button)
+
+	zoom_spacer := label("")
+	bui.set_num(zoom_spacer, "weight", 1)
+	bui.add(zoom_row, zoom_spacer)
+	bui.add(body, zoom_row)
+
 	timeline := bui.node("custom")
 	bui.set_num(timeline, "height", 5)
 	bui.add(body, timeline)
 	editor.timeline_node = timeline
 
-	bui.add(body, label("Click timeline · drag clips to move/reorder · drag edges to trim · drag headers to reorder · S split · Delete removes · Ctrl+Z undo · Ctrl+S save"))
+	bui.add(body, label("Drag clips to move/reorder · edges trim · headers reorder · + Zoom adds · S split · Del · Ctrl+Z"))
 	return p
 }
 
@@ -1044,6 +1069,14 @@ on_click :: proc(node: ^bui.BKNode) {
 		editor_add_track(.Audio)
 	} else if node == editor.remove_track_button {
 		editor_remove_track(editor.selected_track)
+	} else if node == editor.zoom_add_button {
+		editor_add_zoom()
+	} else if node == editor.zoom_amount_button {
+		editor_cycle_zoom_amount()
+	} else if node == editor.zoom_instant_button {
+		editor_toggle_zoom_instant()
+	} else if node == editor.zoom_remove_button {
+		editor_remove_zoom()
 	} else if node == editor.open_project_button {
 		open_project()
 	} else if node == editor.save_button {
