@@ -209,7 +209,7 @@ benchmark shows the improvement on both adapters. The V1 measurement is the
 Intel UHD 630; the RTX 2060 was verified for the copy probe, not yet for the
 full player row.
 
-### 1. Multi-track timeline model (in progress)
+### 1. Multi-track timeline model (done)
 
 - Done: `model.Timeline` is an ordered `tracks` list of media (video) or audio
   tracks, each with its own gapless clip list, name, mute/hidden/lock state and
