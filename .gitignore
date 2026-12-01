@@ -72,8 +72,6 @@ scripts/seo/
 /docs/
 /.growth-agent/
 
-# OpenCode commands (local)
-.opencode/
 analysis/
 analysis/plans/
 .ralphy
