@@ -129,13 +129,32 @@ test_stale_kinds_cover_every_condition :: proc(t: ^testing.T) {
 
 	record = fresh
 	record.build_info_present = false
+	record.hashes_match = false
 	record.build_key_present = false
-	testing.expectf(t, stale_kinds(record) == bit_set[Stale]{}, "an absent record has nothing to compare")
+	record.key_matches = false
+	testing.expectf(
+		t,
+		stale_kinds(record) == bit_set[Stale]{.Source_Tree, .Build_Key},
+		"an absent build record is stale",
+	)
 
 	record = fresh
 	record.requested_defines = ""
 	record.recorded_defines = "app"
-	testing.expectf(t, stale_kinds(record) == bit_set[Stale]{}, "a headless record does not check defines")
+	record.build_key_present = false
+	record.key_matches = false
+	testing.expectf(t, stale_kinds(record) == bit_set[Stale]{}, "a headless record needs neither defines nor a BUI key")
+
+	record = fresh
+	record.build_info_present = false
+	record.hashes_match = false
+	record.requested_defines = ""
+	record.key_matches = false
+	testing.expectf(
+		t,
+		stale_kinds(record) == bit_set[Stale]{.Source_Tree},
+		"a headless record without build info is stale",
+	)
 }
 
 @(test)
@@ -181,4 +200,19 @@ test_stale_message_names_each_problem :: proc(t: ^testing.T) {
 		"the source tree differs from the last build; the BUI library key differs from the last build; editor.odin is newer than the binary",
 	)
 	delete(several_text)
+
+	record = fresh
+	record.build_info_present = false
+	record.hashes_match = false
+	record.build_key_present = false
+	record.key_matches = false
+	absent_text, absent_count := stale_message(record)
+	testing.expect_value(t, absent_count, 2)
+	testing.expect_value(
+		t,
+		absent_text,
+		"the binary has no build record; " +
+		"the binary has no recorded BUI library key",
+	)
+	delete(absent_text)
 }

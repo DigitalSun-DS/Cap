@@ -51,6 +51,8 @@ Fake :: struct {
 	mic_data:      []i16,
 	system_data:   []i16,
 	enc_frames:    int,
+	join_ok:       bool,
+	join_err:      string,
 	finish_ok:     bool,
 	finish_err:    string,
 	wav_err:       string,
@@ -107,6 +109,7 @@ new_fake :: proc() -> Fake {
 		src = {1920, 1080},
 		encoder_name = "x264",
 		spawn_worker = true,
+		join_ok = true,
 		finish_ok = true,
 		mux_ok = true,
 		ready_script = READY_SCRIPT[:],
@@ -190,8 +193,10 @@ fake_spawn_encoder_worker :: proc(data: rawptr) -> bool {
 	return f.spawn_worker
 }
 
-fake_join_encoder_worker :: proc(data: rawptr) {
-	record(cast(^Fake)data, .Join_Encoder_Worker)
+fake_join_encoder_worker :: proc(data: rawptr) -> (ok: bool, err: string) {
+	f := cast(^Fake)data
+	record(f, .Join_Encoder_Worker)
+	return f.join_ok, f.join_err
 }
 
 fake_init_loop :: proc(data: rawptr, frame_bytes: int, fps: int) {
@@ -575,6 +580,29 @@ test_encoder_finish_failure_removes_the_partial :: proc(t: ^testing.T) {
 	_, err := stop(&state, &ports)
 	testing.expectf(t, err == "encoder exited with 1", "got %q", err)
 	testing.expect(t, !state.active, "a failed finish leaves the session idle")
+	testing.expectf(t, f.removed_count == 1, "the video partial is removed once, got %d", f.removed_count)
+	testing.expect(t, strings.contains(f.removed[0], ".recording-20260101-120000.part.mp4"), "the removed file is the video")
+}
+
+@(test)
+test_encoder_stall_fails_the_stop :: proc(t: ^testing.T) {
+	f := new_fake()
+	f.enc_frames = 30
+	f.join_ok = false
+	f.join_err = "the encoder stalled while finishing"
+	defer delete(f.events)
+	state: State
+	defer destroy(&state)
+	ports := fake_ports()
+	attach(&f, &ports)
+	start_ready(t, &f, &ports, &state)
+
+	_, err := stop(&state, &ports)
+	testing.expectf(t, err == "the encoder stalled while finishing", "got %q", err)
+	testing.expect(t, !state.active, "a stalled encoder leaves the session idle")
+	testing.expect(t, !has_event(&f, .Finish_Encoder), "a stalled encoder is not finished")
+	testing.expect(t, has_event(&f, .Abort_Encoder), "a stalled encoder is aborted")
+	testing.expect(t, has_event(&f, .Release_Audio), "a stalled encoder releases the audio")
 	testing.expectf(t, f.removed_count == 1, "the video partial is removed once, got %d", f.removed_count)
 	testing.expect(t, strings.contains(f.removed[0], ".recording-20260101-120000.part.mp4"), "the removed file is the video")
 }

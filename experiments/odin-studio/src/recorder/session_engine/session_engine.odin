@@ -69,7 +69,7 @@ Ports :: struct {
 	finish_encoder:       proc(data: rawptr) -> (ok: bool, err: string),
 	encoder_frames:       proc(data: rawptr) -> int,
 	spawn_encoder_worker: proc(data: rawptr) -> bool,
-	join_encoder_worker:  proc(data: rawptr),
+	join_encoder_worker:  proc(data: rawptr) -> (ok: bool, err: string),
 
 	init_loop:            proc(data: rawptr, frame_bytes: int, fps: int),
 	finish_loop:          proc(data: rawptr, final_frames: int),
@@ -343,13 +343,25 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 	ports.stop_capture_worker(ports.data)
 	s.capture_worker = false
 	ports.stop_audio(ports.data)
-	ports.join_encoder_worker(ports.data)
+	joined, join_err := ports.join_encoder_worker(ports.data)
 	s.encoder_worker = false
 
 	enc_frames := ports.encoder_frames(ports.data)
 	if s.loop_ready {
 		ports.destroy_loop(ports.data)
 		s.loop_ready = false
+	}
+	if !joined {
+		if s.encoder_started {
+			ports.abort_encoder(ports.data)
+			s.encoder_started = false
+		}
+		ports.release_audio(ports.data)
+		s.audio_started = false
+		ports.remove_file(ports.data, s.paths.video)
+		s.active = false
+		set_error(s, "%s", join_err)
+		return "", error_text(s)
 	}
 	encoded, encoder_err := ports.finish_encoder(ports.data)
 	s.encoder_started = false

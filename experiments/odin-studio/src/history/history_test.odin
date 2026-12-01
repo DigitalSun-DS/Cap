@@ -140,3 +140,64 @@ test_stack_drop_discards_the_newest_snapshot :: proc(t: ^testing.T) {
 	stack_drop(&undo_s)
 	testing.expect(t, len(undo_s.items) == 0, "dropping an empty stack is a no-op")
 }
+
+@(test)
+test_push_undo_defers_the_redo_clear_to_commit :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	_ = model.timeline_delete(&timeline, 1)
+	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
+	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
+
+	push_undo(&undo_s, &timeline)
+	testing.expect(t, len(undo_s.items) == 1, "the pending edit is pushed")
+	testing.expect(t, len(redo_s.items) == 1, "a pending edit keeps redo")
+
+	clear_redo(&redo_s)
+	testing.expect(t, len(redo_s.items) == 0, "a committed edit clears redo")
+	testing.expect(t, len(undo_s.items) == 1, "the pending snapshot survives the commit")
+}
+
+@(test)
+test_commit_pushes_the_snapshot_and_clears_redo :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	_ = model.timeline_delete(&timeline, 1)
+	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
+	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
+
+	commit(&undo_s, &redo_s, &timeline)
+	testing.expect(t, len(undo_s.items) == 1, "the commit pushes the snapshot")
+	testing.expect(t, len(redo_s.items) == 0, "the commit clears redo")
+}
+
+@(test)
+test_abandoned_snapshot_keeps_redo :: proc(t: ^testing.T) {
+	timeline := make_timeline()
+	defer model.timeline_clear(&timeline)
+	undo_s := stack_init(8)
+	redo_s := stack_init(8)
+	defer stack_clear(&undo_s)
+	defer stack_clear(&redo_s)
+
+	record(&undo_s, &redo_s, &timeline)
+	_ = model.timeline_delete(&timeline, 1)
+	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
+
+	push_undo(&undo_s, &timeline)
+	stack_drop(&undo_s)
+	testing.expect(t, len(undo_s.items) == 0, "the abandoned snapshot is dropped")
+	testing.expect(t, len(redo_s.items) == 1, "dropping a pending edit keeps redo")
+}

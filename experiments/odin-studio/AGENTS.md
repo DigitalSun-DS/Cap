@@ -164,9 +164,10 @@ there when a package gains an owner that is not obvious from its name.
 - `-SkipBuild` verifies the recorded build mode, the recorded defines
   (`app`/`suite`), the recorded BUI library key and that the source hashes
   match the last build (for the headless binary too); it fails instead of
-  silently reusing a stale exe. Use `build.ps1 -Headless` for the tier 0-1
-  binary; it needs no BUI or MSVC. `build.ps1 -PrintKey` prints the key the next
-  build would record.
+  silently reusing a stale exe. A missing build record or key is stale, not
+  trusted. `build.ps1` records the state after every successful build, not only
+  under `-NoRun`. Use `build.ps1 -Headless` for the tier 0-1 binary; it needs no
+  BUI or MSVC. `build.ps1 -PrintKey` prints the key the next build would record.
 - For a playback milestone, include a project with a source-changing cut. The
   default single-fixture run never crosses a source boundary.
 
@@ -188,11 +189,16 @@ there when a package gains an owner that is not obvious from its name.
   player; direct NV12 texture import is the intended improvement.
 - Audio is the master clock. The video clock corrects toward the audio device
   position and snaps only on large jumps. These are tuned defaults; measure
-  before changing them.
+  before changing them. A seek discards frames by advancing the ring read only;
+  do not also advance `base_output` or the position counts the skip twice.
 - Contiguous same-source cuts reuse the open reader and audio session.
   Source-changing cuts prepare the next audio session and stage the next reader
   ahead of the boundary; do not reintroduce a reader-reopen or device-restart
-  stall.
+  stall. After a staged switch, record the new source in `target_path`; otherwise
+  the next play/show reopens the reader and resets the smooth clock.
+- Each playback and staging worker closes the reader it owns before its
+  `thread_shutdown` hook. `MFShutdown` must never run before the last reader is
+  released, and the UI thread must not release a reader after the workers exit.
 - Preview audio keeps two fixed session slots. A prepared session stays in the
   inactive slot until activated; never move a session struct while its worker
   thread is running.
@@ -227,6 +233,13 @@ there when a package gains an owner that is not obvious from its name.
 - `editor_reset` owns the document and interaction reset; the render scenes and
   `editor_unload` both call it. Add a new editor field there, not to a second
   hand-written list.
+- An edit pushes its undo snapshot at start but clears redo only when the edit
+  commits; a cancelled trim or rejected split drops the snapshot and preserves
+  redo. Opening a recording/project and closing the window confirm before
+  discarding `editor.dirty`; do not add an open path that discards it silently.
+- Capture polls the desktop only when a CFR frame is due. Do not move the
+  readback back in front of the due check; a 30 fps recording must not pay one
+  full readback per display refresh.
 - Write files with `os2.write_entire_file` (or `core:os.open` with `O_CLOEXEC`).
   `core:os.open` marks the handle inheritable, and `os2.process_start` spawns
   children with `CreateProcessW(inherit_handles = true)`, so a concurrent

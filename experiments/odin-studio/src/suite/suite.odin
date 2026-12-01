@@ -267,32 +267,74 @@ run_row :: proc(
 		result.details = fmt.tprintf("%v", wait_err)
 		return result
 	}
-	if !state.exited || state.exit_code != 0 {
-		result.status = .Fail
-		result.measured = fmt.tprintf("exit code %d", state.exit_code)
-		result.details = fmt.tprintf("see %s.out.log and %s.err.log", row.name, row.name)
-		return result
-	}
+	complete_row(&result, read_text(out_path), row.name, state, deny_skips, row.wall)
+	return result
+}
 
-	outcome, parsed := parse_outcome(read_text(out_path))
+complete_row :: proc(
+	result: ^Row_Result,
+	out_text: string,
+	row_name: string,
+	state: os2.Process_State,
+	deny_skips: bool,
+	wall: f64,
+) {
+	exit_problem := exit_problem_text(state)
+	outcome, parsed := parse_outcome(out_text)
 	if !parsed {
 		result.status = .Fail
-		result.measured = "no json"
-		result.details = "the app did not print a JSON result line"
-		return result
+		if exit_problem != "" {
+			result.measured = exit_problem
+			result.details = fmt.tprintf(
+				"%s and printed no JSON result line; see %s.out.log and %s.err.log",
+				exit_problem,
+				row_name,
+				row_name,
+			)
+		} else {
+			result.measured = "no json"
+			result.details = "the app did not print a JSON result line"
+		}
+		return
 	}
-	if apply_outcome(&result, outcome, deny_skips) {
-		return result
+	skip_ended := apply_outcome(result, outcome, deny_skips)
+	if exit_problem != "" {
+		result.status = .Fail
+		result.measured = result.measured == "" ? exit_problem : fmt.tprintf("%s; %s", result.measured, exit_problem)
+		if result.details == "" {
+			result.details = fmt.tprintf("%s; see %s.out.log and %s.err.log", exit_problem, row_name, row_name)
+		} else {
+			result.details = fmt.tprintf(
+				"%s: %s; see %s.out.log and %s.err.log",
+				exit_problem,
+				result.details,
+				row_name,
+				row_name,
+			)
+		}
+		return
+	}
+	if skip_ended {
+		return
 	}
 
 	wall_ok := true
-	if row.wall > 0 && result.elapsed > row.wall {
+	if wall > 0 && result.elapsed > wall {
 		wall_ok = false
-		problem := fmt.tprintf("wall %s s > %s s", number_text(result.elapsed), number_text(row.wall))
+		problem := fmt.tprintf("wall %s s > %s s", number_text(result.elapsed), number_text(wall))
 		result.details = result.details == "" ? problem : fmt.tprintf("%s; %s", result.details, problem)
 	}
 	result.status = outcome.ok && wall_ok ? .Pass : .Fail
-	return result
+}
+
+exit_problem_text :: proc(state: os2.Process_State) -> string {
+	if !state.exited {
+		return "the process did not exit"
+	}
+	if state.exit_code != 0 {
+		return fmt.tprintf("exit code %d", state.exit_code)
+	}
+	return ""
 }
 
 apply_outcome :: proc(result: ^Row_Result, outcome: Outcome, deny_skips: bool) -> bool {

@@ -37,6 +37,7 @@ WGC_IID_SESSION3 := dxgi.IID{0xF2CDD966, 0x22AE, 0x5EA1, {0x95, 0x96, 0x3A, 0x28
 WGC_IID_DXGI_ACCESS := dxgi.IID{0xA9B3D012, 0x3DF2, 0x4EE3, {0xB8, 0xD1, 0x86, 0x95, 0xF4, 0x57, 0xD3, 0xC1}}
 
 WGC_PIXEL_FORMAT_BGRA :: i32(87)
+WGC_POOL_BUFFERS :: 2
 
 Wgc_Size :: struct {
 	width:  i32,
@@ -177,6 +178,8 @@ Wgc_Capture :: struct {
 	staging:      ^d3d11.ITexture2D,
 	staging_w:    int,
 	staging_h:    int,
+	pool_w:       int,
+	pool_h:       int,
 	content_w:    int,
 	content_h:    int,
 	ro_ready:     bool,
@@ -229,6 +232,21 @@ wgc_create_device :: proc(w: ^Wgc_Capture) -> string {
 	if !hr_ok(hr) {
 		return fmt.tprintf("D3D11CreateDevice: %s", wgc_hr(hr))
 	}
+	return ""
+}
+
+wgc_pool_resize :: proc(w: ^Wgc_Capture, width, height: int) -> string {
+	hr := w.pool->Recreate(
+		w.winrt_device,
+		WGC_PIXEL_FORMAT_BGRA,
+		WGC_POOL_BUFFERS,
+		wgc_size_bits(width, height),
+	)
+	if !hr_ok(hr) {
+		return fmt.tprintf("Recreate: %s", wgc_hr(hr))
+	}
+	w.pool_w = width
+	w.pool_h = height
 	return ""
 }
 
@@ -330,7 +348,7 @@ wgc_capture_open :: proc(c: ^Capture) -> string {
 	pool_hr := statics->CreateFreeThreaded(
 		w.winrt_device,
 		WGC_PIXEL_FORMAT_BGRA,
-		2,
+		WGC_POOL_BUFFERS,
 		wgc_size_bits(width, height),
 		&raw_pool,
 	)
@@ -340,6 +358,8 @@ wgc_capture_open :: proc(c: ^Capture) -> string {
 		return fmt.tprintf("CreateFreeThreaded: %s", wgc_hr(pool_hr))
 	}
 	w.pool = cast(^Wgc_Pool)raw_pool
+	w.pool_w = width
+	w.pool_h = height
 
 	raw_session: rawptr
 	session_hr := w.pool->CreateCaptureSession(w.item, cast(^^Wgc_Session)&raw_session)
@@ -407,6 +427,19 @@ wgc_capture_poll :: proc(c: ^Capture, timeout_ms: u32) -> bool {
 	_ = frame->get_ContentSize(&content)
 	content_w := int(content.width)
 	content_h := int(content.height)
+
+	pool_w := content_w & ~int(1)
+	pool_h := content_h & ~int(1)
+	if pool_w >= 2 && pool_h >= 2 && (pool_w != w.pool_w || pool_h != w.pool_h) {
+		// The frame pool keeps its creation size; release this frame and let the next poll read the resized pool.
+		com_release(rawptr(frame))
+		frame = nil
+		if resize_err := wgc_pool_resize(w, pool_w, pool_h); resize_err != "" {
+			capture_set_error(c, resize_err)
+			return false
+		}
+		return false
+	}
 
 	raw_surface: rawptr
 	if surface_hr := frame->get_Surface(&raw_surface); !hr_ok(surface_hr) || raw_surface == nil {
@@ -497,6 +530,8 @@ wgc_capture_close :: proc(c: ^Capture) {
 	w.device = nil
 	w.staging_w = 0
 	w.staging_h = 0
+	w.pool_w = 0
+	w.pool_h = 0
 	if w.ro_ready {
 		RoUninitialize()
 		w.ro_ready = false

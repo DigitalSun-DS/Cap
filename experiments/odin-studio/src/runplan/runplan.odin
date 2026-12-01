@@ -259,10 +259,10 @@ stale_kinds :: proc(record: Build_Record) -> bit_set[Stale] {
 	if record.requested_defines != "" && record.recorded_defines != record.requested_defines {
 		stale += {.Defines}
 	}
-	if record.build_info_present && !record.hashes_match {
+	if !record.build_info_present || !record.hashes_match {
 		stale += {.Source_Tree}
 	}
-	if record.build_key_present && !record.key_matches {
+	if record.requested_defines != "" && (!record.build_key_present || !record.key_matches) {
 		stale += {.Build_Key}
 	}
 	if record.source_is_newer && record.newest_source != "" {
@@ -298,12 +298,20 @@ stale_message :: proc(record: Build_Record) -> (text: string, count: int) {
 	}
 	if .Source_Tree in kinds {
 		append_separator(&builder, count)
-		strings.write_string(&builder, "the source tree differs from the last build")
+		if record.build_info_present {
+			strings.write_string(&builder, "the source tree differs from the last build")
+		} else {
+			strings.write_string(&builder, "the binary has no build record")
+		}
 		count += 1
 	}
 	if .Build_Key in kinds {
 		append_separator(&builder, count)
-		strings.write_string(&builder, "the BUI library key differs from the last build")
+		if record.build_key_present {
+			strings.write_string(&builder, "the BUI library key differs from the last build")
+		} else {
+			strings.write_string(&builder, "the binary has no recorded BUI library key")
+		}
 		count += 1
 	}
 	if .Newer_Source in kinds {

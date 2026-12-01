@@ -121,15 +121,19 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	ok, err := export.render(timeline.sources[:], timeline.clips[:], output, headless_export_options)
 	wall_s := time.duration_seconds(time.since(started))
 	if !harness.test_require(ok, "render: %s", err) {
+		delete(err)
 		harness.test_end()
 		return
 	}
+	delete(err)
 
 	out_duration, out_width, out_height, out_fps, out_audio, out_err := ffmpeg.probe_media(output)
 	if !harness.test_require(out_err == "", "output probe: %s", out_err) {
+		delete(out_err)
 		harness.test_end()
 		return
 	}
+	delete(out_err)
 	harness.test_metric("duration_s", out_duration)
 	harness.test_metric("width", f64(out_width))
 	harness.test_metric("height", f64(out_height))
@@ -625,6 +629,7 @@ run_cap_write :: proc(source_path: string) {
 
 	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source_path)
 	if !harness.test_require(probe_err == "", "probe: %s", probe_err) {
+		delete(probe_err)
 		harness.test_end()
 		return
 	}

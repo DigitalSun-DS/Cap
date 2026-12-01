@@ -247,14 +247,12 @@ try {
     & $odin @odinArgs
     if ($LASTEXITCODE -ne 0) { throw "odin exited with $LASTEXITCODE" }
 
-    if ($NoRun) {
-        New-Item -ItemType Directory -Force $outDir | Out-Null
-        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
-        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.defines") -Value $buildDefines -Encoding ASCII
-        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
-        $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
-        Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII
-    }
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio.defines") -Value $buildDefines -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
+    $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
+    Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII
 }
 finally {
     Pop-Location

@@ -349,7 +349,16 @@ test_start_at_discards_to_the_position :: proc(t: ^testing.T) {
 	testing.expect(t, start_at(&engine, 0.5), "the session starts at the position")
 
 	session := current(&engine)
-	expect_near(t, session.base_output, 0.5, "the discard advanced the base output")
+	discarded := f64(audio_ring.read_position(&session.ring)) / RATE
+	sink.frames = audio_ring.read_position(&session.ring)
+	testing.expect(t, abs(discarded - 0.5) < 1e-9, "the discard skipped half a second")
+	expect_near(t, session.base_output, 0, "the base output stays at the session start")
+	expect_near(
+		t,
+		position(&engine),
+		discarded - f64(engine.sink.latency_frames) / RATE,
+		"the discarded frames map the start position",
+	)
 	testing.expect(t, buffered_seconds(&engine) < 1.8, "the discarded audio left the ring")
 	testing.expect(t, sink.running, "the device started")
 }

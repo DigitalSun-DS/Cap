@@ -122,6 +122,7 @@ editor_set_speed :: proc(preset: int) {
 	}
 	editor_push_undo()
 	clip.speed = speed
+	history.clear_redo(&editor.redo)
 	editor_commit_edit()
 	editor_show_time(editor.playhead, true)
 	editor_refresh_speed()
@@ -218,7 +219,7 @@ editor_history_clamp :: proc() {
 }
 
 editor_push_undo :: proc() {
-	history.record(&editor.undo, &editor.redo, &editor.timeline)
+	history.push_undo(&editor.undo, &editor.timeline)
 }
 
 editor_commit_edit :: proc() {
@@ -262,6 +263,7 @@ editor_split_at_playhead :: proc() {
 	}
 	editor.selected = new_index
 	editor.active_clip = new_index
+	history.clear_redo(&editor.redo)
 	editor_commit_edit()
 	editor_show_time(editor.playhead, true)
 	split_buf: [32]u8
@@ -289,6 +291,7 @@ editor_delete_selected :: proc() {
 	editor.active_clip = clamp(editor.selected, 0, len(editor.timeline.clips) - 1)
 	editor.selected = editor.active_clip
 	editor.playhead = min(editor.playhead, editor_duration())
+	history.clear_redo(&editor.redo)
 	editor_commit_edit()
 	editor_show_time(editor.playhead, true)
 	set_status("Clip deleted")
@@ -395,6 +398,7 @@ editor_end_trim :: proc() {
 		editor_show_video()
 	case .Commit:
 		editor_show_video()
+		history.clear_redo(&editor.redo)
 		editor_commit_edit()
 		editor_show_time(editor.playhead, true)
 		set_status("Trimmed clip")

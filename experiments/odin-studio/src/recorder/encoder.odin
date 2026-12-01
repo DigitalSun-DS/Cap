@@ -3,6 +3,7 @@ package recorder
 import "core:fmt"
 import "core:os"
 import "core:os/os2"
+import "core:sync"
 import "core:time"
 
 import "../child"
@@ -11,23 +12,26 @@ import "../ffmpeg"
 Encoder_Kind :: ffmpeg.Encoder_Kind
 encoder_kind_name :: ffmpeg.encoder_kind_name
 
+ENCODER_WAIT_TIMEOUT :: 30 * time.Second
+
 Encoder :: struct {
-	process:   child.Child,
-	stdin:     ^os2.File,
-	path:      string,
-	in_w:      int,
-	in_h:      int,
-	out_w:     int,
-	out_h:     int,
-	fps:       int,
-	frames:    int,
-	size_arg:  string,
-	fps_arg:   string,
-	scale_arg: string,
-	gop_arg:   string,
-	log_path:  string,
-	kind:      Encoder_Kind,
-	started:   bool,
+	process:    child.Child,
+	stdin:      ^os2.File,
+	stdin_lock: sync.Mutex,
+	path:       string,
+	in_w:       int,
+	in_h:       int,
+	out_w:      int,
+	out_h:      int,
+	fps:        int,
+	frames:     int,
+	size_arg:   string,
+	fps_arg:    string,
+	scale_arg:  string,
+	gop_arg:    string,
+	log_path:   string,
+	kind:       Encoder_Kind,
+	started:    bool,
 }
 
 encoder_start :: proc(
@@ -161,6 +165,11 @@ encoder_start :: proc(
 }
 
 encoder_write :: proc(enc: ^Encoder, pixels: []u8) -> bool {
+	sync.lock(&enc.stdin_lock)
+	defer sync.unlock(&enc.stdin_lock)
+	if enc.stdin == nil {
+		return false
+	}
 	written := 0
 	for written < len(pixels) {
 		n, err := os2.write(enc.stdin, pixels[written:])
@@ -190,15 +199,28 @@ encoder_finish :: proc(enc: ^Encoder) -> (ok: bool, err: string) {
 	if !enc.started {
 		return false, "encoder not started"
 	}
-	os2.close(enc.stdin)
-	enc.stdin = nil
-	state, wait_err := child.wait(&enc.process)
+	encoder_close_stdin(enc)
+	state, wait_err := child.wait(&enc.process, ENCODER_WAIT_TIMEOUT)
+	timed_out := false
+	if general, is_general := wait_err.(os2.General_Error); is_general && general == .Timeout {
+		timed_out = true
+	}
+	if wait_err != nil {
+		child.kill(&enc.process)
+		_, _ = child.wait(&enc.process, ENCODER_WAIT_TIMEOUT)
+	}
 	child.close(&enc.process)
 	enc.started = false
 	encoder_release_args(enc)
 
 	err_text := ""
-	if wait_err != nil {
+	if timed_out {
+		err_text = fmt.tprintf(
+			"ffmpeg did not exit within %v and was killed (see %s)",
+			ENCODER_WAIT_TIMEOUT,
+			enc.log_path,
+		)
+	} else if wait_err != nil {
 		err_text = fmt.tprintf("ffmpeg wait: %v", wait_err)
 	} else if !state.exited || state.exit_code != 0 {
 		err_text = fmt.tprintf("ffmpeg exited with %d (see %s)", state.exit_code, enc.log_path)
@@ -214,20 +236,30 @@ encoder_finish :: proc(enc: ^Encoder) -> (ok: bool, err: string) {
 	return true, ""
 }
 
+// Kill before taking stdin_lock: a write blocked in the pipe returns, releases
+// the lock, and the handle is then closed without a concurrent writer.
 encoder_abort :: proc(enc: ^Encoder) {
 	if !enc.started {
 		return
 	}
-	os2.close(enc.stdin)
-	enc.stdin = nil
 	child.kill(&enc.process)
-	_, _ = child.wait(&enc.process)
+	encoder_close_stdin(enc)
+	_, _ = child.wait(&enc.process, ENCODER_WAIT_TIMEOUT)
 	child.close(&enc.process)
 	enc.started = false
 	encoder_release_args(enc)
 	_ = os.remove(enc.log_path)
 	delete(enc.log_path)
 	enc.log_path = ""
+}
+
+encoder_close_stdin :: proc(enc: ^Encoder) {
+	sync.lock(&enc.stdin_lock)
+	defer sync.unlock(&enc.stdin_lock)
+	if enc.stdin != nil {
+		_ = os2.close(enc.stdin)
+		enc.stdin = nil
+	}
 }
 
 mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, err: string) {

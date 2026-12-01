@@ -127,6 +127,7 @@ Engine :: struct {
 	stat_queue_max: int,
 
 	staged_reader: Reader,
+	staged_owned:  bool,
 	staged_path:   string,
 	staged_target: f64,
 	staged_out_w:  int,
@@ -189,6 +190,9 @@ worker_entry :: proc(t: ^thread.Thread) {
 	for !bool(sync.atomic_load(&engine.stop)) {
 		_ = pump(engine, true)
 	}
+	// thread_shutdown may release MF/D3D, so the reader must be closed on this
+	// thread before that hook runs.
+	reader_close(&engine.reader)
 }
 
 stage_entry :: proc(t: ^thread.Thread) {
@@ -210,6 +214,10 @@ stage_entry :: proc(t: ^thread.Thread) {
 	}
 	for !bool(sync.atomic_load(&engine.stage_stop)) {
 		_ = stage_pump(engine, true)
+	}
+	if engine.staged_owned {
+		reader_close(&engine.staged_reader)
+		engine.staged_owned = false
 	}
 }
 
@@ -247,16 +255,20 @@ start :: proc(engine: ^Engine) {
 shutdown :: proc(engine: ^Engine) {
 	if bool(sync.atomic_load(&engine.running)) {
 		sync.atomic_store(&engine.stop, true)
-		sync.atomic_store(&engine.stage_stop, true)
 		sync.lock(&engine.mutex)
 		sync.cond_broadcast(&engine.cond)
-		sync.cond_broadcast(&engine.stage_cond)
 		sync.unlock(&engine.mutex)
 		if engine.worker_thread != nil {
 			thread.join(engine.worker_thread)
 			thread.destroy(engine.worker_thread)
 			engine.worker_thread = nil
 		}
+		// The stage thread owns the parked reader a finishing switch leaves in
+		// staged_reader, so it must still be alive when the worker is joined.
+		sync.atomic_store(&engine.stage_stop, true)
+		sync.lock(&engine.mutex)
+		sync.cond_broadcast(&engine.stage_cond)
+		sync.unlock(&engine.mutex)
 		if engine.stage_thread != nil {
 			thread.join(engine.stage_thread)
 			thread.destroy(engine.stage_thread)
@@ -765,14 +777,22 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		if engine.staged_ready {
 			old_reader := engine.reader
 			engine.reader = engine.staged_reader
-			// The parked handle is closed by the next stage_pump, so the old
-			// active adapter is never closed and reopened by two threads.
+			// The parked handle is closed by the next stage_pump or at stage
+			// shutdown, so the old active adapter is never released twice.
 			engine.staged_reader = old_reader
+			engine.staged_owned = true
 			if engine.source_path != "" {
 				delete(engine.source_path)
 			}
 			engine.source_path = engine.staged_path
 			engine.staged_path = ""
+			if engine.target_path != "" {
+				delete(engine.target_path)
+				engine.target_path = ""
+			}
+			if engine.source_path != "" {
+				engine.target_path = strings.clone(engine.source_path)
+			}
 			engine.out_w = engine.staged_out_w
 			engine.out_h = engine.staged_out_h
 			engine.fps = engine.staged_fps
@@ -813,6 +833,14 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		engine.request_open = true
 		if engine.request_path != "" {
 			delete(engine.request_path)
+			engine.request_path = ""
+		}
+		if engine.target_path != "" {
+			delete(engine.target_path)
+			engine.target_path = ""
+		}
+		if switch_path != "" {
+			engine.target_path = strings.clone(switch_path)
 		}
 		engine.request_path = switch_path
 		engine.out_w = engine.request_switch_width
@@ -1024,6 +1052,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 	target := engine.stage_request_target
 	width := engine.stage_request_width
 	staged := engine.staged_reader
+	engine.staged_owned = false
 	old_argb := engine.staged_argb
 	engine.staged_argb = nil
 	if engine.staged_path != "" {
@@ -1095,6 +1124,7 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 		return false
 	}
 	engine.staged_reader = staged
+	engine.staged_owned = true
 	engine.staged_path = strings.clone(path)
 	engine.staged_target = target
 	engine.staged_out_w = out_w

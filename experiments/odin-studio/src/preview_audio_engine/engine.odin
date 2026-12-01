@@ -571,8 +571,9 @@ start_at :: proc(engine: ^Engine, output_position: f64) -> bool {
 	}
 	if !bool(sync.atomic_load(&session.active)) {
 		wanted := u64(max(output_position - session.base_output, 0) * RATE)
-		skip := audio_ring.discard(&session.ring, wanted)
-		session.base_output += f64(skip) / RATE
+		// discard advances the ring read, so position already includes the
+		// skipped frames; advancing base_output here would count them twice.
+		_ = audio_ring.discard(&session.ring, wanted)
 	}
 	if buffered_seconds(engine) <= 0 && bool(sync.atomic_load(&session.eof)) {
 		return false

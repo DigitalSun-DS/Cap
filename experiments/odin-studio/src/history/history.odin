@@ -82,9 +82,21 @@ stack_push :: proc(stack: ^Stack, snapshot: Snapshot) {
 	append(&stack.items, snapshot)
 }
 
-record :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) {
+push_undo :: proc(undo: ^Stack, timeline: ^model.Timeline) {
 	stack_push(undo, take(timeline))
+}
+
+clear_redo :: proc(redo: ^Stack) {
 	stack_clear(redo)
+}
+
+commit :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) {
+	push_undo(undo, timeline)
+	clear_redo(redo)
+}
+
+record :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) {
+	commit(undo, redo, timeline)
 }
 
 undo :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) -> bool {

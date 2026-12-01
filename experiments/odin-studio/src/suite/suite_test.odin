@@ -1,6 +1,7 @@
 package suite
 
 import "core:fmt"
+import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
@@ -263,6 +264,19 @@ test_apply_outcome_maps_a_skip_to_skip_or_failure :: proc(t: ^testing.T) {
 	passing := Row_Result{name = "audio"}
 	testing.expect(t, !apply_outcome(&passing, Outcome{ok = true, detail = "all good"}, false), "a normal outcome continues to the gate check")
 	testing.expect(t, passing.measured == "ok", "a normal outcome reports its metrics")
+}
+
+@(test)
+test_failed_row_keeps_the_printed_metrics :: proc(t: ^testing.T) {
+	text := "stage line\n{\"test\":\"decode\",\"tier\":2,\"ok\":false,\"seconds\":0.531,\"metrics\":{\"frames\":7,\"drops\":1},\"detail\":\"expected 30 frames\"}\n"
+	result := Row_Result{name = "decode"}
+	complete_row(&result, text, "decode", os2.Process_State{exited = true, exit_code = 1}, false, 0)
+	testing.expect_value(t, result.status, Status.Fail)
+	testing.expect_value(t, result.measured, "drops=1, frames=7; exit code 1")
+	testing.expect(t, strings.contains(result.details, "exit code 1"), "the exit code is reported")
+	testing.expect(t, strings.contains(result.details, "expected 30 frames"), "the child failure detail survives")
+	testing.expect(t, strings.contains(result.details, "decode.out.log"), "the log hint points at the row logs")
+	testing.expect(t, result.has_outcome && result.outcome.count == 2, "the parsed metrics are kept")
 }
 
 @(test)

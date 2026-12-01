@@ -55,14 +55,15 @@ implemented, so output offsets are a plain running sum.
   matching Rust's guard.
 - **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
   Snapshots contain the clip list only, capped at 64 entries, and live in
-  `src/history` (`Stack`), which clears redo on a new edit. Playhead and
-  selection are not restored; they are clamped to the new timeline. A trim drag
-  pushes one snapshot at pointer-down and drops it if nothing changed. The
-  headless `edit` runner uses the same stack.
+  `src/history` (`Stack`). An edit pushes its snapshot at pointer-down and clears
+  redo only when the edit commits; a cancelled trim or a rejected split drops the
+  snapshot and keeps redo. Playhead and selection are not restored; they are
+  clamped to the new timeline. The headless `edit` runner uses the same stack.
 - **Project shortcuts**: `Ctrl+S` saves, `Ctrl+E` opens the export dialog and
   `Ctrl+O` opens a recording. The same actions are on the buttons. BUI's global
   bindings only fire when no widget has focus, so the timeline also handles the
-  shortcuts itself.
+  shortcuts itself. Opening a recording/project and closing the window ask before
+  discarding unsaved edits.
 - **Speed**: the timeline controls set the selected clip's `speed` preset
   (0.25×, 0.5×, 1×, 1.5×, 2×, 4×, 8×). The source range is unchanged, so the
   clip's output duration becomes `(source_out - source_in) / speed`; preview

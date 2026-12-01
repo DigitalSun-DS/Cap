@@ -59,7 +59,7 @@ create_pipe :: proc(parent_keeps_read: bool) -> (read_end, write_end: ^os2.File,
 	if !win32.SetHandleInformation(parent_end, win32.HANDLE_FLAG_INHERIT, 0) {
 		win32.CloseHandle(handles[0])
 		win32.CloseHandle(handles[1])
-		return nil, nil, "pipe: could not clear inherit on the parent end"
+		return nil, nil, fmt.aprintf("pipe: could not clear inherit: %v", win32.GetLastError())
 	}
 	return os2.new_file(uintptr(handles[0]), ""), os2.new_file(uintptr(handles[1]), ""), ""
 }
@@ -188,13 +188,18 @@ poll :: proc(c: ^Child) -> (has_data, exited: bool) {
 		return false, true
 	}
 	has, peek_err := os2.pipe_has_data(c.stdout)
-	if peek_err != nil {
-		return false, true
-	}
-	if has {
+	if peek_err == nil && has {
 		return true, false
 	}
 	if c.process.handle == 0 {
+		return false, true
+	}
+	// A closing child can break the pipe before the process object is signaled;
+	// only the process state ends the stream, so a peek error falls through.
+	if peek_err != nil {
+		if state, wait_err := os2.process_wait(c.process, 0); wait_err != nil || !state.exited {
+			return false, false
+		}
 		return false, true
 	}
 	// The child can hand its write end to a descendant, so the exit state ends

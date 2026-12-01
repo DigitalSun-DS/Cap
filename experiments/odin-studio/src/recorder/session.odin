@@ -16,6 +16,8 @@ import "loop"
 import "session_engine"
 import "wav"
 
+ENCODER_STOP_TIMEOUT :: 5 * time.Second
+
 Start_Options :: struct {
 	fps:              int,
 	source:           Source,
@@ -48,6 +50,7 @@ Session :: struct {
 	enc_worker:     ^thread.Thread,
 	stop:           b32,
 	capture_failed: b32,
+	encoder_done:   b32,
 	ready:          i32,
 	go:             b32,
 	capture_error:  [512]u8,
@@ -65,14 +68,16 @@ Session :: struct {
 
 session: Session
 
+// Returns an owned string; the caller deletes it.
 recordings_dir :: proc() -> string {
 	videos, err := os2.user_videos_dir(context.allocator)
 	if err != nil {
-		return ".build"
+		return strings.clone(".build")
 	}
+	defer delete(videos)
 	dir, join_err := filepath.join([]string{videos, "Cap Odin"})
 	if join_err != nil {
-		return ".build"
+		return strings.clone(".build")
 	}
 	_ = os.make_directory(dir)
 	return dir
@@ -95,7 +100,9 @@ session_stamp :: proc() -> string {
 }
 
 capture_loop_frame :: proc(data: rawptr) -> []u8 {
-	return capture_buffer(cast(^Capture)data)
+	capture := cast(^Capture)data
+	_ = capture_poll(capture, 5)
+	return capture_buffer(capture)
 }
 
 capture_loop_lost :: proc(data: rawptr) -> bool {
@@ -133,6 +140,7 @@ encoder_worker :: proc(_: ^thread.Thread) {
 		}
 	}
 	loop.finish_encoder(recording)
+	sync.atomic_store(&session.encoder_done, true)
 }
 
 capture_worker :: proc(_: ^thread.Thread) {
@@ -157,7 +165,6 @@ capture_worker :: proc(_: ^thread.Thread) {
 
 	base := time.tick_now()
 	capture_loop: for !sync.atomic_load(&session.stop) {
-		_ = capture_poll(&session.capture, 5)
 		elapsed := time.duration_nanoseconds(time.tick_since(base))
 		switch loop.capture_step(&session.loop, elapsed) {
 		case .Failed:
@@ -186,12 +193,29 @@ stop_worker :: proc() {
 	}
 }
 
-stop_encoder_worker :: proc() {
-	if session.enc_worker != nil {
-		thread.join(session.enc_worker)
-		thread.destroy(session.enc_worker)
-		session.enc_worker = nil
+stop_encoder_worker :: proc() -> (ok: bool, err: string) {
+	if session.enc_worker == nil {
+		return true, ""
 	}
+	sync.atomic_store(&session.stop, true)
+	deadline := time.tick_add(time.tick_now(), ENCODER_STOP_TIMEOUT)
+	for !sync.atomic_load(&session.encoder_done) {
+		if time.tick_diff(deadline, time.tick_now()) <= 0 {
+			break
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	stalled := !sync.atomic_load(&session.encoder_done)
+	if stalled {
+		encoder_abort(&session.enc)
+	}
+	thread.join(session.enc_worker)
+	thread.destroy(session.enc_worker)
+	session.enc_worker = nil
+	if stalled {
+		return false, "the encoder stalled while finishing"
+	}
+	return true, ""
 }
 
 port_error_text :: proc(s: ^Session, format: string, args: ..any) -> string {
@@ -363,8 +387,8 @@ session_spawn_encoder_worker :: proc(data: rawptr) -> bool {
 	return true
 }
 
-session_join_encoder_worker :: proc(data: rawptr) {
-	stop_encoder_worker()
+session_join_encoder_worker :: proc(data: rawptr) -> (ok: bool, err: string) {
+	return stop_encoder_worker()
 }
 
 session_write_wav :: proc(
@@ -452,6 +476,7 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 	sync.atomic_store(&session.go, false)
 	sync.atomic_store(&session.stop, false)
 	sync.atomic_store(&session.capture_failed, false)
+	sync.atomic_store(&session.encoder_done, false)
 	session.capture_error[0] = 0
 
 	dir := recordings_dir()

@@ -689,10 +689,36 @@ ask_path :: proc(
 	return
 }
 
+confirm_discard :: proc() -> bool {
+	if !editor.dirty {
+		return true
+	}
+	text: [64]u16
+	caption: [16]u16
+	win32.utf8_to_utf16_buf(text[:], "Discard unsaved changes?")
+	win32.utf8_to_utf16_buf(caption[:], "Cap Studio")
+	parent: win32.HWND
+	if app.win != nil {
+		if handle := bui.BK_window_handle(app.win); handle != nil {
+			parent = win32.HWND(handle)
+		}
+	}
+	result := win32.MessageBoxW(
+		parent,
+		cast(win32.LPCWSTR)&text[0],
+		cast(win32.LPCWSTR)&caption[0],
+		win32.MB_YESNO | win32.MB_ICONWARNING,
+	)
+	return result == win32.IDYES
+}
+
 open_recording :: proc() {
 	filters := [2]cstring{"Video\t*.mp4 *.mov", "All files\t*"}
 	if path, ok := ask_path("Open recording", 0, filters[:]); ok {
 		defer delete(path)
+		if !confirm_discard() {
+			return
+		}
 		editor_load(path)
 		set_status("Opened %s", string(filepath.base(path)))
 	}
@@ -702,6 +728,9 @@ open_project :: proc() {
 	filters := [3]cstring{"Cap project\tproject-config.json;recording-meta.json", "Odin project\t*.capodin.json", "All files\t*"}
 	if path, ok := ask_path("Open project", 0, filters[:]); ok {
 		defer delete(path)
+		if !confirm_discard() {
+			return
+		}
 		editor_open_project(path)
 	}
 }
@@ -739,6 +768,11 @@ apply_recording_result :: proc(path, err: string) {
 		set_status("Recording failed: %s", err)
 	} else if path != "" {
 		note := recorder.session_note()
+		if editor.dirty && !confirm_discard() {
+			set_status("Saved %s; kept the current project", string(filepath.base(path)))
+			update_clock()
+			return
+		}
 		editor_load(path)
 		if note != "" {
 			set_status("Saved %s — %s", string(filepath.base(path)), note)
@@ -1093,6 +1127,11 @@ on_focus :: proc "c" (_: rawptr, win: ^bui.BKWindow, active: c.int) {
 	}
 }
 
+on_close :: proc "c" (_: rawptr, _: ^bui.BKWindow) -> c.int {
+	context = runtime.default_context()
+	return confirm_discard() ? 1 : 0
+}
+
 shutdown_editor_services :: proc() {
 	export_job_shutdown()
 	editor_unload()
@@ -1297,6 +1336,7 @@ main :: proc() {
 	player.win = app.win
 	callbacks := bui.BKWindowCallbacks {
 		on_timer = on_timer,
+		on_close = on_close,
 		on_frame = on_frame,
 		on_focus = on_focus,
 	}

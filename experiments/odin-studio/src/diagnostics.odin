@@ -123,14 +123,15 @@ diag_init :: proc() {
 	if !diag_enabled {
 		return
 	}
-	appdata := os.get_env("APPDATA")
-	defer if appdata != "" {
-		delete(appdata)
+	env := os.get_env("APPDATA")
+	defer if env != "" {
+		delete(env)
 	}
-	if appdata == "" {
-		appdata = "."
+	root := env
+	if root == "" {
+		root = "."
 	}
-	diag_dir = fmt.aprintf("%s\\CapOdin", appdata)
+	diag_dir = fmt.aprintf("%s\\CapOdin", root)
 	_ = os.make_directory(diag_dir)
 	log_path := diag_path("diagnostics.log")
 	watchdog_path := diag_path("watchdog.log")
