@@ -218,14 +218,56 @@ full player row.
 - Done: the editor edits and previews one active track (the first media track on
   open); `editor_state` is track-scoped and `scene` resolves the preview layer
   for that track. Export renders the primary media track.
-- Remaining: multi-lane timeline UI, add/remove/reorder tracks, clip moves
-  between tracks and the bounded multi-decoder compositor. The multi-track
-  export render plan is item 4.
+- Remaining: the item 1.5 foundations below, then the multi-lane timeline UI,
+  add/remove/reorder tracks, clip moves between tracks and the bounded
+  multi-decoder compositor. The multi-track export render plan is item 4.
 
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
 
-### 2. Video-track editing
+### 1.5 Iteration foundations (before video-track editing)
+
+The item-1 change set was correct but wide: 41 files, and package main needed a
+BUI/MSVC compile before any of its track logic could be checked. Clear this
+before adding the multi-lane editing surface so item 2 is not another
+package-main-wide edit.
+
+- **Pure `editor_core` package.** Move the track-aware decisions out of
+  `editor*.odin` into a BUI-free package: the commit/history clamp, selection
+  clamping, the load-path track and `active_source` choice, and the split/delete
+  guards now in `editor_timeline.odin`. `package main` keeps the BUI, FFmpeg,
+  player and status wiring. Done when those decisions have tier-0 tests and the
+  editor files only translate inputs and call the core.
+- **One track mutation API.** `src/model/timeline.odin` exposes both
+  track-scoped mutations (`track_split`, `track_delete`, `track_trim_*`) and
+  timeline wrappers (`timeline_split(timeline, track_index, ...)`). Keep one
+  form and let callers resolve `^Timeline_Track` once. Done when add/split/
+  delete/trim have a single shape and no call site mixes a track pointer with a
+  track index.
+- **Explicit program track for audio.** `scene.audio_at` assumes the primary
+  media track while preview video uses the active track; they agree only because
+  the editor opens the primary track. Pass the active/program track (or a
+  `Program` value) explicitly and pin it with a scene test, so track selection
+  in item 2 cannot silently play another track's audio.
+- **Benchmark hygiene.** Re-save the stale `export`, `export-cut`, `player-cut`
+  and `av-sync-cut` baseline identities from one measured run (plan item 7),
+  and give noisy timing metrics an absolute floor or a wider tolerance so audio
+  callback jitter cannot report a regression. Done when the affected bench set
+  is green without a manual re-run.
+- **One multi-track end-to-end row.** Add a committed two-media/two-audio
+  `.capodin.json` fixture and one `project`/`commands` assertion that loads,
+  saves, round-trips and checks per-track `scene` parity. Done when item 1's
+  done-condition runs as one registry row.
+- **Agent iteration.** Inventory an API change with one explore agent before
+  writing the brief; reference a checked-in interface note instead of restating
+  the API in every prompt; do not add speculative procs (strict
+  `-vet-unused-procedures` fails them); set `CAP_TEST_DIR`/`CAP_BUILD_DIR` for
+  concurrent agents and never edit sources while a validation run is in flight.
+
+Done when the foundations above are checked in and the first item-2 slice can be
+written, tested and checked without a package-main-wide edit.
+
+### 2. Video-track editing (start after 1.5)
 
 - Trim, split, delete and ripple on any track; move clips between tracks and
   reorder within a track; add, remove and reorder tracks.
