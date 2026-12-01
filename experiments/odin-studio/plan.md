@@ -114,6 +114,9 @@ Consequences:
   round-trips a two-media/two-audio project. Preview composites the visible
   upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
+- **Next: item 1.75, the compositor audit follow-up.** The audit found a global
+  decode generation, a texture lifetime race, a stale program layer and an
+  ungated idle reader; Slice A is tier 0 only.
 
 ### Performance
 
@@ -242,6 +245,91 @@ full player row.
 
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
+
+### 1.75 Compositor audit follow-up (next)
+
+The item-1 compositor landed (`961be45af`) and the reviewer audit then found
+defects the windowed row cannot see: `player-multi` measures cadence, not
+decoding, so it can pass with a frozen layer. Start a fresh session here. Slice A
+is tier 0 only and needs no window; do not roll straight into item 3.
+
+#### Slice A — tier 0 (no window)
+
+- **Per-slot generation.** `composite.update` bumps one global `generation` and
+  stamps every slot, so a layer whose own target did not change loses its
+  in-flight read (`step` requires `slot.gen == gen`). A cold open or a 1080p
+  layer can be starved; the 320x180 fixture hid it. Generation and `gen` become
+  per slot, bumped only when that slot's request changes, and the cond is
+  broadcast only when something changed.
+- **Retire frames to the UI thread.** A slot whose output size changes destroys
+  both textures on the worker (`close_frames` from `open_slot`) while
+  `player_draw_texture` may still sample one. The worker never destroys: it
+  queues `{texture, key}` and the UI frees them at the start of the next
+  `player_publish_composite`, before publishing the new plan. (`BUI_image_forget`
+  is thread-safe; the hazard is the raster sampling a released SRV.)
+- **One program selector.** The engine is fed `editor_player_layer` (active
+  only) but `player_publish_composite` labels `editor_preview_layer` (active
+  else top), so with no active clip the top track is called program and draws
+  the engine's stale texture. Use `editor_player_layer` everywhere; no layer
+  means no program layer and the plan covers from the top. Clear
+  `program_valid` when it returns false.
+- **Release idle slots.** `update` clears `wanted` but nothing closes the reader
+  or the textures, and `player_clear` (behind `editor_unload`) does not touch
+  the pool. Close a slot after a few uncovered ticks and clear the pool from
+  `player_clear`.
+- **Bounded failure retry.** `mark_failed` latches for the session on any read
+  error, contradicting the retry budget. Retry the same target a bounded number
+  of times with backoff, clear on a new target, and clear `has_error` when the
+  track is no longer covered.
+- **Tests.** Start the worker in one test (`start`/`shutdown` over a fake
+  reader) and assert the decode-discard path only drops its own slot. Give
+  `fake_texture_create` distinct ids per call and record destroys, so a read
+  into the presented texture or a double destroy fails. Assert the two slots'
+  keys are distinct: `alloc_keys` returns `KEY_BASE` first, so the current
+  `first_key > KEY_BASE` passes only because the first draw comes from the back
+  texture.
+- Expose `Stats.reads` (already counted) to the app for Slice B.
+
+#### Slice B — end-to-end gate (~1 s, locked desktop)
+
+- **Windowless `composite` row**: `.Hardware`, `.App`, no window (like `decode`).
+  Open two fixtures with two real MF readers, drive one output time, assert both
+  textures are valid, the keys swap between frames, `reads` advances with the
+  target, and unload releases both readers. This is the row that would have
+  caught the global-generation bug.
+- **`player-multi` gates on decoding, not redraws.** Add `composite_reads` and
+  gate `composite_reads >= frames/2` beside `layers`; `layer_draws` alone passes
+  on one frozen decode.
+- **`lifecycle`** cycles the multi-track fixture (or add `lifecycle-multi`), so
+  `player_composite_readers` is actually gated; the current fixture is
+  single-track and never opens a slot.
+
+#### Slice C — polish
+
+- Skip layers under an opaque one when every opacity is 1 (one full-frame blit
+  instead of N); `layer_draws` then counts composed layers, not the plan.
+- One `composite.layer` probe per frame instead of two (plan lookup + draw).
+- `scripts/affected.ps1`: add `player-multi` to the `scene` row, because
+  `scene.layer_output_time` is preview-critical.
+- Dead state: `Service.readers` after `init`, unused `Stats` counters and the
+  duplicated `Slot.cover_frame` computation. Fold or remove.
+- Re-record the multi-track numbers in `docs/performance.md` after the fixes;
+  the 29.6/30 fps entry was measured with the global-generation defect.
+
+#### Validation
+
+```powershell
+odin test src/composite
+odin check src -vet
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/affected.ps1
+# then exactly what it prints; after Slice B expect:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only "composite,player-multi,lifecycle"
+# when the decoder or draw path changes, one benchmark at a time:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "player,player-cut" -Repeat 3 -Scale default
+```
+
+Process note: apply the audit in the same change set as the feature. This one
+was committed before the reviewer reported, which let three high findings in.
 
 ### 1.5 Iteration foundations (done)
 
