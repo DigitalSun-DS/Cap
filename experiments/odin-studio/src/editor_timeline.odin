@@ -80,11 +80,8 @@ editor_view :: proc() -> editor_state.View {
 }
 
 timeline_time_at :: proc(x: f32, width: f32) -> f64 {
-	return editor_state.time_at(editor_view(), x, width)
-}
-
-timeline_x_at :: proc(seconds: f64, width: f32) -> f32 {
-	return editor_state.x_at(editor_view(), seconds, width)
+	header := editor_state.HEADER_WIDTH
+	return editor_state.time_at(editor_view(), x - header, width - header)
 }
 
 SPEED_LABELS := [7]cstring{"0.25×", "0.5×", "1×", "1.5×", "2×", "4×", "8×"}
@@ -108,6 +105,11 @@ editor_refresh_speed :: proc() {
 }
 
 editor_set_speed :: proc(preset: int) {
+	if !editor_edit_allowed() {
+		editor_refresh_speed()
+		return
+	}
+	editor_cancel_drag()
 	index := clamp(preset, 0, len(editor_state.PRESETS) - 1)
 	speed := editor_state.PRESETS[index]
 	status := editor_core.speed_change(editor_track(), editor.selected, speed)
@@ -133,33 +135,6 @@ editor_set_speed :: proc(preset: int) {
 	editor_refresh_speed()
 	editor_update_labels()
 	set_status("Clip speed set to %s", SPEED_LABELS[index])
-}
-
-editor_clip_source :: proc(index: int) -> ^model.Timeline_Source {
-	clips := editor_track_clips()
-	if index < 0 || index >= len(clips) {
-		return nil
-	}
-	source_index := clips[index].source
-	if source_index < 0 || source_index >= len(editor.timeline.sources) {
-		return nil
-	}
-	return &editor.timeline.sources[source_index]
-}
-
-editor_clip_name :: proc(index: int) -> string {
-	clips := editor_track_clips()
-	if index < 0 || index >= len(clips) {
-		return ""
-	}
-	clip := clips[index]
-	if clip.name != "" {
-		return clip.name
-	}
-	if source := editor_clip_source(index); source != nil {
-		return source.name
-	}
-	return "Clip"
 }
 
 editor_update_labels :: proc() {
@@ -206,7 +181,14 @@ editor_zoom :: proc(anchor_x: f32, factor: f64) {
 		return
 	}
 
-	view := editor_state.zoom(editor_view(), anchor_x, width, factor, editor_duration())
+	header := editor_state.HEADER_WIDTH
+	view := editor_state.zoom(
+		editor_view(),
+		anchor_x - header,
+		width - header,
+		factor,
+		editor_duration(),
+	)
 	editor.view_start = view.start
 	editor.view_seconds = view.seconds
 	editor_invalidate_timeline()
@@ -216,15 +198,20 @@ editor_zoom_center :: proc(factor: f64) {
 	if editor.timeline_node == nil {
 		return
 	}
-	editor_zoom(timeline_node_width() * 0.5, factor)
+	width := timeline_node_width()
+	header := editor_state.HEADER_WIDTH
+	editor_zoom(header + (width - header) * 0.5, factor)
 }
 
 editor_history_clamp :: proc() {
+	editor.track = editor_core.clamp_media_track(&editor.timeline, editor.track)
+	editor.selected_track = editor_core.clamp_track_index(&editor.timeline, editor.selected_track)
 	clamped := editor_core.history_clamp(
 		editor_track(),
 		editor.selected,
 		editor.active_clip,
 		editor.playhead,
+		editor_duration(),
 	)
 	editor.selected = clamped.selected
 	editor.active_clip = clamped.active_clip
@@ -242,11 +229,12 @@ editor_commit_edit :: proc() {
 		editor.selected,
 		editor.active_clip,
 		editor.playhead,
+		editor_duration(),
 	)
 	editor.selected = commit.clamp.selected
 	editor.active_clip = commit.clamp.active_clip
 	editor.playhead = commit.clamp.playhead
-	if commit.empty {
+	if model.timeline_clip_count(&editor.timeline) == 0 {
 		editor_state.transport_stop(&editor.transport)
 		player_hold_clock(false)
 		preview_audio_stop()
@@ -264,6 +252,10 @@ editor_commit_edit :: proc() {
 }
 
 editor_split_at_playhead :: proc() {
+	if !editor_edit_allowed() {
+		return
+	}
+	editor_cancel_drag()
 	guard := editor_core.split_guard(editor_track(), editor.playhead)
 	if guard == .Empty {
 		return
@@ -294,7 +286,15 @@ editor_split_at_playhead :: proc() {
 }
 
 editor_delete_selected :: proc() {
-	guard := editor_core.delete_guard(editor_clip_count(), editor.selected)
+	if !editor_edit_allowed() {
+		return
+	}
+	editor_cancel_drag()
+	guard := editor_core.delete_guard(
+		editor_clip_count(),
+		model.timeline_clip_count(&editor.timeline),
+		editor.selected,
+	)
 	if guard != .Deleted {
 		set_status(editor_core.delete_message(guard))
 		return
@@ -324,6 +324,7 @@ editor_delete_selected :: proc() {
 }
 
 editor_undo :: proc() {
+	editor_cancel_drag()
 	if editor_core.history_empty(len(editor.undo.items)) {
 		set_status(editor_core.history_message(.Undo))
 		return
@@ -344,6 +345,7 @@ editor_undo :: proc() {
 }
 
 editor_redo :: proc() {
+	editor_cancel_drag()
 	if editor_core.history_empty(len(editor.redo.items)) {
 		set_status(editor_core.history_message(.Redo))
 		return
@@ -364,9 +366,10 @@ editor_redo :: proc() {
 }
 
 editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
-	if index < 0 || index >= editor_clip_count() {
+	if index < 0 || index >= editor_clip_count() || !editor_edit_allowed() {
 		return
 	}
+	editor_cancel_drag()
 	if editor.transport.playing {
 		editor_pause()
 	}
@@ -452,22 +455,21 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	editor.timeline_draw_w = w
 	bui.BUI_raster_round_rect(r, x, y, w, h, 4, &background[0])
 
-	duration := editor_duration()
-	track := editor_track()
-	if track == nil || len(track.clips) == 0 || duration <= 0 {
+	if len(editor.timeline.tracks) == 0 || model.timeline_clip_count(&editor.timeline) == 0 {
 		message := "No recording loaded — record a clip or open one"
-		if track != nil && len(track.clips) > 0 {
-			message = "Loading recording…"
-		}
 		size := f32(11)
 		text_w := f32(len(message)) * size * 0.6
 		draw_text(r, x + (w - text_w) * 0.5, y + h * 0.5 + 4, message, size, text_color)
 		return
 	}
 
+	layout := editor_layout_for_height(h)
 	inset := editor_state.TIMELINE_INSET
-	track_x := x + inset
-	track_w := w - inset * 2
+	track_x := x + layout.header_width + inset
+	track_w := w - layout.header_width - inset * 2
+	if track_w <= 0 {
+		return
+	}
 	view_end := editor.view_start + editor.view_seconds
 
 	step := ruler_step(editor.view_seconds, track_w)
@@ -475,51 +477,29 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	label_buf: [32]u8
 	t := first
 	for t <= view_end + 0.001 {
-		tx := track_x + timeline_x_at(t, track_w)
+		tx := track_x + editor_state.x_at(editor_view(), t, track_w)
 		bui.BUI_raster_line(r, tx, y + 6, tx, y + h - 6, 1, &line_color[0])
 		draw_text(r, tx + 3, y + 16, ruler_label(t, step < 1.0, label_buf[:]), 10, text_color)
 		t += step
 	}
 
-	bar_y := y + TIMELINE_TRACK_TOP
-	bar_h := f32(TIMELINE_TRACK_HEIGHT)
-	for clip, index in track.clips {
-		start := model.track_clip_start(track, index)
-		end := start + model.clip_duration(clip)
-		if end < editor.view_start || start > view_end {
-			continue
+	for &track, index in editor.timeline.tracks {
+		row_y := y + layout.row_top + f32(index) * layout.row_height
+		if row_y >= y + h {
+			break
 		}
-		x0 := track_x + timeline_x_at(start, track_w)
-		x1 := track_x + timeline_x_at(end, track_w)
-		if x1 - x0 < 1 {
-			x1 = x0 + 1
+		row_h := min(layout.row_height - 1, y + h - row_y)
+		if row_h <= 0 {
+			break
 		}
-		selected := index == editor.selected
-		bar_color := theme_rgba("selection", selected ? 0.82 : 0.55)
-		if selected {
-			accent_bar := accent
-			bui.BUI_raster_round_rect(r, x0 - 2, bar_y - 2, x1 - x0 + 4, bar_h + 4, 4, &accent_bar[0])
-			bar_color = theme_rgba("selection", 0.9)
-		}
-		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &bar_color[0])
-		if x1 - x0 > 56 {
-			draw_text(r, x0 + 6, bar_y + bar_h * 0.68, editor_clip_name(index), 10, theme_rgba("text"))
-			speed := model.clip_speed(clip)
-			if speed != 1 && x1 - x0 > 110 {
-				speed_buf: [16]u8
-				speed_label := fmt.bprintf(speed_buf[:], "%.2fx", speed)
-				draw_text(r, x1 - 42, bar_y + bar_h * 0.68, speed_label, 9, theme_rgba("text", 0.65))
-			}
-		}
-		if selected {
-			handle := accent
-			bui.BUI_raster_line(r, x0 + 2, bar_y + 3, x0 + 2, bar_y + bar_h - 3, 3, &handle[0])
-			bui.BUI_raster_line(r, x1 - 2, bar_y + 3, x1 - 2, bar_y + bar_h - 3, 3, &handle[0])
-		}
+		editor_draw_track_header(r, x, row_y, row_h, layout, index)
+		editor_draw_track_clips(r, x, row_y, w, row_h, layout, &track, index)
 	}
 
+	editor_draw_move_indicator(r, x, y, w, layout)
+
 	current := editor_display_time()
-	px := track_x + timeline_x_at(current, track_w)
+	px := track_x + editor_state.x_at(editor_view(), current, track_w)
 	if px >= track_x - 1 && px <= track_x + track_w + 1 {
 		bui.BUI_raster_line(r, px, y + 4, px, y + h - 4, 2, &accent[0])
 	}
@@ -555,19 +535,28 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 		key = string(e.keysym)
 	}
 	drag := editor_state.Drag_Mode.None
-	if editor.drag_mode == .Scrub {
+	switch editor.drag_mode {
+	case .Scrub:
 		drag = .Scrub
-	} else if editor.trim.mode != .None {
+	case .Move:
+		drag = .Move
+	case .Track_Move:
+		drag = .Track_Move
+	case .None:
+	}
+	if editor.trim.mode != .None {
 		drag = .Trim
 	}
 
 	action := editor_state.timeline_action(
-		editor_track(),
+		&editor.timeline,
+		editor_layout(),
 		editor_view(),
 		drag,
 		{
 			kind = kind,
 			x = e.x,
+			y = e.y,
 			button = int(e.button),
 			wheel = e.wheel_y,
 			key = key,
@@ -582,9 +571,22 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) -> bool {
 	switch action.kind {
 	case .Begin_Trim:
+		editor_cancel_drag()
+		track := model.timeline_track(&editor.timeline, action.track)
+		if track == nil || track.kind != .Media {
+			editor.selected_track = action.track
+			break
+		}
+		if action.track != editor.track {
+			editor_select_track(action.track)
+		}
 		editor.selected = action.index
 		editor_begin_trim(action.index, action.edge == -1, action.x)
 	case .Begin_Scrub:
+		editor_cancel_drag()
+		if action.track >= 0 && action.track != editor.track {
+			editor_select_track(action.track)
+		}
 		editor.selected = action.index
 		editor.drag_mode = .Scrub
 		editor_begin_scrub(action.x)
@@ -597,6 +599,32 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_drag_trim(action.x)
 	case .End_Trim:
 		editor_end_trim()
+	case .Begin_Move:
+		editor_begin_move(action)
+	case .Move_To:
+		editor_drag_move(action.x, action.y)
+	case .End_Move:
+		editor_end_move()
+	case .Track_Move_To:
+		editor_drag_track(action.y)
+	case .End_Track_Move:
+		editor_end_track_drag()
+	case .Select_Track:
+		editor_cancel_drag()
+		editor_select_track(action.track)
+		editor_begin_track_drag(action.track, action.y)
+	case .Toggle_Track_Mute:
+		editor.selected_track = action.track
+		editor_toggle_track_mute(action.track)
+	case .Toggle_Track_Hidden:
+		editor.selected_track = action.track
+		editor_toggle_track_hidden(action.track)
+	case .Toggle_Track_Locked:
+		editor.selected_track = action.track
+		editor_toggle_track_locked(action.track)
+	case .Cycle_Track_Gain:
+		editor.selected_track = action.track
+		editor_cycle_track_gain(action.track)
 	case .Hover_Edge:
 		if node != nil {
 			bui.BK_custom_set_cursor(node, action.edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)

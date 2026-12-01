@@ -5,8 +5,8 @@ import "../model"
 
 SUITE_PATH :: "src/scene"
 
-MAX_LAYERS :: 8
-MAX_AUDIO_TRACKS :: 12
+MAX_LAYERS :: model.MAX_MEDIA_TRACKS
+MAX_AUDIO_TRACKS :: model.MAX_AUDIO_TRACKS + 3
 
 END_EPSILON :: 1e-6
 

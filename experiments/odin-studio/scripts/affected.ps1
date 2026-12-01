@@ -63,6 +63,7 @@ $packageRows = [ordered]@{
 $appRows = [ordered]@{
     "editor" = @("render", "commands", "ui", "export-ui", "lifecycle", "shot")
     "editor_timeline" = @("render", "commands", "ui", "shot")
+    "editor_tracks" = @("render", "commands", "ui", "shot")
     "editor_transport" = @("player", "player-cut", "player-seek", "av-sync", "av-sync-cut", "rate", "shot")
     "editor_media" = @("decode", "decode-compare", "scrub", "thumbs", "shot", "render")
     "editor_project" = @("commands", "cap-write", "lifecycle", "export-ui")

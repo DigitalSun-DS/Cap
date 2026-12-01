@@ -68,6 +68,28 @@ render_trim :: proc() {
 	editor_update_labels()
 }
 
+render_three_tracks :: proc() {
+	render_clear_editor()
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/overlay.mp4", 3, 1280, 720, 30, true)
+	base := model.timeline_ensure_media_track(&editor.timeline)
+	overlay := model.timeline_add_track(&editor.timeline, .Media, "Overlay")
+	audio := model.timeline_add_track(&editor.timeline, .Audio, "Music")
+	editor.track = base
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, base), 0, 0, 4, 1, "Intro")
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, overlay), 1, 0.5, 3, 1, "Overlay")
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, audio), 0, 0, 4, 1, "Music")
+	model.timeline_track(&editor.timeline, audio).gain = 0.5
+	model.timeline_track(&editor.timeline, audio).muted = true
+	editor.selected = 0
+	editor.active_clip = 0
+	editor.playhead = 2
+	editor.view_start = 0
+	editor.view_seconds = editor_duration()
+	editor_refresh_speed()
+	editor_update_labels()
+}
+
 render_scene :: proc(name, pct_metric, delta_metric: string) {
 	image := render_frame(RENDER_WIDTH, RENDER_HEIGHT)
 	defer delete(image.pixels)
@@ -86,6 +108,8 @@ run_render_test :: proc(_: ^testargs.Args, _: ^bui.BKWindow) {
 	render_trim()
 	render_scene("trim", "trim_pct", "trim_max_delta")
 	editor.trim = {}
+	render_three_tracks()
+	render_scene("tracks", "tracks_pct", "tracks_max_delta")
 	model.timeline_clear(&editor.timeline)
 	harness.test_end()
 }

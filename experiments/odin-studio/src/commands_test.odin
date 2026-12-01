@@ -1,9 +1,11 @@
 package main
 
+import "core:c"
 import "core:strings"
 import "core:time"
 
 import "bui"
+import "editor_state"
 import "harness"
 import "model"
 import "testargs"
@@ -82,6 +84,17 @@ run_commands_test :: proc(args: ^testargs.Args) {
 	harness.test_metric("trim_duration_s", trimmed)
 	_ = harness.test_require(trimmed < before_trim - 0.001, "dragging the end handle should shorten the clip")
 
+	editor_fit()
+	editor.timeline_draw_w = 1000
+	editor_begin_trim(0, false, 1000)
+	editor_drag_trim(800)
+	editor_undo()
+	editor.timeline_draw_w = 0
+	_ = harness.test_require(
+		abs(editor_duration() - before_trim) < 0.001,
+		"undo during a trim reverts the drag and the previous trim",
+	)
+
 	harness.test_metric("undo_depth", f64(len(editor.undo.items)))
 	clips_before_save := editor_clip_count()
 	save_path := harness.test_path("commands.capodin.json")
@@ -142,8 +155,173 @@ run_commands_test :: proc(args: ^testargs.Args) {
 		"undo restores the clip after a direct save",
 	)
 
+	commands_multi_track()
+
 	shot_path := harness.test_path("commands.png")
 	defer delete(shot_path)
 	render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
 	harness.test_end()
+}
+
+commands_timeline_event :: proc(kind: c.int, x, y: f32) {
+	event := bui.BKCustomEvent {
+		type   = kind,
+		x      = x,
+		y      = y,
+		button = kind == bui.BK_CUSTOM_MOTION ? 0 : 1,
+	}
+	_ = timeline_event(nil, editor.timeline_node, &event)
+}
+
+commands_row_center :: proc(layout: editor_state.Layout, index: int) -> f32 {
+	return layout.row_top + (f32(index) + 0.5) * layout.row_height
+}
+
+commands_multi_track :: proc() {
+	base_track := editor.track
+	base_clips := editor_clip_count()
+	start_tracks := len(editor.timeline.tracks)
+
+	editor_add_track(.Media)
+	editor_add_track(.Audio)
+	harness.test_metric("track_count", f64(len(editor.timeline.tracks)))
+	_ = harness.test_require(
+		len(editor.timeline.tracks) == start_tracks + 2,
+		"adding a video and an audio track grows the timeline",
+	)
+	if len(editor.timeline.tracks) < start_tracks + 2 {
+		return
+	}
+	media_track := start_tracks
+	audio_track := start_tracks + 1
+
+	editor_select_track(media_track)
+	_ = harness.test_require(editor.track == media_track, "a media header selects the edit track")
+	_source := editor.timeline.sources[0]
+	clip_end := min(max(_source.duration * 0.4, model.MIN_CLIP_SECONDS), 1.5)
+	_ = model.track_add_clip(editor_track(), 0, 0, clip_end, 1, "Lane A")
+	_ = model.track_add_clip(editor_track(), 0, 0, clip_end, 1, "Lane B")
+	editor_commit_track_change()
+	harness.test_metric("new_track_clips", f64(editor_clip_count()))
+	_ = harness.test_require(editor_clip_count() == 2, "the new lane takes two clips")
+
+	editor.playhead = clip_end * 0.5
+	editor.selected = 0
+	editor_split_at_playhead()
+	_ = harness.test_require(editor_clip_count() == 3, "split edits the selected lane")
+	editor.selected = 0
+	editor_delete_selected()
+	_ = harness.test_require(editor_clip_count() == 2, "delete edits the selected lane")
+
+	editor_fit()
+	editor.timeline_draw_w = 1000
+	layout := editor_layout()
+	width := timeline_node_width()
+	view := editor_view()
+	track_w := width - layout.header_width - editor_state.TIMELINE_INSET * 2
+	left := layout.header_width + editor_state.TIMELINE_INSET
+	clip := editor_track_clips()[0]
+	from_time := model.track_clip_start(editor_track(), 0) + model.clip_duration(clip) * 0.5
+	from_x := left + editor_state.x_at(view, from_time, track_w)
+	to_x := left + editor_state.x_at(view, 0.05, track_w)
+	from_y := commands_row_center(layout, media_track)
+	to_y := commands_row_center(layout, base_track)
+	before_destination := model.timeline_clip_count(&editor.timeline)
+	commands_timeline_event(bui.BK_CUSTOM_PRESS, from_x, from_y)
+	commands_timeline_event(bui.BK_CUSTOM_MOTION, (from_x + to_x) * 0.5, from_y)
+	commands_timeline_event(bui.BK_CUSTOM_MOTION, to_x, to_y)
+	commands_timeline_event(bui.BK_CUSTOM_RELEASE, to_x, to_y)
+	editor.timeline_draw_w = 0
+
+	harness.test_metric("clip_move", editor.track == base_track ? 1 : 0)
+	_ = harness.test_require(editor.track == base_track, "a clip drag activates the destination lane")
+	_ = harness.test_require(
+		editor.selected_track == base_track,
+		"a clip drag selects the destination header",
+	)
+	_ = harness.test_require(
+		editor_clip_count() == base_clips + 1,
+		"a clip drag lands on the destination track",
+	)
+	_ = harness.test_require(
+		model.timeline_clip_count(&editor.timeline) == before_destination,
+		"moving a clip does not duplicate or drop it",
+	)
+
+	editor_toggle_track_locked(media_track)
+	locked_tracks := len(editor.timeline.tracks)
+	editor_remove_track(media_track)
+	harness.test_metric("locked_remove", f64(len(editor.timeline.tracks)))
+	_ = harness.test_require(
+		len(editor.timeline.tracks) == locked_tracks,
+		"a locked track cannot be removed",
+	)
+	editor_toggle_track_locked(media_track)
+
+	editor_cycle_track_gain(audio_track)
+	editor.timeline_draw_w = 1000
+	layout = editor_layout()
+	mute_zone := editor_state.header_zone(.Mute, .Audio, layout)
+	commands_timeline_event(
+		bui.BK_CUSTOM_PRESS,
+		mute_zone.x + mute_zone.width * 0.5,
+		commands_row_center(layout, audio_track),
+	)
+	editor.timeline_draw_w = 0
+	audio := model.timeline_track(&editor.timeline, audio_track)
+	harness.test_metric("audio_gain", f64(audio.gain))
+	_ = harness.test_require(
+		audio.gain != 1 && audio.muted,
+		"audio headers cycle gain and mute",
+	)
+
+	editor.timeline_draw_w = 1000
+	layout = editor_layout()
+	label_zone := editor_state.header_zone(.Label, .Audio, layout)
+	commands_timeline_event(
+		bui.BK_CUSTOM_PRESS,
+		label_zone.x + 8,
+		commands_row_center(layout, audio_track),
+	)
+	commands_timeline_event(
+		bui.BK_CUSTOM_MOTION,
+		label_zone.x + 8,
+		commands_row_center(layout, 0),
+	)
+	commands_timeline_event(
+		bui.BK_CUSTOM_RELEASE,
+		label_zone.x + 8,
+		commands_row_center(layout, 0),
+	)
+	editor.timeline_draw_w = 0
+	harness.test_metric("track_after_move", f64(editor.track))
+	_ = harness.test_require(
+		model.timeline_track(&editor.timeline, 0).kind == .Audio,
+		"dragging a header reorders the track",
+	)
+	_ = harness.test_require(
+		editor.track == base_track + 1,
+		"the active track follows a header reorder",
+	)
+	_ = harness.test_require(
+		editor.selected_track == 0,
+		"the dragged audio header stays selected",
+	)
+
+	editor_remove_track(2)
+	_ = harness.test_require(len(editor.timeline.tracks) == 2, "removing a lane leaves the base tracks")
+	editor_remove_track(editor.selected_track)
+	harness.test_metric("track_remove_count", f64(len(editor.timeline.tracks)))
+	_ = harness.test_require(
+		len(editor.timeline.tracks) == start_tracks && editor.track == 0,
+		"removing back to the program track restores the edit lane",
+	)
+	_ = harness.test_require(
+		editor.selected_track == 0,
+		"removing the selected audio lane clamps the selection",
+	)
+	_ = harness.test_require(
+		editor_clip_count() == base_clips + 1,
+		"the dragged clip survives the track removals",
+	)
 }

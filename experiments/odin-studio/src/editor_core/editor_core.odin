@@ -15,8 +15,8 @@ Clamp :: struct {
 }
 
 Commit :: struct {
-	empty: bool,
-	clamp: Clamp,
+	track_empty: bool,
+	clamp:       Clamp,
 }
 
 Recording_Load :: struct {
@@ -66,34 +66,37 @@ TRIMMED_MESSAGE :: "Trimmed clip"
 history_clamp :: proc(
 	track: ^model.Timeline_Track,
 	selected, active_clip: int,
-	playhead: f64,
+	playhead, duration: f64,
 ) -> Clamp {
 	count := track == nil ? 0 : len(track.clips)
 	if count == 0 {
-		return {selected = NO_SELECTION, active_clip = NO_SELECTION, playhead = 0}
+		return {selected = NO_SELECTION, active_clip = NO_SELECTION, playhead = clamp(playhead, 0, duration)}
 	}
 	return {
 		selected = clamp(selected, NO_SELECTION, count - 1),
 		active_clip = clamp(active_clip, 0, count - 1),
-		playhead = clamp(playhead, 0, model.track_duration(track)),
+		playhead = clamp(playhead, 0, duration),
 	}
 }
 
 commit_edit :: proc(
 	track: ^model.Timeline_Track,
 	selected, active_clip: int,
-	playhead: f64,
+	playhead, duration: f64,
 ) -> Commit {
 	count := track == nil ? 0 : len(track.clips)
 	if count == 0 {
-		return {empty = true, clamp = {NO_SELECTION, NO_SELECTION, 0}}
+		return {
+			track_empty = true,
+			clamp = {NO_SELECTION, NO_SELECTION, clamp(playhead, 0, duration)},
+		}
 	}
 	return {
-		empty = false,
+		track_empty = false,
 		clamp = {
 			selected = clamp(selected, 0, count - 1),
 			active_clip = clamp(active_clip, 0, count - 1),
-			playhead = clamp(playhead, 0, model.track_duration(track)),
+			playhead = clamp(playhead, 0, duration),
 		},
 	}
 }
@@ -110,11 +113,11 @@ split_guard :: proc(track: ^model.Timeline_Track, playhead: f64) -> Split_Status
 	return ok ? .Ok : .Outside
 }
 
-delete_guard :: proc(clip_count, selected: int) -> Delete_Status {
+delete_guard :: proc(clip_count, project_count, selected: int) -> Delete_Status {
 	if selected < 0 || selected >= clip_count {
 		return .No_Selection
 	}
-	if clip_count <= 1 {
+	if project_count <= 1 {
 		return .Last_Clip
 	}
 	return .Deleted
@@ -122,7 +125,7 @@ delete_guard :: proc(clip_count, selected: int) -> Delete_Status {
 
 delete_clamp :: proc(clip_count: int, selected: int, playhead, duration: f64) -> Clamp {
 	if clip_count <= 0 {
-		return {selected = NO_SELECTION, active_clip = NO_SELECTION, playhead = 0}
+		return {selected = NO_SELECTION, active_clip = NO_SELECTION, playhead = clamp(playhead, 0, duration)}
 	}
 	next := clamp(selected, 0, clip_count - 1)
 	return {selected = next, active_clip = next, playhead = min(playhead, duration)}
@@ -179,8 +182,23 @@ project_load :: proc(timeline: ^model.Timeline) -> Project_Load {
 	if timeline == nil {
 		return load
 	}
-	if media := model.timeline_media_track(timeline); media >= 0 {
-		load.track = media
+	first_media := -1
+	selected := -1
+	for &track, index in timeline.tracks {
+		if track.kind != .Media {
+			continue
+		}
+		if first_media < 0 {
+			first_media = index
+		}
+		if selected < 0 && len(track.clips) > 0 {
+			selected = index
+		}
+	}
+	if selected >= 0 {
+		load.track = selected
+	} else if first_media >= 0 {
+		load.track = first_media
 	}
 	track := model.timeline_track(timeline, load.track)
 	if track != nil && len(track.clips) > 0 {
@@ -223,7 +241,7 @@ delete_message :: proc(status: Delete_Status) -> string {
 	case .No_Selection:
 		return "Select a clip to delete"
 	case .Last_Clip:
-		return "Keep at least one clip"
+		return "Keep at least one clip in the project"
 	case .Deleted:
 		return "Clip deleted"
 	}

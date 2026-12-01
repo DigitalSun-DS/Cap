@@ -188,7 +188,7 @@ av_sync_sample :: proc(now: time.Time, audio_ms, video_ms: ^f64) -> bool {
 	   player_has_frame() &&
 	   time.duration_seconds(time.since(av_sync_video_anchor)) >= AV_SYNC_VIDEO_SETTLE_SECONDS {
 		if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok {
-			if layer, visible := editor_frame_layer(frame); visible && layer.clip == editor.active_clip {
+			if layer, visible := editor_active_layer(frame); visible && layer.clip == editor.active_clip {
 				video_ms^ = max(video_ms^, abs(player_presented_time() - layer.source_time) * 1000)
 			}
 		}

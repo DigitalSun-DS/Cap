@@ -48,9 +48,11 @@ The short version:
 
 `src/model/timeline.odin` owns the editable model; `src/editor_core` owns the
 commit/history and selection/playhead clamps, the load-path track and active
-source, the waiting-duration rule and the split/delete/speed/history guards;
-`src/editor_state` owns the
-pure view, trim/scrub sessions, cut-transition decisions and the playing tick
+source, the waiting-duration rule, the split/delete/speed/history guards, and
+the track add/remove/reorder and clip-move guards with their active-track
+clamps; `src/editor_state` owns the
+pure view, multi-lane layout and surface hit test, snapping, trim/scrub/move
+sessions, cut-transition decisions and the playing tick
 plan (pause reason, prepare candidate, audio start, playhead step and cut
 selection); `src/scene` owns the
 output-time frame plan and the export segment projection; `src/app_actions` owns
@@ -58,6 +60,8 @@ the capture source picker (mode, selection clamps, refresh identity and
 missing-source status); `src/editor.odin` holds the editor state types, globals,
 `editor_reset` and the unload lifecycle; `src/editor_timeline.odin` the custom
 timeline node, its events and the split/delete/speed/undo adapters;
+`src/editor_tracks.odin` the multi-lane header draw, track add/remove/reorder and
+clip drag/drop adapters;
 `src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
 handoff and the playing tick; `src/editor_media.odin` media load and attach,
 filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
@@ -347,8 +351,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
-| `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, and split/delete/speed/history guards with their fixed messages |
-| `editor_state` | view math, hit tests, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
+| `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, and track add/remove/reorder and clip-move guards with the active-track clamp |
+| `editor_state` | view math, multi-lane layout and surface hit test, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
@@ -360,7 +364,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `model` | track timeline model, project JSON v2 with v1 migration, and playback selection |
+| `model` | track timeline model, track/clip mutations, project JSON v2 with v1 migration, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |

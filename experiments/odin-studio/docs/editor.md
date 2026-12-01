@@ -52,27 +52,55 @@ reveals the track below it.
 
 A playhead is global output time. `track_at` finds the clip containing that time
 on one track and returns the source time; at exactly a clip boundary the next
-clip wins. `scene.frame_at` returns every visible media track's layer
+clip wins. The playhead, scrub and transport use the program duration (the
+longest media track), while lane-local selection uses the active lane's clips.
+`scene.frame_at` returns every visible media track's layer
 bottom-to-top (with its `track` index), `scene.layer_for_track` selects the
 active editor track and `scene.top_layer` the topmost one.
 `scene.audio_at` returns the embedded audio of the primary media track plus one
 track per unmuted audio track, each with its gain.
 
-The editor currently edits and previews one **active track** (the first media
-track on open). Multi-lane editing, drag between tracks and multi-decoder
-compositing are the following milestones; the project model and the scene
-projection already carry the tracks.
+The editor draws every track as a lane with a header and edits one **active**
+media track (the first media track on open, or the lane you click). Clips can be
+dragged between media tracks or reordered inside one, and header drags reorder
+tracks; a clip's new position is its insertion slot because the track is
+gapless. The playhead and transport use the program duration (the longest media
+track); the active lane is used only for lane-local clip selection. Preview
+decodes the active track and falls back to the top visible lane when the active
+lane has no clip at that time; playback needs an active-lane clip at the
+playhead. Export renders the primary media track; multi-decoder compositing is
+the next milestone. The project model and the scene projection already carry
+every track.
 
 Transitions and fullscreen text holds are not implemented, so output offsets are
 a plain running sum.
 
 ## Editing
 
-- **Seek / scrub**: click or drag inside the track. During a drag the preview
+- **Seek / scrub**: click or drag in the ruler or an empty part of a lane.
+  During a drag the preview
   holds the paused player frame, then shows exact decoded frames at the drawn
   preview size; release commits one exact `player_show` seek after the player
   presents the final position. The scrub resolves the layer for the active track
   at that time.
+- **Clip move / reorder**: drag a clip body. A click without movement seeks to the
+  clip; a drag moves the clip to the drop slot on the target lane. Drops snap to
+  zero, the playhead and any other clip edge within 8 px. Only same-kind lanes
+  accept a drop; a locked destination is ignored and a locked source rejects the
+  drag. Moving within one track reorders it; moving to another track inserts at
+  the drop slot. A real press/motion/release is covered by the `commands` row.
+- **Track headers**: click a header to select the lane; a media label also makes
+  it the edit lane. Drag the label to reorder tracks, and use the right-hand
+  buttons to hide a media
+  lane, mute an audio lane, lock a lane or cycle an audio gain preset. **Remove
+  track** removes the selected lane (not only the active edit lane). The
+  active lane is highlighted; the playhead spans every lane. The header lock
+  blocks trim, split, delete, speed, clip moves, removing the lane and
+  reordering it; mute, hide and gain stay available.
+- **Add / remove tracks**: **+ Video**, **+ Audio** and **Remove track** in the
+  project row. The last media lane cannot be removed, adding is capped at 8 media
+  and 12 audio lanes, and undo/redo restores the track list and clamps the active
+  lane to a real media track.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range of the active track's clip; there is no gap and later
   clips move because output offsets are derived. The minimum source span is
@@ -82,8 +110,9 @@ a plain running sum.
   clip's `source_in`. Splits closer than the minimum span to either edge are
   rejected.
 - **Delete**: `Delete`, Backspace or the Delete button removes the selected clip
-  from the active track and closes the gap (ripple delete). The last remaining
-  clip of that track cannot be deleted, matching Rust's guard.
+  from the active lane and closes the gap (ripple delete). A lane's last clip can
+  be deleted while the project still has another clip; deleting the project's
+  last clip is rejected.
 - **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
   Snapshots contain every track with its clip list, name and mute/hidden/lock/
   gain state, capped at 64 entries, and live in `src/history` (`Stack`). An edit
@@ -109,8 +138,9 @@ a plain running sum.
 The player fills the space between the header and the timeline card. Drag the
 grip pill above the timeline to change the split: the timeline keeps an explicit
 height (100 px floor) and the preview takes the rest, down to a 160 px video
-floor. The video lane keeps its 38 px height inside the timeline; extra timeline
-height does not stretch the clip bar. The split survives window resizes; the
+floor. Track rows scale between 16 and 38 px to fit the lanes inside the
+timeline; a long track list is clipped by the timeline height rather than
+stretching the clip bars. The split survives window resizes; the
 preview grows or shrinks with the window while the timeline keeps its height.
 
 Each source keeps a `BKVideo` handle for metadata (duration and size), but the
@@ -304,7 +334,7 @@ user chooses:
 `recordingSegment`/`timescale`/`start`/`end`/`name` shape. `version` 1 files
 with a flat top-level `clips` list still load: they migrate into one media track
 named `Video 1`, and the original file is never rewritten by the load. A
-project with no clips on any track is rejected.
+project with no clips on any track, or with no media track, is rejected.
 
 Paths are absolute. Relative source paths are resolved against the project file
 when loading. Sources may also carry `micPath`, `micStart`, `micDuration`,
@@ -515,16 +545,19 @@ still need the compositor.
 The full command catalogue is in [`../README.md`](../README.md); these are the
 editor-relevant cases.
 
-`odin test src/model` covers the pure per-track math, project schema v2, the
-v1→v2 migration and the playback clock/frame-selection rules.
-`odin test src/editor_state` covers timeline view math, hit testing, trim
+`odin test src/model` covers the pure per-track math, track removal/reorder,
+clip take/insert/move, project schema v2, the v1→v2 migration, the
+audio-only-project rejection and the playback clock/frame-selection rules.
+`odin test src/editor_state` covers timeline view math, the multi-lane layout
+and surface hit test, header zones, snapping, clip/track drag sessions, trim
 deltas and presets (on the active track), the input-to-action mapping (press,
 motion, release, wheel and every key binding), the trim/scrub sessions, the
 playing tick plan (pause, prepare, audio start, playhead step and cut selection)
 and playback cut decisions, without a window. `odin test src/editor_core` pins
 the commit/history and selection/playhead clamps, the load-path track and active
-source, the waiting-duration rule and the split/delete/speed/history guards with
-their fixed messages. `odin test src/scene` pins the
+source, the waiting-duration rule, the split/delete/speed/history guards with
+their fixed messages, and the track add/remove/reorder, clip-move and
+locked-track guards with the active-track clamp. `odin test src/scene` pins the
 output-time layer plan (bottom-to-top, hidden tracks skipped), the program-track
 audio mapping (embedded, mic/system and audio tracks with gain/mute) and
 `track_segments`/export segments. `odin test src/player_state` pins queue
@@ -543,7 +576,7 @@ media source kind), and `cap-studio-headless.exe` runs the tier 0-1 subset
 without BUI. `--project-test` probes a real MP4, saves and reloads a project.
 `--edit-test` runs a trim, split, delete, undo and redo sequence plus a project
 round trip without opening a window. `--render-test` rasterizes the empty,
-timeline, zoom and trim scenes offscreen and compares them with
+timeline, zoom, trim and tracks scenes offscreen and compares them with
 `goldens/render/*.png`; `-UpdateGoldens` records a deliberate change.
 `--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
 clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),

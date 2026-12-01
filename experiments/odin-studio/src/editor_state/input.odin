@@ -23,11 +23,14 @@ Drag_Mode :: enum u8 {
 	None,
 	Scrub,
 	Trim,
+	Move,
+	Track_Move,
 }
 
 Input_Event :: struct {
 	kind:   Input_Kind,
 	x:      f32,
+	y:      f32,
 	button: int,
 	wheel:  f32,
 	key:    string,
@@ -42,6 +45,16 @@ Action_Kind :: enum u8 {
 	End_Scrub,
 	Trim_To,
 	End_Trim,
+	Begin_Move,
+	Move_To,
+	End_Move,
+	Track_Move_To,
+	End_Track_Move,
+	Select_Track,
+	Toggle_Track_Mute,
+	Toggle_Track_Hidden,
+	Toggle_Track_Locked,
+	Cycle_Track_Gain,
 	Hover_Edge,
 	Zoom,
 	Toggle_Play,
@@ -62,9 +75,12 @@ Action_Kind :: enum u8 {
 
 Action :: struct {
 	kind:    Action_Kind,
+	track:   int,
 	index:   int,
 	edge:    int,
 	x:       f32,
+	y:       f32,
+	time:    f64,
 	factor:  f64,
 	step:    f64,
 	handled: bool,
@@ -118,8 +134,26 @@ shortcut_action :: proc(combo: string) -> (Action, bool) {
 	return {}, false
 }
 
+header_action :: proc(hit: Surface_Hit, x, y: f32) -> Action {
+	switch hit.part {
+	case .Label:
+		return {kind = .Select_Track, track = hit.track, x = x, y = y, handled = true}
+	case .Mute:
+		return {kind = .Toggle_Track_Mute, track = hit.track, handled = true}
+	case .Hidden:
+		return {kind = .Toggle_Track_Hidden, track = hit.track, handled = true}
+	case .Locked:
+		return {kind = .Toggle_Track_Locked, track = hit.track, handled = true}
+	case .Gain:
+		return {kind = .Cycle_Track_Gain, track = hit.track, handled = true}
+	case .None:
+	}
+	return {}
+}
+
 timeline_action :: proc(
-	track: ^model.Timeline_Track,
+	timeline: ^model.Timeline,
+	layout: Layout,
 	view: View,
 	drag: Drag_Mode,
 	event: Input_Event,
@@ -127,39 +161,73 @@ timeline_action :: proc(
 ) -> Action {
 	switch event.kind {
 	case .Press:
-		if event.button != 1 || track == nil || len(track.clips) == 0 {
+		if event.button != 1 || timeline == nil || len(timeline.tracks) == 0 {
 			return {}
 		}
-		target := hit(track, view, event.x, width)
-		if target.index < 0 {
-			return {kind = .Begin_Scrub, index = -1, x = event.x, handled = true}
-		}
-		if target.edge != 0 {
+		target := surface_hit(timeline, layout, view, event.x, event.y, width)
+		has_clips := model.timeline_clip_count(timeline) > 0
+		switch target.surface {
+		case .Ruler:
+			if !has_clips {
+				return {}
+			}
+			return {kind = .Begin_Scrub, track = -1, index = -1, x = event.x, y = event.y, handled = true}
+		case .Header:
+			return header_action(target, event.x, event.y)
+		case .Track:
+			if target.clip < 0 {
+				if !has_clips {
+					return {}
+				}
+				return {kind = .Begin_Scrub, index = -1, track = target.track, x = event.x, y = event.y, handled = true}
+			}
+			if target.edge != 0 {
+				return {
+					kind = .Begin_Trim,
+					track = target.track,
+					index = target.clip,
+					edge = target.edge,
+					x = event.x,
+					y = event.y,
+					handled = true,
+				}
+			}
 			return {
-				kind = .Begin_Trim,
-				index = target.index,
-				edge = target.edge,
+				kind = .Begin_Move,
+				track = target.track,
+				index = target.clip,
 				x = event.x,
+				y = event.y,
+				time = time_at(view, event.x - layout.header_width, width - layout.header_width),
 				handled = true,
 			}
+		case .None:
 		}
-		return {kind = .Begin_Scrub, index = target.index, x = event.x, handled = true}
+		return {}
 	case .Motion:
 		switch drag {
 		case .Scrub:
-			return {kind = .Scrub_To, x = event.x, handled = true}
+			return {kind = .Scrub_To, x = event.x, y = event.y, handled = true}
 		case .Trim:
-			return {kind = .Trim_To, x = event.x, handled = true}
+			return {kind = .Trim_To, x = event.x, y = event.y, handled = true}
+		case .Move:
+			return {kind = .Move_To, x = event.x, y = event.y, handled = true}
+		case .Track_Move:
+			return {kind = .Track_Move_To, y = event.y, handled = true}
 		case .None:
 		}
-		target := hit(track, view, event.x, width)
-		return {kind = .Hover_Edge, index = target.index, edge = target.edge}
+		target := surface_hit(timeline, layout, view, event.x, event.y, width)
+		return {kind = .Hover_Edge, track = target.track, index = target.clip, edge = target.edge}
 	case .Release:
 		switch drag {
 		case .Scrub:
 			return {kind = .End_Scrub, handled = true}
 		case .Trim:
 			return {kind = .End_Trim, handled = true}
+		case .Move:
+			return {kind = .End_Move, handled = true}
+		case .Track_Move:
+			return {kind = .End_Track_Move, handled = true}
 		case .None:
 		}
 		return {}

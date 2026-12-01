@@ -359,6 +359,18 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.export_button, "weight", 0)
 	bui.add(project_row, editor.export_button)
 
+	editor.add_video_button = button("+ Video")
+	bui.set_num(editor.add_video_button, "weight", 0)
+	bui.add(project_row, editor.add_video_button)
+
+	editor.add_audio_button = button("+ Audio")
+	bui.set_num(editor.add_audio_button, "weight", 0)
+	bui.add(project_row, editor.add_audio_button)
+
+	editor.remove_track_button = button("Remove track")
+	bui.set_num(editor.remove_track_button, "weight", 0)
+	bui.add(project_row, editor.remove_track_button)
+
 	project_spacer := label("")
 	bui.set_num(project_spacer, "weight", 1)
 	bui.add(project_row, project_spacer)
@@ -369,7 +381,7 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.add(body, timeline)
 	editor.timeline_node = timeline
 
-	bui.add(body, label("Click timeline · drag edges to trim · S split · Delete removes · Ctrl+Z undo · Ctrl+S save"))
+	bui.add(body, label("Click timeline · drag clips to move/reorder · drag edges to trim · drag headers to reorder · S split · Delete removes · Ctrl+Z undo · Ctrl+S save"))
 	return p
 }
 
@@ -1026,6 +1038,12 @@ on_click :: proc(node: ^bui.BKNode) {
 		editor_undo()
 	} else if node == editor.redo_button {
 		editor_redo()
+	} else if node == editor.add_video_button {
+		editor_add_track(.Media)
+	} else if node == editor.add_audio_button {
+		editor_add_track(.Audio)
+	} else if node == editor.remove_track_button {
+		editor_remove_track(editor.selected_track)
 	} else if node == editor.open_project_button {
 		open_project()
 	} else if node == editor.save_button {

@@ -13,6 +13,8 @@ SUITE_PATH :: "src/model"
 
 MIN_CLIP_SECONDS :: 0.1
 PROJECT_VERSION :: 2
+MAX_MEDIA_TRACKS :: 8
+MAX_AUDIO_TRACKS :: 12
 
 Track_Kind :: enum u8 {
 	Media,
@@ -316,6 +318,60 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 	}
 }
 
+timeline_can_remove_track :: proc(timeline: ^Timeline, index: int) -> bool {
+	if timeline == nil || index < 0 || index >= len(timeline.tracks) {
+		return false
+	}
+	if timeline.tracks[index].kind != .Media {
+		return true
+	}
+	media_count := 0
+	for &track in timeline.tracks {
+		if track.kind == .Media {
+			media_count += 1
+		}
+	}
+	return media_count > 1
+}
+
+timeline_remove_track :: proc(timeline: ^Timeline, index: int) -> bool {
+	if !timeline_can_remove_track(timeline, index) {
+		return false
+	}
+	track := &timeline.tracks[index]
+	for clip in track.clips {
+		delete(clip.name)
+	}
+	delete(track.clips)
+	delete(track.name)
+	for i in index ..< len(timeline.tracks) - 1 {
+		timeline.tracks[i] = timeline.tracks[i + 1]
+	}
+	pop(&timeline.tracks)
+	return true
+}
+
+timeline_move_track :: proc(timeline: ^Timeline, from, to: int) -> bool {
+	if timeline == nil || from < 0 || to < 0 {
+		return false
+	}
+	if from >= len(timeline.tracks) || to >= len(timeline.tracks) || from == to {
+		return false
+	}
+	track := timeline.tracks[from]
+	if from < to {
+		for i in from ..< to {
+			timeline.tracks[i] = timeline.tracks[i + 1]
+		}
+	} else {
+		for i := from; i > to; i -= 1 {
+			timeline.tracks[i] = timeline.tracks[i - 1]
+		}
+	}
+	timeline.tracks[to] = track
+	return true
+}
+
 track_split_point :: proc(track: ^Timeline_Track, output: f64) -> (index: int, source_time: f64, ok: bool) {
 	index, source_time = track_at(track, output)
 	if index < 0 {
@@ -347,6 +403,75 @@ track_split :: proc(track: ^Timeline_Track, output: f64) -> (new_index: int, ok:
 	}
 	track.clips[index + 1] = right
 	return index + 1, true
+}
+
+track_take_clip :: proc(track: ^Timeline_Track, index: int) -> (clip: Timeline_Clip, ok: bool) {
+	if track == nil || index < 0 || index >= len(track.clips) {
+		return {}, false
+	}
+	clip = track.clips[index]
+	for i in index ..< len(track.clips) - 1 {
+		track.clips[i] = track.clips[i + 1]
+	}
+	pop(&track.clips)
+	return clip, true
+}
+
+track_insert_clip :: proc(track: ^Timeline_Track, index: int, clip: Timeline_Clip) -> int {
+	if track == nil {
+		return -1
+	}
+	insert := clamp(index, 0, len(track.clips))
+	append(&track.clips, Timeline_Clip{})
+	for i := len(track.clips) - 1; i > insert; i -= 1 {
+		track.clips[i] = track.clips[i - 1]
+	}
+	track.clips[insert] = clip
+	return insert
+}
+
+track_move_clip :: proc(track: ^Timeline_Track, from, to: int) -> bool {
+	if track == nil || from < 0 || to < 0 {
+		return false
+	}
+	if from >= len(track.clips) || to >= len(track.clips) || from == to {
+		return false
+	}
+	clip := track.clips[from]
+	if from < to {
+		for i in from ..< to {
+			track.clips[i] = track.clips[i + 1]
+		}
+	} else {
+		for i := from; i > to; i -= 1 {
+			track.clips[i] = track.clips[i - 1]
+		}
+	}
+	track.clips[to] = clip
+	return true
+}
+
+timeline_move_clip :: proc(
+	timeline: ^Timeline,
+	from_track, from_clip, to_track, to_clip: int,
+) -> bool {
+	source := timeline_track(timeline, from_track)
+	destination := timeline_track(timeline, to_track)
+	if source == nil || destination == nil || from_clip < 0 || from_clip >= len(source.clips) {
+		return false
+	}
+	if from_track == to_track {
+		return track_move_clip(source, from_clip, to_clip)
+	}
+	clip, ok := track_take_clip(source, from_clip)
+	if !ok {
+		return false
+	}
+	if track_insert_clip(destination, to_clip, clip) < 0 {
+		_ = track_insert_clip(source, from_clip, clip)
+		return false
+	}
+	return true
 }
 
 track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
@@ -769,6 +894,10 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	if timeline_clip_count(&timeline) == 0 {
 		timeline_clear(&timeline)
 		return {}, "", false, "the project has no clips"
+	}
+	if timeline_media_track(&timeline) < 0 {
+		timeline_clear(&timeline)
+		return {}, "", false, "the project has no video track"
 	}
 	timeline_clamp(&timeline)
 

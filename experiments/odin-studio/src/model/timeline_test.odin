@@ -402,6 +402,37 @@ test_project_rejects_bad_input :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_project_rejects_audio_only :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-audio-only.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-audio-only.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	data := fmt.aprintf(
+		`{{"version":2,"name":"audio-only","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"audio","name":"Music","clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0}}],"gain":1}}]}}`,
+		escaped,
+	)
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write audio-only project") {
+		return
+	}
+	_, _, ok, err := project_load(project)
+	testing.expect(t, !ok, "a project with no video track is rejected")
+	testing.expectf(t, strings.contains(err, "video track"), "unexpected error: %s", err)
+}
+
+@(test)
 test_project_save_absolutizes_source :: proc(t: ^testing.T) {
 	owned: [dynamic]string
 	defer {
@@ -436,4 +467,267 @@ test_project_source_resolution :: proc(t: ^testing.T) {
 	testing.expectf(t, absolute == "D:/media/clip.mp4", "absolute source is kept: %s", absolute)
 
 	fmt.println("model tests ran")
+}
+
+@(test)
+test_timeline_remove_track :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = timeline_add_track(&timeline, .Media)
+	_ = timeline_add_track(&timeline, .Media)
+	_ = timeline_add_track(&timeline, .Audio, "Music")
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 4, 1, "one")
+	_ = track_add_clip(timeline_track(&timeline, 1), source, 1, 3, 1, "two")
+	_ = track_add_clip(timeline_track(&timeline, 2), source, 2, 8, 1, "three")
+
+	testing.expect(t, !timeline_remove_track(nil, 0), "a nil timeline is rejected")
+	testing.expect(t, !timeline_remove_track(&timeline, -1), "a negative index is rejected")
+	testing.expect(t, !timeline_remove_track(&timeline, len(timeline.tracks)), "an out-of-range index is rejected")
+	expect_equal(t, len(timeline.tracks), 3, "rejected removals keep every track")
+
+	testing.expect(t, timeline_remove_track(&timeline, 1), "an extra media track is removed")
+	expect_equal(t, len(timeline.tracks), 2, "removal shrinks the track list")
+	expect_equal(t, timeline_clip_count(&timeline), 2, "the removed track clips leave with it")
+	testing.expect(t, timeline.tracks[0].name == "Video 1", "the first media track keeps its place")
+	testing.expect(t, timeline.tracks[1].kind == .Audio, "later tracks shift down")
+	testing.expect(t, timeline.tracks[1].name == "Music", "the shifted track keeps its name")
+	testing.expect(t, timeline.tracks[1].clips[0].name == "three", "the shifted track keeps its clip")
+
+	testing.expect(t, timeline_remove_track(&timeline, 1), "an audio track is removed")
+	expect_equal(t, len(timeline.tracks), 1, "only the program media track remains")
+	testing.expect(t, timeline.tracks[0].kind == .Media, "the remaining track is media")
+	expect_near(t, timeline_duration(&timeline), 4, "the remaining track keeps its clip")
+
+	testing.expect(t, !timeline_remove_track(&timeline, 0), "the last media track is kept")
+	expect_equal(t, len(timeline.tracks), 1, "the rejected removal leaves the program track")
+	expect_near(t, timeline_duration(&timeline), 4, "the rejected removal leaves the clips")
+}
+
+@(test)
+test_timeline_move_track :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = timeline_add_track(&timeline, .Media, "A")
+	_ = timeline_add_track(&timeline, .Media, "B")
+	_ = timeline_add_track(&timeline, .Audio, "C")
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 2, 1, "a")
+	_ = track_add_clip(timeline_track(&timeline, 1), source, 0, 3, 1, "b")
+	_ = track_add_clip(timeline_track(&timeline, 2), source, 0, 4, 1, "c")
+
+	testing.expect(t, !timeline_move_track(nil, 0, 1), "a nil timeline is rejected")
+	testing.expect(t, !timeline_move_track(&timeline, -1, 0), "a negative source index is rejected")
+	testing.expect(t, !timeline_move_track(&timeline, 0, -1), "a negative destination index is rejected")
+	testing.expect(t, !timeline_move_track(&timeline, 0, 3), "an out-of-range destination is rejected")
+	testing.expect(t, !timeline_move_track(&timeline, 3, 0), "an out-of-range source is rejected")
+	testing.expect(t, !timeline_move_track(&timeline, 1, 1), "moving a track onto itself is a no-op")
+
+	testing.expect(t, timeline_move_track(&timeline, 2, 0), "a track moves to the front")
+	testing.expect(t, timeline.tracks[0].name == "C", "the moved track is first")
+	testing.expect(t, timeline.tracks[1].name == "A", "the others shift right")
+	testing.expect(t, timeline.tracks[2].name == "B", "the last track keeps its place")
+	testing.expect(t, timeline.tracks[0].clips[0].name == "c", "the moved track keeps its clip")
+	expect_near(t, track_duration(&timeline.tracks[0]), 4, "the moved track keeps its duration")
+
+	testing.expect(t, timeline_move_track(&timeline, 0, 2), "a track moves to the back")
+	testing.expect(t, timeline.tracks[0].name == "A", "the front track shifts left")
+	testing.expect(t, timeline.tracks[1].name == "B", "the middle track keeps its place")
+	testing.expect(t, timeline.tracks[2].name == "C", "the moved track is last")
+	testing.expect(t, timeline.tracks[0].clips[0].name == "a", "clip ownership follows the front track")
+	testing.expect(t, timeline.tracks[2].clips[0].name == "c", "the back track keeps its clip")
+}
+
+@(test)
+test_track_take_and_insert_clip :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 2, 1, "one")
+	_ = track_add_clip(track, source, 2, 5, 1, "two")
+	_ = track_add_clip(track, source, 5, 9, 1, "three")
+
+	_, missing := track_take_clip(nil, 0)
+	testing.expect(t, !missing, "a nil track is rejected")
+	_, negative := track_take_clip(track, -1)
+	testing.expect(t, !negative, "a negative index is rejected")
+	_, past_end := track_take_clip(track, 3)
+	testing.expect(t, !past_end, "an out-of-range index is rejected")
+	expect_equal(t, len(track.clips), 3, "rejected takes leave the track intact")
+
+	clip, taken := track_take_clip(track, 1)
+	testing.expect(t, taken, "a valid take succeeds")
+	testing.expect(t, clip.name == "two", "the taken clip keeps its name for the caller")
+	expect_near(t, clip_duration(clip), 3, "the taken clip keeps its range")
+	expect_equal(t, len(track.clips), 2, "the take shrinks the track")
+	testing.expect(t, track.clips[0].name == "one", "earlier clips stay")
+	testing.expect(t, track.clips[1].name == "three", "later clips shift left")
+	expect_near(t, track_duration(track), 2 + 4, "the take removes its duration")
+
+	expect_equal(t, track_insert_clip(track, 99, clip), 2, "an index past the end clamps to the end")
+	expect_equal(t, len(track.clips), 3, "the insert grows the track")
+	testing.expect(t, track.clips[2].name == "two", "the inserted clip lands at the end")
+	expect_near(t, track_duration(track), 2 + 4 + 3, "the insert restores its duration")
+
+	moved, moved_ok := track_take_clip(track, 2)
+	testing.expect(t, moved_ok, "the clip can be taken again")
+	expect_equal(t, track_insert_clip(track, -5, moved), 0, "a negative index clamps to the front")
+	testing.expect(t, track.clips[0].name == "two", "the clip lands at the front")
+	testing.expect(t, track.clips[1].name == "one", "the front clip shifts right")
+	testing.expect(t, track.clips[2].name == "three", "the last clip stays")
+
+	expect_equal(t, track_insert_clip(nil, 0, Timeline_Clip{}), -1, "a nil track cannot be inserted into")
+}
+
+@(test)
+test_track_move_clip :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 1, 1, "one")
+	_ = track_add_clip(track, source, 1, 3, 1, "two")
+	_ = track_add_clip(track, source, 3, 6, 1, "three")
+	one_name := raw_data(track.clips[0].name)
+
+	testing.expect(t, !track_move_clip(nil, 0, 1), "a nil track is rejected")
+	testing.expect(t, !track_move_clip(track, -1, 0), "a negative source index is rejected")
+	testing.expect(t, !track_move_clip(track, 0, -1), "a negative destination index is rejected")
+	testing.expect(t, !track_move_clip(track, 0, 3), "an out-of-range destination is rejected")
+	testing.expect(t, !track_move_clip(track, 3, 0), "an out-of-range source is rejected")
+	testing.expect(t, !track_move_clip(track, 1, 1), "moving a clip onto itself is a no-op")
+	expect_near(t, track_duration(track), 6, "rejected moves keep the order")
+
+	testing.expect(t, track_move_clip(track, 0, 2), "a clip moves forward")
+	testing.expect(t, track.clips[0].name == "two", "forward move pulls the next clips left")
+	testing.expect(t, track.clips[1].name == "three", "forward move keeps the middle clip")
+	testing.expect(t, track.clips[2].name == "one", "forward move lands the clip at the end")
+	testing.expect(t, raw_data(track.clips[2].name) == one_name, "the moved name is not cloned or freed")
+	expect_near(t, track_clip_start(track, 0), 0, "the reordered track starts at zero")
+	expect_near(t, track_clip_start(track, 1), 2, "the second clip follows the two second clip")
+	expect_near(t, track_clip_start(track, 2), 5, "the moved clip follows the three second clip")
+	expect_near(t, track_duration(track), 6, "reordering preserves the duration")
+
+	testing.expect(t, track_move_clip(track, 2, 0), "a clip moves backward")
+	testing.expect(t, track.clips[0].name == "one", "backward move lands the clip at the front")
+	testing.expect(t, track.clips[1].name == "two", "backward move shifts the others right")
+	testing.expect(t, track.clips[2].name == "three", "backward move keeps the last clip")
+	testing.expect(t, raw_data(track.clips[0].name) == one_name, "the moved name survives backward too")
+	expect_near(t, track_clip_end(track, 0), 1, "the moved clip keeps its own duration")
+	expect_near(t, track_clip_end(track, 2), 6, "the track end is unchanged")
+}
+
+@(test)
+test_timeline_move_clip :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = timeline_add_track(&timeline, .Media, "Top")
+	_ = timeline_add_track(&timeline, .Media, "Bottom")
+	top := timeline_track(&timeline, 0)
+	bottom := timeline_track(&timeline, 1)
+	_ = track_add_clip(top, source, 0, 2, 1, "a")
+	_ = track_add_clip(top, source, 2, 5, 1, "b")
+	_ = track_add_clip(top, source, 5, 9, 1, "c")
+	_ = track_add_clip(bottom, source, 0, 1, 1, "z")
+
+	b_name := raw_data(top.clips[1].name)
+	testing.expect(t, timeline_move_clip(&timeline, 0, 1, 1, 0), "a clip moves to the front of another track")
+	expect_equal(t, len(top.clips), 2, "the source track loses the clip")
+	expect_equal(t, len(bottom.clips), 2, "the destination track gains the clip")
+	testing.expect(t, bottom.clips[0].name == "b", "the clip lands at the front")
+	testing.expect(t, raw_data(bottom.clips[0].name) == b_name, "the moved name is transferred, not cloned")
+	testing.expect(t, top.clips[0].name == "a", "the source keeps its earlier clip")
+	testing.expect(t, top.clips[1].name == "c", "the source shifts its later clip left")
+	testing.expect(t, bottom.clips[1].name == "z", "the destination keeps its earlier clip")
+
+	testing.expect(t, timeline_move_clip(&timeline, 1, 0, 0, 99), "a destination index past the end clamps")
+	expect_equal(t, len(top.clips), 3, "the clip returns to the media track")
+	testing.expect(t, top.clips[2].name == "b", "the clamped insert lands at the end")
+	expect_equal(t, len(bottom.clips), 1, "the destination track loses the clip")
+	testing.expect(t, bottom.clips[0].name == "z", "the destination keeps its remaining clip")
+
+	testing.expect(t, timeline_move_clip(&timeline, 0, 1, 1, 0), "a clip can move back down")
+	testing.expect(t, timeline_move_clip(&timeline, 0, 1, 1, 1), "a clip can move into the middle")
+	expect_equal(t, len(top.clips), 1, "the source track loses two clips")
+	expect_equal(t, len(bottom.clips), 3, "the destination track holds three clips")
+	testing.expect(t, bottom.clips[0].name == "c", "the middle insert keeps the front clip")
+	testing.expect(t, bottom.clips[1].name == "b", "the middle insert lands the clip in the middle")
+	testing.expect(t, bottom.clips[2].name == "z", "the middle insert keeps the last clip")
+	expect_near(t, track_duration(bottom), 4 + 3 + 1, "the destination duration adds up")
+
+	before_top := len(top.clips)
+	before_bottom := len(bottom.clips)
+	testing.expect(t, !timeline_move_clip(&timeline, 5, 0, 0, 0), "an invalid source track is rejected")
+	testing.expect(t, !timeline_move_clip(&timeline, 0, 0, 5, 0), "an invalid destination track is rejected")
+	testing.expect(t, !timeline_move_clip(&timeline, 0, 5, 1, 0), "an invalid source clip is rejected")
+	testing.expect(t, !timeline_move_clip(nil, 0, 0, 1, 0), "a nil timeline is rejected")
+	expect_equal(t, len(top.clips), before_top, "invalid moves leave the source untouched")
+	expect_equal(t, len(bottom.clips), before_bottom, "invalid moves leave the destination untouched")
+
+	testing.expect(t, timeline_move_clip(&timeline, 1, 0, 1, 2), "a same-track move delegates")
+	testing.expect(t, bottom.clips[0].name == "b", "the same-track move pulls the next clip left")
+	testing.expect(t, bottom.clips[1].name == "z", "the same-track move keeps the middle clip")
+	testing.expect(t, bottom.clips[2].name == "c", "the same-track move lands at the final index")
+	testing.expect(t, !timeline_move_clip(&timeline, 1, 0, 1, 0), "a same-track move onto itself fails")
+	testing.expect(t, !timeline_move_clip(&timeline, 1, 0, 1, 3), "a same-track move out of range fails")
+}
+
+@(test)
+test_project_round_trip_after_clip_move :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-move.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-move.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, media, 12, 1920, 1080, 30, true)
+	_ = timeline_add_track(&timeline, .Media, "Main")
+	_ = timeline_add_track(&timeline, .Media, "Overlay")
+	main := timeline_track(&timeline, 0)
+	overlay := timeline_track(&timeline, 1)
+	_ = track_add_clip(main, source, 0, 2, 1, "alpha")
+	_ = track_add_clip(main, source, 2, 6, 1, "beta")
+	_ = track_add_clip(overlay, source, 6, 9, 1, "gamma")
+
+	testing.expect(t, timeline_move_clip(&timeline, 0, 1, 1, 0), "move a named clip across tracks")
+
+	ok, err := project_save(project, &timeline, "moved")
+	if !testing.expectf(t, ok, "save project: %s", err) {
+		return
+	}
+
+	loaded, name, loaded_ok, load_err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, loaded_ok, "load project: %s", load_err) {
+		return
+	}
+
+	testing.expect(t, name == "moved", "the moved project name round trips")
+	expect_equal(t, len(loaded.tracks), 2, "both tracks round trip")
+	expect_equal(t, len(loaded.tracks[0].clips), 1, "the source track keeps one clip")
+	expect_equal(t, len(loaded.tracks[1].clips), 2, "the destination track keeps two clips")
+	testing.expect(t, loaded.tracks[0].clips[0].name == "alpha", "the source clip keeps its place")
+	testing.expect(t, loaded.tracks[1].clips[0].name == "beta", "the moved clip keeps its new place")
+	testing.expect(t, loaded.tracks[1].clips[1].name == "gamma", "the destination clip keeps its place")
+	expect_near(t, track_duration(&loaded.tracks[0]), 2, "the source track duration persists")
+	expect_near(t, track_duration(&loaded.tracks[1]), 4 + 3, "the destination track duration persists")
+	expect_near(t, timeline_duration(&loaded), 7, "the moved order sets the project duration")
 }

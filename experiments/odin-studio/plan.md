@@ -105,11 +105,14 @@ Consequences:
   repeat the inventory.
 - The editor edits one active media track with a per-track clip list: trim,
   split, ripple delete, undo/redo (snapshotting every track), speed presets,
-  scrub cache and audio-mastered playback. Projects store ordered media and
-  audio tracks (schema v2, v1 migrates on load); the track-aware clamps, load
-  state and edit guards live in `src/editor_core`, and the `multi-track` tier-1
-  row loads, saves and round-trips a two-media/two-audio project. Multi-lane
-  editing and the multi-decoder compositor are the following items.
+  scrub cache and audio-mastered playback. The timeline draws every media and
+  audio lane with track headers; clips move between media lanes, track headers
+  reorder by drag, and add/remove track buttons live in the project row.
+  Projects store ordered media and audio tracks (schema v2, v1 migrates on
+  load); the track-aware clamps, load state and edit guards live in
+  `src/editor_core`, and the `multi-track` tier-1 row loads, saves and
+  round-trips a two-media/two-audio project. The bounded multi-decoder
+  compositor is the following item.
 
 ### Performance
 
@@ -135,9 +138,10 @@ rows, `render` and `--export-test` pass as recorded in
 ### Known limits
 
 - One active media track: the project stores ordered media and audio tracks,
-  but the editor draws one lane and previews/edits the active track (the first
-  media track). Overlapping video tracks are not composited yet and export
-  renders the primary media track; audio tracks are mixed in preview.
+  the timeline draws every lane and clips move between media tracks, but
+  preview, trim/split/delete and playback edit the active media track only.
+  Overlapping video tracks are not composited yet and export renders the
+  primary media track; audio tracks are mixed in preview.
 - No zoom or transition rendering in preview or export.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
@@ -220,9 +224,9 @@ full player row.
 - Done: the editor edits and previews one active track (the first media track on
   open); `editor_state` is track-scoped and `scene` resolves the preview layer
   for that track. Export renders the primary media track.
-- Remaining: the multi-lane timeline UI, add/remove/reorder tracks, clip moves
-  between tracks and the bounded multi-decoder compositor. The item 1.5
-  foundations are done. The multi-track export render plan is item 4.
+- Remaining: the bounded multi-decoder compositor. The multi-lane timeline UI,
+  add/remove/reorder tracks and clip moves between tracks are done in item 2.
+  The multi-track export render plan is item 4.
 
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
@@ -267,15 +271,46 @@ package-main-wide edit.
 Done: the foundations above are checked in and the first item-2 slice can be
 written, tested and checked without a package-main-wide edit.
 
-### 2. Video-track editing (start after 1.5)
+### 2. Video-track editing (done)
 
-- Trim, split, delete and ripple on any track; move clips between tracks and
-  reorder within a track; add, remove and reorder tracks.
-- Drag-and-drop, a track-aware hit test, snapping to zero/clip edges/playhead.
-- Track headers: name, mute/hide/lock, gain for audio tracks.
-
-Done when the edits are covered by `src/editor_state` unit tests and the
-`commands` row, with no regression in scrub latency.
+- Done: `src/model` owns the track and clip mutations: remove a track (keeping
+  one media track), reorder tracks, take/insert a clip, reorder within a track
+  and move a clip between tracks, all with name ownership preserved and covered
+  by model tests.
+- Done: `src/editor_core` owns the add/remove/reorder and clip-move guards with
+  fixed messages, the active-track clamp (undo/redo cannot leave a stale or
+  audio-only edit track), the locked-track edit rule and the audio gain preset
+  cycle; load chooses the first media track that has clips and the project
+  loader rejects a project with no media track.
+- Done: `src/editor_state` owns the multi-lane layout (`Layout`, row hit test),
+  the header-part hit test and drawn zones, the ruler/header/track surface hit
+  test, snapping to zero/clip edges/playhead at drop time, the clip drag session
+  with slot/destination math and the header track-reorder session. The input
+  policy maps press/motion/release to begin/move/end for clips and headers.
+- Done: the app draws every media and audio lane with a header (name,
+  hide/mute, lock, audio gain), highlights the active media lane and the
+  selected header, shows a drop
+  indicator, and edits the active media lane (pressing a clip activates its
+  lane). Add video/audio and remove
+  track buttons live in the project row; remove acts on the selected header, so
+  audio lanes can be removed too. The header lock blocks trim, split,
+  delete, speed, clip moves, lane removal and lane reordering; mute, hide and
+  gain stay available. Hiding the active lane selects the next visible
+  media lane. The playhead and scrub span the program duration; preview falls
+  back to the top visible lane when the active lane has no clip at that time.
+- Done: `src/editor_state` unit tests cover layout/hit/snap/drop/move/track
+  drag, `src/editor_core` covers the guards and clamps, and the `commands` row
+  drives split/delete on a new lane, a real press/motion/release clip drag
+  between lanes, a header mute click and a header reorder drag, plus the locked,
+  selected-audio-removal and track-removal paths. The `tracks` render scene and
+  golden cover three lanes.
+- Remaining polish: gain is a preset cycle instead of a slider, the active media
+  lane is the preview target, and the multi-decoder compositor is item 1.
+- Done when the edits are covered by `src/editor_state` unit tests and the
+  `commands` row, with no regression in scrub latency. Measured: the
+  `shot`/`player` default bench passed with comparison on after the layout
+  change (shot drag accepted 59–60 of 60, median 47.6 ms, p95 93.9 ms; player
+  59.2 fps, 0 drops).
 
 ### 3. Cursor-follow zoom
 

@@ -119,7 +119,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "export-ui", timeout = "180", preferred = true, gates = "empty_guard>=1;missing_path>=1;cancelled>=1;exported>=1;export_bytes>=1000;cancel_finished>=1"},
 	{name = "shot", timeout = "60", preferred = true, gates = "drag_accepted>=5;drag_latency_p95_ms=300", perf_gates = "drag_accepted>=30;drag_latency_p95_ms=200", bench_runner = .App},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
-	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128"},
+	{name = "render", preferred = true, timeout = "60", gates = "empty_pct=0.35;empty_max_delta=128;timeline_pct=0.35;timeline_max_delta=128;zoom_pct=0.35;zoom_max_delta=128;trim_pct=0.35;trim_max_delta=128;tracks_pct=0.35;tracks_max_delta=128"},
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7", bench_runner = .App},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},

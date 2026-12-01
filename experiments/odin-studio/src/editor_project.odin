@@ -35,6 +35,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 		source := &editor.timeline.sources[source_index]
 		load := editor_core.recording_load(&editor.timeline, source_index, source.duration)
 		editor.track = load.track
+		editor.selected_track = load.track
 		_ = model.track_add_clip(editor_track(), source_index, 0, load.clip_duration, 1)
 		editor.selected = load.selected
 		editor.active_clip = load.active_clip
@@ -78,6 +79,7 @@ editor_open_cap_project :: proc(path: string) {
 	editor.timeline = timeline
 	load := editor_core.project_load(&editor.timeline)
 	editor.track = load.track
+	editor.selected_track = load.track
 	editor.project_name = name
 	editor.project_path = ""
 	editor.dirty = false
@@ -119,6 +121,7 @@ editor_open_capodin_project :: proc(path: string) {
 	model.timeline_clamp(&editor.timeline)
 	load := editor_core.project_load(&editor.timeline)
 	editor.track = load.track
+	editor.selected_track = load.track
 	editor.project_name = name
 	editor.project_path = strings.clone(path)
 	editor.dirty = false

@@ -6,6 +6,7 @@ import "core:strings"
 import "core:time"
 
 import "bui"
+import "editor_state"
 import "harness"
 import "proc_metrics"
 import "scrub_bench"
@@ -143,16 +144,18 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 
 	if editor.timeline_draw_w > 0 {
 		w := f32(editor.timeline_draw_w)
+		header := editor_state.HEADER_WIDTH
+		content := max(w - header, 1)
 		steps := 60
 		accepted := 0
 		last_exact := f64(-1)
 		started := time.now()
 		latencies := make([dynamic]f64, 0, steps, context.temp_allocator)
 		defer delete(latencies)
-		editor_begin_scrub(w * 0.1)
+		editor_begin_scrub(header + content * 0.1)
 		for step in 0 ..< steps {
 			step_started := time.now()
-			editor_scrub_to(w * (0.1 + 0.8 * f32(step) / f32(steps - 1)))
+			editor_scrub_to(header + content * (0.1 + 0.8 * f32(step) / f32(steps - 1)))
 			for _ in 0 ..< 12 {
 				timeline_frame(nil, editor.timeline_node)
 				if editor.scrub_exact && editor.scrub_exact_time != last_exact {

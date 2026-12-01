@@ -102,8 +102,11 @@ run without BUI, MSVC, a GPU or a window.
   timeline, a rejected path, the cancel path (which must leave neither the
   destination nor a staging file) and a completed export, then asserts the
   status text, the button text and the written file. `commands` covers the
-  save-to-known-path branch the same way, so only the native file dialog itself
-  is left untested.
+  save-to-known-path branch the same way, plus a multi-track pass: it adds a video
+  and an audio lane, splits and deletes on the new lane, drives a real
+  press/motion/release clip drag between lanes, clicks an audio mute header,
+  drags a header to reorder tracks and checks the locked/removal paths, so only
+  the native file dialog itself is left untested.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the
@@ -474,8 +477,10 @@ row loads, saves, reloads and resolves per track.
 The `render` row rasterizes the app offscreen with `BUI_raster_create` and
 `BK_render`, so it needs the app binary and a working D3D11 raster but no window,
 desktop or media. It sets a fixed source/device list and a synthetic two-clip
-timeline, then compares four scenes (`empty`, `timeline`, `zoom`, `trim`) with
-`goldens/render/*.png`. Each scene reports `<scene>_pct` and `<scene>_max_delta`;
+timeline, then compares five scenes (`empty`, `timeline`, `zoom`, `trim`,
+`tracks`) with `goldens/render/*.png`; `tracks` adds a second media lane and an
+audio lane to check the multi-lane headers and drop layout. Each scene reports
+`<scene>_pct` and `<scene>_max_delta`;
 the default gates allow 0.35 % changed pixels and a 128 channel delta, which
 absorbs font and rounding noise but fails a layout or colour change.
 

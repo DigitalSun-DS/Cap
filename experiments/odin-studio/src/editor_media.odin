@@ -277,7 +277,7 @@ editor_request_scrub_frame :: proc() {
 	if !ok {
 		return
 	}
-	layer, has_layer := editor_frame_layer(frame)
+	layer, has_layer := editor_preview_layer(frame)
 	if !has_layer {
 		return
 	}

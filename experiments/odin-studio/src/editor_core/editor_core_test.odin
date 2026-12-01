@@ -26,41 +26,41 @@ test_history_clamp_bounds_selection_and_playhead :: proc(t: ^testing.T) {
 	defer model.timeline_clear(&timeline)
 	track := media_track(&timeline)
 
-	high := history_clamp(track, 99, 99, 99)
+	high := history_clamp(track, 99, 99, 99, 9)
 	testing.expect_value(t, high.selected, 2)
 	testing.expect_value(t, high.active_clip, 2)
 	testing.expect_value(t, high.playhead, 9.0)
 
-	low := history_clamp(track, -5, -5, -1)
+	low := history_clamp(track, -5, -5, -1, 9)
 	testing.expect_value(t, low.selected, -1)
 	testing.expect_value(t, low.active_clip, 0)
 	testing.expect_value(t, low.playhead, 0.0)
 
-	empty := history_clamp(nil, 5, 5, 5)
+	empty := history_clamp(nil, 5, 5, 5, 9)
 	testing.expect_value(t, empty.selected, -1)
 	testing.expect_value(t, empty.active_clip, -1)
-	testing.expect_value(t, empty.playhead, 0.0)
+	testing.expect_value(t, empty.playhead, 5.0)
 }
 
 @(test)
-test_commit_edit_reports_empty_and_clamps :: proc(t: ^testing.T) {
+test_commit_edit_reports_track_empty_and_clamps_to_program :: proc(t: ^testing.T) {
 	timeline := make_media_timeline([]f64{2})
 	defer model.timeline_clear(&timeline)
 	track := media_track(&timeline)
 
-	empty := commit_edit(nil, 3, 3, 3)
-	testing.expect(t, empty.empty, "a nil track is empty")
+	empty := commit_edit(nil, 3, 3, 3, 9)
+	testing.expect(t, empty.track_empty, "a nil track is empty")
 	testing.expect_value(t, empty.clamp.selected, -1)
 	testing.expect_value(t, empty.clamp.active_clip, -1)
-	testing.expect_value(t, empty.clamp.playhead, 0.0)
+	testing.expect_value(t, empty.clamp.playhead, 3.0)
 
-	high := commit_edit(track, 3, 3, 10)
-	testing.expect(t, !high.empty, "a track with a clip is not empty")
+	high := commit_edit(track, 3, 3, 10, 9)
+	testing.expect(t, !high.track_empty, "a track with a clip is not empty")
 	testing.expect_value(t, high.clamp.selected, 0)
 	testing.expect_value(t, high.clamp.active_clip, 0)
-	testing.expect_value(t, high.clamp.playhead, 2.0)
+	testing.expect_value(t, high.clamp.playhead, 9.0)
 
-	low := commit_edit(track, -1, -1, -1)
+	low := commit_edit(track, -1, -1, -1, 9)
 	testing.expect_value(t, low.clamp.selected, 0)
 	testing.expect_value(t, low.clamp.active_clip, 0)
 	testing.expect_value(t, low.clamp.playhead, 0.0)
@@ -96,11 +96,12 @@ test_split_guard_matches_model_split :: proc(t: ^testing.T) {
 
 @(test)
 test_delete_guard_and_clamp :: proc(t: ^testing.T) {
-	testing.expect_value(t, delete_guard(0, 0), Delete_Status.No_Selection)
-	testing.expect_value(t, delete_guard(1, 0), Delete_Status.Last_Clip)
-	testing.expect_value(t, delete_guard(2, 1), Delete_Status.Deleted)
-	testing.expect_value(t, delete_guard(2, -1), Delete_Status.No_Selection)
-	testing.expect_value(t, delete_guard(2, 2), Delete_Status.No_Selection)
+	testing.expect_value(t, delete_guard(0, 0, 0), Delete_Status.No_Selection)
+	testing.expect_value(t, delete_guard(1, 1, 0), Delete_Status.Last_Clip)
+	testing.expect_value(t, delete_guard(1, 2, 0), Delete_Status.Deleted)
+	testing.expect_value(t, delete_guard(2, 2, 1), Delete_Status.Deleted)
+	testing.expect_value(t, delete_guard(2, 2, -1), Delete_Status.No_Selection)
+	testing.expect_value(t, delete_guard(2, 2, 2), Delete_Status.No_Selection)
 
 	clamp := delete_clamp(2, 2, 10, 9)
 	testing.expect_value(t, clamp.selected, 1)
@@ -110,7 +111,7 @@ test_delete_guard_and_clamp :: proc(t: ^testing.T) {
 	empty := delete_clamp(0, 0, 10, 9)
 	testing.expect_value(t, empty.selected, -1)
 	testing.expect_value(t, empty.active_clip, -1)
-	testing.expect_value(t, empty.playhead, 0.0)
+	testing.expect_value(t, empty.playhead, 9.0)
 }
 
 @(test)
@@ -233,7 +234,7 @@ test_guard_messages :: proc(t: ^testing.T) {
 	testing.expect_value(t, split_message(.Empty), "Split needs the playhead inside a clip")
 	testing.expect_value(t, split_message(.Outside), "Split needs the playhead inside a clip")
 	testing.expect_value(t, delete_message(.No_Selection), "Select a clip to delete")
-	testing.expect_value(t, delete_message(.Last_Clip), "Keep at least one clip")
+	testing.expect_value(t, delete_message(.Last_Clip), "Keep at least one clip in the project")
 	testing.expect_value(t, delete_message(.Deleted), "Clip deleted")
 	testing.expect_value(t, speed_message(.No_Selection), "Select a clip to change its speed")
 	testing.expect_value(t, speed_message(.Apply), "")

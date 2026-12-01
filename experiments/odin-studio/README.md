@@ -36,9 +36,14 @@ change the Rust desktop app; it adds a parallel implementation under
   `.capodin.json`. Source-changing cuts stage the next reader and prebuffer the
   next audio session ahead of the boundary, so a prepared cut reopens neither
   side; preview follows the audio clock through play, pause and those cuts.
-  Editing and preview target one active track (the first media track) until the
-  multi-lane timeline lands; every track and its state survive save/open and
-  undo.
+  The timeline draws every media and audio lane with a track header; drag a clip
+  to reorder it or drop it on another media lane, drag header labels to reorder
+  tracks, and use the header buttons for hide/mute, lock and audio gain. Click a
+  header to select it (a media label also becomes the edit lane); **Remove
+  track** removes the selected lane. Add and remove track buttons sit in the
+  project row. Editing and preview target one active media track (the first
+  media track on open, or the lane you click);
+  every track and its state survive save/open and undo.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
   forces an encoder; export may use x264, while capture accepts only NVENC,
@@ -75,9 +80,12 @@ desktop (UAC), lock screen or exclusive fullscreen content can hide or block the
 overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale, and the
 cursor is burned in with no cursor effects or click metadata. The timeline
-stores ordered media and audio tracks, but only the active media track has a
-lane, edits and a single-decoder preview; upper video tracks are not composited
-in preview yet and export renders the primary media track. Odin projects save
+draws every media and audio track and edits the active media lane; a clip can
+move between media tracks, but upper video tracks are not composited in preview
+and the preview decoder follows only the active track (falling back to the top
+visible lane when the active lane has no clip at that time). The playhead and
+scrub span the program duration, not the active lane. Export renders the primary
+media track. Odin projects save
 as `.capodin.json` (v2; v1 files migrate on load). Rust Cap project
 directories open without being written back; **Save Cap…** writes a new
 display-only Cap project directory with the timeline clips, remapped recording
@@ -411,6 +419,7 @@ src/main.odin          app shell, source picker, recording actions
 src/build_config.odin  SUITE_ENABLED: gates the app's test-suite surface
 src/editor.odin             editor state types, globals, init/reset and unload
 src/editor_timeline.odin    timeline draw/events, view math, speed, trim/edit/undo, labels
+src/editor_tracks.odin      multi-lane headers, track add/remove/reorder, clip drag/drop
 src/editor_transport.odin   play/pause/seek/scrub flow, audio handoff, playing tick
 src/editor_media.odin       media load/attach, thumbs, preview/scrub overlay and requests
 src/editor_project.odin     open/save/autosave (Cap and .capodin), probe and load
@@ -435,7 +444,7 @@ src/scrub_source/      MF/FFmpeg scrub cell and its media.Source adapters
 src/recorder/          capture adapters and session; loop/, queue/, session_engine/,
                        session_state/, wav/, audio_align/ and pacing/ are the pure parts
 src/render.odin        offscreen raster capture and PNG I/O
-src/render_test.odin   fixed render scenes: empty, timeline, zoom and trim
+src/render_test.odin   fixed render scenes: empty, timeline, zoom, trim and tracks
 goldens/render/        committed baseline PNGs for the render row
 tools/headless/        tier 0-1 entry point, no BUI or win32
 tools/bench/           BUI-free scrub benchmark entry point

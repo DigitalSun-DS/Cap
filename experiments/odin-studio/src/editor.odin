@@ -13,6 +13,8 @@ import "thumbs"
 Drag_Mode :: enum {
 	None,
 	Scrub,
+	Move,
+	Track_Move,
 }
 
 Media :: struct {
@@ -27,6 +29,7 @@ Media :: struct {
 Editor :: struct {
 	timeline:       model.Timeline,
 	track:          int,
+	selected_track: int,
 	media:          [dynamic]^Media,
 	selected:       int,
 	active_clip:    int,
@@ -69,6 +72,9 @@ Editor :: struct {
 	delete_button:  ^bui.BKNode,
 	undo_button:    ^bui.BKNode,
 	redo_button:    ^bui.BKNode,
+	add_video_button: ^bui.BKNode,
+	add_audio_button: ^bui.BKNode,
+	remove_track_button: ^bui.BKNode,
 	open_project_button: ^bui.BKNode,
 	save_button:    ^bui.BKNode,
 	save_cap_button: ^bui.BKNode,
@@ -79,6 +85,8 @@ Editor :: struct {
 	timeline_draw_w: f32,
 	drag_mode:      Drag_Mode,
 	trim:           editor_state.Trim_Session,
+	move:           editor_state.Move_Session,
+	track_move:     editor_state.Track_Drag_Session,
 	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
 	last_label:     time.Time,
@@ -97,7 +105,6 @@ scrub_class: bui.BKCustomClass
 TIMELINE_MIN_HEIGHT :: 100
 TIMELINE_DEFAULT_HEIGHT :: 120
 TIMELINE_TRACK_TOP :: 55
-TIMELINE_TRACK_HEIGHT :: 38
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
 
@@ -121,14 +128,22 @@ editor_clip_count :: proc() -> int {
 	return len(track.clips)
 }
 
-editor_frame_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
-	if layer, ok := scene.layer_for_track(frame, editor.track); ok {
+editor_active_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
+	return scene.layer_for_track(frame, editor.track)
+}
+
+editor_preview_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
+	if layer, ok := editor_active_layer(frame); ok {
 		return layer, true
 	}
 	return scene.top_layer(frame)
 }
 
 editor_duration :: proc() -> f64 {
+	return model.timeline_duration(&editor.timeline)
+}
+
+editor_lane_duration :: proc() -> f64 {
 	return model.track_duration(editor_track())
 }
 
@@ -151,6 +166,7 @@ editor_reset :: proc() {
 	editor.dirty = false
 	editor.last_edit = {}
 	editor.track = 0
+	editor.selected_track = 0
 	editor.selected = -1
 	editor.active_clip = -1
 	editor.active_source = -1
@@ -167,6 +183,8 @@ editor_reset :: proc() {
 	editor.timeline_draw_w = 0
 	editor.drag_mode = .None
 	editor.trim = {}
+	editor.move = {}
+	editor.track_move = {}
 	editor.scrub = {}
 	editor.scrub_texture = nil
 	editor.scrub_key = 0
