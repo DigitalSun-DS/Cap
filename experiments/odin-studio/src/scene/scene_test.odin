@@ -415,7 +415,7 @@ test_audio_at_selects_embedded_and_cap_tracks :: proc(t: ^testing.T) {
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 1, 5, 1)
 
-	frame := audio_at(&timeline, 2, 4)
+	frame := audio_at(&timeline, track, 2, 4)
 	testing.expect(t, frame.count == 3, "the embedded, mic and system tracks are selected")
 	embedded := frame.tracks[0]
 	testing.expect(t, embedded.path == "display.mp4", "the embedded track uses the source")
@@ -444,7 +444,7 @@ test_audio_at_scales_with_clip_speed :: proc(t: ^testing.T) {
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 1, 5, 2)
 
-	frame := audio_at(&timeline, 1, 2)
+	frame := audio_at(&timeline, track, 1, 2)
 	testing.expect(t, frame.count == 1, "the source has one audio track")
 	expect_close(t, frame.tracks[0].start, 3, "the source time follows the clip speed")
 	expect_close(t, frame.tracks[0].span, 2, "the run end maps through the speed")
@@ -460,7 +460,7 @@ test_audio_at_skips_silent_and_duplicate_tracks :: proc(t: ^testing.T) {
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 0, 4, 1)
 
-	frame := audio_at(&timeline, 1, 3)
+	frame := audio_at(&timeline, track, 1, 3)
 	testing.expect(t, frame.count == 0, "a silent source with muted or duplicate tracks has no audio")
 }
 
@@ -472,7 +472,7 @@ test_audio_at_clamps_to_source_duration :: proc(t: ^testing.T) {
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 0, 3, 1)
 
-	frame := audio_at(&timeline, 2.5, 99)
+	frame := audio_at(&timeline, track, 2.5, 99)
 	testing.expect(t, frame.count == 1, "the source has one audio track")
 	expect_close(t, frame.tracks[0].span, 0.5, "the track stops at the source duration")
 }
@@ -506,7 +506,7 @@ test_audio_at_mixes_audio_tracks_with_gain :: proc(t: ^testing.T) {
 	model.timeline_track(&timeline, silent_track).gain = 0
 	_ = add_clip(&timeline, silent_track, music, 0, 10, 1)
 
-	frame := audio_at(&timeline, 2, 3)
+	frame := audio_at(&timeline, media, 2, 3)
 	testing.expect(t, frame.count == 3, "the embedded, music and voice tracks are selected")
 
 	testing.expect(t, frame.tracks[0].path == "video.mp4", "the embedded track comes first")
@@ -531,7 +531,7 @@ test_audio_track_maps_clip_to_source_time :: proc(t: ^testing.T) {
 	track := model.timeline_add_track(&timeline, .Audio)
 	_ = add_clip(&timeline, track, music, 4, 6, 2)
 
-	frame := audio_at(&timeline, 0.5, 0.75)
+	frame := audio_at(&timeline, -1, 0.5, 0.75)
 	testing.expect(t, frame.count == 1, "the audio track is selected")
 	expect_close(t, frame.tracks[0].start, 5, "the clip source time follows the speed")
 	expect_close(t, frame.tracks[0].span, 0.5, "the run maps through the clip speed")
@@ -540,12 +540,12 @@ test_audio_track_maps_clip_to_source_time :: proc(t: ^testing.T) {
 	past, past_ok := frame_at(&timeline, 2)
 	testing.expect(t, !past_ok, "the audio track does not extend the media program")
 	testing.expect(t, past.count == 0, "an audio track draws no layers")
-	ended := audio_at(&timeline, 1.5, 2)
+	ended := audio_at(&timeline, -1, 1.5, 2)
 	testing.expect(t, ended.count == 0, "an audio track past its end adds nothing")
 }
 
 @(test)
-test_audio_uses_the_primary_media_track :: proc(t: ^testing.T) {
+test_audio_uses_the_program_media_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	bottom_source := model.timeline_add_source(&timeline, "bottom.mp4", 10, 1920, 1080, 30, true)
@@ -555,9 +555,33 @@ test_audio_uses_the_primary_media_track :: proc(t: ^testing.T) {
 	_ = add_clip(&timeline, bottom, bottom_source, 0, 10, 1)
 	_ = add_clip(&timeline, top, top_source, 0, 10, 1)
 
-	frame := audio_at(&timeline, 2, 3)
-	testing.expect(t, frame.count == 1, "the primary media track supplies the embedded audio")
-	testing.expect(t, frame.tracks[0].path == "bottom.mp4", "the overlay track does not replace the program audio")
+	frame := audio_at(&timeline, top, 2, 3)
+	testing.expect(t, frame.count == 1, "the program media track supplies the embedded audio")
+	testing.expect(t, frame.tracks[0].path == "top.mp4", "the program track chooses the embedded audio")
+
+	primary := audio_at(&timeline, model.timeline_media_track(&timeline), 2, 3)
+	testing.expect(t, primary.count == 1, "the primary media track still supplies one track")
+	testing.expect(t, primary.tracks[0].path == "bottom.mp4", "the primary track keeps its own audio")
+}
+
+@(test)
+test_audio_program_track_off_media_keeps_output_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, true)
+	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, true)
+	media := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, media, video, 0, 10, 1)
+	audio := model.timeline_add_track(&timeline, .Audio)
+	_ = add_clip(&timeline, audio, music, 0, 10, 1)
+
+	missing := audio_at(&timeline, -1, 2, 3)
+	testing.expect(t, missing.count == 1, "a missing program track still mixes the audio tracks")
+	testing.expect(t, missing.tracks[0].path == "music.wav", "the audio track is the only layer")
+
+	on_audio := audio_at(&timeline, audio, 2, 3)
+	testing.expect(t, on_audio.count == 1, "a non-media program track adds no embedded layer")
+	testing.expect(t, on_audio.tracks[0].path == "music.wav", "the audio track is not embedded twice")
 }
 
 @(test)
@@ -572,7 +596,7 @@ test_audio_track_span_stops_at_its_clip_end :: proc(t: ^testing.T) {
 	audio := model.timeline_add_track(&timeline, .Audio)
 	_ = add_clip(&timeline, audio, music, 4, 6, 1)
 
-	frame := audio_at(&timeline, 0, 10)
+	frame := audio_at(&timeline, media, 0, 10)
 	testing.expect(t, frame.count == 2, "the embedded and audio tracks are selected")
 	expect_close(t, frame.tracks[0].span, 10, "the embedded track spans the whole run")
 	expect_close(t, frame.tracks[1].start, 4, "the audio track starts at its clip source")
@@ -582,7 +606,7 @@ test_audio_track_span_stops_at_its_clip_end :: proc(t: ^testing.T) {
 @(test)
 test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 	empty: model.Timeline
-	empty_frame := audio_at(&empty, 0, 1)
+	empty_frame := audio_at(&empty, -1, 0, 1)
 	testing.expect(t, empty_frame.count == 0, "an empty timeline has no audio")
 
 	invalid: model.Timeline
@@ -590,7 +614,7 @@ test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 	_ = model.timeline_add_source(&invalid, "display.mp4", 10, 1920, 1080, 30, true)
 	track := model.timeline_add_track(&invalid, .Media)
 	_ = add_clip(&invalid, track, 4, 0, 1, 1)
-	invalid_frame := audio_at(&invalid, 0, 1)
+	invalid_frame := audio_at(&invalid, track, 0, 1)
 	testing.expect(t, invalid_frame.count == 0, "an invalid source has no audio")
 
 	silent: model.Timeline
@@ -600,6 +624,6 @@ test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 	_ = add_clip(&silent, audio_track, quiet, 0, 10, 1)
 	invalid_track := model.timeline_add_track(&silent, .Audio)
 	_ = add_clip(&silent, invalid_track, 5, 0, 10, 1)
-	silent_frame := audio_at(&silent, 1, 2)
+	silent_frame := audio_at(&silent, -1, 1, 2)
 	testing.expect(t, silent_frame.count == 0, "silent and invalid audio clips add no tracks")
 }

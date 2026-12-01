@@ -7,6 +7,7 @@ import "base:runtime"
 import win32 "core:sys/windows"
 
 import "bui"
+import "editor_core"
 import "editor_state"
 import "preview_policy"
 import "scene"
@@ -306,7 +307,5 @@ editor_set_active_source :: proc(index: int) {
 	editor.active_source = index
 	editor_media_attach(index)
 	editor_start_thumbs(index)
-	if editor.timeline.sources[index].duration <= 0 {
-		editor.waiting_duration = true
-	}
+	editor.waiting_duration = editor_core.waits_for_duration(editor.timeline.sources[index].duration)
 }

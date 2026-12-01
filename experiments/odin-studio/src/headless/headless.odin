@@ -40,9 +40,9 @@ run_project :: proc(path: string, keep := false) {
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
 	track := model.timeline_add_track(&timeline, .Media)
 	mid := clamp(duration * 0.5, 0, max(duration - model.MIN_CLIP_SECONDS, 0))
-	_ = model.timeline_add_clip(&timeline, track, source, 0, mid, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, mid, 1)
 	if duration > mid + model.MIN_CLIP_SECONDS {
-		_ = model.timeline_add_clip(&timeline, track, source, mid, duration, 1)
+		_ = model.track_add_clip(model.timeline_track(&timeline, track), source, mid, duration, 1)
 	}
 
 	project_path := harness.test_path("project-test.capodin.json")
@@ -95,8 +95,8 @@ run_export :: proc(path: string, name := "export") {
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
 	track := model.timeline_add_track(&timeline, .Media)
 	mid := duration * 0.5
-	_ = model.timeline_add_clip(&timeline, track, source, 0, mid, 1)
-	_ = model.timeline_add_clip(&timeline, track, source, mid, duration, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, mid, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, mid, duration, 1)
 	export_timeline(&timeline)
 }
 
@@ -476,10 +476,10 @@ run_edit :: proc(path: string) {
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
 	track := model.timeline_add_track(&timeline, .Media)
 	full := min(duration, 3.0)
-	_ = model.timeline_add_clip(&timeline, track, source, 0, full, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, full, 1)
 
 	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.timeline_trim_end(&timeline, track, 0, full * 0.8), "trim the clip") {
+	if !harness.test_require(model.track_trim_end(model.timeline_track(&timeline, track), timeline.sources[:], 0, full * 0.8), "trim the clip") {
 		harness.test_end()
 		return
 	}
@@ -491,7 +491,7 @@ run_edit :: proc(path: string) {
 
 	history.record(&undo, &redo, &timeline)
 	split_at := trimmed * 0.5
-	new_index, split_ok := model.timeline_split(&timeline, track, split_at)
+	new_index, split_ok := model.track_split(model.timeline_track(&timeline, track), split_at)
 	if !harness.test_require(split_ok && new_index == 1, "split at the playhead") {
 		harness.test_end()
 		return
@@ -506,7 +506,7 @@ run_edit :: proc(path: string) {
 	)
 
 	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.timeline_delete(&timeline, track, 1), "delete the selected clip") {
+	if !harness.test_require(model.track_delete(model.timeline_track(&timeline, track), 1), "delete the selected clip") {
 		harness.test_end()
 		return
 	}
@@ -660,8 +660,8 @@ run_cap_write :: proc(source_path: string) {
 	}
 	second_out := min(3.0, duration)
 	track := model.timeline_add_track(&timeline, .Media)
-	_ = model.timeline_add_clip(&timeline, track, source, 0, first_out, 1)
-	_ = model.timeline_add_clip(&timeline, track, source, second_in, second_out, 1, "tail")
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, first_out, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, second_in, second_out, 1, "tail")
 
 	root := harness.test_path(fmt.tprintf("cap-write-%d", time.time_to_unix_nano(time.now())))
 	defer delete(root)

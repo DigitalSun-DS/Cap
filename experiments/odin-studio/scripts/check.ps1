@@ -530,15 +530,15 @@ function Get-CheckPlan {
         throw "the headless binary did not return a run plan"
     }
     return [pscustomobject]@{
-        Mode           = [string]$plan["mode"]
-        Reason         = [string]$plan["reason"]
-        Fixture        = [string]$plan["fixture"]
-        CompareFixture = [string]$plan["compare_fixture"]
-        TinyFixture    = [string]$plan["tiny_fixture"]
-        CutProject     = [string]$plan["cut_project"]
-        TinyCutProject = [string]$plan["tiny_cut_project"]
-        Need           = [string]$plan["needs"]
-        Required       = @($plan.Required)
+        Mode              = [string]$plan["mode"]
+        Reason            = [string]$plan["reason"]
+        Fixture           = [string]$plan["fixture"]
+        CompareFixture    = [string]$plan["compare_fixture"]
+        TinyFixture       = [string]$plan["tiny_fixture"]
+        CutProject        = [string]$plan["cut_project"]
+        TinyCutProject    = [string]$plan["tiny_cut_project"]
+        Need              = [string]$plan["needs"]
+        Required          = @($plan.Required)
     }
 }
 
@@ -686,7 +686,8 @@ function Initialize-Fixtures {
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-b-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-project.capodin.json")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json"))
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/multi-track-project.capodin.json"))
     )
     foreach ($missingFixture in $missing) {
         if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($missingFixture)) {

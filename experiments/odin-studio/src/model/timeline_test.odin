@@ -161,7 +161,7 @@ test_split_trim_delete :: proc(t: ^testing.T) {
 	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
 	_ = track_add_clip(track, source, 1, 5, 1)
 
-	new_index, split := timeline_split(&timeline, 0, 1.5)
+	new_index, split := track_split(track, 1.5)
 	testing.expect(t, split, "split succeeds")
 	expect_equal(t, new_index, 1, "split inserts after the source clip")
 	expect_equal(t, len(track.clips), 2, "split keeps both halves")
@@ -171,24 +171,24 @@ test_split_trim_delete :: proc(t: ^testing.T) {
 	expect_near(t, track.clips[1].source_out, 5, "right half out")
 	expect_near(t, track_duration(track), 4, "split preserves duration")
 
-	_, split_at_start := timeline_split(&timeline, 0, 0)
+	_, split_at_start := track_split(track, 0)
 	testing.expect(t, !split_at_start, "split rejects a zero-length left half")
 
-	testing.expect(t, timeline_trim_start(&timeline, 0, 0, 1.5), "trim start")
+	testing.expect(t, track_trim_start(track, timeline.sources[:], 0, 1.5), "trim start")
 	expect_near(t, track_duration(track), 3.5, "trim start shortens")
-	testing.expect(t, !timeline_trim_start(&timeline, 0, 0, 1.5), "same trim is a no-op")
+	testing.expect(t, !track_trim_start(track, timeline.sources[:], 0, 1.5), "same trim is a no-op")
 
-	testing.expect(t, timeline_trim_end(&timeline, 0, 1, 4), "trim end")
+	testing.expect(t, track_trim_end(track, timeline.sources[:], 1, 4), "trim end")
 	expect_near(t, track_duration(track), 2.5, "trim end shortens")
 
 	index, at := track_at(track, 1.25)
 	expect_equal(t, index, 1, "lookup after trims")
 	expect_near(t, at, 2.75, "source time after trims")
 
-	testing.expect(t, timeline_delete(&timeline, 0, 0), "delete first clip")
+	testing.expect(t, track_delete(track, 0), "delete first clip")
 	expect_equal(t, len(track.clips), 1, "delete leaves one clip")
 	expect_near(t, track.clips[0].source_in, 2.5, "delete keeps the survivor")
-	testing.expect(t, !timeline_delete(&timeline, 0, 5), "delete rejects an out-of-range index")
+	testing.expect(t, !track_delete(track, 5), "delete rejects an out-of-range index")
 }
 
 @(test)

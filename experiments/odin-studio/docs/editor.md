@@ -521,9 +521,12 @@ v1→v2 migration and the playback clock/frame-selection rules.
 deltas and presets (on the active track), the input-to-action mapping (press,
 motion, release, wheel and every key binding), the trim/scrub sessions, the
 playing tick plan (pause, prepare, audio start, playhead step and cut selection)
-and playback cut decisions, without a window. `odin test src/scene` pins the
-output-time layer plan (bottom-to-top, hidden tracks skipped), the output-run
-audio track mapping (embedded, mic/system and audio tracks with gain/mute) and
+and playback cut decisions, without a window. `odin test src/editor_core` pins
+the commit/history and selection/playhead clamps, the load-path track and active
+source, the waiting-duration rule and the split/delete/speed/history guards with
+their fixed messages. `odin test src/scene` pins the
+output-time layer plan (bottom-to-top, hidden tracks skipped), the program-track
+audio mapping (embedded, mic/system and audio tracks with gain/mute) and
 `track_segments`/export segments. `odin test src/player_state` pins queue
 selection, draining and stage matching, and `odin test src/preview_audio_engine`
 pins the session pump, audio slot activation and position, with a fake reader

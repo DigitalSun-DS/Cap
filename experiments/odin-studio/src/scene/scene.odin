@@ -139,11 +139,15 @@ Audio_Frame :: struct {
 	count:  int,
 }
 
-audio_at :: proc(timeline: ^model.Timeline, output, run_end: f64) -> (frame: Audio_Frame) {
+audio_at :: proc(
+	timeline: ^model.Timeline,
+	program_track: int,
+	output, run_end: f64,
+) -> (frame: Audio_Frame) {
 	if timeline == nil {
 		return
 	}
-	frame.count = audio_add_layer(&frame.tracks, 0, timeline, output, run_end)
+	frame.count = audio_add_layer(&frame.tracks, 0, timeline, program_track, output, run_end)
 	for track_index in 0 ..< len(timeline.tracks) {
 		frame.count = audio_add_output_track(
 			&frame.tracks,
@@ -174,11 +178,11 @@ audio_add_layer :: proc(
 	tracks: ^[MAX_AUDIO_TRACKS]audio_graph.Track,
 	count: int,
 	timeline: ^model.Timeline,
+	program_track: int,
 	output, run_end: f64,
 ) -> int {
-	track_index := model.timeline_media_track(timeline)
-	track := model.timeline_track(timeline, track_index)
-	if track == nil {
+	track := model.timeline_track(timeline, program_track)
+	if track == nil || track.kind != .Media {
 		return count
 	}
 	clip_index, source_time := model.track_at(track, output)

@@ -7,9 +7,9 @@ import "../model"
 make_timeline :: proc() -> model.Timeline {
 	timeline: model.Timeline
 	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	track := model.timeline_add_track(&timeline, .Media)
-	_ = model.timeline_add_clip(&timeline, track, source, 0, 5, 1, "first")
-	_ = model.timeline_add_clip(&timeline, track, source, 5, 9, 2, "second")
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, source, 0, 5, 1, "first")
+	_ = model.track_add_clip(track, source, 5, 9, 2, "second")
 	return timeline
 }
 
@@ -49,8 +49,8 @@ test_snapshot_restores_track_order_and_state :: proc(t: ^testing.T) {
 	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
 	media := model.timeline_add_track(&timeline, .Media, "Video")
 	audio := model.timeline_add_track(&timeline, .Audio, "Music")
-	_ = model.timeline_add_clip(&timeline, media, source, 0, 4, 1)
-	_ = model.timeline_add_clip(&timeline, audio, source, 1, 3, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, media), source, 0, 4, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, audio), source, 1, 3, 1)
 	timeline.tracks[media].hidden = false
 	timeline.tracks[audio].muted = true
 	timeline.tracks[audio].gain = 0.5
@@ -79,8 +79,8 @@ test_stack_caps_and_drops_the_oldest :: proc(t: ^testing.T) {
 	for index in 0 ..< 5 {
 		timeline: model.Timeline
 		source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, false)
-		track := model.timeline_add_track(&timeline, .Media)
-		_ = model.timeline_add_clip(&timeline, track, source, 0, f64(index + 1), 1)
+		track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+		_ = model.track_add_clip(track, source, 0, f64(index + 1), 1)
 		stack_push(&stack, take(&timeline))
 		model.timeline_clear(&timeline)
 	}
@@ -114,7 +114,7 @@ test_undo_and_redo_round_trip :: proc(t: ^testing.T) {
 	defer stack_clear(&redo_s)
 
 	record(&undo_s, &redo_s, &timeline)
-	_ = model.timeline_delete(&timeline, 0, 1)
+	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, len(timeline.tracks[0].clips) == 1, "the edit removes a clip")
 
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo returns true")
@@ -138,7 +138,7 @@ test_record_clears_the_redo_stack :: proc(t: ^testing.T) {
 	defer stack_clear(&redo_s)
 
 	record(&undo_s, &redo_s, &timeline)
-	_ = model.timeline_delete(&timeline, 0, 1)
+	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
 
@@ -187,7 +187,7 @@ test_push_undo_defers_the_redo_clear_to_commit :: proc(t: ^testing.T) {
 	defer stack_clear(&redo_s)
 
 	record(&undo_s, &redo_s, &timeline)
-	_ = model.timeline_delete(&timeline, 0, 1)
+	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
 
@@ -210,7 +210,7 @@ test_commit_pushes_the_snapshot_and_clears_redo :: proc(t: ^testing.T) {
 	defer stack_clear(&redo_s)
 
 	record(&undo_s, &redo_s, &timeline)
-	_ = model.timeline_delete(&timeline, 0, 1)
+	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
 
@@ -229,7 +229,7 @@ test_abandoned_snapshot_keeps_redo :: proc(t: ^testing.T) {
 	defer stack_clear(&redo_s)
 
 	record(&undo_s, &redo_s, &timeline)
-	_ = model.timeline_delete(&timeline, 0, 1)
+	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 
 	push_undo(&undo_s, &timeline)

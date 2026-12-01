@@ -46,7 +46,10 @@ The short version:
 
 ## Editor architecture
 
-`src/model/timeline.odin` owns the editable model; `src/editor_state` owns the
+`src/model/timeline.odin` owns the editable model; `src/editor_core` owns the
+commit/history and selection/playhead clamps, the load-path track and active
+source, the waiting-duration rule and the split/delete/speed/history guards;
+`src/editor_state` owns the
 pure view, trim/scrub sessions, cut-transition decisions and the playing tick
 plan (pause reason, prepare candidate, audio start, playhead step and cut
 selection); `src/scene` owns the
@@ -54,7 +57,7 @@ output-time frame plan and the export segment projection; `src/app_actions` owns
 the capture source picker (mode, selection clamps, refresh identity and
 missing-source status); `src/editor.odin` holds the editor state types, globals,
 `editor_reset` and the unload lifecycle; `src/editor_timeline.odin` the custom
-timeline node, its events and view math, trim/split/speed edits and undo/redo;
+timeline node, its events and the split/delete/speed/undo adapters;
 `src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
 handoff and the playing tick; `src/editor_media.odin` media load and attach,
 filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
@@ -69,7 +72,7 @@ Timeline
 editor
   editor_state              view math, hit tests, trim/scrub session, run/cut action, input->action
   scene.frame_at            output time -> layer list (today one opaque layer)
-  scene.audio_at            output run -> embedded/mic/system audio tracks
+  scene.audio_at            program track + output run -> embedded/mic/system tracks
   scene.segments            timeline -> clip ranges consumed by export
   playback_engine           player slots, queue, open/seek/read pump, staging, clock
   preview_audio_engine      audio slots, FFmpeg reader pump, prepare/activate, position
@@ -92,7 +95,8 @@ frame the same plan names.
 Today a frame has one layer at opacity 1; transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
 consume that plan instead of duplicating the geometry. `scene.audio_at` is the
-audio sibling: it maps an output run to the embedded, Cap microphone and Cap
+audio sibling: the caller passes the program track explicitly, and it maps an
+output run to that track's embedded audio plus the Cap microphone and Cap
 system tracks with their start, span, delay and gain. Preview audio and future
 export track mixing consume that one projection; `editor*.odin` no longer builds
 tracks.
@@ -343,6 +347,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
+| `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, and split/delete/speed/history guards with their fixed messages |
 | `editor_state` | view math, hit tests, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
@@ -374,7 +379,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/wav` | WAV header and sample count |
 | `render_check` | RGBA image comparison and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | per-track output-time frame layers (bottom-to-top), audio track mapping and export segments |
+| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping and export segments |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |

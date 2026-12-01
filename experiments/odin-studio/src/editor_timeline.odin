@@ -8,6 +8,7 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "editor_core"
 import "editor_state"
 import "history"
 import "model"
@@ -108,17 +109,19 @@ editor_refresh_speed :: proc() {
 
 editor_set_speed :: proc(preset: int) {
 	index := clamp(preset, 0, len(editor_state.PRESETS) - 1)
-	if editor.selected < 0 || editor.selected >= editor_clip_count() {
+	speed := editor_state.PRESETS[index]
+	status := editor_core.speed_change(editor_track(), editor.selected, speed)
+	switch status {
+	case .No_Selection:
 		editor_refresh_speed()
-		set_status("Select a clip to change its speed")
+		set_status(editor_core.speed_message(status))
 		return
+	case .Unchanged:
+		return
+	case .Apply:
 	}
 	track := editor_track()
 	clip := &track.clips[editor.selected]
-	speed := editor_state.PRESETS[index]
-	if abs(model.clip_speed(clip^) - speed) < 0.0001 {
-		return
-	}
 	if editor.transport.playing {
 		editor_pause()
 	}
@@ -217,9 +220,15 @@ editor_zoom_center :: proc(factor: f64) {
 }
 
 editor_history_clamp :: proc() {
-	editor.selected = clamp(editor.selected, -1, editor_clip_count() - 1)
-	editor.active_clip = clamp(editor.active_clip, 0, editor_clip_count() - 1)
-	editor.playhead = clamp(editor.playhead, 0, editor_duration())
+	clamped := editor_core.history_clamp(
+		editor_track(),
+		editor.selected,
+		editor.active_clip,
+		editor.playhead,
+	)
+	editor.selected = clamped.selected
+	editor.active_clip = clamped.active_clip
+	editor.playhead = clamped.playhead
 }
 
 editor_push_undo :: proc() {
@@ -228,10 +237,16 @@ editor_push_undo :: proc() {
 
 editor_commit_edit :: proc() {
 	model.timeline_clamp(&editor.timeline)
-	if editor_clip_count() == 0 {
-		editor.selected = -1
-		editor.active_clip = -1
-		editor.playhead = 0
+	commit := editor_core.commit_edit(
+		editor_track(),
+		editor.selected,
+		editor.active_clip,
+		editor.playhead,
+	)
+	editor.selected = commit.clamp.selected
+	editor.active_clip = commit.clamp.active_clip
+	editor.playhead = commit.clamp.playhead
+	if commit.empty {
 		editor_state.transport_stop(&editor.transport)
 		player_hold_clock(false)
 		preview_audio_stop()
@@ -241,9 +256,6 @@ editor_commit_edit :: proc() {
 		editor_invalidate_timeline()
 		return
 	}
-	editor.selected = clamp(editor.selected, 0, editor_clip_count() - 1)
-	editor.active_clip = clamp(editor.active_clip, 0, editor_clip_count() - 1)
-	editor.playhead = clamp(editor.playhead, 0, editor_duration())
 	editor.dirty = true
 	editor.last_edit = time.now()
 	if editor.did_fit {
@@ -252,17 +264,23 @@ editor_commit_edit :: proc() {
 }
 
 editor_split_at_playhead :: proc() {
-	if editor_clip_count() == 0 {
+	guard := editor_core.split_guard(editor_track(), editor.playhead)
+	if guard == .Empty {
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
-	new_index, ok := model.timeline_split(&editor.timeline, editor.track, editor.playhead)
+	if guard == .Outside {
+		history.stack_drop(&editor.undo)
+		set_status(editor_core.split_message(guard))
+		return
+	}
+	new_index, ok := model.track_split(editor_track(), editor.playhead)
 	if !ok {
 		history.stack_drop(&editor.undo)
-		set_status("Split needs the playhead inside a clip")
+		set_status(editor_core.split_message(.Outside))
 		return
 	}
 	editor.selected = new_index
@@ -276,42 +294,45 @@ editor_split_at_playhead :: proc() {
 }
 
 editor_delete_selected :: proc() {
-	if editor.selected < 0 || editor.selected >= editor_clip_count() {
-		set_status("Select a clip to delete")
-		return
-	}
-	if editor_clip_count() <= 1 {
-		set_status("Keep at least one clip")
+	guard := editor_core.delete_guard(editor_clip_count(), editor.selected)
+	if guard != .Deleted {
+		set_status(editor_core.delete_message(guard))
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	editor_push_undo()
-	if !model.timeline_delete(&editor.timeline, editor.track, editor.selected) {
+	if !model.track_delete(editor_track(), editor.selected) {
 		history.stack_drop(&editor.undo)
 		return
 	}
-	editor.active_clip = clamp(editor.selected, 0, editor_clip_count() - 1)
-	editor.selected = editor.active_clip
-	editor.playhead = min(editor.playhead, editor_duration())
+	clamped := editor_core.delete_clamp(
+		editor_clip_count(),
+		editor.selected,
+		editor.playhead,
+		editor_duration(),
+	)
+	editor.active_clip = clamped.active_clip
+	editor.selected = clamped.selected
+	editor.playhead = clamped.playhead
 	history.clear_redo(&editor.redo)
 	editor_commit_edit()
 	editor_show_time(editor.playhead, true)
-	set_status("Clip deleted")
+	set_status(editor_core.delete_message(.Deleted))
 	editor_invalidate_timeline()
 }
 
 editor_undo :: proc() {
-	if len(editor.undo.items) == 0 {
-		set_status("Nothing to undo")
+	if editor_core.history_empty(len(editor.undo.items)) {
+		set_status(editor_core.history_message(.Undo))
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	if !history.undo(&editor.undo, &editor.redo, &editor.timeline) {
-		set_status("Nothing to undo")
+		set_status(editor_core.history_message(.Undo))
 		return
 	}
 	editor_history_clamp()
@@ -323,15 +344,15 @@ editor_undo :: proc() {
 }
 
 editor_redo :: proc() {
-	if len(editor.redo.items) == 0 {
-		set_status("Nothing to redo")
+	if editor_core.history_empty(len(editor.redo.items)) {
+		set_status(editor_core.history_message(.Redo))
 		return
 	}
 	if editor.transport.playing {
 		editor_pause()
 	}
 	if !history.redo(&editor.undo, &editor.redo, &editor.timeline) {
-		set_status("Nothing to redo")
+		set_status(editor_core.history_message(.Redo))
 		return
 	}
 	editor_history_clamp()
@@ -410,7 +431,7 @@ editor_end_trim :: proc() {
 		history.clear_redo(&editor.redo)
 		editor_commit_edit()
 		editor_show_time(editor.playhead, true)
-		set_status("Trimmed clip")
+		set_status(editor_core.TRIMMED_MESSAGE)
 	}
 }
 

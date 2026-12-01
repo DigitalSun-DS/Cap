@@ -133,6 +133,7 @@ check_plan :: proc(args: []string) {
 	fmt.printf("tiny_fixture=%s\n", paths.tiny_fixture)
 	fmt.printf("cut_project=%s\n", paths.cut_project)
 	fmt.printf("tiny_cut_project=%s\n", paths.tiny_cut_project)
+	fmt.printf("multi_track_project=%s\n", paths.multi_track_project)
 	fmt.printf("needs=%s\n", needs_text(request, plan.headless))
 
 	if runplan.selected_row_count(request, plan.headless) == 0 {
@@ -152,6 +153,12 @@ check_plan :: proc(args: []string) {
 	if .Tiny_Cut_Project in needs {
 		require(&required, &required_count, paths.tiny_cut_project)
 		require(&required, &required_count, join_or_empty(directory, "tiny-b-320x180-30.mp4"))
+	}
+	if .Multi_Track_Project in needs {
+		require(&required, &required_count, paths.multi_track_project)
+		multi_directory := filepath.dir(paths.multi_track_project, context.temp_allocator)
+		require(&required, &required_count, join_or_empty(multi_directory, "tiny-320x180-30.mp4"))
+		require(&required, &required_count, join_or_empty(multi_directory, "tiny-b-320x180-30.mp4"))
 	}
 	if .Cut_Project in needs {
 		require(&required, &required_count, paths.cut_project)
@@ -305,6 +312,7 @@ fixtures := [len(runplan.Fixture)]runplan.Fixture {
 	.Tiny_Cut_Project,
 	.Tiny_File,
 	.Compare_File,
+	.Multi_Track_Project,
 }
 
 needs_text :: proc(request: runplan.Request, headless: bool) -> string {

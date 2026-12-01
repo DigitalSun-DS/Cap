@@ -3,6 +3,7 @@ package main
 import "core:time"
 
 import "bui"
+import "editor_core"
 import "editor_state"
 import "history"
 import "model"
@@ -132,7 +133,7 @@ editor_duration :: proc() -> f64 {
 }
 
 editor_display_time :: proc() -> f64 {
-	return clamp(editor.playhead, 0, editor_duration())
+	return editor_core.clamp_playhead(editor.playhead, editor_duration())
 }
 
 editor_reset :: proc() {

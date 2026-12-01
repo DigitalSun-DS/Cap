@@ -5,6 +5,7 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "editor_core"
 import "editor_state"
 import "model"
 import "project_io"
@@ -206,7 +207,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 
 editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bool {
 	run_end := editor_state.run_end(editor_track(), output)
-	tracks := scene.audio_at(&editor.timeline, output, run_end)
+	tracks := scene.audio_at(&editor.timeline, editor.track, output, run_end)
 	if tracks.count == 0 {
 		preview_audio_stop()
 		return false
@@ -245,7 +246,7 @@ editor_clear_prepared :: proc() {
 editor_prepare_candidate :: proc(candidate: editor_state.Prepare_Candidate) {
 	clip := editor_track_clips()[candidate.clip]
 	source := &editor.timeline.sources[clip.source]
-	tracks := scene.audio_at(&editor.timeline, candidate.start, candidate.end)
+	tracks := scene.audio_at(&editor.timeline, editor.track, candidate.start, candidate.end)
 	has_audio := tracks.count > 0
 	arm_start := time.tick_now()
 	cut_timing_mark(
@@ -289,13 +290,10 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor_clear_prepared()
 	player_hold_clock(false)
 	duration := editor_duration()
-	if duration <= 0 || editor_clip_count() == 0 {
+	start, can_play := editor_core.play_start(output, duration, editor_clip_count())
+	if !can_play {
 		diag_log("editor_play_from: empty timeline")
 		return
-	}
-	start := output
-	if start >= duration - 0.01 {
-		start = 0
 	}
 	play_start := time.tick_now()
 	cut_timing_mark("editor.play_from output=%.3f", start)
@@ -315,7 +313,7 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	}
 	editor_show_video()
 	editor.active_clip = layer.clip
-	editor.playhead = clamp(start, 0, duration)
+	editor.playhead = start
 	editor.audio_run_end = 0
 	audio_start := time.tick_now()
 	diag_mark_stage(.Play_From_Audio)

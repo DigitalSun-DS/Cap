@@ -71,7 +71,9 @@ run without BUI, MSVC, a GPU or a window.
   `preview-audio-engine` (the preview audio pump and a prepared cut over the
   real FFmpeg reader with a simulated sink), and `record-engine` (the capture
   and encoder loop over a synthetic frame source and a counting sink, with an
-  injected stall; no capture device, window or GPU). The `export` and
+  injected stall; no capture device, window or GPU). `multi-track` loads the
+  schema v2 project with two media and two audio tracks, saves it, reloads it
+  and checks per-track frame/segment parity. The `export` and
   `export-cut` rows
   also decode three frames from the rendered file and from the source frame the
   scene plan names at the same time: `rmse_src` is the worst difference,
@@ -264,10 +266,12 @@ things:
 `scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
 matches each row to the binary it built. `source` selects the media argument:
 `none`, `file`, `compare_file`, `cap_project`, `file_or_project`,
-`cut_project`, `tiny_cut_project`, `tiny_file`. The two cut sources are the
-source-changing regression for `player-cut`, `av-sync-cut` and `export-cut`; a
-single-fixture run never crosses a source boundary. `tiny_file` is the 2 s
-320x180 clip, so a correctness export does not pay for a 30 s 1080p encode.
+`cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
+cut sources are the source-changing regression for `player-cut`, `av-sync-cut`
+and `export-cut`; a single-fixture run never crosses a source boundary. The
+`multi_track_project` source is the schema v2 project with two media and two
+audio tracks. `tiny_file` is the 2 s 320x180 clip, so a correctness export does
+not pay for a 30 s 1080p encode.
 
 `variant_of` re-runs another row's runner with an optional `variant_env` or with
 the measurement scale. It is data, not a branch in `check.ps1`. A measurement row
@@ -427,9 +431,10 @@ restores per-package isolation when a collision is suspected.
   `tools/headless --check-plan` takes `--tier`, `--only`, `--fixture`,
   `--open-project`, `--cap-project`, `--headless`, `--debug`, `--release` and
   `--perf`, and prints `mode=`, `reason=`, `fixture=`, `compare_fixture=`,
-  `tiny_fixture=`, `cut_project=`, `tiny_cut_project=`, `needs=` and one
-  `require=` line per required fixture (absolute paths). An unknown or
-  out-of-scope `-Only` name exits 2 with a `check-plan: ...` message.
+  `tiny_fixture=`, `cut_project=`, `tiny_cut_project=`,
+  `multi_track_project=`, `needs=` and one `require=` line per required
+  fixture (absolute paths). An unknown or out-of-scope `-Only` name exits 2 with
+  a `check-plan: ...` message.
 - `tools/headless --check-stale` takes `--recorded-mode`, `--requested-mode`,
   `--recorded-defines`, `--requested-defines`, `--build-info-present`,
   `--hashes-match`, `--build-key-present`, `--key-matches`, `--newest-source`
@@ -460,6 +465,9 @@ without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
 SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.
+`multi-track-project.capodin.json` is the schema v2 project with two media and
+two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) that the `multi-track`
+row loads, saves, reloads and resolves per track.
 
 ## Goldens
 

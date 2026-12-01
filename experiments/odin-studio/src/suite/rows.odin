@@ -17,13 +17,14 @@ Scopes :: enum u8 {
 }
 
 Paths :: struct {
-	fixture:          string,
-	compare_fixture:  string,
-	tiny_fixture:     string,
-	cut_project:      string,
-	tiny_cut_project: string,
-	cap_project:      string,
-	open_project:     string,
+	fixture:             string,
+	compare_fixture:     string,
+	tiny_fixture:        string,
+	cut_project:         string,
+	tiny_cut_project:    string,
+	multi_track_project: string,
+	cap_project:         string,
+	open_project:        string,
 }
 
 Select :: struct {
@@ -79,6 +80,10 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string, cap_pr
 	) or_else default_dir
 	paths.tiny_cut_project = filepath.join(
 		{default_dir, "cut-tiny-project.capodin.json"},
+		context.temp_allocator,
+	) or_else default_dir
+	paths.multi_track_project = filepath.join(
+		{default_dir, "multi-track-project.capodin.json"},
 		context.temp_allocator,
 	) or_else default_dir
 	if open_project != "" {
@@ -373,6 +378,8 @@ source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: str
 		return "--open-project", paths.cut_project
 	case .Tiny_Cut_Project:
 		return "--open-project", paths.tiny_cut_project
+	case .Multi_Track_Project:
+		return "--open-project", paths.multi_track_project
 	case .Tiny_File:
 		return "--open", paths.tiny_fixture
 	}

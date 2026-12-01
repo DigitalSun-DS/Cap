@@ -34,6 +34,7 @@ $packageRows = [ordered]@{
     "export" = @("export", "export-cut", "export-ui")
     "cap_project" = @("cap-project", "cap-write")
     "model" = @("commands", "edit")
+    "editor_core" = @("commands", "edit")
     "editor_state" = @("commands", "shot")
     "thumbs" = @("thumbs")
     "render_check" = @("render")
@@ -89,6 +90,10 @@ $appRows = [ordered]@{
     "render_test" = @("render")
     "capture_test" = @("encode", "mic", "mux", "record")
     "runners" = @("ui", "commands")
+}
+
+$headlessRows = [ordered]@{
+    "multitrack" = @("multi-track")
 }
 
 $tierZeroPrefixes = @(
@@ -225,6 +230,13 @@ function Get-AffectedCommands {
         }
         if (Test-Prefix $relative $tierOnePrefixes) {
             $result.TierOne = $true
+            if ($relative.StartsWith("src/headless/") -and $relative.EndsWith(".odin")) {
+                $stem = [IO.Path]::GetFileNameWithoutExtension($relative)
+                $rows = $headlessRows[$stem]
+                if ($null -ne $rows) {
+                    foreach ($name in $rows) { Add-Row $result $name }
+                }
+            }
             continue
         }
         if (Test-Prefix $relative $quickPrefixes) {
@@ -446,6 +458,14 @@ function Invoke-SelfTest {
     }
     Expect-Contains "a headless edit prints the tier 1 command" $headlessCommands "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Tier 1 -Headless"
     Expect-NotContains "a headless edit needs no bench" $headlessCommands $playerBench
+
+    $multiTrack = Get-AffectedCommands @("experiments/odin-studio/src/headless/multitrack.odin")
+    Expect-Contains "a multi-track edit selects the multi-track row" $multiTrack.Rows "multi-track"
+    if (-not $multiTrack.TierOne) {
+        [void]$failures.Add("a multi-track edit needs the tier 1 lane")
+    } else {
+        Write-Host "ok  a multi-track edit needs the tier 1 lane"
+    }
 
     $inputPump = Get-AffectedCommands @("experiments/odin-studio/src/input_pump.odin")
     Expect-Contains "an input_pump edit selects the ui row" $inputPump.Rows "ui"

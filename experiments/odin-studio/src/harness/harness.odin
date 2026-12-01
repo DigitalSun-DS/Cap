@@ -40,6 +40,7 @@ Test_Source :: enum u8 {
 	File_Or_Project,
 	Cut_Project,
 	Tiny_Cut_Project,
+	Multi_Track_Project,
 	Tiny_File,
 }
 
@@ -140,6 +141,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "scrub-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
 	{name = "preview-audio-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
 	{name = "record-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "base_frames>=300;base_repeats=0;base_drops=0;stall_frames>=300;stall_drops>=1;stall_repeats>=1"},
+	{name = "multi-track", timeout = "60", preferred = true, gates = "sources=2;tracks=4;media_tracks=2;audio_tracks=2;clips=4;layers>=2;duration_s>=2;audio_tracks_roundtrip=2"},
 	{name = "record", desktop = true, realtime = true, timeout = "120"},
 	{name = "encode", timeout = "60"},
 	{name = "mic", timeout = "60"},
@@ -320,6 +322,7 @@ has_name :: proc(names: []string, name: string) -> bool {
 TEST_SPECS := [?]Test_Spec {
 	{"model", "", .Pure, .Package, "src/model", "odin", "timeline math and project JSON in the model package", false, .None},
 	{"editor-state", "", .Pure, .Package, "src/editor_state", "odin", "timeline view math, hit testing and trim deltas", false, .None},
+	{"editor-core", "", .Pure, .Package, "src/editor_core", "odin", "editor commit/history clamps, load state and edit guards", false, .None},
 	{"scene", "", .Pure, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},
 	{"player-state", "", .Pure, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
 	{"playback-engine", "", .Pure, .Package, "src/playback_engine", "odin", "player pump, staged cut, clock and audio-start decisions", false, .None},
@@ -362,6 +365,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"render-check", "", .Pure, .Package, "src/render_check", "odin", "RGBA image comparison and diff images", false, .None},
 	{"media-ffmpeg", "", .Pure, .Package, "src/media_ffmpeg", "odin", "FFmpeg PPM source framing, reads and end of stream", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
+	{"multi-track", "", .Software, .Headless, "", "project with two media and two audio tracks", "two media and two audio tracks load, save and round-trip", true, .Multi_Track_Project},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
 	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .Tiny_File},
@@ -718,7 +722,7 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, or none")
+	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
@@ -753,6 +757,8 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "cut_project"
 	case .Tiny_Cut_Project:
 		return "tiny_cut_project"
+	case .Multi_Track_Project:
+		return "multi_track_project"
 	case .Tiny_File:
 		return "tiny_file"
 	}

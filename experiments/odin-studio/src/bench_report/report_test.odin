@@ -174,6 +174,27 @@ test_a_tail_metric_still_fails_a_large_regression :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_audio_timing_floor_absorbs_callback_jitter :: proc(t: ^testing.T) {
+	baseline_case := make_record("av-sync", "app")
+	add_metric(&baseline_case, "play_audio_ms", 2, 2, 2, 3)
+
+	jitter := make_record("av-sync", "app")
+	add_metric(&jitter, "play_audio_ms", 11, 11, 11, 3)
+	report := compare([]Case_Record{jitter}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
+	verdict, found := find_verdict(report, "play_audio_ms")
+	testing.expect(t, found, "the metric is compared")
+	testing.expect_value(t, verdict.status, Verdict_Status.Ok)
+	testing.expect(t, !report.failed, "a 9 ms audio jitter stays inside the 10 ms floor")
+
+	late := make_record("av-sync", "app")
+	add_metric(&late, "play_audio_ms", 14, 14, 14, 3)
+	late_report := compare([]Case_Record{late}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = true})
+	late_verdict, late_found := find_verdict(late_report, "play_audio_ms")
+	testing.expect(t, late_found, "the late metric is compared")
+	testing.expect_value(t, late_verdict.status, Verdict_Status.Regressed)
+}
+
+@(test)
 test_the_observed_range_is_noise :: proc(t: ^testing.T) {
 	baseline_case := make_record("scrub", "bench")
 	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
@@ -445,4 +466,11 @@ test_benchmark_metric_specs :: proc(t: ^testing.T) {
 	testing.expect_value(t, lag_max.direction, Metric_Direction.Lower)
 	testing.expect_value(t, lag_max.scale, Metric_Scale.Tail)
 	testing.expect_value(t, lag_max.absolute_value, true)
+
+	play_audio, play_audio_found := metric_spec("play_audio_ms")
+	testing.expect(t, play_audio_found, "play_audio_ms has a spec")
+	testing.expect_value(t, play_audio.floor, 10.0)
+	cut_gap, cut_gap_found := metric_spec("cut_gap_ms")
+	testing.expect(t, cut_gap_found, "cut_gap_ms has a spec")
+	testing.expect_value(t, cut_gap.floor, 10.0)
 }

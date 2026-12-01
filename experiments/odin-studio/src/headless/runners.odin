@@ -62,6 +62,11 @@ record_engine_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
+multi_track_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	run_multi_track(args.open_project)
+	return .Done
+}
+
 HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"project", project_runner},
 	{"cap-project", cap_project_runner},
@@ -75,6 +80,7 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"scrub-engine", scrub_engine_runner},
 	{"preview-audio-engine", preview_audio_engine_runner},
 	{"record-engine", record_engine_runner},
+	{"multi-track", multi_track_runner},
 }
 
 runners :: proc() -> []harness.Runner_Entry {

@@ -5,6 +5,7 @@ import "core:strings"
 import "core:time"
 
 import "cap_project"
+import "editor_core"
 import "ffmpeg"
 import "job"
 import "model"
@@ -32,13 +33,14 @@ editor_load_recording :: proc(path: string, name: string = "") {
 	editor_media_load(source_index)
 	if source_index >= 0 && source_index < len(editor.timeline.sources) {
 		source := &editor.timeline.sources[source_index]
-		editor.waiting_duration = source.duration <= 0
-		clip_duration := source.duration
-		if clip_duration <= 0 {
-			clip_duration = 1
-		}
-		editor.track = model.timeline_ensure_media_track(&editor.timeline)
-		_ = model.timeline_add_clip(&editor.timeline, editor.track, source_index, 0, clip_duration, 1)
+		load := editor_core.recording_load(&editor.timeline, source_index, source.duration)
+		editor.track = load.track
+		_ = model.track_add_clip(editor_track(), source_index, 0, load.clip_duration, 1)
+		editor.selected = load.selected
+		editor.active_clip = load.active_clip
+		editor.active_source = load.active_source
+		editor.playhead = load.playhead
+		editor.waiting_duration = load.waiting_duration
 	}
 
 	editor.project_name = strings.clone(name)
@@ -47,16 +49,10 @@ editor_load_recording :: proc(path: string, name: string = "") {
 	}
 	editor.project_path = ""
 	editor.dirty = false
-	editor.selected = 0
-	editor.active_clip = 0
-	editor.active_source = source_index
-	editor.playhead = 0
 	editor.preview_media = -1
-	editor.did_fit = false
 	editor.last_label = {}
 	editor.last_seek = {}
 	editor.last_thumb = -1
-	editor.active_clip = 0
 
 	editor_set_active_source(source_index)
 	editor_show_time(0, true)
@@ -80,26 +76,17 @@ editor_open_cap_project :: proc(path: string) {
 
 	editor_unload()
 	editor.timeline = timeline
-	editor.track = model.timeline_media_track(&editor.timeline)
-	if editor.track < 0 {
-		editor.track = 0
-	}
+	load := editor_core.project_load(&editor.timeline)
+	editor.track = load.track
 	editor.project_name = name
 	editor.project_path = ""
 	editor.dirty = false
-	editor.selected = 0
-	editor.active_clip = 0
-	editor.active_source = -1
-	if clips := editor_track_clips(); len(clips) > 0 {
-		editor.active_source = clips[0].source
-	}
-	editor.playhead = 0
+	editor.selected = load.selected
+	editor.active_clip = load.active_clip
+	editor.active_source = load.active_source
+	editor.playhead = load.playhead
 	editor.preview_media = -1
-	editor.did_fit = true
-	editor.waiting_duration =
-		editor.active_source >= 0 &&
-		editor.active_source < len(editor.timeline.sources) &&
-		editor.timeline.sources[editor.active_source].duration <= 0
+	editor.waiting_duration = load.waiting_duration
 
 	editor_media_load(editor.active_source)
 	editor_set_active_source(editor.active_source)
@@ -130,26 +117,17 @@ editor_open_capodin_project :: proc(path: string) {
 	editor.timeline = timeline
 	_ = project_io.fill_missing_source_info(&editor.timeline, editor_probe_info)
 	model.timeline_clamp(&editor.timeline)
-	editor.track = model.timeline_media_track(&editor.timeline)
-	if editor.track < 0 {
-		editor.track = 0
-	}
+	load := editor_core.project_load(&editor.timeline)
+	editor.track = load.track
 	editor.project_name = name
 	editor.project_path = strings.clone(path)
 	editor.dirty = false
-	editor.selected = 0
-	editor.active_clip = 0
-	editor.active_source = -1
-	if clips := editor_track_clips(); len(clips) > 0 {
-		editor.active_source = clips[0].source
-	}
-	editor.playhead = 0
+	editor.selected = load.selected
+	editor.active_clip = load.active_clip
+	editor.active_source = load.active_source
+	editor.playhead = load.playhead
 	editor.preview_media = -1
-	editor.did_fit = true
-	editor.waiting_duration =
-		editor.active_source >= 0 &&
-		editor.active_source < len(editor.timeline.sources) &&
-		editor.timeline.sources[editor.active_source].duration <= 0
+	editor.waiting_duration = load.waiting_duration
 
 	editor_media_load(editor.active_source)
 	editor_set_active_source(editor.active_source)

@@ -368,9 +368,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBen
 
 Fixtures are reproducible: `scripts/fixtures.ps1` generates `.build/fixtures/`
 (a 2 s tiny clip, a 30 s 1080p60 sync pair, a `bars` clip for the decoder
-comparison, `cut-project.capodin.json` and the fast
-`cut-tiny-project.capodin.json`) and refreshes `scripts/fixtures.manifest.json`;
-`-Verify` checks them without writing.
+comparison, `cut-project.capodin.json`, the fast
+`cut-tiny-project.capodin.json` and a two-media/two-audio
+`multi-track-project.capodin.json`) and refreshes
+`scripts/fixtures.manifest.json`; `-Verify` checks them without writing.
 
 The MF scrub and decode-compare checks require DXVA. Preview and scrub are
 hardware-only now, so a software path is not a fallback but a failure; the

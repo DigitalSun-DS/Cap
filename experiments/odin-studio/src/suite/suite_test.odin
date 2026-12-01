@@ -27,6 +27,8 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, filepath.dir(paths.tiny_fixture, context.temp_allocator) == filepath.dir(paths.fixture, context.temp_allocator), "the tiny fixture is derived from the fixture directory")
 	testing.expect(t, strings.has_suffix(paths.cut_project, "cut-project.capodin.json"), "the cut project is the default one")
 	testing.expect(t, strings.has_suffix(paths.tiny_cut_project, "cut-tiny-project.capodin.json"), "the tiny cut project is the default one")
+	testing.expect(t, strings.has_suffix(paths.multi_track_project, "multi-track-project.capodin.json"), "the multi-track project is the default one")
+	testing.expect(t, filepath.dir(paths.multi_track_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the multi-track project shares the default directory")
 	testing.expect(t, paths.open_project == "", "no project is opened by default")
 	testing.expect(t, paths.cap_project == "", "no Cap project is opened by default")
 }
@@ -175,6 +177,13 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 	cut_rows, _ := select_rows(Select{tier = 2, only = "export-cut", scopes = .App}, paths, &args)
 	cut_args := row_arguments(cut_rows[0], paths, false)
 	testing.expect(t, cut_args[2] == "--open-project" && cut_args[3] == paths.tiny_cut_project, "the cut project is opened as a project")
+
+	multi_rows, multi_problems := select_rows(Select{tier = 1, only = "multi-track", scopes = .Headless}, paths, &args)
+	testing.expectf(t, len(multi_problems) == 0, "the multi-track row is scheduled: %v", multi_problems)
+	if len(multi_rows) == 1 {
+		multi_args := row_arguments(multi_rows[0], paths, false)
+		testing.expect(t, multi_args[2] == "--open-project" && multi_args[3] == paths.multi_track_project, "the multi-track project is opened as a project")
+	}
 
 	player_rows, _ := select_rows(Select{tier = 2, only = "player", perf = true, scopes = .App}, paths, &args)
 	player_args := row_arguments(player_rows[0], paths, true)

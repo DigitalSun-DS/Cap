@@ -62,6 +62,12 @@
                          "bytes":  1494,
                          "sha256":  "6f571962479867e3ef4f11dc95f5a549a657afd0ee66c7eca300f1838a8a0f9b",
                          "command":  "scripts/fixtures.ps1 New-TinyCutProject"
+                     },
+                     {
+                         "name":  "multi-track-project.capodin.json",
+                         "bytes":  3076,
+                         "sha256":  "455273af45d7b1e3eb9314b347ae851a4eb4087beaf5c42506d00f5e35ed1022",
+                         "command":  "scripts/fixtures.ps1 New-MultiTrackProject"
                      }
                  ]
 }

@@ -275,20 +275,6 @@ track_add_clip :: proc(
 	return len(track.clips) - 1
 }
 
-timeline_add_clip :: proc(
-	timeline: ^Timeline,
-	track_index: int,
-	source: int,
-	source_in, source_out, speed: f64,
-	name: string = "",
-) -> int {
-	track := timeline_track(timeline, track_index)
-	if track == nil {
-		return -1
-	}
-	return track_add_clip(track, source, source_in, source_out, speed, name)
-}
-
 track_clamp :: proc(track: ^Timeline_Track, sources: []Timeline_Source) {
 	if track == nil {
 		return
@@ -330,16 +316,25 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 	}
 }
 
-track_split :: proc(track: ^Timeline_Track, output: f64) -> (new_index: int, ok: bool) {
-	index, source_time := track_at(track, output)
+track_split_point :: proc(track: ^Timeline_Track, output: f64) -> (index: int, source_time: f64, ok: bool) {
+	index, source_time = track_at(track, output)
 	if index < 0 {
-		return -1, false
+		return -1, 0, false
 	}
 	clip := track.clips[index]
 	minimum := MIN_CLIP_SECONDS * clip_speed(clip)
 	if source_time <= clip.source_in + minimum || source_time >= clip.source_out - minimum {
+		return -1, 0, false
+	}
+	return index, source_time, true
+}
+
+track_split :: proc(track: ^Timeline_Track, output: f64) -> (new_index: int, ok: bool) {
+	index, source_time, point_ok := track_split_point(track, output)
+	if !point_ok {
 		return -1, false
 	}
+	clip := track.clips[index]
 
 	right := clip
 	right.source_in = source_time
@@ -354,10 +349,6 @@ track_split :: proc(track: ^Timeline_Track, output: f64) -> (new_index: int, ok:
 	return index + 1, true
 }
 
-timeline_split :: proc(timeline: ^Timeline, track_index: int, output: f64) -> (new_index: int, ok: bool) {
-	return track_split(timeline_track(timeline, track_index), output)
-}
-
 track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
 	if track == nil || index < 0 || index >= len(track.clips) {
 		return false
@@ -368,10 +359,6 @@ track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
 	}
 	pop(&track.clips)
 	return true
-}
-
-timeline_delete :: proc(timeline: ^Timeline, track_index: int, index: int) -> bool {
-	return track_delete(timeline_track(timeline, track_index), index)
 }
 
 track_trim_start :: proc(
@@ -391,15 +378,6 @@ track_trim_start :: proc(
 	}
 	clip.source_in = next
 	return true
-}
-
-timeline_trim_start :: proc(
-	timeline: ^Timeline,
-	track_index: int,
-	index: int,
-	source_in: f64,
-) -> bool {
-	return track_trim_start(timeline_track(timeline, track_index), timeline.sources[:], index, source_in)
 }
 
 track_trim_end :: proc(
@@ -426,15 +404,6 @@ track_trim_end :: proc(
 	}
 	clip.source_out = next
 	return true
-}
-
-timeline_trim_end :: proc(
-	timeline: ^Timeline,
-	track_index: int,
-	index: int,
-	source_out: f64,
-) -> bool {
-	return track_trim_end(timeline_track(timeline, track_index), timeline.sources[:], index, source_out)
 }
 
 timeline_clear :: proc(timeline: ^Timeline) {

@@ -38,8 +38,8 @@ render_two_clips :: proc() {
 	_ = model.timeline_add_source(&editor.timeline, "C:/media/outro.mp4", 3, 1280, 720, 30, false)
 	track := model.timeline_ensure_media_track(&editor.timeline)
 	editor.track = track
-	_ = model.timeline_add_clip(&editor.timeline, track, 0, 0, 4, 1, "Intro")
-	_ = model.timeline_add_clip(&editor.timeline, track, 1, 0.5, 3, 1, "Outro")
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, track), 0, 0, 4, 1, "Intro")
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, track), 1, 0.5, 3, 1, "Outro")
 	editor.selected = 0
 	editor.active_clip = 0
 	editor.playhead = 2

@@ -170,7 +170,7 @@ test_write_refuses_an_existing_project :: proc(t: ^testing.T) {
 	defer model.timeline_clear(&timeline)
 	index := model.timeline_add_source(&timeline, source, 10, 1920, 1080, 30, false)
 	track := model.timeline_add_track(&timeline, .Media)
-	_ = model.timeline_add_clip(&timeline, track, index, 0, 5, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), index, 0, 5, 1)
 
 	ok, err := cap_project_write(root, &timeline, "again")
 	testing.expect(t, !ok, "writing over a Cap project is refused")
@@ -200,7 +200,7 @@ test_write_rejects_a_missing_source_file :: proc(t: ^testing.T) {
 	missing := filepath.join([]string{root, "missing.mp4"}, context.temp_allocator) or_else ""
 	index := model.timeline_add_source(&timeline, missing, 10, 1920, 1080, 30, false)
 	track := model.timeline_add_track(&timeline, .Media)
-	_ = model.timeline_add_clip(&timeline, track, index, 0, 5, 1)
+	_ = model.track_add_clip(model.timeline_track(&timeline, track), index, 0, 5, 1)
 
 	ok, err := cap_project_write(root, &timeline, "missing")
 	testing.expect(t, !ok, "a missing source is refused")

@@ -63,6 +63,7 @@ $copyFixture = "sync-b-1080p60.mp4"
 $tinyBarsFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
 $tinyProjectFixture = "cut-tiny-project.capodin.json"
+$multiTrackProjectFixture = "multi-track-project.capodin.json"
 
 $syncSpec = $videoFixtures | Where-Object { $_["name"] -eq "sync-a-1080p60.mp4" } | Select-Object -First 1
 if ($null -eq $syncSpec) {
@@ -245,13 +246,20 @@ function Add-ProbeProblems {
 }
 
 function Add-ProjectProblems {
-    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems)
+    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems, [int]$Version = 1)
     try {
         $project = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
         $sources = @($project.sources)
-        $clips = @($project.clips)
-        if ([int]$project.version -ne 1) {
-            [void]$Problems.Add("$Name version is $($project.version), expected 1")
+        $tracks = @()
+        if ($null -ne $project.PSObject.Properties["tracks"]) {
+            $tracks = @($project.tracks)
+        }
+        $clips = @()
+        if ($null -ne $project.PSObject.Properties["clips"]) {
+            $clips = @($project.clips)
+        }
+        if ([int]$project.version -ne $Version) {
+            [void]$Problems.Add("$Name version is $($project.version), expected $Version")
         }
         if ($sources.Count -eq 0) {
             [void]$Problems.Add("$Name has no sources")
@@ -265,6 +273,19 @@ function Add-ProjectProblems {
             $resolved = Resolve-UserPath $relative (Split-Path -Parent $Path)
             if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
                 [void]$Problems.Add("$Name references missing media: $relative")
+            }
+        }
+        if ($Version -ge 2) {
+            if ($tracks.Count -eq 0) {
+                [void]$Problems.Add("$Name has no tracks")
+            }
+            $clips = @()
+            foreach ($track in $tracks) {
+                $trackClips = @($track.clips)
+                if ($trackClips.Count -eq 0) {
+                    [void]$Problems.Add("$Name has a $($track.name) track with no clips")
+                }
+                $clips += $trackClips
             }
         }
         if ($clips.Count -eq 0) {
@@ -364,6 +385,53 @@ function New-TinyCutProject {
     return ($project | ConvertTo-Json -Depth 6)
 }
 
+function New-MultiTrackProject {
+    $sources = @()
+    foreach ($name in @("tiny-320x180-30.mp4", $tinyBarsFixture)) {
+        $sources += [ordered]@{
+            path = $name
+            duration = 2
+            width = 320
+            height = 180
+            fps = 30
+            hasAudio = $true
+        }
+    }
+    $tracks = @(
+        [ordered]@{
+            kind = "media"
+            name = "Video 1"
+            clips = @([ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 2; name = "base" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 2"
+            clips = @([ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 2; name = "overlay" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "audio"
+            name = "Music"
+            clips = @([ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 2 })
+            gain = 0.5
+        },
+        [ordered]@{
+            kind = "audio"
+            name = "Voice"
+            clips = @([ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 2 })
+            gain = 0.75
+        }
+    )
+    $project = [ordered]@{
+        version = 2
+        name = "multi-track-project"
+        sources = $sources
+        tracks = $tracks
+    }
+    return ($project | ConvertTo-Json -Depth 6)
+}
+
 $fixtureDir = Resolve-UserPath $Dir $studio
 $ffmpeg = Resolve-Tool "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
 $ffprobe = Resolve-Tool "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
@@ -432,6 +500,13 @@ if ($Verify) {
         Add-ProjectProblems $tinyProjectFixture $tinyProjectPath $problems
     }
 
+    $multiTrackPath = Join-Path $fixtureDir $multiTrackProjectFixture
+    if (-not (Test-Path -LiteralPath $multiTrackPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $multiTrackPath")
+    } else {
+        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 2
+    }
+
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems
 
     if ($problems.Count -gt 0) {
@@ -488,6 +563,15 @@ if ((Test-Path -LiteralPath $tinyProjectPath -PathType Leaf) -and -not $Force) {
     $tinyProjectJson = New-TinyCutProject
     Write-TextFile $tinyProjectPath ($tinyProjectJson + [Environment]::NewLine)
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $tinyProjectFixture, (Get-Item -LiteralPath $tinyProjectPath).Length, $tinyProjectPath))
+}
+
+$multiTrackPath = Join-Path $fixtureDir $multiTrackProjectFixture
+if ((Test-Path -LiteralPath $multiTrackPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $multiTrackProjectFixture exists, skipped (use -Force to regenerate) $multiTrackPath"
+} else {
+    $multiTrackJson = New-MultiTrackProject
+    Write-TextFile $multiTrackPath ($multiTrackJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
 }
 
 $manifestFixtures = New-Object System.Collections.ArrayList
@@ -552,6 +636,13 @@ Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $projec
         command = "scripts/fixtures.ps1 New-TinyCutProject"
     })
 Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $tinyProjectFixture, (Get-Item -LiteralPath $tinyProjectPath).Length, $tinyProjectPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $multiTrackProjectFixture
+        bytes = (Get-Item -LiteralPath $multiTrackPath).Length
+        sha256 = (Get-FileHash -LiteralPath $multiTrackPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-MultiTrackProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
 
 $generator = $PSCommandPath
 if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {
