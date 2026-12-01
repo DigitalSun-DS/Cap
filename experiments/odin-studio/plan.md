@@ -114,11 +114,12 @@ Consequences:
   round-trips a two-media/two-audio project. Preview composites the visible
   upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.75 Slice B, the compositor end-to-end gate.** Slice A fixed the
-  global decode generation, the texture lifetime race, the stale program layer
-  and the ungated idle reader (tier 0, 676 tests green; the player rows pass).
-  Slice B adds the windowless `composite` row, the `composite_reads` gate and a
-  multi-track `lifecycle` cycle.
+- **Next: item 1.75 Slice C, compositor polish.** Slices A and B are done: the
+  pool has per-slot generations, UI-thread texture retirement, one program
+  selector, idle release and a bounded retry; the `composite-pool` windowless row
+  and the `lifecycle-multi` windowed row are green, and `player-multi` gates on
+  `composite_reads_per_frame`. Slice C is the opaque-layer skip, one layer probe
+  per frame, the `scene` affected row, dead state and the doc/fixture cleanup.
 
 ### Performance
 
@@ -248,7 +249,7 @@ full player row.
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
 
-### 1.75 Compositor audit follow-up (Slice A done, Slice B next)
+### 1.75 Compositor audit follow-up (Slices A and B done, Slice C next)
 
 The item-1 compositor landed (`961be45af`) and the reviewer audit then found
 defects the windowed row cannot see: `player-multi` measures cadence, not
@@ -291,19 +292,35 @@ do not roll straight into item 3 before it lands.
   `-Only "player,player-cut,av-sync,av-sync-cut,rate"` PASS; the
   `player,player-cut,shot,player-seek` default bench compares green.
 
-#### Slice B — end-to-end gate (~1 s, locked desktop)
+#### Slice B — done (end-to-end gate)
 
-- **Windowless `composite` row**: `.Hardware`, `.App`, no window (like `decode`).
-  Open two fixtures with two real MF readers, drive one output time, assert both
-  textures are valid, the keys swap between frames, `reads` advances with the
-  target, and unload releases both readers. This is the row that would have
-  caught the global-generation bug.
-- **`player-multi` gates on decoding, not redraws.** Add `composite_reads` and
-  gate `composite_reads >= frames/2` beside `layers`; `layer_draws` alone passes
-  on one frozen decode.
-- **`lifecycle`** cycles the multi-track fixture (or add `lifecycle-multi`), so
-  `player_composite_readers` is actually gated; the current fixture is
-  single-track and never opens a slot.
+- Done: **windowless `composite-pool` row.** `.Hardware`, `.App`, no window
+  (like `decode`); the pure `composite` suite already owns the plain name. It
+  loads the two-media-track project, drives two real MF readers through one
+  output time and one frame later on the main thread, and gates
+  `layers>=2;valid>=2;reads_after>=4;key_swaps>=2;distinct>=2;readers=0`. It
+  runs on the main thread so the read/key/release sequence is deterministic;
+  the concurrent mid-read discard has its own worker unit test, which is the
+  one that catches the global-generation defect.
+- Done: **`player-multi` gates on decoding, not redraws.** `composite_reads` is
+  reset with the other player stats and reported as
+  `composite_reads_per_frame` (reads ÷ presented frames); the row gates
+  `composite_reads_per_frame>=0.5` beside `layers`, so one frozen decode cannot
+  pass on redraws alone.
+- Done: **`lifecycle-multi`.** The windowless `lifecycle` never plays, so it
+  cannot open a pooled reader. `lifecycle-multi` is a windowed `.Hardware` row
+  on the multi-track project: two open/play/unload cycles, gated on
+  `cycles>=2;peak_composite_readers>=1;composite_readers=0;live_leaks=0`.
+- Validation: `composite-pool` PASS (`layers=2`, `valid=2`, `reads_before=2`,
+  `reads_after=4`, `key_swaps=2`, `distinct=2`, `readers=0`);
+  `lifecycle-multi` PASS (`cycles=2`, `peak_composite_readers=1`,
+  `composite_readers=0`, `live_leaks=0`); `commands`, `lifecycle`, `ui` and
+  `player-seek` PASS. `player`, `player-cut` and `player-multi` skipped as
+  "window not drawing" in the last run because the desktop stopped delivering
+  frame callbacks; the same functional path passed in the Slice A run before
+  that and `player-seek` (direct updates) still passes. Re-run
+  `-Only "player,player-cut,player-multi"` on an active desktop to record the
+  new gate.
 
 #### Slice C — polish
 
@@ -325,7 +342,7 @@ odin test src/composite
 odin check src -vet
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/affected.ps1
 # then exactly what it prints; after Slice B expect:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only "composite,player-multi,lifecycle"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Only "composite-pool,player-multi,lifecycle-multi"
 # when the decoder or draw path changes, one benchmark at a time:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "player,player-cut" -Repeat 3 -Scale default
 ```

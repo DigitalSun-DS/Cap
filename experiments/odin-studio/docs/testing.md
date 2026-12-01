@@ -85,7 +85,7 @@ run without BUI, MSVC, a GPU or a window.
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
   (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `decode`,
-  `decode-compare`, `scrub`, `encode`,
+  `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
@@ -93,7 +93,14 @@ run without BUI, MSVC, a GPU or a window.
   failure when the device is missing. `encode` and `record` need a hardware H.264
   encoder and also report `SKIP` when none is available. `lifecycle` opens and unloads a project
   repeatedly after a warmup and gates on live media, player, scrub and
-  thumbnail resources returning to zero. `ui` dispatches real clicks and
+  thumbnail resources returning to zero. `lifecycle-multi` is the windowed
+  sibling: it plays the two-media-track project until the compositor pool opens
+  a real reader, unloads, and requires `composite_readers=0` and
+  `live_leaks=0`; the windowless `lifecycle` never plays, so it cannot gate the
+  pool. `composite-pool` drives two real MF readers over that same project at
+  one output time and one frame later, with no window: both layer textures must
+  be valid and distinct, both keys must swap, each target must be read once,
+  and shutdown must release both readers. `ui` dispatches real clicks and
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
   `shot` drives a 60-step scrub over the real editor loop and reports
@@ -108,9 +115,11 @@ run without BUI, MSVC, a GPU or a window.
   press/motion/release clip drag between lanes, clicks an audio mute header,
   drags a header to reorder tracks and checks the locked/removal paths, so only
   the native file dialog itself is left untested. `player-multi` plays the
-  two-media-track project and gates on `layers`, `layer_draws` and
-  `layer_draws_max`: the upper lane must present a decoded frame from its own
-  decoder while the program layer runs, at the row's frame budget.
+  two-media-track project and gates on `layers`, `layer_draws`,
+  `layer_draws_max` and `composite_reads_per_frame`: the upper lane must present
+  a decoded frame from its own decoder while the program layer runs, and the
+  pool must read about once per presented frame, so one frozen decode cannot
+  pass on redraws alone.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the

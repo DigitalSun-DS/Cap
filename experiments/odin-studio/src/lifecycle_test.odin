@@ -5,6 +5,7 @@ import "core:time"
 
 import win32 "core:sys/windows"
 
+import "bui"
 import "harness"
 import "playback_engine"
 import "testargs"
@@ -18,6 +19,9 @@ foreign kernel32 {
 
 LIFECYCLE_WARMUP :: 6
 LIFECYCLE_CYCLES :: 4
+
+LIFECYCLE_MULTI_CYCLES :: 2
+LIFECYCLE_MULTI_OPEN_MS :: 3000
 
 lifecycle_handles :: proc() -> int {
 	count: win32.DWORD
@@ -125,4 +129,56 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 	harness.test_metric("handle_delta", f64(end - baseline))
 	_ = harness.test_require(loaded == expected, "every open cycle must load a timeline")
 	harness.test_end()
+}
+
+// The windowless lifecycle never plays, so it never opens a composite reader.
+// This windowed cycle plays the two-media-track project until a pooled reader
+// opens, unloads, and requires the pool to release it.
+run_lifecycle_multi_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
+	harness.test_begin("lifecycle-multi", .Hardware)
+	if args.open_project == "" {
+		harness.test_abort("needs --open-project <project>")
+		bui.BK_window_quit()
+		return
+	}
+	if !player_wait_gpu(win, 5000) {
+		harness.test_skip("GPU renderer did not become ready")
+		bui.BK_window_quit()
+		return
+	}
+	cycles := 0
+	peak := 0
+	worst_leaks := 0
+	for _ in 0 ..< LIFECYCLE_MULTI_CYCLES {
+		editor_open_project(args.open_project)
+		if !player_wait_media(win, 5000) {
+			_ = harness.test_fail("the project did not load")
+			break
+		}
+		editor_play_from(0, true)
+		started := time.now()
+		for time.duration_milliseconds(time.since(started)) < LIFECYCLE_MULTI_OPEN_MS {
+			player_update()
+			peak = max(peak, player_composite_readers())
+			if peak > 0 {
+				break
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		editor_pause()
+		editor_unload()
+		cycles += 1
+		worst_leaks = max(worst_leaks, lifecycle_wait_quiet())
+	}
+
+	harness.test_metric("cycles", f64(cycles))
+	harness.test_metric("peak_composite_readers", f64(peak))
+	harness.test_metric("composite_readers", f64(player_composite_readers()))
+	harness.test_metric("live_leaks", f64(worst_leaks))
+	_ = harness.test_require(cycles == LIFECYCLE_MULTI_CYCLES, "every cycle must load and unload the project")
+	_ = harness.test_require(peak > 0, "the compositor never opened a reader")
+	_ = harness.test_require(player_composite_readers() == 0, "unload did not release the compositor readers")
+	_ = harness.test_require(worst_leaks == 0, "a cycle leaked resources")
+	harness.test_end()
+	bui.BK_window_quit()
 }

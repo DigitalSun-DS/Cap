@@ -460,6 +460,7 @@ player_stats_reset :: proc() {
 		return
 	}
 	playback_engine.reset_stats(&player.engine)
+	composite.reset_stats(&player.compositor)
 	player.layer_draws = 0
 	player.layer_draws_max = 0
 	player.layer_plan_max = 0

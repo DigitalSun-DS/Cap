@@ -31,6 +31,7 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"render", run_render_test},
 	{"commands", ui_commands_test},
 	{"lifecycle", ui_lifecycle_test},
+	{"lifecycle-multi", run_lifecycle_multi_test},
 	{"ui", ui_dispatch_test},
 	{"export-ui", ui_export_test},
 	{"player", ui_player_test},

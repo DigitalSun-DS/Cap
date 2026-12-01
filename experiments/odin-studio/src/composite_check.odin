@@ -1,0 +1,150 @@
+package main
+
+import "core:fmt"
+
+import "composite"
+import "harness"
+import "media"
+import "mf"
+import "model"
+import "scene"
+
+COMPOSITE_SAMPLE :: 0.5
+COMPOSITE_STEP :: 0.1
+
+// Drives the pool over two real MF readers at one output time, then a later
+// target. It runs on this thread so the read, the key swap and the reader
+// release are deterministic; the worker's concurrency has its own unit test.
+run_composite_test :: proc(project_path: string) {
+	harness.test_begin("composite-pool", .Hardware)
+	if project_path == "" {
+		harness.test_abort("pass --open-project <.capodin.json>")
+		return
+	}
+	timeline, name, loaded, load_err := model.project_load(project_path)
+	defer model.timeline_clear(&timeline)
+	defer delete(name)
+	if !harness.test_require(loaded, "project: %s", load_err) {
+		harness.test_end()
+		return
+	}
+
+	ok, init_err := mf.thread_init()
+	if !ok {
+		if init_err != "" {
+			fmt.eprintln("composite-test:", init_err)
+			delete(init_err)
+		}
+		harness.test_skip("Media Foundation DXVA is unavailable")
+		return
+	}
+	defer mf.thread_shutdown()
+
+	cells: [composite.FOLLOWERS]^Player_Cell
+	readers: [composite.FOLLOWERS]media.Source
+	for index in 0 ..< composite.FOLLOWERS {
+		cell := new(Player_Cell)
+		cells[index] = cell
+		_ = player_cell_reader(cell)
+		readers[index] = cell.reader
+	}
+	service: composite.Service
+	composite.init(
+		&service,
+		preview_width_cap,
+		readers,
+		{
+			thread_init = mf_thread_init,
+			thread_shutdown = mf_thread_shutdown,
+			texture_create = composite_texture_create,
+			texture_destroy = composite_texture_destroy,
+		},
+	)
+	defer {
+		composite.shutdown(&service)
+		for cell in cells {
+			free(cell)
+		}
+	}
+
+	frame, has_frame := scene.frame_at(&timeline, COMPOSITE_SAMPLE)
+	covers: [composite.FOLLOWERS]composite.Cover
+	count := 0
+	if has_frame {
+		count = composite.plan(&timeline, frame, -1, &covers)
+	}
+	if !harness.test_require(has_frame && count == 2, "the project needs two media layers at %.2f s", COMPOSITE_SAMPLE) {
+		harness.test_end()
+		return
+	}
+
+	composite.update(&service, covers[:count])
+	composite.pump(&service)
+	before: [composite.FOLLOWERS]u64
+	valid := 0
+	for index in 0 ..< count {
+		layer, has_layer := composite.layer(&service, covers[index].track)
+		if has_layer && layer.texture != nil && layer.width > 0 && layer.height > 0 {
+			valid += 1
+		}
+		before[index] = layer.key
+	}
+	reads_before := composite.stats(&service).reads
+
+	next_frame, has_next := scene.frame_at(&timeline, COMPOSITE_SAMPLE + COMPOSITE_STEP)
+	next_covers: [composite.FOLLOWERS]composite.Cover
+	next_count := 0
+	if has_next {
+		next_count = composite.plan(&timeline, next_frame, -1, &next_covers)
+	}
+	if harness.test_require(has_next && next_count == count, "the project keeps two media layers at %.2f s", COMPOSITE_SAMPLE + COMPOSITE_STEP) {
+		composite.update(&service, next_covers[:next_count])
+		composite.pump(&service)
+	}
+	swaps := 0
+	textures: [composite.FOLLOWERS]rawptr
+	for index in 0 ..< next_count {
+		layer, has_layer := composite.layer(&service, next_covers[index].track)
+		if !has_layer {
+			continue
+		}
+		if layer.key != before[index] {
+			swaps += 1
+		}
+		textures[index] = layer.texture
+	}
+	reads_after := composite.stats(&service).reads
+
+	composite.shutdown(&service)
+	readers_after := composite.stats(&service).readers
+
+	harness.test_metric("layers", f64(count))
+	harness.test_metric("valid", f64(valid))
+	harness.test_metric("reads_before", f64(reads_before))
+	harness.test_metric("reads_after", f64(reads_after))
+	distinct_textures := 0
+	if textures[0] != nil {
+		distinct_textures += 1
+	}
+	if textures[1] != nil && textures[1] != textures[0] {
+		distinct_textures += 1
+	}
+	harness.test_metric("key_swaps", f64(swaps))
+	harness.test_metric("distinct", f64(distinct_textures))
+	harness.test_metric("readers", f64(readers_after))
+	fmt.printf(
+		"composite-test layers=%d valid=%d reads=%d/%d swaps=%d readers=%d\n",
+		count,
+		valid,
+		reads_before,
+		reads_after,
+		swaps,
+		readers_after,
+	)
+	_ = harness.test_require(valid == count, "every layer presented a texture")
+	_ = harness.test_require(reads_before == count && reads_after == count * 2, "the pool read each target once")
+	_ = harness.test_require(swaps == count, "every layer swapped to its other texture")
+	_ = harness.test_require(distinct_textures == count, "the two layers use distinct textures")
+	_ = harness.test_require(readers_after == 0, "shutdown released both readers")
+	harness.test_end()
+}

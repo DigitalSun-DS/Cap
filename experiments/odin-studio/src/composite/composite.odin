@@ -363,6 +363,17 @@ failed :: proc(service: ^Service) -> (track: int, ok: bool) {
 	return service.error_track, service.has_error
 }
 
+// Counters for a measurement window. `readers` is live state, not a counter,
+// and is never reset.
+reset_stats :: proc(service: ^Service) {
+	sync.lock(&service.mutex)
+	service.stat_requests = 0
+	service.stat_opens = 0
+	service.stat_reads = 0
+	service.stat_errors = 0
+	sync.unlock(&service.mutex)
+}
+
 stats :: proc(service: ^Service) -> Stats {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)

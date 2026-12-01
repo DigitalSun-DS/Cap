@@ -75,6 +75,11 @@ decode_compare_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
+composite_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	run_composite_test(args.open_project)
+	return .Done
+}
+
 scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_scrub_benchmark(args.open_path, args.bench_steps, args.bench_step_frames)
 	return .Done
@@ -146,6 +151,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"record", record_runner},
 	{"decode", decode_runner},
 	{"decode-compare", decode_compare_runner},
+	{"composite-pool", composite_runner},
 	{"scrub", scrub_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},
