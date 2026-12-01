@@ -1,9 +1,23 @@
 # Media Foundation source-reader interop for Odin
 
-> Implementation status: the production scrub path is `src/mf/decode.odin` and
-> follows §11 (D3D11 device manager, RGB32 output, staging-texture readback).
-> §4–§5 remain the CPU fallback and the seek/frame-mapping reference. Final
-> measurements are in `performance.md`.
+> Implementation status: `src/mf/decode.odin` follows §11 (D3D11 device manager,
+> RGB32 output). The player and exact-frame scrubber use `src/mf/gpu.odin`:
+> `VideoProcessorBlt` from the RGB32 sample into a caller-owned BGRA8 texture on
+> the same device, which BUI samples through `BUI_PIXMAP_TEXTURE` (no readback).
+> §4–§5 remain the CPU fallback and the seek/frame-mapping reference. The
+> staging-texture path survives as a diagnostic (`output_texture_argb` in
+> `--decode-test`). Final measurements are in `performance.md`.
+>
+> Measured on the Intel UHD 630 and RTX 2060 (2026-12-01): the RGB32 sample is a
+> single-slice `B8G8R8X8_UNORM` texture with `RENDER_TARGET | SHADER_RESOURCE`,
+> not the NV12 DPB array the first evaluation assumed. An `open_nv12` reader was
+> probed too: its sample is a single-slice NV12 texture with
+> `RENDER_TARGET` only, so `CreateShaderResourceView1` (plane or full) fails and
+> one GPU copy is the floor. MF recycles the RGB32 texture between samples, so
+> the player copies it into its own slot texture rather than queueing the
+> sample. `CreateVideoProcessorOutputView` requires `RENDER_TARGET` on the
+> output; a BGRA8 texture with `SHADER_RESOURCE` alone returns
+> `E_INVALIDARG`.
 
 A code-ready reference for a warm, seekable Media Foundation (MF) source reader that
 decodes the exact frame at a requested time and scales it to 640×H RGB32 on a worker

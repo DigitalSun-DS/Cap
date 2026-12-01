@@ -23,8 +23,34 @@ Fake :: struct {
 	fail_read:   bool,
 	fail_first_read: bool,
 	use_read_at: bool,
+	use_texture: bool,
+	texture_reads: int,
+	textures_freed: int,
 	label:       int,
 	open_err:    media.Error,
+}
+
+Fake_Texture :: struct {
+	fake:  ^Fake,
+	label: int,
+}
+
+fake_texture_create :: proc(width, height: int) -> rawptr {
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	return rawptr(new(Fake_Texture))
+}
+
+fake_texture_destroy :: proc(texture: rawptr, _: u64) {
+	tex := cast(^Fake_Texture)texture
+	if tex == nil {
+		return
+	}
+	if tex.fake != nil {
+		tex.fake.textures_freed += 1
+	}
+	free(tex)
 }
 
 fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
@@ -105,6 +131,33 @@ fake_read_at :: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, 
 	return fake_read(data, dst)
 }
 
+fake_read_at_texture :: proc(
+	data: rawptr,
+	seconds: f64,
+	_: []u32,
+	texture: rawptr,
+) -> (
+	pts, dur: i64,
+	ok: bool,
+) {
+	fake := cast(^Fake)data
+	fake.texture_reads += 1
+	if fake.fail_read || (fake.end > 0 && fake.label >= fake.end) {
+		return 0, 0, false
+	}
+	label := int(max(seconds, 0) * fake.rate)
+	tex := cast(^Fake_Texture)texture
+	if tex == nil {
+		return 0, 0, false
+	}
+	tex.fake = fake
+	tex.label = label
+	fake.label = label + 1
+	pts = i64(math.round(f64(label) / fake.rate * 1e7))
+	dur = i64(1e7 / fake.rate)
+	return pts, dur, true
+}
+
 fake_close :: proc(data: rawptr) {
 	(cast(^Fake)data).closed += 1
 }
@@ -121,6 +174,9 @@ fake_source :: proc(fake: ^Fake) -> media.Source {
 	}
 	if fake.use_read_at {
 		source.read_at = fake_read_at
+	}
+	if fake.use_texture {
+		source.read_at_texture = fake_read_at_texture
 	}
 	return source
 }
@@ -486,4 +542,74 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		entry.frame.pixels[0],
 	)
 	testing.expectf(t, len(entry.frame.pixels) == big_w * big_h, "cached pixels %d", len(entry.frame.pixels))
+}
+
+@(test)
+test_texture_frame_is_cached_without_a_cpu_read :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	fake.use_texture = true
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks {
+			texture_create = fake_texture_create,
+			texture_destroy = fake_texture_destroy,
+		},
+	)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 5.0 / 30.0, 30, 16)
+	testing.expect(t, step(&service), "the texture request is processed")
+	frame, _, at, ok := take(&service)
+	if !testing.expect(t, ok, "the texture frame is ready") {
+		return
+	}
+	testing.expectf(t, at == 5.0 / 30.0, "request time %.3f", at)
+	testing.expect(t, frame.texture != nil, "the frame carries a texture")
+	testing.expectf(t, frame.key > 0, "texture key %d", frame.key)
+	testing.expect(t, len(frame.pixels) == 0, "no CPU pixels for a texture frame")
+	release(&service)
+	testing.expectf(t, fake.texture_reads == 1, "texture reads %d", fake.texture_reads)
+	testing.expectf(t, fake.reads == 0, "CPU reads %d", fake.reads)
+
+	clear_cache(&service)
+	testing.expectf(t, fake.textures_freed == 1, "freed %d textures", fake.textures_freed)
+}
+
+@(test)
+test_take_source_replace_moves_the_texture_pin :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	fake.use_texture = true
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks {
+			texture_create = fake_texture_create,
+			texture_destroy = fake_texture_destroy,
+		},
+	)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 2.0 / 30.0, 30, 16)
+	testing.expect(t, step(&service), "the first texture request is processed")
+	first, _, first_ok := take_source_replace(&service, 0)
+	if !testing.expect(t, first_ok, "the first texture frame is ready") {
+		return
+	}
+
+	request(&service, 0, "fake.mp4", 8.0 / 30.0, 30, 16)
+	testing.expect(t, step(&service), "the second texture request is processed")
+	if _, _, _, pinned_ok := take(&service); pinned_ok {
+		testing.expect(t, false, "a plain take does not steal the pin")
+	}
+	second, _, second_ok := take_source_replace(&service, 0)
+	if !testing.expect(t, second_ok, "the replacement moves the pin") {
+		release(&service)
+		return
+	}
+	testing.expectf(t, second.key != first.key, "keys %d and %d", first.key, second.key)
+	testing.expect(t, second.texture != nil, "the replacement carries a texture")
+	release(&service)
 }

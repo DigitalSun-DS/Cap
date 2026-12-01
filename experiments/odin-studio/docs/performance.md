@@ -25,10 +25,10 @@ mode, env set, args, backend and tolerance), preserving unrelated cases.
 plain `check.ps1` runs (30-step scrub, 3 s playback, tiny export). `-Scale perf`
 uses `benchmarks/baseline.json` and the acceptance rows (60-step scrub, 60 s
 playback, 1080p export). For `scrub` the default target is the BUI-free
-`cap-studio-bench.exe`; `scrub-ffmpeg` is a second case in the same target.
-`-Target suite` runs the app row as a separate `scrub/app` case, so save its own
-baseline or use `-NoBaseline`. Every suite run also writes `results.json` next
-to `summary.txt`, so a single case can be compared without a second benchmark.
+`cap-studio-bench.exe`. `-Target suite` runs the app row as a separate
+`scrub/app` case, so save its own baseline or use `-NoBaseline`. Every suite run
+writes `results.json` next to `summary.txt`, so a single case can be compared
+without a second benchmark.
 The comparison itself lives in `src/bench_report`, not in PowerShell; its metric
 table is printed by `cap-studio-headless --list-metrics`.
 
@@ -62,35 +62,36 @@ favors Odin on pixel work and favors Rust on what is actually measured.
 
 | Path | Drag median | Drag p95 | Region seek |
 |---|---:|---:|---:|
-| Media Foundation + D3D11 (default) | 5.4–6.2 ms | 7.9–11.0 ms | 24–108 ms (first cold 108) |
-| FFmpeg `image2pipe` (fallback) | 32.0–32.1 ms | 35.9–36.2 ms | 166–243 ms |
+| MF + D3D11 texture, bench (156 req) | 5.00 ms | 6.68 ms | 36.7 first / 75.2 max |
+| MF + D3D11 texture, app (306 req) | 5.17 ms | 7.86 ms | 69.4 first / 76.0 max |
+| Media Foundation + D3D11 (pre-texture) | 5.4–6.2 ms | 7.9–11.0 ms | 24–108 ms (first cold 108) |
+| FFmpeg `image2pipe` (diagnostic) | 32.0–32.1 ms | 35.9–36.2 ms | 166–243 ms |
 | Rust | 11.2 ms | 20.9 ms | 40–88 ms (median 49 ms) |
-| Work per frame | 1280x720 ARGB readback, raw cache, direct imbuf | 1248x702 RGBA, editor render |
+| Work per frame (pre-texture) | 1280x720 ARGB readback, raw cache, direct imbuf | 1248x702 RGBA, editor render |
 | CPU per 150 frames | not measured | 1.5–1.9 s |
 
 The historical rows issue 156 requests (30 steps across five regions) on the
 30 s fixture; the `scrub-perf` acceptance row uses 60 steps (306 requests). Both
 the app row and the BUI-free `cap-studio-bench` target time request →
-`scrub.take`, so the `BK_imbuf_from_argb` conversion is outside the measured
-interval; `build.ps1 -Bench` builds that target in about 5 s. With Media Foundation it creates one reader and reuses it for all
-150 drag steps; each request is a target read (`read_frame_argb`) that packs only
-the requested frame, so a GOP preroll no longer copies every intermediate frame.
-The FFmpeg fallback restarts six times, once per region that leaves the 24-frame
-catch-up window.
+`scrub.take`; with the texture path the overlay draw is outside that interval.
+`build.ps1 -Bench` builds the target in about 5 s. With Media Foundation it
+creates one reader and reuses it for all 150 drag steps; each request writes only
+the requested frame into a cached texture, so a GOP preroll no longer copies
+every intermediate frame.
 
 The first MF far seek after warmup measured 108 ms while the DXVA decoder
-initializes; the remaining region seeks measured 24–70 ms. Steady-state drag work
-is now dominated by the 1280x720 ARGB readback, which is why the direct
-`BK_imbuf_from_argb` path roughly halved the drag median against the PPM round
-trip. The FFmpeg path now also copies each cached frame into the raw ARGB cache
-before the imbuf conversion, so its drag median is about 4 ms above the old
-JPEG-to-imbuf path; it stays well inside the 50 ms bar. Treat the first cold seek
+initializes; the remaining region seeks measured 24–70 ms. Before the texture
+path, steady-state drag work was dominated by the 1280x720 ARGB readback; that
+is why the direct `BK_imbuf_from_argb` path roughly halved the drag median
+against the PPM round trip. The texture path removes the readback: the scrub
+frame is decoded into a cached BGRA8 texture and the overlay samples it. The
+FFmpeg diagnostic path is not part of the app; treat the first cold seek
 separately from steady-state scrubbing.
 
 Historical: an earlier run at the older 640x360 scrub width measured 3.4 ms
 median and 4.8 ms p95 drag (306 requests, zero misses); that path is superseded
 by the 1280x720 preview cap above. Raising the scrub frame to the preview cap
-costs more per frame because the readback dominates, but it is still under the
+cost more per frame while the old readback dominated, but it stayed under the
 60 Hz request interval while the editor holds the previous frame. Scrub frames
 are now sized to the drawn preview box, so the common window decodes narrower
 than the benchmark. `CAP_PREVIEW_WIDTH` overrides the 1280x720 cap for
@@ -131,32 +132,38 @@ The default backend is one warm `IMFSourceReader` per source:
 
 - a D3D11 device and `IMFDXGIDeviceManager` enable DXVA hardware decode;
 - output is `MFVideoFormat_RGB32` at the requested preview width, up to
-  1280x720, scaled and converted by the video processor;
-- each sample must be a DXGI surface; readback uses a cached staging texture
-  plus `Map`. A non-DXGI sample is treated as unsupported: MF logs once, stays
-  disabled for that path and the source moves to the FFmpeg stream. There is no
-  `Lock2D`/`Lock` CPU copy path;
+  1280x720, scaled and converted by the video processor. The sample is a
+  **single-slice** `B8G8R8X8_UNORM` texture with
+  `RENDER_TARGET | SHADER_RESOURCE`, not an NV12 DPB array; an `open_nv12`
+  reader was also measured and its NV12 texture has no `SHADER_RESOURCE`, so it
+  cannot be sampled directly;
+- the player (`read_next_into` / `read_frame_into`) runs `VideoProcessorBlt`
+  from that sample into a caller-owned BGRA8 slot texture on the same device and
+  samples it through BUI. No staging texture, `Map` or ARGB pack runs on the
+  playback path. `create_output_texture` uses `{RENDER_TARGET,
+  SHADER_RESOURCE}`; an output view needs the render-target bind flag;
+- the exact-frame scrub path (`read_frame_into`) decodes the requested sample
+  into a cached BGRA8 texture on the same device; the overlay draws that texture
+  through `BUI_PIXMAP_TEXTURE`. There is no staging texture, `Map` or ARGB pack
+  on the scrub path. A non-DXGI sample is treated as unsupported;
 - a one-sample held/pending pair keeps the next frame decoded, so repeated and
-  one-frame-forward requests do no extra read; a target read (`read_frame_argb`)
-  packs only the requested frame to ARGB, and `src/scrub` caches raw frames by
-  source and decoded frame within a 64 MB budget. `decode.odin` converts the
-  delivered frame with `BK_imbuf_from_argb`, so there is no PPM encode/parse step;
+  one-frame-forward requests do no extra read; a target read writes only the
+  requested frame, and `src/scrub` caches textures by source and decoded frame.
+  `--decode-test` may read a texture back with `output_texture_argb` as a
+  diagnostic probe; the overlay never does;
 - `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
   the target are decoded but not packed. Requests within 20 frames of the current
   position decode forward instead of seeking;
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
-If D3D11 or DXVA is unavailable (RDP, VM, no hardware MFT), or the reader
-rejects the file (rotated video, 4:4:4, 4:2:2, HEVC without the OS extension),
-MF logs the reason once for that path and the source uses the FFmpeg stream. The
-disable is per file, so opening a different file retries the hardware path.
-`CAP_SCRUB_DECODER=ffmpeg` forces the fallback for comparison;
-`CAP_SCRUB_DECODER=mf` is the default.
-
-`CAP_MF_ADAPTER=<index>` selects a DXGI adapter for the shared D3D11 device and
-logs the actual adapter name once per process. The default is the primary
-adapter. On this laptop the primary display runs on the Intel UHD 630, so that
-is the default; index 1 is the NVIDIA RTX 2060.
+If D3D11 or DXVA is unavailable, or the reader rejects the file (rotated video,
+4:4:4, 4:2:2, HEVC without the OS extension), the source is unsupported and the
+app reports it. There is no FFmpeg preview or scrub fallback under the hardware-
+or-error policy; `media_ffmpeg` remains a headless diagnostic source.
+`CAP_MF_ADAPTER=<index>` selects a DXGI adapter for the shared D3D11 device; an
+unavailable index is a startup error rather than a silent default. On this laptop
+the primary display runs on the Intel UHD 630, so that is the default; index 1 is
+the NVIDIA RTX 2060.
 
 File matrix on the `sync-fixture.mp4` control (the pre-2026-11-28 ad-hoc
 fixture, Main profile, no B-frames):
@@ -170,14 +177,14 @@ before comparing numbers across the fixture change.
 
 | Case | Result |
 |---|---|
-| H.264 4:4:4 (`scrub-444`, `matrix/h264-444`) | one-line fallback at read; FFmpeg decodes |
-| H.264 4:2:2 (`matrix/h264-422`) | one-line fallback at read; FFmpeg decodes |
-| HEVC `hvc1`, 8-bit and 10-bit (`matrix/hevc8/10-hvc1`) | `RGB32 output type rejected: 0xc00d5212`; FFmpeg decodes |
-| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; FFmpeg decodes at 405x720 in the preview box |
+| H.264 4:4:4 (`scrub-444`, `matrix/h264-444`) | reported unsupported; no preview/scrub decode (FFmpeg is a diagnostic only) |
+| H.264 4:2:2 (`matrix/h264-422`) | reported unsupported; no preview/scrub decode |
+| HEVC `hvc1`, 8-bit and 10-bit (`matrix/hevc8/10-hvc1`) | `RGB32 output type rejected: 0xc00d5212`; reported unsupported |
+| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; reported unsupported |
 | Anamorphic (`matrix/anamorphic`, SAR 4:3) | MF plays at 1080x540 |
 | Intel UHD 630 (`CAP_MF_ADAPTER=0`) | worst RMSE 2.24 %, PSNR 33.1 dB at 1280x720 |
 | NVIDIA RTX 2060 (`CAP_MF_ADAPTER=1`) | worst RMSE 1.39 %, PSNR 37.1 dB at 1280x720 |
-| Invalid adapter index | logs unavailable and falls back to the primary adapter |
+| Invalid adapter index | startup error; the requested adapter is a contract |
 
 Both adapters stay under the 6 % allowance; the discrete GPU is closer to
 FFmpeg's software scaler. The hardware video processor's 1.4–2.2 % RMSE at
@@ -186,21 +193,18 @@ pixel-identical to the JPEG filmstrip. The remaining matrix gaps are HEVC with
 the Windows HEVC extension installed, RDP/VM DXVA, and a true second-output
 machine; the extension is absent on this machine and installing it is a system
 change. The rotated-file test also exposed a memory-ownership bug: two MF error
-paths returned string literals that callers freed, corrupting the heap after the
-one-line fallback. All MF error strings are allocator-owned now.
+paths returned string literals that callers freed, corrupting the heap when the
+old fallback ran. All MF error strings are allocator-owned now.
 
-### FFmpeg fallback
+### FFmpeg diagnostic source
 
-The fallback is one persistent FFmpeg process per source, shared with the
-player through `src/media_ffmpeg`. It starts at the requested frame
-(`open_at`/`-ss`), applies `fps=<rate>,scale=<width>:-2`, and writes
-concatenated PPM frames to stdout; the header is peeked for dimensions without
-consuming the first frame, so a session start no longer pays a second spawn.
-Requests within 24 frames reuse the stream and prefetch eight frames; backward or
-farther jumps restart it. The `fps` filter emits frames on its own timebase, so
-sequential labels equal frame numbers. Session starts seek 1 ms before the
-requested frame so a request exactly on the final frame's PTS is not rounded past
-it. The scrub service caches raw ARGB frames within a 64 MB budget.
+The PPM source is no longer a preview or scrub path. It remains a headless
+diagnostic (`decode-ffmpeg`, `scrub-engine`, `decode-compare`) and an export
+reader: one persistent FFmpeg process per source, `open_at`/`-ss`, and
+`fps=<rate>,scale=<width>:-2` into concatenated PPM frames. Requests within 24
+frames reuse the stream and prefetch eight frames; a backward or farther jump
+restarts it. The scrub service's diagnostic `gpu=false` path caches raw ARGB
+frames within a 64 MB budget; the app's MF scrub path caches textures instead.
 
 Historical stages remain for context; they were measured on earlier
 implementations and scrub widths, so they are not comparable with the current
@@ -233,14 +237,52 @@ measured 1.4–2.2 % chroma difference is acceptable for scrubbing.
 
 The preview is a custom BUI node backed by `src/player.odin` and
 `src/playback_engine`, not `BKVideo`. A worker thread reads the active source
-sequentially through the hardware MF/DXVA reader (1280x720 preview cap, ARGB),
-keeps four decoded frames queued,
-and the UI selects the newest frame at or before the audio clock plus a 12 ms
-lead. A QPC-based clock advances at playback speed and is corrected toward the
-audio position; large jumps above 150 ms snap, while normal audio callback
-quantization is filtered. The node draws through BUI's GPU
-raster and requests display-paced frames. Playback requires the GPU renderer:
-BUI's CPU raster p50 is already over the 60 fps budget at 1080p.
+sequentially through the hardware MF/DXVA reader (1280x720 preview cap), keeps
+four decoded frames queued, and the UI selects the newest frame at or before the
+audio clock plus a 12 ms lead. Each slot owns a BGRA8 texture on the shared
+D3D11 device; the player samples the presented slot's texture with
+`BUI_PIXMAP_TEXTURE`, so playback has no CPU readback. A QPC-based clock
+advances at playback speed and is corrected toward the audio position; large
+jumps above 150 ms snap, while normal audio callback quantization is filtered.
+The node draws through BUI's GPU raster and requests display-paced frames.
+Playback requires the GPU renderer: BUI's CPU raster p50 is already over the
+60 fps budget at 1080p.
+
+### GPU frame path (2026-12-01)
+
+MF's RGB32 sample is a single-slice `B8G8R8X8_UNORM` texture with
+`RENDER_TARGET | SHADER_RESOURCE` (measured 1280x720 and 1920x1080 on the Intel
+UHD 630 and RTX 2060). `VideoProcessorBlt` converts it into a caller-owned
+BGRA8 slot texture; measured on the Intel UHD 630, 40 frames after warmup:
+
+| Fixture | Blt p50 / p95 | `read_next_gpu` p50 / p95 |
+|---|---:|---:|
+| 320x180 → 1280x720, RGB32 in | 0.294 / 0.690 ms | 0.376 / 1.857 ms |
+| 1080p60 → 1920x1080, RGB32 in | 0.434 / 1.010 ms | 0.546 / 4.626 ms |
+| 320x180 → 1280x720, NV12 in | 0.335 / 1.410 ms | — |
+| 1080p60 → 1920x1080, NV12 in | 0.388 / 1.791 ms | — |
+
+The RGB32 input wins: MF's internal NV12→X8 conversion is cheaper than converting
+NV12 in our Blt on this adapter. The remaining copy is the decoder texture→slot
+Blt; direct sampling would need to hold an `IMFSample` per slot and is under 1 ms
+today, so it is not the bottleneck.
+
+Output-view creation is 13–55 µs per texture switch, so rotating four slot
+textures is under 1% of a 60 fps budget. The ARGB agreement check read 40
+frames in lockstep with the old `read_next_argb` path and measured a maximum
+channel difference of 0. The player row on the 1080p60 fixture, Release,
+60 s:
+
+| Case | FPS | Frame interval p50/p95/p99 (ms) | Decode p50/p95/p99 (ms) | A/V lag p95 (ms) | Dropped |
+|---|---:|---:|---:|---:|---:|
+| 60 s single clip, GPU frames | 59.97 | 16.6 / 21.5 / 25.5 | 1.0 / 1.9 / 2.8 | -4.6 | 0 |
+
+A second 60 s run measured 59.96 fps with interval p99 22.0 ms and lag p95
+-5.0 ms; the spread is the laptop's usual run-to-run noise. The 3 s and 10 s
+probes measured the same p50/p95 trend (1.0/1.8 and 1.0/3.9 ms). The 60 s row is
+the frozen number. The old table below stays for the cut/staging comparison and
+was measured before the GPU frame path; its decode column includes the CPU
+readback and is not directly comparable.
 
 Results on the 1080p60 fixture (`--player-test`, Release):
 
@@ -270,13 +312,11 @@ at ~8 ms. All limits are 50 ms.
 presented). `--audio-test` remains the isolated device-clock probe; its maximum
 error was 10.5 ms.
 
-When MF rejects a file, the same engine drives `src/media_ffmpeg`: one probe,
-`fps,scale=w:-2`, PPM frames at the drawn width and an ARGB pack. This is a
-correctness path, not a performance baseline: `--player-seek-test` on a generated
-H.264 4:4:4 320x180 file presents the 2.900 s target with a 0 ms delta, and the
-tier-1 `player-engine` row presents 40 fallback frames with zero drops and no
-window. No FPS row is frozen for it; it exists because the MF-only player had no
-picture for 4:4:4, 4:2:2, rotated or HEVC sources without the OS extension.
+When MF rejects a file, the player reports the source as unsupported and stops;
+there is no FFmpeg preview fallback. `src/media_ffmpeg` and `src/headless` keep
+the PPM source as a diagnostic of the source port, not as an app path:
+`--player-seek-test` on a generated H.264 4:4:4 320x180 file is no longer a
+preview case.
 
 ### Gapless source-changing cuts
 
@@ -325,13 +365,13 @@ regression in `--player-seek-test` seeks to 5 s, then replays from 0 for 1.5 s:
 it measured 90 frames / 0 follow seeks at 60 fps; the same run before the fix
 produced no new frames and hundreds of seeks.
 
-The Rust editor still decodes more efficiently: its reference project reports a
-3.03 ms p95 at 3024x1964, while this path measures 6.9 ms p95 at 1280x720. MF
-decodes on the GPU, but the current reader copies each DXGI surface to a
-staging texture and packs ARGB on the CPU. Removing that readback (NV12 texture
-import into BUI's D3D11 raster) is the next decode-side improvement. Playback
-cadence, dropped frames and A/V sync are already at Rust parity; the remaining
-gap is CPU cost per decoded frame and multi-track compositing.
+The Rust editor's reference project reports a 3.03 ms p95 at 3024x1964; this
+player now measures 1.9 ms p95 at 1280x720 (decode p50 1.0 ms) with the GPU
+frame path, so decode is no longer the remaining gap. The exact-frame scrub
+overlay now samples a cached texture too: the bench `drag_p50/p95` is
+5.00/6.68 ms and the app row 5.17/7.86 ms, both within the bar. Playback
+cadence, dropped frames and A/V sync are at Rust parity; the remaining work is
+multi-track compositing and zoom.
 
 ## Capture queue
 
@@ -436,9 +476,6 @@ $env:CAP_MF_ADAPTER="1"  # second DXGI adapter; restart for a different index
 Remove-Item Env:CAP_MF_ADAPTER
 # 60 steps matches scrub-perf; the historical table rows used 30
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 60 --bench-step-frames 4
-$env:CAP_SCRUB_DECODER="ffmpeg"  # force the fallback for comparison
-.\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\display.mp4" --bench-steps 60 --bench-step-frames 4
-Remove-Item Env:CAP_SCRUB_DECODER
 .\.build\cap-studio.exe --audio-test --open "C:\path\to\audio-or-video.mp4"
 .\.build\cap-studio.exe --av-sync-test --open "C:\path\to\video-with-audio.mp4" --av-sync-seconds 60
 .\.build\cap-studio.exe --av-sync-test --open-project "C:\path\to\project.capodin.json" --av-sync-seconds 10

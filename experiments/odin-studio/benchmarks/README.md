@@ -14,8 +14,9 @@ The baselines answer the other question, "did this change help or regress".
 second. `-Save` merges only the selected cases into the selected file.
 
 The file is schema 2. Each case is keyed by `<row>/<runner>` (`scrub/bench`,
-`scrub-ffmpeg/bench`, `player/app`, ...), so the BUI-free bench target and the
-suite host never overwrite each other. A case records the measurement identity
+`player/app`, ...), so the BUI-free bench target and the suite host never
+overwrite each other. Retired cases may remain in an old baseline; they are
+ignored unless selected. A case records the measurement identity
 next to the numbers:
 
 - `machine`, `git_rev`, `git_dirty`, `odin_version`

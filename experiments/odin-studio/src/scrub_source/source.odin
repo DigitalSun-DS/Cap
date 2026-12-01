@@ -2,24 +2,24 @@ package scrub_source
 
 import "core:fmt"
 
+import d3d11 "vendor:directx/d3d11"
+
 import "../media"
-import "../media_ffmpeg"
 import "../mf"
 
 Cell :: struct {
-	mf:       mf.Reader,
-	ffmpeg:   media_ffmpeg.Session,
-	fallback: media.Fallback,
+	mf: mf.Reader,
 }
 
-force_ffmpeg: bool
-
+// CAP_SCRUB_DECODER is a diagnostic switch from when scrub could pick FFmpeg.
+// Exact frames are Media Foundation only now; naming ffmpeg is reported, not
+// obeyed, so the environment can never turn a software decoder into preview.
 configure :: proc(scrub_decoder: string) {
-	force_ffmpeg = scrub_decoder == "ffmpeg"
-}
-
-want_mf :: proc() -> bool {
-	return !force_ffmpeg
+	if scrub_decoder == "ffmpeg" {
+		fmt.eprintln(
+			"scrub: CAP_SCRUB_DECODER=ffmpeg is diagnostic-only; exact frames use Media Foundation",
+		)
+	}
 }
 
 mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
@@ -29,7 +29,6 @@ mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 		if err == "" {
 			return false, media.make_error("Media Foundation rejected the source")
 		}
-		fmt.eprintln("scrub decoder: Media Foundation unavailable, using FFmpeg:", err)
 		result := media.make_error("%s", err)
 		delete(err)
 		return false, result
@@ -52,12 +51,27 @@ mf_seek :: proc(data: rawptr, seconds: f64) -> bool {
 	return mf.seek(cast(^mf.Reader)data, seconds)
 }
 
-mf_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
-	return mf.read_next_argb(cast(^mf.Reader)data, dst)
+mf_read_texture :: proc(data: rawptr, _: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool) {
+	return mf.read_next_texture(cast(^mf.Reader)data, texture)
 }
 
-mf_read_at :: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
-	return mf.read_frame_argb(cast(^mf.Reader)data, seconds, dst)
+mf_read_at_texture :: proc(
+	data: rawptr,
+	seconds: f64,
+	_: []u32,
+	texture: rawptr,
+) -> (
+	pts, dur: i64,
+	ok: bool,
+) {
+	reader := cast(^mf.Reader)data
+	return mf.read_frame_into(
+		reader,
+		seconds,
+		cast(^d3d11.ITexture2D)texture,
+		reader.out_w,
+		reader.out_h,
+	)
 }
 
 mf_eof :: proc(data: rawptr) -> bool {
@@ -69,23 +83,23 @@ mf_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
 
+// No CPU `read`/`read_at` ports: the scrub service must take the GPU texture
+// path, so a missing texture hook fails to produce a frame instead of silently
+// decoding on the CPU.
 reader_source :: proc(reader: ^mf.Reader) -> media.Source {
 	return {
 		data = rawptr(reader),
 		open = mf_open,
 		info = mf_info,
 		seek = mf_seek,
-		read = mf_read,
-		read_at = mf_read_at,
+		read_texture = mf_read_texture,
+		read_at_texture = mf_read_at_texture,
 		eof = mf_eof,
 		close = mf_close,
 	}
 }
 
 thread_init :: proc() -> (bool, string) {
-	if !want_mf() {
-		return false, ""
-	}
 	return mf.thread_init()
 }
 
@@ -94,14 +108,5 @@ thread_shutdown :: proc() {
 }
 
 cell_source :: proc(cell: ^Cell) -> media.Source {
-	sources: [2]media.Source
-	count := 0
-	if want_mf() {
-		sources[count] = reader_source(&cell.mf)
-		count += 1
-	}
-	sources[count] = media_ffmpeg.source(&cell.ffmpeg)
-	count += 1
-	cell.fallback = media.new_fallback(sources[:count])
-	return media.source(&cell.fallback)
+	return reader_source(&cell.mf)
 }

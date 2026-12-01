@@ -13,6 +13,10 @@ import "../../src/scrub"
 import "../../src/scrub_bench"
 import "../../src/scrub_source"
 
+bench_texture_destroy :: proc(texture: rawptr, _: u64) {
+	mf.frame_texture_destroy(texture)
+}
+
 main :: proc() {
 	defer harness.test_finish_process()
 
@@ -35,7 +39,7 @@ main :: proc() {
 	if name == "" {
 		name = "scrub"
 	}
-	if name != "scrub" && name != "scrub-ffmpeg" {
+	if name != "scrub" {
 		fmt.eprintfln("bench: unsupported case %s", name)
 		os.exit(2)
 	}
@@ -68,8 +72,10 @@ main :: proc() {
 		&service,
 		scrub_source.cell_source(cell),
 		scrub.Hooks {
-			thread_init = scrub_source.thread_init,
+			thread_init     = scrub_source.thread_init,
 			thread_shutdown = scrub_source.thread_shutdown,
+			texture_create  = mf.frame_texture_create,
+			texture_destroy = bench_texture_destroy,
 		},
 	)
 	defer scrub.shutdown(&service)

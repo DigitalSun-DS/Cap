@@ -7,7 +7,6 @@ import "../testargs"
 
 Thresholds :: struct {
 	mf_drag_p95_ms:                 f64,
-	ffmpeg_drag_p95_ms:             f64,
 	player_max_drops:               f64,
 	player_interval_p99_ms:         f64,
 	player_lag_p95_ms:              f64,
@@ -31,7 +30,6 @@ Thresholds :: struct {
 
 DEFAULT_THRESHOLDS :: Thresholds {
 	mf_drag_p95_ms                 = 26.0,
-	ffmpeg_drag_p95_ms             = 50.0,
 	player_max_drops               = 0,
 	player_interval_p99_ms         = 33.0,
 	player_lag_p95_ms              = 33.0,
@@ -62,8 +60,6 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 	switch key {
 	case "MfDragP95Ms":
 		return DEFAULT_THRESHOLDS.mf_drag_p95_ms, true
-	case "FfmpegDragP95Ms":
-		return DEFAULT_THRESHOLDS.ffmpeg_drag_p95_ms, true
 	case "PlayerMaxDrops":
 		return DEFAULT_THRESHOLDS.player_max_drops, true
 	case "PlayerIntervalP99Ms":

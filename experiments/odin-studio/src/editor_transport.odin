@@ -601,9 +601,11 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		if visible && !editor_scrub_exact_current(frame.layers[0].source_time) {
 			editor_state.scrub_reset_exact(&editor.scrub)
 			if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
-				if frame_ib, frame_at, ok := decode_take_source(editor.active_source); ok {
-					editor.scrub_ib = frame_ib
-					editor.scrub_serial += 1
+				if frame, frame_at, ok := decode_take_source(editor.active_source); ok {
+					editor.scrub_texture = frame.texture
+					editor.scrub_key = frame.key
+					editor.scrub_frame_w = frame.width
+					editor.scrub_frame_h = frame.height
 					if !editor.scrub_shown {
 						editor_show_scrub()
 					}

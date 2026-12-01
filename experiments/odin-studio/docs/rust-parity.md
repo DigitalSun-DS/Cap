@@ -58,10 +58,10 @@ camera.
 |---|---|---|---|
 | Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; Cap project import and display-only write | Core clip model matches; Cap projects open ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json`; **Save Cap…** writes a new directory with remapped segments and placed media |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
-| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock, FFmpeg PPM source when MF rejects the file | Works for multi-clip and paused seek; no GPU texture import or multi-track compositor yet |
-| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap, staged next reader at cuts | 59.9 fps and zero dropped frames over 60 s; 59.8 fps across a source-changing cut with a 33 ms max interval; p99 interval 21.1 ms; A/V lag ~3 ms ahead; decode p95 7.1 ms at 720p vs Rust 3.0 ms at 1080p |
+| Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock, BGRA8 slot textures on the shared device; unsupported sources are an error | Works for multi-clip and paused seek; no multi-track compositor or zoom yet |
+| Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap, staged next reader at cuts; each slot draws a GPU texture (no CPU readback) | 59.9 fps and zero dropped frames over 60 s; 59.8 fps across a source-changing cut with a 33 ms max interval; p99 interval 21.1 ms before the GPU texture path; A/V lag ~3 ms ahead; decode p50/p95 1.0/1.9 ms at 720p vs Rust 3.0 ms at 1080p |
 | Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous and source-changing cuts prepared ahead | Separate tracks audible; source-changing cuts swap prebuffered sessions (cut audio 5.8–9.9 ms, video 10.0 ms) |
-| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | Warm MF/DXVA source reader at the drawn preview size (≤1280×720) with a D3D11 staging readback, one-sample look-ahead, 64 MB frame cache (at most 48 frames), latest-wins, exact-frame overlay; FFmpeg `image2pipe` fallback | Drag median 15.7 ms, p95 20.9 ms decode-ready on 1080p60 at the 1280×720 cap; region seeks 26–86 ms (median ~53, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
+| Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | Warm MF/DXVA source reader at the drawn preview size (≤1280×720), one-sample look-ahead, cached BGRA8 textures, latest-wins, exact-frame overlay; no readback or software fallback | Bench drag p50/p95 5.00/6.68 ms on 1080p60 at the 1280×720 cap; region seeks 37–75 ms (median 67, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (64 clip-list snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
@@ -88,13 +88,12 @@ The Odin editor therefore:
 3. asks `src/scrub` for the exact frame at the scrub position. The default
    backend is one warm Media Foundation source reader per source with a D3D11
    device manager (DXVA), RGB32 output at the drawn preview size (up to
-   1280x720), staged DXGI readback, a one-sample look-ahead and up to 48 cached
-   raw frames. Only the requested frame is packed to ARGB, and `decode.odin`
-   converts it with `BK_imbuf_from_argb`. If MF or DXVA is unavailable, a sample
-   is not DXGI-backed, or `CAP_SCRUB_DECODER=ffmpeg` is set, that file uses one
-   FFmpeg `image2pipe` session with an eight-frame prefetch and a 24-frame
-   catch-up. Requests are latest-wins; an MF decode superseded while in flight is
-   still delivered;
+   1280x720), a one-sample look-ahead and cached per-frame BGRA8 textures. Only
+   the requested frame is decoded, into a texture the overlay samples directly;
+   there is no ARGB readback. If MF or DXVA is unavailable, or a sample is not
+   DXGI-backed, the file is reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg`
+   is diagnostic-only. Requests are latest-wins; an MF decode superseded while in
+   flight is still delivered;
 4. draws each exact frame as soon as it lands with a streaming-texture custom
    node (no shared atlas entry and no whole-window relayout per frame), showing
    the newest frame even when the pointer has moved past it. The filmstrip is
@@ -123,10 +122,10 @@ hardware-decodable, and the disable is per file.
 - GDI cursor compositing with a small cached DIB.
 - Thumbnail scrub preview plus exact seek on release.
 - Condition-variable request/ready wakeups for the exact-frame worker.
-- A warm Media Foundation/DXVA reader with a D3D11 staging readback, a
-  one-sample look-ahead and a 64 MB frame cache (at most 48 frames).
-- An FFmpeg `image2pipe` fallback with an eight-frame prefetch and a 24-frame
-  catch-up window when MF/DXVA is unavailable.
+- A warm Media Foundation/DXVA reader with a one-sample look-ahead and a 64 MB
+  BGRA8 texture cache. Exact frames are decoded into textures; the overlay
+  samples them through BUI with no CPU readback. An unsupported source is an
+  error; there is no software scrub fallback.
 - CFR duplicate catch-up to keep wall-clock duration on short encoder stalls.
 
 ## Deliberate non-parity for now

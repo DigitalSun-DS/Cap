@@ -22,7 +22,7 @@ $packageRows = [ordered]@{
     "recorder/audio_align" = @("audio", "record")
     "mf" = @("decode", "decode-compare", "scrub")
     "mf/format" = @("decode", "decode-compare")
-    "scrub" = @("scrub", "scrub-ffmpeg")
+    "scrub" = @("scrub")
     "scrub_bench" = @("scrub")
     "scrub_source" = @("scrub", "decode")
     "media" = @("decode-ffmpeg", "player-engine", "scrub-engine")
@@ -116,8 +116,8 @@ $quickPackages = @(
 $exemptAppFiles = @("build_config")
 
 $benchCaseMap = [ordered]@{
-    "src/mf/" = @("scrub", "scrub-ffmpeg")
-    "src/scrub" = @("scrub", "scrub-ffmpeg")
+    "src/mf/" = @("scrub")
+    "src/scrub" = @("scrub")
     "src/decode" = @("scrub", "decode")
     "src/player" = @("player", "player-cut", "player-seek")
     "src/playback_engine/" = @("player", "player-cut")
@@ -131,7 +131,7 @@ $benchCaseMap = [ordered]@{
     "src/render.odin" = @("shot")
     "src/render_test.odin" = @("shot")
 }
-$benchFastCases = @("scrub", "scrub-ffmpeg")
+$benchFastCases = @("scrub")
 
 $appNotes = [ordered]@{
     "input_pump" = "input_pump has no automated row; a windowed interactive smoke is required"
@@ -411,7 +411,7 @@ function Invoke-SelfTest {
 
     $scrub = Get-AffectedCommands @("experiments/odin-studio/src/scrub/cache.odin")
     $scrubCommands = @(Get-CommandList $scrub)
-    $scrubBench = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "scrub,scrub-ffmpeg" -Repeat 3 -Scale default'
+    $scrubBench = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "scrub" -Repeat 3 -Scale default'
     Expect-Contains "a scrub edit prints the scrub bench command" $scrubCommands $scrubBench
 
     $editor = Get-AffectedCommands @("experiments/odin-studio/src/editor.odin")

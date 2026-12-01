@@ -350,9 +350,8 @@ editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
 	editor.selected = index
 	editor_push_undo()
 	editor.last_thumb = -1
-	editor.scrub_ib = nil
 	editor.scrub_release = false
-	decode_release_frame()
+	editor_release_scrub_frame()
 }
 
 editor_drag_trim :: proc(x: f32) {

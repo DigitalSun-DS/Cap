@@ -73,7 +73,7 @@ test_selection_replaces_a_perf_scale_row :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_selection_keeps_non_perf_variants :: proc(t: ^testing.T) {
+test_selection_skips_perf_variants_without_perf :: proc(t: ^testing.T) {
 	args := test_args()
 	paths := test_paths()
 	rows, problems := select_rows(Select{tier = 2, scopes = .App}, paths, &args)
@@ -84,16 +84,14 @@ test_selection_keeps_non_perf_variants :: proc(t: ^testing.T) {
 		if row.name == "scrub" {
 			base = index
 		}
-		if row.name == "scrub-ffmpeg" {
+		if row.name == "scrub-perf" {
 			variant = index
 		}
 	}
 	testing.expect(t, base >= 0, "the base scrub row is scheduled")
-	testing.expect(t, variant >= 0, "the environment variant is scheduled")
-	if base >= 0 && variant >= 0 {
+	testing.expect(t, variant < 0, "a non-perf selection leaves the perf variant out")
+	if base >= 0 {
 		testing.expect(t, rows[base].base == "scrub", "the base row keeps the scrub name")
-		testing.expect(t, rows[variant].base == "scrub", "the variant belongs to the scrub base")
-		testing.expect(t, len(rows[variant].env) == 1 && rows[variant].env[0] == "CAP_SCRUB_DECODER=ffmpeg", "the variant carries its environment")
 	}
 }
 
@@ -360,13 +358,6 @@ test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	testing.expect_value(t, scrub_perf_err, "")
 	testing.expect_value(t, scrub_perf.scale, Bench_Scale.Perf)
 	testing.expect_value(t, scrub_perf.args, "--bench-steps 60 --bench-step-frames 4")
-
-	ffmpeg, ffmpeg_err := bench_plan("scrub-ffmpeg", .Default, &args, paths)
-	testing.expect_value(t, ffmpeg_err, "")
-	testing.expect_value(t, ffmpeg.target, Bench_Target.Bench)
-	testing.expect_value(t, ffmpeg.test, "scrub-ffmpeg")
-	testing.expect(t, len(ffmpeg.env) == 1, "the ffmpeg variant carries one environment assignment")
-	testing.expect_value(t, ffmpeg.env[0], "CAP_SCRUB_DECODER=ffmpeg")
 
 	player, player_err := bench_plan("player", .Default, &args, paths)
 	testing.expect_value(t, player_err, "")

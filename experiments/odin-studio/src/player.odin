@@ -8,7 +8,6 @@ import "base:runtime"
 
 import "bui"
 import "media"
-import "media_ffmpeg"
 import "mf"
 import "model"
 import "playback_engine"
@@ -22,6 +21,7 @@ cut_timing_known: bool
 cut_timing_origin: time.Tick
 cut_timing_origin_set: bool
 player_stage_enabled: bool = true
+player_error_shown: bool
 
 player_configure :: proc(playback: model.Playback_Config, preview_width: int, stage: bool, cut_timing: bool) {
 	playback_config = playback
@@ -62,10 +62,8 @@ cut_timing_span :: proc(label: string, start: time.Tick) {
 }
 
 Player_Cell :: struct {
-	mf:       mf.Reader,
-	ffmpeg:   media_ffmpeg.Session,
-	fallback: media.Fallback,
-	reader:   playback_engine.Reader,
+	mf:     mf.Reader,
+	reader: playback_engine.Reader,
 }
 
 Player :: struct {
@@ -79,6 +77,7 @@ Player :: struct {
 	render_period: f64,
 	frame_calls: u64,
 	draw_calls: u64,
+	gpu_draws: u64,
 	reader_cells: [2]^Player_Cell,
 	initialized: bool,
 	hold_clock: bool,
@@ -100,7 +99,7 @@ mf_reader_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.E
 		if err == "" {
 			return false, media.make_error("Media Foundation rejected the source")
 		}
-		fmt.eprintln("preview: Media Foundation unavailable, using FFmpeg:", err)
+		fmt.eprintln("preview: Media Foundation unavailable:", err)
 		result := media.make_error("%s", err)
 		delete(err)
 		return false, result
@@ -115,7 +114,7 @@ mf_reader_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.E
 	probe := make([]u32, width * height)
 	defer delete(probe)
 	if _, _, ok := mf.read_next_argb(reader, probe); !ok || reader.unsupported {
-		fmt.eprintln("preview: Media Foundation cannot decode the source, using FFmpeg")
+		fmt.eprintln("preview: Media Foundation cannot decode the source")
 		mf.close(reader)
 		return false, media.make_error("Media Foundation cannot decode %s", path)
 	}
@@ -141,6 +140,19 @@ mf_reader_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	return mf.read_next_argb(cast(^mf.Reader)data, dst)
 }
 
+mf_reader_read_texture :: proc(data: rawptr, _: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool) {
+	return mf.read_next_texture(cast(^mf.Reader)data, texture)
+}
+
+mf_texture_create :: proc(width, height: int) -> rawptr {
+	return mf.frame_texture_create(width, height)
+}
+
+mf_texture_destroy :: proc(texture: rawptr, key: u64) {
+	bui.BUI_image_forget(key)
+	mf.frame_texture_destroy(texture)
+}
+
 mf_reader_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
@@ -157,16 +169,14 @@ mf_reader :: proc(cell: ^mf.Reader) -> media.Source {
 		info = mf_reader_info,
 		seek = mf_reader_seek,
 		read = mf_reader_read,
+		read_texture = mf_reader_read_texture,
 		eof = mf_reader_eof,
 		close = mf_reader_close,
 	}
 }
 
 player_cell_reader :: proc(cell: ^Player_Cell) -> playback_engine.Reader {
-	cell.fallback = media.new_fallback(
-		[]media.Source{mf_reader(&cell.mf), media_ffmpeg.source(&cell.ffmpeg)},
-	)
-	cell.reader = media.source(&cell.fallback)
+	cell.reader = mf_reader(&cell.mf)
 	return cell.reader
 }
 
@@ -201,7 +211,12 @@ player_init :: proc(win: ^bui.BKWindow) {
 		player_stage_enabled,
 		player.reader_cells[0].reader,
 		player.reader_cells[1].reader,
-		{thread_init = mf_thread_init, thread_shutdown = mf_thread_shutdown},
+		{
+			thread_init = mf_thread_init,
+			thread_shutdown = mf_thread_shutdown,
+			texture_create = mf_texture_create,
+			texture_destroy = mf_texture_destroy,
+		},
 	)
 	player.initialized = true
 }
@@ -230,7 +245,6 @@ player_shutdown :: proc() {
 	}
 	for index in 0 ..< 2 {
 		if cell := player.reader_cells[index]; cell != nil {
-			media_ffmpeg.session_close(&cell.ffmpeg)
 			free(cell)
 			player.reader_cells[index] = nil
 		}
@@ -240,6 +254,7 @@ player_shutdown :: proc() {
 	player.initialized = false
 	player.render_valid = false
 	player.render_period = 0
+	player_error_shown = false
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +265,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 		return
 	}
 	player_start()
+	player_error_shown = false
 	playback_engine.play(&player.engine, path, source_time, speed, src_w, src_h)
 	if player.node != nil {
 		if player.win != nil && playback_engine.playing(&player.engine) {
@@ -272,6 +288,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 		return
 	}
 	player_start()
+	player_error_shown = false
 	playback_engine.show(&player.engine, path, source_time, src_w, src_h)
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
@@ -286,6 +303,7 @@ player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: 
 	if !player.initialized {
 		return false
 	}
+	player_error_shown = false
 	switched := playback_engine.switch_to(&player.engine, path, source_time, speed, src_w, src_h)
 	if switched && player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
@@ -305,6 +323,7 @@ player_clear :: proc() {
 	if !player.initialized {
 		return
 	}
+	player_error_shown = false
 	playback_engine.clear(&player.engine)
 }
 
@@ -432,6 +451,10 @@ player_update :: proc() {
 		)
 	}
 	if player_error() {
+		if !player_error_shown {
+			player_error_shown = true
+			set_status("This source needs a hardware decoder that is not available")
+		}
 		return
 	}
 	playing := player_playing()
@@ -494,15 +517,21 @@ player_node_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
 	context = runtime.default_context()
 	player.draw_calls += 1
+	if editor.scrub_shown {
+		return
+	}
+	texture, texture_key, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine)
 	argb, width, height, seq, ok := playback_engine.presented(&player.engine)
-	if !ok || len(argb) == 0 || width <= 0 || height <= 0 {
+	if gpu_ok {
+		width, height = tex_w, tex_h
+	} else if !ok || len(argb) == 0 {
+		return
+	}
+	if width <= 0 || height <= 0 {
 		return
 	}
 	rect: [4]c.int
 	bui.BK_node_rect(node, &rect[0])
-	if editor.scrub_shown {
-		return
-	}
 	w := f32(rect[2])
 	h := f32(rect[3])
 	if w <= 0 || h <= 0 {
@@ -527,6 +556,16 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		key = seq,
 		format = bui.BUI_PIXMAP_ARGB,
 		stream = PLAYER_STREAM,
+	}
+	if gpu_ok {
+		player.gpu_draws += 1
+		pixmap = bui.BuiPixmap {
+			px = cast([^]u32)texture,
+			w = c.int(width),
+			h = c.int(height),
+			key = texture_key,
+			format = bui.BUI_PIXMAP_TEXTURE,
+		}
 	}
 	bui.BUI_raster_image(r, x, y, draw_w, draw_h, &pixmap, nil, 1, 0)
 }

@@ -22,7 +22,12 @@ stat_size :: proc(path: string) -> f64 {
 }
 
 run_encode_test :: proc() {
-	harness.test_begin("encode", .Software)
+	harness.test_begin("encode", .Hardware)
+	if !recorder.capture_encoder_available() {
+		harness.test_skip(recorder.CAPTURE_ENCODER_ERROR)
+		harness.test_end()
+		return
+	}
 	path := harness.test_path("encode-test.mp4")
 	defer delete(path)
 	defer os.remove(path)
@@ -123,6 +128,11 @@ run_mux_test :: proc(video: string) {
 
 run_record_test :: proc(start: recorder.Start_Options, seconds: int) {
 	harness.test_begin("record", .Hardware)
+	if !recorder.capture_encoder_available() {
+		harness.test_skip(recorder.CAPTURE_ENCODER_ERROR)
+		harness.test_end()
+		return
+	}
 	_, err := recorder.session_start(start)
 	if err != "" {
 		_ = harness.test_fail("record start: %s", err)

@@ -18,6 +18,10 @@ SLOTS :: player_state.SLOTS
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
 	thread_shutdown: proc(),
+	// A preview frame texture on the decoder's GPU device, and its key for the
+	// renderer. nil when the platform has no GPU preview path.
+	texture_create:  proc(width, height: int) -> rawptr,
+	texture_destroy: proc(texture: rawptr, key: u64),
 }
 
 Reader_Info :: media.Info
@@ -29,12 +33,17 @@ reader_close :: proc(reader: ^Reader) {
 }
 
 Slot :: struct {
-	argb: [dynamic]u32,
-	pts:  f64,
-	dur:  f64,
-	seq:  u64,
-	w:    int,
-	h:    int,
+	argb:  [dynamic]u32,
+	pts:   f64,
+	dur:   f64,
+	seq:   u64,
+	w:     int,
+	h:     int,
+	texture:       rawptr,
+	texture_key:   u64,
+	texture_w:     int,
+	texture_h:     int,
+	texture_valid: bool,
 }
 
 Stats :: struct {
@@ -106,6 +115,7 @@ Engine :: struct {
 
 	slots: [SLOTS]Slot,
 	queue: player_state.Queue,
+	texture_next_key: u64,
 
 	presented_pts:   f64,
 	presented_valid: bool,
@@ -279,6 +289,12 @@ shutdown :: proc(engine: ^Engine) {
 	reader_close(&engine.reader)
 	reader_close(&engine.staged_reader)
 	for index in 0 ..< SLOTS {
+		if engine.slots[index].texture != nil && engine.hooks.texture_destroy != nil {
+			engine.hooks.texture_destroy(
+				engine.slots[index].texture,
+				engine.slots[index].texture_key,
+			)
+		}
 		delete(engine.slots[index].argb)
 	}
 	free_owned(engine)
@@ -613,6 +629,20 @@ presented :: proc(engine: ^Engine) -> (argb: []u32, w, h: int, seq: u64, ok: boo
 		return nil, 0, 0, 0, false
 	}
 	return slot.argb[:], slot.w, slot.h, slot.seq, true
+}
+
+presented_texture :: proc(engine: ^Engine) -> (texture: rawptr, key: u64, w, h: int, ok: bool) {
+	sync.lock(&engine.mutex)
+	defer sync.unlock(&engine.mutex)
+	if !engine.presented_valid || engine.queue.presenting < 0 {
+		return nil, 0, 0, 0, false
+	}
+	slot := &engine.slots[engine.queue.presenting]
+	if !slot.texture_valid || slot.texture == nil ||
+	   slot.texture_w != slot.w || slot.texture_h != slot.h {
+		return nil, 0, 0, 0, false
+	}
+	return slot.texture, slot.texture_key, slot.w, slot.h, true
 }
 
 presented_time :: proc(engine: ^Engine) -> f64 {
@@ -950,7 +980,8 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	}
 
 	read_start := time.tick_now()
-	pts, dur, read_ok := read_reader(engine, engine.slots[slot_index].argb[:])
+	prepare_slot_texture(engine, &engine.slots[slot_index])
+	pts, dur, read_ok := read_reader(engine, &engine.slots[slot_index])
 	elapsed_ms := time.duration_milliseconds(time.tick_since(read_start))
 	if !read_ok {
 		info := reader_info(engine)
@@ -1164,11 +1195,45 @@ seek_reader :: proc(engine: ^Engine, seconds: f64) -> bool {
 	return engine.reader.seek(engine.reader.data, seconds)
 }
 
-read_reader :: proc(engine: ^Engine, dst: []u32) -> (pts, dur: i64, ok: bool) {
+read_reader :: proc(engine: ^Engine, slot: ^Slot) -> (pts, dur: i64, ok: bool) {
+	if engine.hooks.texture_create != nil {
+		if slot.texture == nil || engine.reader.read_texture == nil {
+			slot.texture_valid = false
+			return 0, 0, false
+		}
+		pts, dur, ok = engine.reader.read_texture(engine.reader.data, slot.argb[:], slot.texture)
+		slot.texture_valid = ok
+		return
+	}
+	slot.texture_valid = false
 	if engine.reader.read == nil {
 		return 0, 0, false
 	}
-	return engine.reader.read(engine.reader.data, dst)
+	return engine.reader.read(engine.reader.data, slot.argb[:])
+}
+
+prepare_slot_texture :: proc(engine: ^Engine, slot: ^Slot) {
+	if engine.hooks.texture_create == nil {
+		return
+	}
+	if slot.texture != nil && slot.texture_w == engine.out_w && slot.texture_h == engine.out_h {
+		return
+	}
+	if slot.texture != nil {
+		if engine.hooks.texture_destroy != nil {
+			engine.hooks.texture_destroy(slot.texture, slot.texture_key)
+		}
+		slot.texture = nil
+	}
+	slot.texture = engine.hooks.texture_create(engine.out_w, engine.out_h)
+	slot.texture_valid = false
+	if slot.texture == nil {
+		return
+	}
+	engine.texture_next_key += 1
+	slot.texture_key = engine.texture_next_key
+	slot.texture_w = engine.out_w
+	slot.texture_h = engine.out_h
 }
 
 // ---------------------------------------------------------------------------

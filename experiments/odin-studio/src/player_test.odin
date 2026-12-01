@@ -110,16 +110,7 @@ run_player_seek_test :: proc(
 }
 
 player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
-	start := time.now()
-	for time.duration_milliseconds(time.since(start)) < f64(timeout_ms) {
-		if bui.BK_window_gpu(win) != 0 {
-			return true
-		}
-		_ = bui.BK_window_pump()
-		bui.BK_window_render_now(win)
-		time.sleep(10 * time.Millisecond)
-	}
-	return bui.BK_window_gpu(win) != 0
+	return window_wait_gpu(win, timeout_ms)
 }
 
 player_media_ready :: proc() -> bool {
@@ -221,11 +212,12 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			audio_ms = abs(audio_position - audio_elapsed) * 1000
 		}
 		fmt.printf(
-			"player-test frames=%d fps=%.1f calls=%d draws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f playhead=%.3f audioPending=%v audioActive=%v audioPos=%.3f\n",
+			"player-test frames=%d fps=%.1f calls=%d draws=%d gpuDraws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f playhead=%.3f audioPending=%v audioActive=%v audioPos=%.3f\n",
 			stats.frames,
 			fps,
 			player.frame_calls,
 			player.draw_calls,
+			player.gpu_draws,
 			stats.interval[0],
 			stats.interval[1],
 			stats.interval[2],
@@ -287,6 +279,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("expected_fps", expected_fps)
 		harness.test_metric("fps_ratio", fps_ratio)
 		harness.test_metric("frames", presented)
+		harness.test_metric("gpu_draws", f64(player.gpu_draws))
 		harness.test_metric("drops", dropped)
 		harness.test_metric("drop_pct", drop_pct)
 		harness.test_metric("interval_p50_ms", stats.interval[0])

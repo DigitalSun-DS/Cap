@@ -31,6 +31,26 @@ test_encoder_names_round_trip :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_capture_encoder_kind_allows_hardware_only :: proc(t: ^testing.T) {
+	for kind in ([]Encoder_Kind{.NVENC, .QSV, .AMF}) {
+		testing.expectf(t, capture_encoder_kind(kind), "%s is a capture encoder", encoder_kind_name(kind))
+	}
+	for kind in ([]Encoder_Kind{.Auto, .MF, .X264}) {
+		testing.expectf(t, !capture_encoder_kind(kind), "%s is not a capture encoder", encoder_kind_name(kind))
+	}
+}
+
+@(test)
+test_capture_override_names_reject_software :: proc(t: ^testing.T) {
+	for name in ([]string{"nvenc", "h264_nvenc", "qsv", "h264_qsv", "amf", "h264_amf"}) {
+		testing.expectf(t, capture_encoder_kind(encoder_kind_from_name(name)), "%q is a capture override", name)
+	}
+	for name in ([]string{"x264", "libx264", "mf", "h264_mf", "auto", "nope"}) {
+		testing.expectf(t, !capture_encoder_kind(encoder_kind_from_name(name)), "%q is not a capture override", name)
+	}
+}
+
+@(test)
 test_encoder_codec_names :: proc(t: ^testing.T) {
 	testing.expect(t, encoder_codec_name(.NVENC) == "h264_nvenc", "nvenc codec")
 	testing.expect(t, encoder_codec_name(.QSV) == "h264_qsv", "qsv codec")

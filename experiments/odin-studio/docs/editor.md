@@ -101,7 +101,9 @@ plan and owns the player/audio calls.
 2. The worker decodes sequentially into five preallocated slots (one presenting,
    four queued) at up to 1280x720. `player_state.Queue` owns the order, free list,
    presenting slot and drain accounting; the worker only reads and writes the
-   slot buffers.
+   slot buffers. Each slot also owns a BGRA8 texture on the decoder's D3D11
+   device; the player draws the presenting slot's texture, so the frame never
+   goes through ARGB on the playback path.
 3. A QPC clock advances at clip speed and is corrected toward the audio device
    position; large jumps above 150 ms snap, while normal audio callback
    quantization is filtered. The UI selects the newest frame at
@@ -145,31 +147,29 @@ The drag, exact-frame acceptance and release-settlement decisions live in
 
 1. the filmstrip is generated per source in the background for trim drags and
    as the first coarse frame when a drag starts;
-2. `decode.odin` supplies one warm Media Foundation source reader per source by
-   default. A D3D11 device manager enables DXVA, the reader outputs RGB32 at the
-   drawn preview size (capped at 1280x720), and a target read packs only the
-   requested frame to ARGB through a staging texture; `decode.odin` converts the
-   delivered frame with `BK_imbuf_from_argb` on the worker. If MF or DXVA is
-   unavailable, a decoded sample is not DXGI-backed, or
-   `CAP_SCRUB_DECODER=ffmpeg` is set, that source uses one FFmpeg `image2pipe`
-   session instead. The MF disable is per file, so a different file retries the
-   hardware path;
+2. `decode.odin` supplies one warm Media Foundation source reader per source.
+   A D3D11 device manager enables DXVA, the reader outputs RGB32 at the drawn
+   preview size (capped at 1280x720), and a target read decodes only the
+   requested frame into a cached BGRA8 texture on the same device. `src/scrub`
+   caches those textures and the overlay draws the pinned one through
+   `BUI_PIXMAP_TEXTURE`. There is no ARGB readback and no FFmpeg scrub fallback:
+   if MF or DXVA is unavailable, or a sample is not DXGI-backed, the source is
+   reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg` is diagnostic-only;
 3. requests are latest-wins. The MF reader keeps a one-sample look-ahead and
-   packs only the requested frame; `src/scrub` caches raw ARGB frames within a
-   64 MB budget (at most 48 frames) by source and frame number, and a request
+   writes only the requested frame; `src/scrub` caches textures by source and
+   frame number, and a request
    within 20 frames of the reader
    position decodes forward instead of seeking. A decode that was superseded
    while in flight is still delivered: the UI now shows the newest decoded frame
    even when the pointer has moved past it, so a fast seek-heavy drag keeps
-   updating instead of freezing until it stops. The FFmpeg fallback prefetches
-   eight frames, caches within the same 64 MB budget, and reuses its stream
-   within 24 frames; only a backward or far jump restarts it;
-4. the exact-frame overlay is a custom node that draws the borrowed `BKImBuf`
-   through a streaming texture (`BUI_raster_image` with `stream` set). It never
-   touches the shared image atlas and never calls `BK_node_set_imbuf`, so a drag
-   frame causes no whole-window relayout and no atlas reset. The decoder owns the
-   delivered imbuf and frees it when the overlay hides or the decoder stops; the
-   overlay only borrows it. The filmstrip image node stays underneath as the
+   updating instead of freezing until it stops. There is no FFmpeg scrub
+   fallback; an unsupported source produces no exact frame;
+4. the exact-frame overlay is a custom node that draws the pinned BGRA8 texture
+   with `BUI_PIXMAP_TEXTURE`. It never touches the shared image atlas and never
+   calls `BK_node_set_imbuf`, so a drag frame causes no whole-window relayout and
+   no atlas reset. The scrub cache owns the texture; the overlay holds a pin
+   until the next frame replaces it, and `BUI_image_forget` frees the previous
+   key. The filmstrip image node stays underneath as the
    drag-start placeholder but is never alternated with exact frames on the same
    node (that swap was the flicker);
 5. on release the overlay holds the last exact frame until the player presents

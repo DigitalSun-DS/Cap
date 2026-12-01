@@ -259,3 +259,41 @@ encoder_pick :: proc() -> Encoder_Kind {
 	picked = .X264
 	return picked
 }
+
+capture_encoder_kind :: proc(kind: Encoder_Kind) -> bool {
+	switch kind {
+	case .NVENC, .QSV, .AMF:
+		return true
+	case .Auto, .MF, .X264:
+		return false
+	}
+	return false
+}
+
+encoder_pick_capture :: proc() -> (kind: Encoder_Kind, ok: bool) {
+	@(static) picked: Encoder_Kind
+	@(static) found: bool
+	@(static) known: bool
+	if known {
+		return picked, found
+	}
+	known = true
+
+	if encoder_override != "" {
+		override_kind := encoder_kind_from_name(encoder_override)
+		if capture_encoder_kind(override_kind) && encoder_probe(override_kind) {
+			picked = override_kind
+			found = true
+		}
+		return picked, found
+	}
+
+	for candidate in ([]Encoder_Kind{.NVENC, .QSV, .AMF}) {
+		if encoder_probe(candidate) {
+			picked = candidate
+			found = true
+			return picked, found
+		}
+	}
+	return picked, found
+}

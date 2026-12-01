@@ -94,6 +94,7 @@ BK_EV_GESTURE :: 26
 BUI_PIXMAP_ARGB :: 0
 BUI_PIXMAP_NV12_BT601 :: 1
 BUI_PIXMAP_NV12_BT709 :: 2
+BUI_PIXMAP_TEXTURE :: 3
 
 BKHost :: struct {
 	data:          rawptr,
@@ -112,18 +113,23 @@ BKWindowCallbacks :: struct {
 	on_close: proc "c" (data: rawptr, win: ^BKWindow) -> c.int,
 	on_frame: proc "c" (data: rawptr, win: ^BKWindow),
 	on_focus: proc "c" (data: rawptr, win: ^BKWindow, active: c.int),
+	hit_test: proc "c" (data: rawptr, win: ^BKWindow, x, y: c.int) -> c.int,
 }
 
 BKCustomEvent :: struct {
-	type:    c.int,
-	x, y:    f32,
-	button:  c.int,
-	mods:    c.int,
-	clicks:  c.int,
-	wheel_x: f32,
-	wheel_y: f32,
-	text:    cstring,
-	keysym:  cstring,
+	type:        c.int,
+	x, y:        f32,
+	button:      c.int,
+	mods:        c.int,
+	clicks:      c.int,
+	wheel_x:     f32,
+	wheel_y:     f32,
+	text:        cstring,
+	keysym:      cstring,
+	touch_id:    c.int,
+	touch_phase: c.int,
+	magnify:     f32,
+	rotate:      f32,
 }
 
 BKCustomClass :: struct {
@@ -247,6 +253,9 @@ foreign bui_gpu {
 	BUI_raster_image :: proc "c" (r: ^BuiRaster, x, y, w, h: f32, img: ^BuiPixmap, src: [^]f32, alpha: f32, flags: c.int) ---
 	BUI_raster_set_clip :: proc "c" (r: ^BuiRaster, x, y, w, h: c.int) ---
 	BUI_raster_is_gpu :: proc "c" (r: ^BuiRaster) -> c.int ---
+	BUI_raster_gpu_device :: proc "c" (r: ^BuiRaster) -> rawptr ---
+	BUI_image_forget :: proc "c" (key: u64) ---
+	BUI_gpu_set_device :: proc "c" (device, ctx: rawptr) ---
 	BUI_gpu_set_default :: proc "c" (on: c.int) ---
 	BUI_gpu_default :: proc "c" () -> c.int ---
 }

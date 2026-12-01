@@ -45,8 +45,10 @@ Editor :: struct {
 	preview_frame:  ^bui.BKNode,
 	scrub_image:    ^bui.BKNode,
 	scrub_frame:    ^bui.BKNode,
-	scrub_ib:       ^bui.BKImBuf,
-	scrub_serial:   u64,
+	scrub_texture:  rawptr,
+	scrub_key:      u64,
+	scrub_frame_w:  int,
+	scrub_frame_h:  int,
 	timeline_node:  ^bui.BKNode,
 	grip_dragging:  bool,
 	grip_press_y:   f32,
@@ -95,7 +97,6 @@ TIMELINE_TRACK_TOP :: 55
 TIMELINE_TRACK_HEIGHT :: 38
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
-SCRUB_STREAM :: u64(0x5343_5255_422D_4652)
 
 editor_duration :: proc() -> f64 {
 	return model.timeline_duration(&editor.timeline)
@@ -136,6 +137,10 @@ editor_reset :: proc() {
 	editor.drag_mode = .None
 	editor.trim = {}
 	editor.scrub = {}
+	editor.scrub_texture = nil
+	editor.scrub_key = 0
+	editor.scrub_frame_w = 0
+	editor.scrub_frame_h = 0
 	editor.scrub_time = 0
 	editor.grip_dragging = false
 	editor.grip_press_y = 0
@@ -177,7 +182,6 @@ editor_unload :: proc() {
 	}
 	player_hold_clock(false)
 	preview_audio_stop()
-	editor.scrub_ib = nil
 	decode_release_frame()
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)

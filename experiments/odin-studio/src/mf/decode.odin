@@ -213,6 +213,7 @@ foreign mfreadwrite {
 
 MFMediaType_Video := GUID{0x73646976, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 MFVideoFormat_RGB32 := GUID{0x00000016, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+MFVideoFormat_NV12 := GUID{0x3231564E, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 
 MF_MT_MAJOR_TYPE := GUID{0x48EBA18E, 0xF8C9, 0x4687, {0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F}}
 MF_MT_SUBTYPE := GUID{0xF7E34C9A, 0x42E8, 0x4714, {0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5}}
@@ -260,7 +261,9 @@ Reader :: struct {
 	error:          bool,
 	seeks:          int,
 	unsupported:    bool,
+	argb_out:       bool,
 	staging:        Staging,
+	gpu:            Gpu_Output,
 }
 
 Info :: struct {
@@ -286,6 +289,8 @@ info :: proc(r: ^Reader) -> Info {
 
 d3d_device: ^d3d11.IDevice
 d3d_context: ^d3d11.IDeviceContext
+d3d_video_device: ^d3d11.IVideoDevice
+d3d_video_context: ^d3d11.IVideoContext
 d3d_manager: ^IMFDXGIDeviceManager
 d3d_attempted: bool
 // The immediate context is shared by the player, staging and scrub readers.
@@ -317,17 +322,19 @@ init_d3d :: proc() -> bool {
 	requested_index := adapter_override
 	if requested_index >= 0 {
 		raw_factory: rawptr
-		if succeeded(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, &raw_factory)) {
-			factory := cast(^dxgi.IFactory1)raw_factory
-			defer _ = factory->Release()
-			if succeeded(factory->EnumAdapters1(u32(requested_index), &adapter_selected)) {
-				adapter = cast(^dxgi.IAdapter)adapter_selected
-				driver = .UNKNOWN
-			}
+		if !succeeded(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, &raw_factory)) {
+			fmt.eprintln("mf: adapter", requested_index, "cannot be enumerated")
+			return false
 		}
-		if adapter_selected == nil {
-			fmt.eprintln("mf: adapter", requested_index, "is unavailable; using the default adapter")
+		factory := cast(^dxgi.IFactory1)raw_factory
+		defer _ = factory->Release()
+		if !succeeded(factory->EnumAdapters1(u32(requested_index), &adapter_selected)) ||
+		   adapter_selected == nil {
+			fmt.eprintln("mf: adapter", requested_index, "is unavailable")
+			return false
 		}
+		adapter = cast(^dxgi.IAdapter)adapter_selected
+		driver = .UNKNOWN
 	}
 	defer if adapter_selected != nil {
 		_ = adapter_selected->Release()
@@ -373,6 +380,15 @@ init_d3d :: proc() -> bool {
 		_ = mt->Release()
 	}
 
+	raw_video_device: rawptr
+	if succeeded(device->QueryInterface(d3d11.IVideoDevice_UUID, &raw_video_device)) {
+		d3d_video_device = cast(^d3d11.IVideoDevice)raw_video_device
+	}
+	raw_video_context: rawptr
+	if succeeded(device_context->QueryInterface(d3d11.IVideoContext_UUID, &raw_video_context)) {
+		d3d_video_context = cast(^d3d11.IVideoContext)raw_video_context
+	}
+
 	manager: ^IMFDXGIDeviceManager
 	token: u32
 	hr = MFCreateDXGIDeviceManager(&token, &manager)
@@ -396,6 +412,19 @@ init_d3d :: proc() -> bool {
 }
 
 shutdown_d3d :: proc() {
+	if d3d_video_context != nil {
+		_ = d3d_video_context->Release()
+		d3d_video_context = nil
+	}
+	if d3d_video_device != nil {
+		_ = d3d_video_device->Release()
+		d3d_video_device = nil
+	}
+	if device3 != nil {
+		_ = device3->Release()
+		device3 = nil
+	}
+	device3_attempted = false
 	if d3d_manager != nil {
 		_ = d3d_manager->Release()
 		d3d_manager = nil
@@ -470,6 +499,7 @@ release_sample :: proc(sample: ^^IMFSample) {
 close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
+	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
 		r.staging.tex = nil
@@ -482,6 +512,14 @@ close :: proc(r: ^Reader) {
 }
 
 open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
+	return open_subtype(r, path, out_w, MFVideoFormat_RGB32)
+}
+
+open_nv12 :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
+	return open_subtype(r, path, out_w, MFVideoFormat_NV12)
+}
+
+open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok: bool, err: string) {
 	r^ = {}
 	if d3d_manager == nil {
 		return false, fmt.aprintf("DXVA is unavailable")
@@ -567,8 +605,10 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 		close(r)
 		return false, fmt.aprintf("MFCreateMediaType: 0x%x", u32(hr))
 	}
+	r.argb_out = subtype == MFVideoFormat_RGB32
+	st: GUID = subtype
 	mt->SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-	mt->SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+	mt->SetGUID(&MF_MT_SUBTYPE, &st)
 	mt->SetUINT64(&MF_MT_FRAME_SIZE, (u64(r.out_w) << 32) | u64(r.out_h))
 	mt->SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (u64(1) << 32) | 1)
 	mt->SetUINT32(&MF_MT_INTERLACE_MODE, 2)
@@ -576,7 +616,7 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	mt->Release()
 	if !succeeded(hr) {
 		close(r)
-		return false, fmt.aprintf("RGB32 output type rejected: 0x%x", u32(hr))
+		return false, fmt.aprintf("output type rejected: 0x%x", u32(hr))
 	}
 
 	duration: PROPVARIANT
@@ -641,6 +681,32 @@ mapped_row :: #force_inline proc(mapped: ^d3d11.MAPPED_SUBRESOURCE, row: int) ->
 	))
 }
 
+dxgi_texture :: proc(sample: ^IMFSample) -> (tex: ^d3d11.ITexture2D, sub: u32, result: Readback_Result) {
+	buffer: ^IMFMediaBuffer
+	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
+		return nil, 0, .Failed
+	}
+	defer buffer->Release()
+
+	raw_dxgi: rawptr
+	if !succeeded(buffer->QueryInterface(&IID_IMFDXGIBuffer, &raw_dxgi)) {
+		return nil, 0, .Not_Hardware
+	}
+	dxgi_buffer := cast(^IMFDXGIBuffer)raw_dxgi
+	defer dxgi_buffer->Release()
+
+	raw_tex: rawptr
+	if !succeeded(dxgi_buffer->GetResource(&IID_ID3D11Texture2D, &raw_tex)) {
+		return nil, 0, .Failed
+	}
+	tex = cast(^d3d11.ITexture2D)raw_tex
+	if !succeeded(dxgi_buffer->GetSubresourceIndex(&sub)) {
+		_ = tex->Release()
+		return nil, 0, .Failed
+	}
+	return tex, sub, .Ok
+}
+
 readback_dxgi :: proc(
 	r: ^Reader,
 	sample: ^IMFSample,
@@ -650,26 +716,28 @@ readback_dxgi :: proc(
 	if d3d_device == nil || d3d_context == nil {
 		return .Failed
 	}
-	buffer: ^IMFMediaBuffer
-	if !succeeded(sample->GetBufferByIndex(0, &buffer)) {
+	if !r.argb_out {
 		return .Failed
 	}
-	defer buffer->Release()
-
-	raw_dxgi: rawptr
-	if !succeeded(buffer->QueryInterface(&IID_IMFDXGIBuffer, &raw_dxgi)) {
-		return .Not_Hardware
+	tex, sub, result := dxgi_texture(sample)
+	if result != .Ok {
+		return result
 	}
-	dxgi_buffer := cast(^IMFDXGIBuffer)raw_dxgi
-	defer dxgi_buffer->Release()
-
-	raw_tex: rawptr
-	if !succeeded(dxgi_buffer->GetResource(&IID_ID3D11Texture2D, &raw_tex)) {
-		return .Failed
-	}
-	tex := cast(^d3d11.ITexture2D)raw_tex
 	defer tex->Release()
 
+	desc: d3d11.TEXTURE2D_DESC
+	tex->GetDesc(&desc)
+	probe_hardware_desc(r, tex, sub)
+	return texture_argb(r, tex, sub, dst, width, height)
+}
+
+texture_argb :: proc(
+	r: ^Reader,
+	tex: ^d3d11.ITexture2D,
+	sub: u32,
+	dst: rawptr,
+	width, height: int,
+) -> Readback_Result {
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
 
@@ -697,10 +765,6 @@ readback_dxgi :: proc(
 		r.staging.format = desc.Format
 	}
 
-	sub: u32
-	if !succeeded(dxgi_buffer->GetSubresourceIndex(&sub)) {
-		return .Failed
-	}
 	sync.lock(&d3d_context_mutex)
 	defer sync.unlock(&d3d_context_mutex)
 	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
@@ -860,14 +924,13 @@ read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, du
 	return 0, 0, false
 }
 
-read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool) {
-	if r.reader == nil || len(dst) < int(r.out_w) * int(r.out_h) {
-		return 0, 0, false
+next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool) {
+	if r.reader == nil {
+		return nil, 0, 0, false
 	}
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64
-		sample: ^IMFSample
 		hr := r.reader->ReadSample(
 			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 			0,
@@ -879,24 +942,24 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		if !succeeded(hr) {
 			r.eos = true
 			r.error = true
-			return 0, 0, false
+			return nil, 0, 0, false
 		}
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			release_sample(&sample)
 			r.eos = true
 			r.error = true
-			return 0, 0, false
+			return nil, 0, 0, false
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
 			release_sample(&sample)
 			r.eos = true
-			return 0, 0, false
+			return nil, 0, 0, false
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
 			if !check_output_size(r) {
 				release_sample(&sample)
 				r.error = true
-				return 0, 0, false
+				return nil, 0, 0, false
 			}
 		}
 		if flags & MF_SOURCE_READERF_STREAMTICK != 0 || sample == nil {
@@ -907,27 +970,37 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 		if !succeeded(sample->GetSampleTime(&actual)) {
 			sample->Release()
 			r.error = true
-			return 0, 0, false
+			return nil, 0, 0, false
 		}
 		r.position = actual
-		readback := readback_dxgi(
-			r,
-			sample,
-			cast(rawptr)raw_data(dst),
-			int(r.out_w),
-			int(r.out_h),
-		)
-		if readback != .Ok {
-			sample->Release()
-			r.error = true
-			return 0, 0, false
+		duration: i64
+		if succeeded(sample->GetSampleDuration(&duration)) {
+			return sample, actual, duration, true
 		}
-		sample_duration: i64
-		if succeeded(sample->GetSampleDuration(&sample_duration)) {
-			dur = sample_duration
-		}
-		sample->Release()
-		return actual, dur, true
+		return sample, actual, 0, true
 	}
-	return 0, 0, false
+	return nil, 0, 0, false
+}
+
+read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool) {
+	if r.reader == nil || len(dst) < int(r.out_w) * int(r.out_h) {
+		return 0, 0, false
+	}
+	sample, actual, duration, found := next_sample(r)
+	if !found {
+		return 0, 0, false
+	}
+	readback := readback_dxgi(
+		r,
+		sample,
+		cast(rawptr)raw_data(dst),
+		int(r.out_w),
+		int(r.out_h),
+	)
+	sample->Release()
+	if readback != .Ok {
+		r.error = true
+		return 0, 0, false
+	}
+	return actual, duration, true
 }

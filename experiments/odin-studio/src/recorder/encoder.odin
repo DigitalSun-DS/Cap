@@ -14,6 +14,13 @@ encoder_kind_name :: ffmpeg.encoder_kind_name
 
 ENCODER_WAIT_TIMEOUT :: 30 * time.Second
 
+CAPTURE_ENCODER_ERROR :: "no hardware H.264 encoder (NVENC, Quick Sync or AMF); software capture is not supported"
+
+capture_encoder_available :: proc() -> bool {
+	_, ok := ffmpeg.encoder_pick_capture()
+	return ok
+}
+
 Encoder :: struct {
 	process:    child.Child,
 	stdin:      ^os2.File,
@@ -46,7 +53,16 @@ encoder_start :: proc(
 	}
 	codec := kind
 	if codec == .Auto {
-		codec = ffmpeg.encoder_pick()
+		picked, ok := ffmpeg.encoder_pick_capture()
+		if !ok {
+			return {}, CAPTURE_ENCODER_ERROR
+		}
+		codec = picked
+	} else if !ffmpeg.capture_encoder_kind(codec) {
+		return {}, fmt.tprintf(
+			"capture requires a hardware H.264 encoder (NVENC, Quick Sync or AMF); %s is not supported for capture",
+			encoder_kind_name(codec),
+		)
 	}
 
 	log_path := fmt.aprintf("%s.log", path)

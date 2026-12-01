@@ -7,7 +7,7 @@ change the Rust desktop app; it adds a parallel implementation under
 
 ## Status
 
-- **M0** — `bui_kit` (vendored BUI v0.5.1) links into an Odin binary; static
+- **M0** — `bui_kit` (vendored BUI v0.6.0) links into an Odin binary; static
   MSVC CRT.
 - **M1** — native Win32 window, BUI context, host callbacks, timer.
 - **Capture** — display, window and area sources.
@@ -17,14 +17,14 @@ change the Rust desktop app; it adds a parallel implementation under
     or a DXGI screen-region crop when **Follow window** is off.
   - Source picker for monitors and top-level windows, Refresh, and a
     full-screen layered area selector with a live size label.
-  - FFmpeg hardware H.264 selection (NVENC/QSV/AMF/MF, x264 fallback), quality
-    cap, one-second GOPs, CFR pacing, microphone and optional system audio with
-    AAC mux. Capture feeds a bounded frame queue with a dedicated encoder
-    worker, so an encoder stall does not stall capture; mic/loopback start
-    offsets are aligned from their first callbacks.
+  - FFmpeg hardware H.264 capture (NVENC/QSV/AMF only; x264 is export/diagnostic
+    only), quality cap, one-second GOPs, CFR pacing, microphone and optional
+    system audio with AAC mux. Capture feeds a bounded frame queue with a
+    dedicated encoder worker, so an encoder stall does not stall capture;
+    mic/loopback start offsets are aligned from their first callbacks.
 - **Editor** — multi-clip timeline with source-range clips, trimming, split,
   delete, undo/redo, speed presets, a JPEG filmstrip plus warm MF/DXVA
-  exact-frame scrub cache (FFmpeg fallback), preview audio for embedded tracks,
+  exact-frame scrub texture cache (no CPU readback), preview audio for embedded tracks,
   zoom/Fit, Play/Pause, project save/open (`.capodin.json`), opening Rust Cap
   project directories (`recording-meta.json` plus an optional
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
@@ -35,9 +35,10 @@ change the Rust desktop app; it adds a parallel implementation under
   side; preview follows the audio clock through play, pause and those cuts.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
-  forces an encoder; `CAP_EXPORT_BPP` (for example `0.12`) targets a
-  bits-per-pixel bitrate like Rust's quality presets instead of the CQ/CRF
-  default.
+  forces an encoder; export may use x264, while capture accepts only NVENC,
+  Quick Sync or AMF and reports an error otherwise. `CAP_EXPORT_BPP` (for example
+  `0.12`) targets a bits-per-pixel bitrate like Rust's quality presets instead of
+  the CQ/CRF default.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
   `--run-suite` and `--all-tiers` are the machine interface; the app binary
@@ -82,24 +83,26 @@ reader reopen. Preview video is a custom BUI node (`src/player.odin`):
 MF/DXVA sequential decode at up to 1280x720, four decode-ahead frames, and a
 smooth audio-mastered clock that corrects toward the audio device position. It
 requires BUI's GPU renderer; the CPU raster is not used for 1080p60 playback.
-The current MF path stages each DXGI surface through the CPU, so decode costs
-more than Rust's; NV12 texture import is the next step. Sources that MF rejects
-at open or on a read error fall back to the FFmpeg preview source (end of stream
-does not count as a failure): one `image2pipe` PPM stream at the drawn width,
-shared by the player and the tier-1 `decode-ffmpeg` / `player-engine` /
-`scrub-engine` rows.
+The player samples a BGRA8 slot texture on the shared D3D11 device
+(`BUI_PIXMAP_TEXTURE`), so playback has no CPU readback: MF's RGB32 sample is
+already a single-slice texture with `SHADER_RESOURCE`, and a
+`VideoProcessorBlt` converts it into the slot. Exact-frame scrubbing uses the
+same pattern: the scrub service caches BGRA8 textures and the overlay draws the
+pinned one through `BUI_PIXMAP_TEXTURE`. Sources that MF rejects at open or on a
+read error are reported as unsupported: there is no FFmpeg preview fallback. The tier-1 `decode-ffmpeg` / `scrub-engine`
+rows are diagnostics of the offline PPM source, not an app path.
 `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
-device and logs the chosen adapter; `CAP_PLAYER_STAGE=0` disables the second
-staged reader for diagnosis. Output/mic/system devices are enumerated and
-persisted in `%APPDATA%\CapOdin\settings.json`.
+device; an unavailable index is a startup error. `CAP_PLAYER_STAGE=0` disables
+the second staged reader for diagnosis. Output/mic/system devices are enumerated
+and persisted in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
-reader per source with DXVA decode at the drawn preview size (up to 1280x720)
-and a D3D11 staging readback; `src/scrub` caches raw ARGB frames and a target
-read packs only the requested frame, so region seeks are bounded by GOP preroll
-and DXVA setup. A non-DXGI sample or a missing DXVA device is treated as
-unsupported, logged once per file, and that source uses one persistent FFmpeg
-`image2pipe` session; a different file retries the hardware path.
-`CAP_SCRUB_DECODER=ffmpeg` forces the FFmpeg path. Frozen scrub, player and
+reader per source with DXVA decode at the drawn preview size (up to 1280x720),
+decoding the requested frame into a BGRA8 texture on the shared D3D11 device.
+`src/scrub` caches those textures, and the overlay draws the pinned one through
+`BUI_PIXMAP_TEXTURE`; region seeks are bounded by GOP preroll and DXVA setup.
+There is no ARGB readback and no FFmpeg scrub fallback: a non-DXGI sample or a
+missing DXVA device is reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg` is
+diagnostic-only and is reported, not obeyed. Frozen scrub, player and
 export measurements live in [`docs/performance.md`](docs/performance.md).
 `--render-test` is the visual regression: it needs the app binary and a working
 D3D11 raster but no window, and its committed goldens are per machine and raster
@@ -121,6 +124,10 @@ Requirements:
 - Odin (tested with `dev-2025-12-nightly`)
 - CMake ≥ 3.20
 - Visual Studio Build Tools (MSVC, x64)
+- A Direct3D 11 GPU with hardware video decode and a video processor (the app
+  exits with a diagnostic rather than starting on a software preview path)
+- A hardware H.264 encoder (NVENC, Quick Sync or AMF) for capture; export can
+  use x264
 - Windows 10 1903+ for Windows Graphics Capture
 - FFmpeg + ffprobe (beside the executable, under `target/ffmpeg/bin`, or set
   `CAP_FFMPEG` / `CAP_FFPROBE`)
@@ -238,7 +245,7 @@ Remove-Item Env:CAP_MF_ADAPTER
 .\.build\cap-studio.exe --audio-output "Speakers" --mic-device "Microphone"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
-$env:CAP_SCRUB_DECODER="ffmpeg"  # force the FFmpeg fallback for comparison
+$env:CAP_SCRUB_DECODER="ffmpeg"  # diagnostic only; exact frames stay on MF
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
 .\.build\cap-studio.exe --system-audio-test
 $env:CAP_RECORD_ENCODER_STALL_MS="1000"  # one induced encoder stall
@@ -355,8 +362,10 @@ comparison, `cut-project.capodin.json` and the fast
 `cut-tiny-project.capodin.json`) and refreshes `scripts/fixtures.manifest.json`;
 `-Verify` checks them without writing.
 
-The MF scrub and decode-compare checks require DXVA; a silent fallback to
-FFmpeg fails the MF run. The A/V check needs a source with audio. Decode and
+The MF scrub and decode-compare checks require DXVA. Preview and scrub are
+hardware-only now, so a software path is not a fallback but a failure; the
+`decode-ffmpeg`/`scrub-engine` rows exercise the PPM source as offline
+diagnostics. The A/V check needs a source with audio. Decode and
 scrub checks always use `-Fixture`; `-CapProject` feeds the player/seek/A/V
 checks and the Cap import check, while export uses `-OpenProject` or
 `-Fixture`. `-SkipBuild` verifies the recorded build mode and that no `src`
@@ -365,13 +374,15 @@ exe. The harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the
 checks; the FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
 Set `CAP_BUILD_DIR` to build into a per-agent directory instead of `.build`.
 
-BUI is a submodule pinned to tag `v0.5.1` and used unmodified. The build copies
+BUI is a submodule pinned to tag `v0.6.0` and kept unmodified. The build copies
 `bui_kit.lib` / `bui_gpu.lib` / `bui_core.lib` into `src/lib/` (gitignored) from
-`.build/bui/`, then caches them under `.build/lib-cache/<bui-commit>/` (override
-with `CAP_BUI_LIB_DIR`). A fresh worktree or a cleaned `src/lib` restores the
-libs from that cache instead of rebuilding the BUI kit; `-Rebuild` bypasses it.
-`src/lib/.bui-key` records the commit the libs came from; `-OdinOnly` refuses a
-stale stamp instead of linking mismatched libs.
+`.build/bui/`, then caches them under `.build/lib-cache/<bui-commit>-<patch-hash>/`
+(override with `CAP_BUI_LIB_DIR`). The tracked delta in `patches/bui` is applied
+to a throwaway git worktree of the pinned commit under `.build/bui-src/`; the
+submodule stays clean. A fresh worktree or a cleaned `src/lib` restores the libs
+from that cache instead of rebuilding the BUI kit; `-Rebuild` bypasses it.
+`src/lib/.bui-key` records the commit and patch hash the libs came from;
+`-OdinOnly` refuses a stale stamp instead of linking mismatched libs.
 
 ## Layout
 
@@ -419,7 +430,8 @@ tools/headless/        tier 0-1 entry point, no BUI or win32
 tools/bench/           BUI-free scrub benchmark entry point
 tools/gen-aggregate/   regenerates tools/test-all/aggregate.odin from the registry
 tools/test-all/        one -all-packages build of every pure suite
-vendor/bui             BUI, pinned v0.5.1
+vendor/bui             BUI, pinned v0.6.0; patches/bui is the tracked delta
+patches/bui            host-device and external-texture patch applied by build.ps1
 docs/                  testing.md (the loop), architecture.md (design),
                        editor.md, capture.md, rust-parity.md, performance.md
 ```

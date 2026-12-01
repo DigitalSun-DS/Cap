@@ -21,8 +21,9 @@ The short version:
   window** toggle can be turned off to record the window's screen region
   through DXGI instead.
 - **Cursor** is part of WGC window capture; for DXGI it is composited with GDI.
-- **Encoder** is FFmpeg over a raw BGRA pipe, preferring hardware H.264
-  (NVENC, QSV, AMF, MF) with x264 fallback. Keyframes are every second.
+- **Encoder** is FFmpeg over a raw BGRA pipe. Capture requires a hardware H.264
+  encoder (NVENC, Quick Sync or AMF) and fails with a clear error if none is
+  available; x264 is export/diagnostic only. Keyframes are every second.
 - **Audio** is microphone plus optional system audio: miniaudio capture → WAV →
   AAC mux. System audio uses WASAPI loopback with a silent playback keepalive.
   Selected capture/playback devices are persisted in
@@ -104,17 +105,21 @@ the audio clock and advances at clip boundaries.
 Preview video is a custom BUI node (`player.odin`) over `src/playback_engine`.
 The engine owns the slot queue, the open/seek/read pump, staging and the smooth
 clock; it reads through a small `media.Source` port so a test can drive it with a
-fake reader and an explicit clock. `player.odin` supplies the adapters, the
-BUI frame draw and the thread hooks. The adapter is a `media.Fallback`: the MF
-adapter is tried first, and a file it rejects at open or a read error (end of
-stream is not an error) falls through to `src/media_ffmpeg`'s PPM `image2pipe`
-source at the same position.
-The fallback mask is per file, so one unsupported file does not downgrade later
-ones. Both adapters are BUI-free; the MF wrapper validates one frame at open so
-the engine sizes its slots from the adapter that actually works. The engine
-queues four decoded frames, advances the clock at clip speed and corrects it
-toward the audio device position. A seek repositions the reader and drains to
-the requested frame off the render thread.
+fake reader and an explicit clock. A source may implement `read_texture`; the
+engine then gives each slot its own BGRA8 texture on the decoder's D3D11 device
+and marks the slot GPU-presentable only when the read succeeded. `player.odin`
+supplies the adapters, the BUI frame draw and the thread hooks. The player's
+source is the MF adapter only; when MF rejects the file or a read fails, the
+source is reported as unsupported. There is no FFmpeg preview fallback:
+`src/media_ffmpeg` and `media.Fallback` remain for offline diagnostics and
+tests. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
+processor and `SHADER_RESOURCE` support) and on `window_wait_gpu` (BUI's GPU
+raster, bounded); a missing device is a fatal diagnostic, not a CPU preview.
+`CAP_MF_ADAPTER` is a contract: an unavailable index fails startup instead of
+falling back to the default adapter. The engine queues four decoded frames,
+advances the clock at clip speed and corrects it toward the audio device
+position. A seek repositions the reader and drains to the requested frame off
+the render thread.
 The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
 a `src/scrub` service over the same source port for scrubbing. During a drag the
 editor:
@@ -123,18 +128,17 @@ editor:
 2. shows the nearest filmstrip thumb and asks the scrub service for the exact
    source frame at the drawn preview size (up to 1280x720); the newest request
    wins. The default backend is a warm Media Foundation source reader with DXVA
-   hardware decode and a D3D11 staging readback; a bounded cache of raw ARGB
-   frames makes nearby revisits immediate. `decode.odin` converts the delivered
-   frame to a `BKImBuf` for the overlay. If MF or DXVA is unavailable, a
-   persistent FFmpeg `image2pipe` session decodes forward instead;
+   hardware decode; a bounded cache of BGRA8 textures makes nearby revisits
+   immediate. The overlay draws the pinned texture. If MF or DXVA is unavailable,
+   the source is reported as unsupported; there is no FFmpeg scrub fallback;
 3. draws each decoded frame as soon as it lands, even if the pointer has already
    moved past it: the newest frame is always shown, so a fast drag updates at the
    decode rate instead of freezing until the pointer stops. The exact frame is a
-   custom node drawn through a streaming texture, not the shared image atlas, so
+   custom node sampling a texture, not the shared image atlas, so
    it causes no whole-window relayout and no atlas reset per frame. The filmstrip
    stays underneath as the drag-start placeholder; exact frames are never
-   alternated with thumbnails on the same node. The decoder owns the converted
-   imbuf and the overlay borrows it;
+   alternated with thumbnails on the same node. The cache owns the texture and
+   the overlay holds its pin until the next frame replaces it;
 4. updates the playhead/labels immediately;
 5. on release holds the last exact frame until one exact `player_show` seek
    presents the final position (250 ms bound), then shows the player again and
@@ -206,20 +210,18 @@ describes behaviour, caps and the design trade-offs behind them.
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11
   device plus `IMFDXGIDeviceManager` enables DXVA; the reader outputs RGB32 at
-  the drawn preview width (up to 1280x720) and the worker reads each DXGI surface
-  through a cached staging texture.
-  A one-sample look-ahead keeps the next frame decoded, and only the requested
-  target frame is packed to ARGB; `src/scrub` caches raw frames by source and
-  frame within a 64 MB budget (at most 48 frames), and `decode.odin` turns the
-  delivered frame into a `BKImBuf` with `BK_imbuf_from_argb` (no PPM round trip).
-  Requests within 20 frames of the reader position decode forward, otherwise
-  `SetCurrentPosition` seeks to the keyframe before the target. The editor decodes
-  at the drawn preview box, so the common window decodes narrower than the
-  1280x720 cap. If MF or DXVA is unavailable, the worker falls back to one
-  persistent FFmpeg PPM stream per source (`-ss`, 8-frame prefetch, 24-frame
-  catch-up, 64 MB cache budget). A request and a ready condition variable wake
-  the worker and waiter directly, so a cached frame is ready immediately. Drag,
-  region-seek and fallback numbers are in [`performance.md`](performance.md).
+  the drawn preview width (up to 1280x720) and the worker decodes each requested
+  target frame into a cached BGRA8 texture on the same device.
+  A one-sample look-ahead keeps the next frame decoded; `src/scrub` caches the
+  textures by source and frame within a 64 MB budget, and the overlay draws the
+  pinned texture through `BUI_PIXMAP_TEXTURE`. There is no ARGB readback and no
+  FFmpeg scrub fallback: a missing device or a non-DXGI sample is reported as
+  unsupported. Requests within 20 frames of the reader position decode forward,
+  otherwise `SetCurrentPosition` seeks to the keyframe before the target. The
+  editor decodes at the drawn preview box, so the common window decodes narrower
+  than the 1280x720 cap. A request and a ready condition variable wake the
+  worker and waiter directly, so a cached frame is ready immediately. Drag and
+  region-seek numbers are in [`performance.md`](performance.md).
   Preview audio uses a separate miniaudio device, opened through `audio_sink`
   (open/start/stop/position and latency), and an FFmpeg PCM stream; the two
   clocks are reconciled periodically rather than sample-locked.
@@ -272,10 +274,11 @@ structural rules.
 `export` reaches FFmpeg only through `ffmpeg` and `child`, so it never links
 BUI, DXGI, Media Foundation or miniaudio, and it consumes
 `model.Timeline`/`scene.Segment` directly instead of mirroring them.
-`media` owns the source port and the fallback selection; `media_ffmpeg` is the
-only FFmpeg source adapter and stays free of BUI and win32. `player.odin` keeps
-only the BUI node, the MF adapter and the thread hooks, `decode.odin` keeps the
-scrub node, MF adapter and imbuf conversion, `preview_audio.odin` keeps the
+`media` owns the source port and the offline/diagnostic fallback selection;
+`media_ffmpeg` is the FFmpeg source adapter for export, thumbnails and
+diagnostics, and stays free of BUI and win32. The player's source is MF only;
+`player.odin` keeps the BUI node, the MF adapter and the thread hooks,
+`decode.odin` keeps the scrub node and MF adapter, `preview_audio.odin` keeps the
 miniaudio adapter over `audio_sink`, and `src/child` is the only
 process-creation site (spawn, read, kill, reap, capture). The recorder's start/stop
 sequence is `src/recorder/session_engine` over a port table; its fake suite covers
@@ -348,13 +351,13 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `history` | undo/redo snapshots |
 | `job` | background job lifecycle and autosave policy |
 | `jsonfile` | atomic JSON write and temp cleanup |
-| `media` | source port, error ownership and fallback selection |
+| `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader and decode adapters |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `model` | timeline model, project JSON and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
-| `playback_engine` | player pump, staged cut, clock and audio-start decisions |
+| `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
@@ -379,6 +382,11 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `suite` | `--run-suite`: row selection, child spawn, timeout, report and `--check-bench` planning |
 | `testargs` | test argument defaults and the gate list |
 | `thumbs` | background JPEG filmstrip |
+
+The BUI host-device and external-texture delta is not a package: it is the
+tracked patch set in `patches/bui`, applied by `build.ps1` to a throwaway
+worktree. `vendor/bui` stays a clean submodule, and the lib key includes the
+patch hash.
 
 `src/build_config.odin` defines `SUITE_ENABLED :: #config(SUITE, false)` and the
 suite code is gated on it: a plain `build.ps1 -NoRun` build has no

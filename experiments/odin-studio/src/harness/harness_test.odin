@@ -46,7 +46,6 @@ test_find_metric_reports_missing_names :: proc(t: ^testing.T) {
 @(test)
 test_runner_name_resolves_variants_to_their_base :: proc(t: ^testing.T) {
 	testing.expect(t, runner_name("scrub") == "scrub", "a base name is unchanged")
-	testing.expect(t, runner_name("scrub-ffmpeg") == "scrub", "an environment variant uses its base runner")
 	testing.expect(t, runner_name("player-perf") == "player", "a perf variant uses its base runner")
 	testing.expect(t, runner_name("av-sync-cut-perf") == "av-sync-cut", "a cut perf variant uses its base runner")
 	testing.expect(t, runner_name("not-a-test") == "not-a-test", "an unknown name is unchanged")
@@ -311,7 +310,7 @@ test_validate_registry_accepts_extra_runner_names :: proc(t: ^testing.T) {
 
 @(test)
 test_validate_registry_skips_variants :: proc(t: ^testing.T) {
-	specs := []Test_Spec{{name = "scrub-ffmpeg", tier = .Hardware, scope = .App}}
+	specs := []Test_Spec{{name = "scrub-perf", tier = .Hardware, scope = .App}}
 	testing.expect(
 		t,
 		registry_problem_count(specs, nil, {.App}) == 0,

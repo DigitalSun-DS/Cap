@@ -1,6 +1,7 @@
 # BUI kit C API — reference notes
 
-Vendored BUI: `vendor/bui` pinned to tag `v0.5.1` (commit `fe71021`).
+Vendored BUI: `vendor/bui` pinned to tag `v0.6.0` (commit `88c27fd6`). The
+local host-device and external-texture delta lives in `patches/bui`; see §10.
 Sources: `kit/include/BUI_kit.h`, `kit/intern/*`, `examples/kit_hello.c`,
 `examples/components_demo.py`, `docs/c-api.md`, `docs/components.md`.
 
@@ -245,3 +246,26 @@ int main(void) {
 8. Panel content lives in `BK_node_child(panel, 0)`.
 9. On Windows, DPI changes call `BK_set_scale` globally.
 10. Pin the release tag; the C API may change in any pre-1.0 release.
+
+## 10. GPU host textures (patched)
+
+The tracked patch in `patches/bui` adds a Direct3D 11 host path:
+
+- `BUI_gpu_set_device(device, context)` before the first raster makes BUI draw
+  on the host's `ID3D11Device` and immediate context. The host keeps its
+  reference; BUI adds its own.
+- `BUI_raster_gpu_device(raster)` returns the device a host texture must be
+  created on (NULL on GL).
+- `BUI_PIXMAP_TEXTURE` is a `BuiPixmap` format: `px` is an
+  `ID3D11Texture2D*` created on that device, `key` is nonzero and names the
+  texture (a new key when it is recreated), and `stream` is 0. The texture is
+  sampled in place; BUI holds a reference while it is registered. Call
+  `BUI_image_forget(key)` when the host destroys it.
+- The output texture needs `D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE`
+  for a `VideoProcessorBlt`, and must be `B8G8R8A8_UNORM`; the decoder's
+  `B8G8R8X8_UNORM` sample satisfies the same sampling path.
+- One device and one immediate context means no keyed mutex: commands are
+  ordered on the context. The host device must already be
+  `ID3D10Multithread::SetMultithreadProtected(TRUE)` when two threads use it.
+- GL keeps the symbols but has no host textures; `BUI_PIXMAP_TEXTURE` draws
+  nothing there.

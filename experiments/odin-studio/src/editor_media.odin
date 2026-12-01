@@ -129,15 +129,12 @@ editor_active_thumbs :: proc() -> ^thumbs.Thumb_Set {
 
 scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
 	context = runtime.default_context()
-	if !editor.scrub_shown || editor.scrub_ib == nil {
+	if !editor.scrub_shown || editor.scrub_texture == nil || editor.scrub_key == 0 {
 		return
 	}
-	width, height: c.int
-	if bui.BK_imbuf_size(editor.scrub_ib, &width, &height) <= 0 || width <= 0 || height <= 0 {
-		return
-	}
-	px := bui.BK_imbuf_pixels(editor.scrub_ib, 0)
-	if px == nil {
+	width := c.int(editor.scrub_frame_w)
+	height := c.int(editor.scrub_frame_h)
+	if width <= 0 || height <= 0 {
 		return
 	}
 	rect: [4]c.int
@@ -158,12 +155,11 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		draw_w = h * aspect
 	}
 	pixmap := bui.BuiPixmap {
-		px = px,
+		px = cast([^]u32)editor.scrub_texture,
 		w = width,
 		h = height,
-		key = editor.scrub_serial,
-		format = bui.BUI_PIXMAP_ARGB,
-		stream = SCRUB_STREAM,
+		key = editor.scrub_key,
+		format = bui.BUI_PIXMAP_TEXTURE,
 	}
 	bui.BUI_raster_image(
 		r,
@@ -178,6 +174,14 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	)
 }
 
+editor_release_scrub_frame :: proc() {
+	editor.scrub_texture = nil
+	editor.scrub_key = 0
+	editor.scrub_frame_w = 0
+	editor.scrub_frame_h = 0
+	decode_release_frame()
+}
+
 editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
 	editor.scrub_frame = node
 	scrub_class = bui.BKCustomClass {
@@ -190,8 +194,7 @@ editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
 
 editor_show_video :: proc() {
 	editor_state.scrub_hide(&editor.scrub)
-	editor.scrub_ib = nil
-	decode_release_frame()
+	editor_release_scrub_frame()
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)

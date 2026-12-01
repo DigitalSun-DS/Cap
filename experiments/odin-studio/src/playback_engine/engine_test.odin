@@ -21,6 +21,8 @@ Fake :: struct {
 	frames:  [dynamic]Fake_Frame,
 	index:   int,
 	fail:    bool,
+	texture_ok: bool,
+	textured:   int,
 }
 
 fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
@@ -73,6 +75,18 @@ fake_close :: proc(data: rawptr) {
 	(cast(^Fake)data).closed += 1
 }
 
+fake_read_texture :: proc(data: rawptr, dst: []u32, _: rawptr) -> (pts, dur: i64, ok: bool) {
+	fake := cast(^Fake)data
+	if !fake.texture_ok {
+		return 0, 0, false
+	}
+	pts, dur, ok = fake_read(data, dst)
+	if ok {
+		fake.textured += 1
+	}
+	return
+}
+
 fake_reader :: proc(fake: ^Fake) -> Reader {
 	return {
 		data = rawptr(fake),
@@ -80,6 +94,7 @@ fake_reader :: proc(fake: ^Fake) -> Reader {
 		info = fake_info,
 		seek = fake_seek,
 		read = fake_read,
+		read_texture = fake_read_texture,
 		close = fake_close,
 	}
 }
@@ -497,4 +512,44 @@ test_engine_reports_both_source_failures :: proc(t: ^testing.T) {
 	testing.expect(t, primary.opened == 1 && secondary.opened == 1, "both backends were tried")
 	testing.expect(t, failed(&engine), "the error latch is set")
 	testing.expect(t, !seek_pending(&engine), "no pending seek is left behind")
+}
+
+SENTINEL_TEXTURE :: rawptr(uintptr(0xB000_0000))
+
+fake_texture_create :: proc(_: int, _: int) -> rawptr {
+	return SENTINEL_TEXTURE
+}
+
+fake_texture_destroy :: proc(_: rawptr, _: u64) {}
+
+@(test)
+test_texture_frames_present_without_argb :: proc(t: ^testing.T) {
+	active := make_fake()
+	active.texture_ok = true
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(1.0 / 30.0))
+	engine: Engine
+	init(
+		&engine,
+		model.DEFAULT_PLAYBACK_CONFIG,
+		1280,
+		true,
+		fake_reader(&active),
+		fake_reader(&staged),
+		{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	texture, key, w, h, ok := presented_texture(&engine)
+	testing.expect(t, ok, "the GPU frame presents")
+	testing.expect(t, texture == SENTINEL_TEXTURE, "the presented texture is the slot texture")
+	testing.expect(t, key != 0, "the texture has a key")
+	testing.expect(t, w == 320 && h == 180, "the texture frame carries its size")
+	testing.expect(t, active.textured == 1, "the frame was read through the texture port")
+	testing.expect(t, active.reads == 1, "the frame was decoded once")
 }

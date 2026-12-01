@@ -64,10 +64,10 @@ run without BUI, MSVC, a GPU or a window.
 - Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
-  includes `decode-ffmpeg` (the FFmpeg source port against a fixture),
-  `player-engine` (the player pump and fallback over that source, with no
-  window or GPU), `scrub-engine` (the scrub cache over the same source,
-  including an open-fallback and a read-fallback case) and
+  includes `decode-ffmpeg` (the FFmpeg source-port diagnostic against a
+  fixture), `player-engine` (the player pump over that diagnostic source, with no
+  window or GPU), `scrub-engine` (the scrub cache's `gpu=false` ARGB diagnostic
+  path; the app's MF scrub path is the texture path) and
   `preview-audio-engine` (the preview audio pump and a prepared cut over the
   real FFmpeg reader with a simulated sink), and `record-engine` (the capture
   and encoder loop over a synthetic frame source and a counting sink, with an
@@ -87,7 +87,8 @@ run without BUI, MSVC, a GPU or a window.
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
   `list-audio-devices` still need a real device, and report `SKIP` instead of a
-  failure when the device is missing. `lifecycle` opens and unloads a project
+  failure when the device is missing. `encode` and `record` need a hardware H.264
+  encoder and also report `SKIP` when none is available. `lifecycle` opens and unloads a project
   repeatedly after a warmup and gates on live media, player, scrub and
   thumbnail resources returning to zero. `ui` dispatches real clicks and
   changes against the built windowless UI: source toggles, record guards with no
@@ -108,10 +109,10 @@ imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
 
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
-  `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `encode`, `mux`,
-  `list-sources`) in about 30 s. It passes `-DenySkips` to the windowless app
-  invocation, so a row that skips there fails the quick gate. Use it before a
-  windowed run.
+  `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `mux`, `list-sources`) in
+  about 30 s. It passes `-DenySkips` to the windowless app invocation, so a row
+  that skips there fails the quick gate. Use it before a windowed run. `encode`
+  and `record` are hardware-tier and stay out of the quick gate.
 - A pure suite is also runnable alone: `odin test src/model`. Use that only to
   isolate a suspected cross-suite collision; the aggregate is one build and one
   process.
@@ -174,9 +175,9 @@ with an actionable message. `-NoBaseline` is the measurement-only probe.
 
 The registry owns the routing. A `TEST_CONFIGS` row with `bench_runner = .Bench`
 runs in the BUI-free `cap-studio-bench.exe`; `.App` rows run in the suite host.
-`scrub` and `scrub-ffmpeg` are the current fast cases; player, export, capture
-engine and the editor drag rows use the suite host. Do not add a per-case
-branch to `bench.ps1`; add or change the registry row.
+`scrub` is the current fast case; player, export, capture engine and the editor
+drag rows use the suite host. Do not add a per-case branch to `bench.ps1`; add or
+change the registry row.
 
 Two baseline files keep the cheap and acceptance scales separate:
 `benchmarks/baseline-default.json` for `-Scale default` (the same rows a plain
@@ -194,7 +195,7 @@ cold-start probe.
 `-Scale perf` selects the acceptance rows (60 s playback, 1080p export, 60-step
 scrub). `-Target suite` forces a bench-target row through the suite host, which
 is how `scrub/app` is measured. Bench-target and suite cases are separate
-baseline keys (`scrub/bench`, `scrub-ffmpeg/bench`, `player/app`, ...) and never
+baseline keys (`scrub/bench`, `player/app`, ...) and never
 compare against each other. A run may not mix bench and suite cases.
 
 `src/bench_report` owns the comparison contract. Its metric table gives each
@@ -268,10 +269,10 @@ source-changing regression for `player-cut`, `av-sync-cut` and `export-cut`; a
 single-fixture run never crosses a source boundary. `tiny_file` is the 2 s
 320x180 clip, so a correctness export does not pay for a 30 s 1080p encode.
 
-`variant_of` re-runs another row's runner with `variant_env`
-(`CAP_SCRUB_DECODER=ffmpeg` for the fallback scrub) or with the measurement
-scale. It is data, not a branch in `check.ps1`. A measurement row reports under
-its base case name, so `-Only player -Perf` still selects it and the summary
+`variant_of` re-runs another row's runner with an optional `variant_env` or with
+the measurement scale. It is data, not a branch in `check.ps1`. A measurement row
+reports under its base case name, so `-Only player -Perf` still selects it and
+the summary
 stays comparable between runs.
 
 `--list-tests --json` is the contract between the registry and the PowerShell
@@ -523,7 +524,7 @@ cap-studio.exe --run-suite --suite-tier 1 --only project,export `
 | `--player-seconds`, `--av-sync-seconds` | threshold placeholders for the perf rows |
 
 Selection reproduces the registry data, not per-case branches: a `variant_of`
-row is appended to its base (for example `scrub-ffmpeg`), and a `perf_scale`
+row is appended to its base (for example `scrub-perf`), and a `perf_scale`
 row replaces its base when `--perf` is set, inheriting the base `desktop` and
 `preferred` flags. `preferred` rows run first. Each row gets `--test <name>`,
 the source argument from its `source` kind, its resolved `args`, and one

@@ -28,6 +28,11 @@ Source :: struct {
 	seek:    proc(data: rawptr, seconds: f64) -> bool,
 	read:    proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool),
 	read_at: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool),
+	// Reads the next frame into a caller-owned GPU texture (a native handle,
+	// opaque here) instead of `dst`. nil, or `ok = false`, when the source
+	// cannot: the caller then reads `dst` on the CPU.
+	read_texture:    proc(data: rawptr, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
+	read_at_texture: proc(data: rawptr, seconds: f64, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
 	eof:     proc(data: rawptr) -> bool,
 	close:   proc(data: rawptr),
 }
@@ -87,6 +92,8 @@ source :: proc(fallback: ^Fallback) -> Source {
 		seek = fallback_seek,
 		read = fallback_read,
 		read_at = fallback_read_at,
+		read_texture = fallback_read_texture,
+		read_at_texture = fallback_read_at_texture,
 		eof = fallback_eof,
 		close = fallback_close,
 	}
@@ -330,6 +337,35 @@ fallback_read_at :: proc(data: rawptr, seconds: f64, dst: []u32) -> (pts, dur: i
 	}
 	if read_at := fallback.sources[fallback.active].read_at; read_at != nil {
 		return read_at(fallback.sources[fallback.active].data, seconds, dst)
+	}
+	return 0, 0, false
+}
+
+fallback_read_texture :: proc(data: rawptr, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool) {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return 0, 0, false
+	}
+	if read := fallback.sources[fallback.active].read_texture; read != nil {
+		return read(fallback.sources[fallback.active].data, dst, texture)
+	}
+	return 0, 0, false
+}
+
+fallback_read_at_texture :: proc(
+	data: rawptr,
+	seconds: f64,
+	dst: []u32,
+	texture: rawptr,
+) -> (pts, dur: i64, ok: bool) {
+	fallback := cast(^Fallback)data
+	if fallback == nil || fallback.active < 0 || fallback.active >= fallback.count {
+		return 0, 0, false
+	}
+	fallback.last_seek = seconds
+	fallback.has_seek = true
+	if read := fallback.sources[fallback.active].read_at_texture; read != nil {
+		return read(fallback.sources[fallback.active].data, seconds, dst, texture)
 	}
 	return 0, 0, false
 }

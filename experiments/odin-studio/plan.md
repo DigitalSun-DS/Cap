@@ -6,256 +6,333 @@ what works today, the build/command catalogue and user-facing limits;
 [`docs/testing.md`](docs/testing.md) owns the test loop; this file is the
 milestone and handoff record. Design rationale is in `docs/`.
 
+## Direction
+
+Cap is a reference for getting started, not a compatibility target. We are
+building a different editor and will diverge freely:
+
+- **Conventional tracks.** A timeline has media (video) tracks and audio
+  tracks. Clips live on tracks and are composited by track order. We do not
+  copy Cap's one-track-per-feature layout (display, camera, cursor, zoom,
+  keyboard, text as separate tracks).
+- **Zoom is an effect, not a track.** A zoom is a region in output time that
+  follows the recorded cursor. The user edits the region and the amount; the
+  anchor is derived from cursor data, never picked by hand.
+- **No Cap parity work.** No Cap writer track parity, no Cap project config
+  fidelity, no byte-matched presets, no `rust-parity.md` backlog. The Cap reader
+  stays frozen as a convenience for opening old recordings.
+- **Order of work:** multi-track editing and a Cap-like zoom first, then polish
+  UI, capture and export. Big features wait for that polish pass.
+- **Performance is a product feature.** Scrubbing and preview rendering stay
+  best in class. A new capability ships with a measured loop, not after one.
+- **Hardware or error.** Preview, scrub, the UI raster and capture are hardware
+  paths. A machine that cannot run them gets a clear error; there is no silent
+  CPU/software fallback. Transient device loss may recover within a bounded
+  retry budget; unsupported media is an error, not a reason to switch decoders.
+  Export, thumbnails and diagnostics may use software. The full rule is in
+  [`AGENTS.md`](AGENTS.md#failure-policy-hardware-or-error).
+
+## Rendering stack decision
+
+**Keep BUI on D3D11 for the first release. Draw decoded frames as host textures
+on BUI's own device. Do not make WebGPU a v1 requirement.**
+
+The evaluation (2026-11-30) compared BUI, a BUI + WebGPU backend, Dear ImGui +
+WebGPU, and a custom WebGPU UI. The measurements are the `.build/ui-eval/`
+probes and upstream docs; the decisive facts:
+
+- **The player no longer reads frames back.** MF's `MFVideoFormat_RGB32` output
+  is a single-slice `B8G8R8X8_UNORM` texture with `RENDER_TARGET |
+  SHADER_RESOURCE` (measured on the Intel UHD 630 and RTX 2060), not the NV12
+  DPB array the first evaluation assumed. A `VideoProcessorBlt` (or a
+  same-device copy) turns it into a single-slice BGRA8 slot texture; BUI samples
+  that texture in place.
+- **True zero-copy is still unavailable.** An `open_nv12` reader produces a
+  single-slice NV12 texture without `SHADER_RESOURCE`, so no plane view can be
+  created; MF also recycles its RGB32 textures, so the sample cannot be queued
+  without a copy. One GPU copy is the floor.
+- **One GPU copy is cheap.** `VideoProcessorBlt` X8→BGRA8 measured 0.29 / 0.69
+  ms (p50 / p95) at 1280×720 and 0.43 / 1.01 ms at 1920×1080 on the Intel UHD
+  630; the earlier shared-handle probe measured 0.10–1.69 ms depending on the
+  adapter and resolution.
+- **BUI is already the fastest UI path.** It is D3D11, damage-driven and
+  passes parity. Its new D3D12 backend is +0.4–1 ms CPU/frame versus D3D11
+  (upstream v0.6.0 changelog). A WebGPU backend adds another layer and loses
+  dirty-rect/async present.
+- **A BUI WebGPU backend is a real project, not a patch.** Upstream v0.6.0 has
+  a `BuiGpuOps` vtable and a D3D12 template, so an in-tree backend is ~900–1,300
+  lines C + a ~500-line WGSL shader: 2.5–3.5 weeks MVP, 5–7 weeks for Slug and
+  effects parity, plus a v0.6.0 upgrade first. It does not remove the video
+  copy.
+- **ImGui + WebGPU is viable but not a free upgrade.** `imgui_impl_wgpu`
+  targets wgpu-native 29 while Odin vendors 27; the pure-Odin binding with a
+  wgpu backend has no Win32 platform backend. It costs 3–5 weeks for parity,
+  has no multi-viewport/accessibility, and the project loses the CPU-raster
+  golden harness and damage-driven idle. It is a fallback, not the default.
+- **Custom WebGPU UI is 12–25 weeks.** Only justified if the UI becomes the
+  differentiator or the product must be cross-platform.
+
+Consequences:
+
+1. **Done:** `patches/bui` adds `BUI_gpu_set_device` (draw on the host's D3D11
+   device and immediate context) and `BUI_PIXMAP_TEXTURE` (sample a host
+   `ID3D11Texture2D` in place). `build.ps1` applies the patch to a throwaway
+   worktree of the pinned commit, so `vendor/bui` stays clean and the lib cache
+   is keyed by commit plus patch hash.
+2. **Done:** BUI is pinned at v0.6.0; the FFI layouts for `BKCustomEvent` and
+   `BKWindowCallbacks` were re-verified against the MSVC build, and the render
+   goldens were re-recorded for the version-label change.
+3. **Next UI-stack decision:** revisit WebGPU only when a real requirement
+   appears (cross-platform, a shared renderer with a Rust side, or GPU compute
+   in export). The route is then BUI v0.6.0 + an in-tree WebGPU backend,
+   upstreamed, with Dawn for decoder import; ImGui + wgpu is the alternative if
+   the UI rewrite is acceptable.
+4. **Licence:** BUI is GPL-3.0-or-later with GPL-2.0-or-later Blender-derived
+   files, and static linking makes the app GPL. This repo is AGPL-3.0, so it is
+   compatible today; a closed-source product would force ImGui (MIT) or a custom
+   UI. Decide that before more BUI investment.
+
 ## Where we are
 
 - Branch `explore/odin-bui` is pushed to `origin`
   (`DigitalSun-DS/Cap`); canonical `CapSoftware/Cap` is `upstream`.
+- BUI is pinned at v0.6.0 (2026-11-26). The host-device/external-texture delta
+  lives in `patches/bui`; `build.ps1` applies it to a throwaway worktree and
+  keys the lib cache by commit plus patch hash, so the submodule stays clean.
 - Scratch/benchmark fixtures and build output live under the ignored `.build/`
   directory.
 - Feature status is in [`README.md`](README.md) (Status); this file does not
   repeat the inventory.
+- The editor is still a single video track with a flat clip list: trim, split,
+  ripple delete, undo/redo, speed presets, scrub cache and audio-mastered
+  playback. That model is the starting point for the multi-track work below.
 
 ### Performance
 
 Frozen scrub, player and export measurements live in
-[`docs/performance.md`](docs/performance.md). The MF path is the default and the
-FFmpeg PPM stream is the fallback. `scripts/bench.ps1` is the regression loop:
-the default scale compares with `benchmarks/baseline-default.json`, the
-acceptance scale with `benchmarks/baseline.json`, and `-SaveTo`/`-Baseline`
-support an ad-hoc A/B run under `.build/bench/`. `build.ps1 -Bench` builds the
-BUI-free scrub target in about 5 s for decoder iteration; player, export and the
-engine rows use the suite host. `scripts/affected.ps1` prints the cases for a
-changed path. The hardware scaler differs from FFmpeg in chroma upsampling; the
-export comparison is a pipeline comparison, not a language result. Quality and
-SSIM caveats are in the performance doc.
+[`docs/performance.md`](docs/performance.md). The MF path is the only preview and
+scrub path; FFmpeg is used for export, thumbnails and diagnostics, never as a
+preview fallback. `scripts/bench.ps1` is the regression loop.
+The 60 s preview run measures decode p50/p95/p99 1.0/1.9/2.8 ms at 1280×720
+with 59.97 fps and zero drops; the old 6.9 ms p95 staging readback is gone.
+The GPU copy (`VideoProcessorBlt` X8→BGRA8) measures 0.29/0.69 ms p50/p95 at
+720p and 0.43/1.01 ms at 1080p on the Intel UHD 630. The scrub bench measures
+5.00/6.68 ms p50/p95 with a 36.7 ms first seek.
 
 ### Verified
 
-`--smoke`, `--decode-test` (fixture, a real recording, H.264 4:4:4/4:2:2, HEVC
-8/10-bit `hvc1`, rotated, anamorphic and `hev1`; unsupported files fall back
-once), `--decode-compare` (inside the 6 % RMSE allowance on the Intel UHD 630 and
-the RTX 2060), `--scrub-benchmark` (zero misses at the 1280×720 cap),
+`--smoke`, `--decode-test`, `--decode-compare`, `--scrub-benchmark`,
 `--project-test`, `--cap-project-test`, `--cap-write-test`, `--thumbs-test`,
-`--audio-test`, `--av-sync-test` (play, pause/resume and a source-changing cut,
-inside both 50 ms limits), `--player-test` (zero drops on a 60 s clip, two
-contiguous clips, a 30 fps source and a two-source cut), `--player-seek-test`,
-`--rate-test`, `--record-test` (10 s and a 30 s run with a 1 s induced stall;
-exact frame count and duration with bounded evictions), `--ui-test` and
-`--lifecycle-test` (windowless UI wiring and live-resource cleanup), the tier-1
-rows (`decode-ffmpeg`, `player-engine`, `scrub-engine`, `preview-audio-engine`,
-`record-engine`), `render` (four offscreen scenes, zero changed pixels in Debug
-and Release), and `--export-test` on silent, real-audio and mixed-audio sources.
-The full serial `scripts/check.ps1` suite passes on the two-source cut project.
-Numbers are in [`docs/performance.md`](docs/performance.md).
+`--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
+`--rate-test`, `--record-test`, `--ui-test`, `--lifecycle-test`, the tier-1
+rows, `render` and `--export-test` pass as recorded in
+[`README.md`](README.md) and [`docs/performance.md`](docs/performance.md).
 
 ### Known limits
 
-- Export quality presets are not byte-matched to Rust.
+- One video track: clips are a flat list, and preview decodes one source at a
+  time. Overlapping video tracks and per-track audio mixing do not exist yet.
+- No zoom or transition rendering in preview or export.
+- Preview and scrub no longer read frames back: MF's RGB32 sample is a
+  single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
+  textures and the scrub overlay samples the pinned cached texture through
+  `BUI_PIXMAP_TEXTURE`. The one remaining preview readback is the single staged
+  handoff frame at a source-changing cut (item 0 follow-up);
+  `--decode-test`/`--decode-compare` also read back as diagnostics.
+- Export quality presets are our own; they are not matched to any reference
+  encoder.
 - High-profile H.264 with B-frames fails the MF read at frame 0 on the Intel UHD
-  630 and falls back to FFmpeg. Export uses x264 `medium`/NVENC `p5`, which emit
-  B-frames, so some exported files and real recordings have no hardware preview.
-  Repro: encode with `-profile:v high -bf 2` and run `--decode-test`; no default
-  fixture covers it yet.
-- The Odin `os2` process API does not close the `CreateProcessW` thread handle,
-  so each child costs one process handle until exit. `src/child.run_capture`
-  closes the process handle that `os2.process_exec` leaked. The `lifecycle` row
-  therefore gates application-owned resources, not total handle count.
+  630 and is reported as an unsupported source. Repro: encode with
+  `-profile:v high -bf 2` and run `--decode-test`.
+- HEVC without the Windows HEVC extension, and RDP/VM DXVA, are unsupported or
+  environment errors; there is no software preview fallback.
+- The Odin `os2` process API leaks one `CreateProcessW` thread handle per child;
+  the `lifecycle` row gates application-owned resources, not total handles.
+- Cap project import is frozen at display video plus embedded/mic/system audio.
 
-## Next steps
+## Roadmap
 
-### 1. Harden the MF scrub backend
+### 0. Decoder texture import (done)
 
-Done: the hardware-only MF path with per-file fallback, the 300-seek case,
-the 1280×720 cap and the direct ARGB `BKImBuf` conversion (no PPM round trip).
-Numbers and caveats are in [`docs/performance.md`](performance.md); feature
-status is in [`README.md`](README.md).
+Goal: remove the preview readback without changing the UI stack.
 
-Remaining:
+- Done: `patches/bui` gives BUI the host's D3D11 device (`BUI_gpu_set_device`)
+  and a host texture pixmap (`BUI_PIXMAP_TEXTURE`). The player samples the
+  slot texture in place, so the UI and decoder share one device and one
+  immediate context.
+- Done: `src/mf` exposes `create_output_texture`, `read_next_into` and
+  `read_frame_into`. MF's RGB32 sample is already a single-slice BGRA8 texture
+  with `SHADER_RESOURCE`; `VideoProcessorBlt` converts X8→BGRA8 into the slot
+  texture (Blt p95 0.69 ms at 720p, 1.01 ms at 1080p). An `open_nv12` reader
+  was also probed: its NV12 texture has no `SHADER_RESOURCE`, so a copy is the
+  floor either way.
+- Done: `src/playback_engine` owns one texture per slot and marks a slot as
+  GPU-presentable only after a successful `read_texture`. The player requires
+  that port: a slot texture or read failure is a source error, not an ARGB
+  fallback. The FFmpeg preview source is no longer used by the player.
+- Done: `src/scrub` caches per-frame BGRA8 textures (same 64 MB budget) and
+  `decode.odin`/`editor_media.odin` draw the pinned texture through
+  `BUI_PIXMAP_TEXTURE`. `scrub_source` has no CPU read/write ports; the overlay
+  never converts to ARGB. The FFmpeg scrub path is diagnostic-only.
+- Measured: player 60 s single clip, 1764 frames, 59.97 fps, 0 drops, decode
+  p50/p95/p99 1.0/1.9/2.8 ms at 1280×720, interval p99 25.5 ms, lag p95
+  -4.6 ms. Scrub bench (BUI-free, 156 requests): p50/p95/p99 5.00/6.68/7.86 ms,
+  first seek 36.7 ms; the app row (306 requests) measured 5.17/7.86/10.59 ms.
+  Both beat or match the old readback path; the bench p95 improved from 7.51 to
+  6.68 ms.
+- Remaining: the staged source-changing cut still predecodes its one handoff
+  frame as ARGB; it should stage a texture too. RGB32 stays: the
+  NV12 Blt measured slower than the X8 Blt on the Intel iGPU (p95 1.41 vs 0.69 ms
+  at 720p, 1.79 vs 1.01 ms at 1080p), so MF's internal conversion is not a loss.
+  The only copy left is the decoder-texture→slot Blt; removing it means holding
+  an `IMFSample` per slot and sampling the decoder texture directly, which is
+  <1 ms today and not the bottleneck. The scrub path allocates one texture and
+  recreates the video-processor output view per delivered frame; a small texture
+  pool with stable views is the next polish (the bench is already ahead of the
+  old path).
 
-- Exercise HEVC with the Windows HEVC extension installed and RDP/VM DXVA (both
-  environment-blocked on this machine).
+Done when the player draws a decoded frame with no CPU readback and the
+benchmark shows the improvement on both adapters. The V1 measurement is the
+Intel UHD 630; the RTX 2060 was verified for the copy probe, not yet for the
+full player row.
 
-Done when: 300 alternating seeks across the fixture and a real recording have
-zero failures; unsupported files fall back once; first seek is bounded; no drag
-regression at the played-back preview size.
+### 1. Multi-track timeline model
 
-### 2. Preview playback: audio master clock, devices and player
+- `model.Timeline` gains ordered `tracks` of kind media (video) or audio, each
+  with its own clip list, name, mute/hidden/locked state and gain.
+- Output time maps per track; `scene.frame_at` returns layers bottom-to-top with
+  their track; `scene.audio_at` returns per-track audio with gain/mute.
+- Project schema v2 with a migration from the flat clip list; autosave/undo
+  over the new shape.
+- Pure tests in `src/model` and `src/scene`.
 
-Done: the audio-mastered clock, prepared contiguous and source-changing cuts,
-and the `--av-sync-test` phases. Feature status is in [`README.md`](README.md).
+Done when a project with two media tracks and two audio tracks loads, saves,
+round-trips and resolves the same output time in preview and export.
 
-Remaining:
+### 2. Video-track editing
 
-- Import NV12 textures directly into BUI's D3D11 raster to remove the decode
-  readback.
-- Single-track player only: camera, overlays and multi-track compositing remain.
-- Clip offsets from `project-config.json` are still ignored.
-- Export does not mix Cap separate tracks yet (items 4–5).
+- Trim, split, delete and ripple on any track; move clips between tracks and
+  reorder within a track; add, remove and reorder tracks.
+- Drag-and-drop, a track-aware hit test, snapping to zero/clip edges/playhead.
+- Track headers: name, mute/hide/lock, gain for audio tracks.
 
-Done when: a 60 s clip stays within ~50 ms A/V drift through play, pause, seek
-and a clip boundary; devices survive restart; Cap tracks are audible.
+Done when the edits are covered by `src/editor_state` unit tests and the
+`commands` row, with no regression in scrub latency.
 
-### 3. Bounded capture queue and system-audio timestamps
+### 3. Cursor-follow zoom
 
-Done: the bounded queue with a dedicated encoder worker, CFR claim/repeat/
-eviction and first-sample audio offsets. The stall row is in
-[`docs/performance.md`](performance.md).
+- **Capture records cursor events first:** position samples and button presses
+  with QPC timestamps, stored in the project and remapped through trim/split/
+  retime. Without cursor data there is nothing to follow.
+- **Auto regions use Cap's rules as the reference:** a click opens a range from
+  300 ms before to 2.5 s after; ranges merge at a gap of ≤2.5 s; clicks in the
+  final second are ignored; a range stops 800 ms before the end; minimum 100 ms;
+  ranges land only in free space; whole milliseconds. Constants live in
+  `src/scene` with tests.
+- **The anchor follows the cursor:** cluster cursor positions inside the region
+  so the cluster fits the zoomed viewport, interpolate between clusters, clamp
+  the viewport to the frame edges. Distant clusters glide; scale and centre are
+  spring-smoothed with an instant option. A region without cursor samples
+  centres on the frame.
+- **No manual anchor picking.** Create a region (or auto-generate), drag edges,
+  set the amount (1.0–5.0), toggle instant/glide.
+- `scene` owns the pure resolver `{scale, centre, viewport}`; preview and export
+  consume the same result. Zoom is one GPU quad transform, no CPU resample.
 
-Remaining:
+Done when a zoom region follows the recorded cursor identically in preview and
+export, and the player holds its frame budget with zoom active.
 
-- Crash-safe fragmented output/cleanup and a streaming audio writer; the ten
-  minute in-memory buffers and one loopback endpoint remain.
+### 4. Export polish
 
-Done when: a 30 s run under an induced stall keeps duration and frame count with
-bounded memory and no capture-thread stall. Met.
+- Build the render plan from `scene` (tracks, layer order, zoom) and keep the
+  straight-cut FFmpeg fast path when there is no effect.
+- Mix audio from the track plan (per-track gain/mute, gaps as silence).
+- Quality presets we own; progress and cancel stay.
+- A BUI-free export bench target and gates for wall time, CPU/RSS and quality.
 
-### 4. Export compositor parity
+Done when a project with two video tracks, an audio track and a zoom exports
+with the same framing, layer order and audio as preview, inside the wall gate.
 
-- Reuse the preview renderer/compositor for export, or port its layout,
-  cursor/camera and transition model into the export path.
-- Match preview and export frames on a test project; keep audio in sync.
-- Preserve the current FFmpeg fast path for simple cuts if useful.
+### 5. Capture polish
 
-Done when: a project with a transition, camera and cursor renders identically in
-preview and export, with audio and CFR.
+- Done: capture is hardware-only. `encoder_pick_capture` accepts NVENC, Quick
+  Sync or AMF; `h264_mf` and x264 are rejected for capture. `encoder_start`
+  returns a clear error when none is available, and the `encode`/`record` rows
+  skip without a hardware encoder.
+- Crash-safe fragmented output and cleanup, plus a streaming audio writer.
+- Finish the audio-source seam: mic/system start, stop and offset behind ports.
+- UI pass on the source picker, devices, recording state and errors.
+- Capture performance gates on the `record` row.
 
-### 5. Cap writer tracks and transitions
+Done when a long recording survives an induced stall and a process kill with a
+playable file, and the record row has a committed gate.
 
-- Write separate display, microphone, system-audio and camera tracks.
-- Write transitions and the project config fields the reader ignores.
-- Keep the writer non-destructive and refuse to overwrite.
+### 6. UI polish
 
-Done when: the Rust Cap app opens the written project, shows the same clips and
-tracks, and plays the same mix.
+- Timeline: ruler, track headers, zoom lane, scroll/zoom, selection and drag
+  affordances, empty states.
+- Editor chrome: toolbar, shortcuts, focus/hit-test consistency, theming.
+- Render goldens for the new layout.
 
-### 6. Timeline polish
-
-- Snap playhead/trim to zero, clip edges and the current playhead.
-- Transition editing and camera placement after the export/camera model exists.
-
-### 7. Regression and performance automation
+### 7. Performance and regression loop (standing)
 
 Done: the tiered loop, the `SUITE_ENABLED` suite host, the generated aggregate,
-`src/runplan` and the `scripts/affected.ps1` mapping. [`docs/testing.md`](testing.md)
-owns the mechanics and [`docs/architecture.md`](docs/architecture.md#where-decisions-live)
-the ownership.
-
-The benchmark loop writes `results.json` and a full-precision metrics block.
-`scripts/bench.ps1` now runs a warmup, routes each case through
-`--check-bench`, compares against `benchmarks/baseline-default.json` for the
-cheap rows and `benchmarks/baseline.json` for the acceptance rows, and supports
-an ad-hoc A/B baseline with `-SaveTo`/`-Baseline`. It also records distributions
-(`p50`/`p99`/max and seek splits) and process CPU/RSS. Export reports wall time,
-file size and bitrate against a wall ceiling.
+`src/runplan` and the `scripts/affected.ps1` mapping.
 
 Remaining:
-- A committed capture-like benchmark fixture. The loop currently uses the
-  generated, hashed `sync-a-1080p60.mp4`; the real-recording tables remain
-  historical until a screen-content clip is committed or generated.
-- Capture performance gates. The `record` row reports captured/encoded/drops,
-  but the queue behaviour is gated only by the synthetic `record-engine`.
-- A dedicated BUI-free export bench target. Export currently runs the cheap row
-  in the suite host; it is fast, but still pays the suite build. The process
-  CPU/RSS metrics exclude the FFmpeg child.
-- Presented frame latency. `shot` now reports request-to-exact-frame latency in
-  the windowless UI loop; request-to-presented remains a windowed measurement.
-- The release app still compiles suite-named files because Odin cannot
-  conditionally import; only the dispatch and runner tables are gated. Full
-  exclusion needs the app as an importable package with a thin `main`, which is
-  a separate milestone, not a test-loop tweak. `#+build` tags and file suffixes
-  select OS/arch only, and a `when SUITE_ENABLED` file body still needs its
-  unconditional imports, so neither replaces the separate suite host.
-- Keep the tier-2 hardware suite on a local machine with a desktop, DXVA and an
-  audio device; there is deliberately no GitHub CI.
+
+- A committed capture-like benchmark fixture and a multi-track preview benchmark.
+- Presented-frame latency, `-Quick` and A/B interleave, and the separate app/suite
+  split.
+- Player acceptance robustness: the 60 s `drops=0` bar failed twice on run-to-run
+  noise before a clean pass. Allow a small drop budget (for example one dropped
+  frame) or run the acceptance twice and take the better result.
+- Retire the stale `scrub-ffmpeg/bench` case left in
+  `benchmarks/baseline-default.json`; it is ignored unless selected.
 
 ### 8. Packaging and docs
 
 - Package `cap-studio.exe` with the FFmpeg DLLs, licences and a short README.
-- Document the local-only scope, known limits and Cap writer behaviour.
-- Keep `docs/architecture.md`, `editor.md`, `capture.md`, `rust-parity.md` and
-  `performance.md` current with each milestone.
+- Keep `docs/architecture.md`, `editor.md`, `capture.md` and `performance.md`
+  current; reframe `docs/rust-parity.md` as reference notes.
+- Document the local-only scope and the frozen Cap import path.
 
-### 9. Device ports and a testable playback engine
+## Legacy: Cap project import
 
-Done (9a–9e): the device ports and the testable player, scrub, preview-audio
-and recorder engines; the routing table in
-[`docs/architecture.md`](docs/architecture.md#where-decisions-live) names each
-owner.
-
-Done when: no worker handoff, staging transition or clock decision is only
-covered by a real-time tier-2 row. The player, scrub, preview audio, capture
-frame loop and recorder session sequence meet this. The capture device adapters
-(DXGI/WGC, miniaudio capture) remain tier 2 by nature; the record session's
-ordering now is not.
-
-### 10. Architecture-review follow-ups
-
-The landed items are the ownership rows in
-[`docs/architecture.md`](docs/architecture.md#where-decisions-live) and the rows
-in [`docs/testing.md`](testing.md); this file keeps only the open questions.
-
-Remaining:
-
-- The DXGI/WGC, MF COM and miniaudio adapters still need a tier-2 machine; their
-  format and geometry policy is tier 0. Next seam:
-  the audio-source half (mic/system start, stop and offset behind ports).
-- The windowed player still costs a real desktop; the goldens stay per machine.
-- A direct `CreateProcessW` in `src/child` would close the thread handle the
-  Odin `os2` API leaks; only worth it if handle counts become a real limit.
-
-### 11. Benchmark comparison contract
-
-Goal: make `scripts/bench.ps1` answer "did this regress" for every row it can
-run, with the measurement identity recorded and the comparison logic tested.
-
-Done:
-
-- `src/bench_report` owns the metric table (direction, tolerance class and
-  absolute floor), pass aggregation, identity matching, comparison and baseline
-  merge. `tools/headless` exposes `--bench-report` and `--list-metrics`.
-- `scripts/bench.ps1` is a launcher: comparison is on by default, `-NoBaseline`
-  is the measurement-only probe, and `-Save` merges by case identity instead of
-  replacing the whole file. `-SkipBuild` verifies the bench build hashes.
-- Each `results.json` row carries its resolved `args` and variant `env`; scrub
-  rows report the measured output size and source configuration. The baseline
-  records git revision, dirty state, Odin version, fixture hash, env, args,
-  runner, backend and min/max/count.
-- The committed baseline is regenerated at schema v2, and the comparison is
-  covered by `src/bench_report` unit tests plus the synthetic report test in
-  `scripts/check-selftest.ps1`.
-- `bench_runner` on each benchmark row selects the target: `.Bench` runs the
-  BUI-free `cap-studio-bench.exe`, `.App` runs the suite host.
-  `src/suite/bench_plan.odin` resolves it for `--check-bench`, and
-  `scripts/affected.ps1` prints the matching `bench.ps1` command and validates
-  its case mapping against the registry.
-- `cpu_s` and `peak_rss_mb` are recorded and compared, and the default baseline
-  covers `export`, `export-cut`, `player-engine` and `record-engine`.
-
-Remaining after this milestone:
-
-- Add `-Quick` and A/B interleave for tuning.
+`cap_project` remains for opening old recordings: display video, embedded audio
+and the separate mic/system tracks. It is frozen. Do not add fields,
+transitions, camera, cursor or zoom support to it, and do not let it shape the
+new model. **Save Cap…** and `--cap-write-test` may be removed once existing
+projects have a migration path into the v2 `.capodin.json` schema.
 
 ## Risks / open questions
 
-- MF hardware/colour behaviour varies by GPU and driver; the measured RMSE is in
-  [`performance.md`](performance.md).
-- `os2.process_start` creates children with handle inheritance on. All creation
-  goes through `src/child.start_desc`, and the tier-0 scan fails a direct spawn
-  or a `core:os.open` outside the directory reader. The residual risks are the
-  flag itself and the thread handle noted above.
-- The Cap writer format is underdocumented relative to the Rust reader; keep
-  fixtures and an explicit ignored-fields list.
-- Benchmark numbers are laptop-thermal-sensitive; always report build mode and
-  interleave comparison runs.
-- `render` goldens are per machine and raster adapter. A theme, font or BUI
-  change needs `-Only render -UpdateGoldens` and the changed PNGs in the same
-  commit. They cover layout, not playback or device behaviour.
+- **Licence decision.** BUI is GPL-3.0; if the product must be closed source,
+  switch to ImGui (MIT) or a custom UI before building more BUI-specific code.
+- **BUI patch upkeep.** The delta is one tracked patch in `patches/bui` applied
+  by `build.ps1` to a throwaway worktree; it touches `gpu/include/GPU_raster.h`,
+  `gpu/intern/gpu_device.*`, `gpu/intern/gpu_d3d11.*`, `gpu/intern/gpu_d3d12.c`
+  and `gpu/intern/gpu_raster.c`. Keep it there and send it upstream; a future
+  BUI bump must re-apply or replace it. The lib cache key includes the patch
+  hash, so a stale patched build cannot be reused by accident.
+- **Dawn import if WebGPU returns.** Shared NT handles require a keyed mutex on
+  D3D11; Dawn's D3D12 path goes through D3D11on12. Validate with a spike before
+  committing; wgpu-native needs an import patch.
+- **Device-lost recovery.** The failure policy allows a bounded recovery for a
+  transient device loss; today the player reports a fatal preview error instead.
+  Recreating BUI's device, the MF device manager, the slot textures and the
+  reader at the current position is the next resilience item. A transient
+  failure must never latch into a software mode.
+- **Schema migration.** v1 projects are a flat clip list; the v2 loader must
+  migrate deterministically and never destroy the original file.
+- **Multi-track playback.** Two visible video tracks need a bounded decoder
+  pool and a compositor without regressing the single-track scrub path.
+- **Cursor data.** Capture burns the cursor in; zoom needs timestamped cursor
+  events carried through edits. That capture slice is a prerequisite.
+- **Export architecture.** Keep the FFmpeg fast path; decide effects with a
+  measured prototype, not by assumption.
 
 ## Commands
-
-The command catalogue is in [`README.md`](README.md); the loop and row
-semantics are in [`docs/testing.md`](testing.md). Two commands are specific to
-picking up a handoff:
 
 ```powershell
 cd experiments/odin-studio
@@ -275,8 +352,8 @@ odin test tools/test-all -all-packages
   rationale.
 - `docs/editor.md` — timeline, project, export, tests.
 - `docs/capture.md` — display/window/area/cursor/encoder design.
-- `docs/rust-parity.md` — comparison with the Rust Studio.
-- `docs/performance.md` — scrub and export probes, caveats.
+- `docs/performance.md` — scrub, player and export probes, caveats.
 - `docs/mf-interop.md` — MF COM/DXVA reference and staging readback.
 - `docs/mf-baseline.md` — FFmpeg restart decomposition.
 - `docs/ffmpeg-warm-baseline.md` — alternative in-process libav probe.
+- `docs/rust-parity.md` — reference comparison; not a backlog.

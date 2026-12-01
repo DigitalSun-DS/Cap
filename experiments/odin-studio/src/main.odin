@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import "base:runtime"
 
 import win32 "core:sys/windows"
@@ -1140,6 +1141,37 @@ shutdown_editor_services :: proc() {
 	player_shutdown()
 }
 
+startup_fatal :: proc(message: string) {
+	when SUITE_ENABLED {
+		fmt.eprintf("cap-studio: %s\n", message)
+	} else {
+		text: [512]u16
+		caption: [32]u16
+		win32.utf8_to_utf16_buf(text[:], message)
+		win32.utf8_to_utf16_buf(caption[:], "Cap Studio")
+		_ = win32.MessageBoxW(
+			nil,
+			cast(win32.LPCWSTR)&text[0],
+			cast(win32.LPCWSTR)&caption[0],
+			win32.MB_OK | win32.MB_ICONERROR,
+		)
+	}
+	os.exit(1)
+}
+
+window_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
+	start := time.now()
+	for time.duration_milliseconds(time.since(start)) < f64(timeout_ms) {
+		if bui.BK_window_gpu(win) != 0 {
+			return true
+		}
+		_ = bui.BK_window_pump()
+		bui.BK_window_render_now(win)
+		time.sleep(1 * time.Millisecond)
+	}
+	return bui.BK_window_gpu(win) != 0
+}
+
 shutdown_app_window :: proc() {
 	if recorder.session_active() || recorder.session_stop_pending() {
 		path, err := recorder.session_stop()
@@ -1155,6 +1187,7 @@ shutdown_app_window :: proc() {
 	bui.BK_node_free(app.root)
 	app.ctx = nil
 	app.root = nil
+	mf.shutdown_device()
 	settings.settings_destroy()
 }
 
@@ -1328,6 +1361,13 @@ main :: proc() {
 	}
 
 	bui.BUI_gpu_set_default(1)
+	if !mf.init_device() {
+		startup_fatal(
+			"Cap Studio needs a Direct3D 11 GPU with hardware video decoding and a video processor. Update the display driver or run on a supported GPU.",
+		)
+		return
+	}
+	bui.BUI_gpu_set_device(mf.device_handle(), mf.context_handle())
 	scale := display_scale()
 	bui.BK_set_scale(scale)
 	width := c.int(f32(APP_WIDTH) * scale)
@@ -1355,6 +1395,13 @@ main :: proc() {
 			return
 		case .Needs_Window, .Not_Found:
 		}
+	}
+
+	if !window_wait_gpu(app.win, 5000) {
+		startup_fatal(
+			"Cap Studio could not start its Direct3D 11 renderer. Update the display driver or run on a supported GPU.",
+		)
+		return
 	}
 
 	bui.BK_window_timer(app.win, 1000)

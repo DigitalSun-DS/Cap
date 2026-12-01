@@ -22,12 +22,19 @@ READ_LIMIT :: 4096
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
 	thread_shutdown: proc(),
+	texture_create:  proc(width, height: int) -> rawptr,
+	texture_destroy: proc(texture: rawptr, key: u64),
 }
 
+// A frame holds either CPU pixels or a GPU texture. `texture`/`key` belong to
+// the cache entry; `key` is the BUI image key, released through
+// Hooks.texture_destroy on eviction after the overlay has moved on.
 Frame :: struct {
-	pixels: []u32,
-	width:  int,
-	height: int,
+	pixels:  []u32,
+	texture: rawptr,
+	key:     u64,
+	width:   int,
+	height:  int,
 }
 
 Stats :: struct {
@@ -73,6 +80,7 @@ Session :: struct {
 	height:     int,
 	next_frame: int,
 	hardware:   bool,
+	gpu:        bool,
 	prefetch:   int,
 	buffer:     []u32,
 }
@@ -95,6 +103,7 @@ Service :: struct {
 	cache_bytes:  int,
 	session:      Session,
 	generation:   u64,
+	texture_key:  u64,
 	request:      Request,
 	has_request:  bool,
 	last_key:      Key,
@@ -265,21 +274,34 @@ finish_step :: proc(service: ^Service) {
 take :: proc(service: ^Service) -> (frame: Frame, source: int, at: f64, ok: bool) {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
-	return take_locked(service, service.ready_key.source, false)
+	return take_locked(service, service.ready_key.source, false, false)
 }
 
 take_source :: proc(service: ^Service, source: int) -> (frame: Frame, at: f64, ok: bool) {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
-	frame_value, _, frame_at, taken := take_locked(service, source, true)
+	frame_value, _, frame_at, taken := take_locked(service, source, true, false)
 	if !taken {
 		return {}, 0, false
 	}
 	return frame_value, frame_at, true
 }
 
-take_locked :: proc(service: ^Service, source: int, filter: bool) -> (Frame, int, f64, bool) {
-	if !service.ready || service.has_pin {
+// The single overlay consumer replaces its pin atomically: a frame it is still
+// drawing stays pinned until the replacement is ready, and no window exists
+// where the texture it draws is evictable.
+take_source_replace :: proc(service: ^Service, source: int) -> (frame: Frame, at: f64, ok: bool) {
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	frame_value, _, frame_at, taken := take_locked(service, source, true, true)
+	if !taken {
+		return {}, 0, false
+	}
+	return frame_value, frame_at, true
+}
+
+take_locked :: proc(service: ^Service, source: int, filter, replace: bool) -> (Frame, int, f64, bool) {
+	if !service.ready || (service.has_pin && !replace) {
 		return {}, 0, 0, false
 	}
 	if filter && service.ready_key.source != source {
@@ -396,6 +418,13 @@ worker :: proc(t: ^thread.Thread) {
 		_ = step(service)
 	}
 	close_session(service)
+	// Cache textures belong to this thread's device; release them here, before
+	// the thread_shutdown hook tears the device down.
+	sync.lock(&service.mutex)
+	service.ready = false
+	service.has_pin = false
+	clear_cache(service)
+	sync.unlock(&service.mutex)
 }
 
 open_source :: proc(service: ^Service, path: string, out_w: int) -> (bool, media.Error) {
@@ -424,6 +453,20 @@ source_read_at :: proc(service: ^Service, seconds: f64, dst: []u32) -> (pts, dur
 		return 0, 0, false
 	}
 	return service.source.read_at(service.source.data, seconds, dst)
+}
+
+source_read_at_texture :: proc(
+	service: ^Service,
+	seconds: f64,
+	texture: rawptr,
+) -> (
+	pts, dur: i64,
+	ok: bool,
+) {
+	if service.source.read_at_texture == nil {
+		return 0, 0, false
+	}
+	return service.source.read_at_texture(service.source.data, seconds, nil, texture)
 }
 
 source_eof :: proc(service: ^Service) -> bool {
@@ -475,12 +518,19 @@ open_session :: proc(
 		media.close_source(&service.source)
 		return false
 	}
-	count := info.out_w * info.out_h
-	buffer := make([]u32, count)
-	if buffer == nil {
-		set_last_error(service, media.make_error("could not allocate the scrub frame buffer"))
-		media.close_source(&service.source)
-		return false
+	gpu := info.hardware &&
+		service.source.read_at_texture != nil &&
+		service.hooks.texture_create != nil &&
+		service.hooks.texture_destroy != nil
+	buffer: []u32
+	if !gpu {
+		count := info.out_w * info.out_h
+		buffer = make([]u32, count)
+		if buffer == nil {
+			set_last_error(service, media.make_error("could not allocate the scrub frame buffer"))
+			media.close_source(&service.source)
+			return false
+		}
 	}
 	session := Session {
 		active     = true,
@@ -492,6 +542,7 @@ open_session :: proc(
 		height     = info.out_h,
 		next_frame = frame,
 		hardware   = info.hardware,
+		gpu        = gpu,
 		prefetch   = info.hardware ? 0 : PREFETCH_FRAMES,
 		buffer     = buffer,
 	}
@@ -508,7 +559,7 @@ open_session :: proc(
 	sync.unlock(&service.mutex)
 
 	start := max(f64(frame) / rate - 0.001, 0)
-	if service.source.open_at == nil && !(info.hardware && service.source.read_at != nil) {
+	if service.source.open_at == nil && !gpu && !(info.hardware && service.source.read_at != nil) {
 		if !source_seek(service, start) {
 			set_last_error(service, media.make_error("could not position the scrub source"))
 			close_session(service)
@@ -571,7 +622,11 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 	sync.lock(&service.mutex)
 	next_frame := service.session.next_frame
 	hardware := service.session.hardware
+	gpu := service.session.gpu
 	sync.unlock(&service.mutex)
+	if gpu {
+		return deliver_at_texture(service, req, rate)
+	}
 	if hardware && service.source.read_at != nil {
 		return deliver_at(service, req, rate)
 	}
@@ -762,6 +817,108 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 	return .Done
 }
 
+deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
+	last := -1
+	backoff := false
+	target := (f64(req.frame) + 0.5) / rate
+	for _ in 0 ..< 8 {
+		sync.lock(&service.mutex)
+		superseded := service.has_request
+		killed := service.session.killed
+		generation := service.generation
+		width := service.session.width
+		height := service.session.height
+		hardware := service.session.hardware
+		sync.unlock(&service.mutex)
+		if superseded || killed || width <= 0 || height <= 0 {
+			return .Done
+		}
+
+		key := alloc_texture_key(service)
+		texture := service.hooks.texture_create(width, height)
+		if texture == nil {
+			set_last_error(service, media.make_error("could not create the scrub GPU texture"))
+			close_session(service)
+			return .Done
+		}
+		pts, _, ok := source_read_at_texture(service, target, texture)
+		if !ok {
+			release_frame(service, Frame{texture = texture, key = key, width = width, height = height})
+			info := source_info(service)
+			if info.out_w > 0 &&
+			   (info.out_w != width || info.out_h != height || info.hardware != hardware) {
+				close_session(service)
+				return .Restart
+			}
+			eof := source_eof(service)
+			if eof && last < 0 && !backoff && req.frame > 0 {
+				backoff = true
+				target = (f64(req.frame - 1) + 0.5) / rate
+				continue
+			}
+			if eof && last >= 0 {
+				mark_cached_ready(service, req, last)
+			}
+			if !eof {
+				set_last_error(service, media.make_error("the scrub source could not produce a GPU frame"))
+			}
+			close_session(service)
+			return .Done
+		}
+		info := source_info(service)
+		if info.out_w != width || info.out_h != height || info.hardware != hardware {
+			release_frame(service, Frame{texture = texture, key = key, width = width, height = height})
+			close_session(service)
+			return .Restart
+		}
+		label := int(math.round(f64(pts) / 1e7 * rate))
+		if label <= last {
+			release_frame(service, Frame{texture = texture, key = key, width = width, height = height})
+			mark_cached_ready(service, req, last)
+			return .Done
+		}
+		last = label
+
+		frame := Frame{texture = texture, key = key, width = width, height = height}
+		delivered := false
+		sync.lock(&service.mutex)
+		service.reads += 1
+		if generation == service.generation && !service.session.killed {
+			cache_add(service, req.source, label, frame)
+			service.session.next_frame = label + 1
+			if label >= req.frame {
+				if entry := cache_find(service, req.source, label); entry != nil {
+					mark_ready(service, req, entry)
+					delivered = true
+				}
+			}
+		} else {
+			release_frame(service, frame)
+		}
+		sync.unlock(&service.mutex)
+		if delivered {
+			return .Done
+		}
+		target = (f64(label + 1) + 0.5) / rate
+	}
+	return .Done
+}
+
+alloc_texture_key :: proc(service: ^Service) -> u64 {
+	sync.lock(&service.mutex)
+	service.texture_key += 1
+	key := service.texture_key
+	sync.unlock(&service.mutex)
+	return key
+}
+
+release_frame :: proc(service: ^Service, frame: Frame) {
+	if frame.texture != nil && service.hooks.texture_destroy != nil {
+		service.hooks.texture_destroy(frame.texture, frame.key)
+	}
+	delete(frame.pixels)
+}
+
 mark_cached_ready :: proc(service: ^Service, req: Request, label: int) {
 	if label < 0 {
 		return
@@ -810,7 +967,7 @@ cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
 	key := Key{source = source, frame = frame}
 	for &entry in service.cache {
 		if entry.key == key {
-			delete(value.pixels)
+			release_frame(service, value)
 			entry.used = service.clock
 			service.clock += 1
 			return
@@ -827,6 +984,9 @@ cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
 }
 
 frame_bytes :: proc(frame: Frame) -> int {
+	if frame.texture != nil {
+		return frame.width * frame.height * size_of(u32)
+	}
 	return len(frame.pixels) * size_of(u32)
 }
 
@@ -846,14 +1006,14 @@ cache_evict_one :: proc(service: ^Service, keep: Key) -> bool {
 		return false
 	}
 	service.cache_bytes -= frame_bytes(service.cache[oldest].frame)
-	delete(service.cache[oldest].frame.pixels)
+	release_frame(service, service.cache[oldest].frame)
 	ordered_remove(&service.cache, oldest)
 	return true
 }
 
 clear_cache :: proc(service: ^Service) {
 	for &entry in service.cache {
-		delete(entry.frame.pixels)
+		release_frame(service, entry.frame)
 	}
 	delete(service.cache)
 	service.cache = nil

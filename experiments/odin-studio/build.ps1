@@ -23,6 +23,7 @@ if (-not $outDir) { $outDir = Join-Path $studio ".build" }
 $exe = Join-Path $outDir "cap-studio.exe"
 
 $buiCommit = "unknown"
+$buiRevision = $buiCommit
 $revParse = & cmd.exe /d /c "git -C `"$bui`" rev-parse --short HEAD 2>nul"
 if ($LASTEXITCODE -eq 0) {
     $revLines = @($revParse)
@@ -31,7 +32,39 @@ if ($LASTEXITCODE -eq 0) {
         if ($firstLine.Trim() -ne "") { $buiCommit = $firstLine.Trim() }
     }
 }
+$revFull = & cmd.exe /d /c "git -C `"$bui`" rev-parse HEAD 2>nul"
+if ($LASTEXITCODE -eq 0) {
+    $fullLines = @($revFull)
+    if ($fullLines.Count -gt 0 -and ([string]$fullLines[0]).Trim() -ne "") {
+        $buiRevision = ([string]$fullLines[0]).Trim()
+    }
+}
+
+$patchDir = Join-Path $studio "patches/bui"
+$patchFiles = @()
+if (Test-Path -LiteralPath $patchDir) {
+    $patchFiles = @(Get-ChildItem -LiteralPath $patchDir -Filter *.patch -File | Sort-Object Name)
+}
+$patchHash = ""
+if ($patchFiles.Count -gt 0) {
+    $stream = New-Object System.IO.MemoryStream
+    try {
+        foreach ($file in $patchFiles) {
+            $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+            $stream.Write($bytes, 0, $bytes.Length)
+        }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hashBytes = $sha.ComputeHash($stream.ToArray()) } finally { $sha.Dispose() }
+    }
+    finally {
+        $stream.Dispose()
+    }
+    $patchHash = -join ($hashBytes | ForEach-Object { $_.ToString("x2") })
+    $patchHash = $patchHash.Substring(0, 12)
+}
+
 $cacheKey = $buiCommit
+if ($patchHash -ne "") { $cacheKey = "$buiCommit-$patchHash" }
 $cacheRoot = $env:CAP_BUI_LIB_DIR
 if (-not $cacheRoot) {
     if ($env:LOCALAPPDATA) {
@@ -171,8 +204,24 @@ if (-not $OdinOnly) {
             Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
         }
         else {
+            $sourceDir = $bui
+            if ($patchFiles.Count -gt 0) {
+                $sourceDir = Join-Path (Join-Path $studio ".build/bui-src") $cacheKey
+                if (-not (Test-Path -LiteralPath $sourceDir)) {
+                    New-Item -ItemType Directory -Force (Split-Path $sourceDir) | Out-Null
+                    & cmd.exe /d /c "git -C `"$bui`" worktree add --detach `"$sourceDir`" $buiRevision 2>&1"
+                    if ($LASTEXITCODE -ne 0) { throw "could not create a BUI worktree for $cacheKey" }
+                }
+                & cmd.exe /d /c "git -C `"$sourceDir`" checkout -- . 2>&1"
+                if ($LASTEXITCODE -ne 0) { throw "could not reset the BUI worktree $cacheKey" }
+                foreach ($file in $patchFiles) {
+                    & cmd.exe /d /c "git -C `"$sourceDir`" apply --whitespace=nowarn `"$($file.FullName)`" 2>&1"
+                    if ($LASTEXITCODE -ne 0) { throw "BUI patch failed to apply: $($file.Name)" }
+                }
+                Write-Host "> applied $($patchFiles.Count) BUI patch(es): $patchHash" -ForegroundColor DarkGray
+            }
             New-Item -ItemType Directory -Force $buildDir | Out-Null
-            $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$bui`" -B `"$buildDir`" -G `"NMake Makefiles`" " +
+            $configure = "call `"$vcvars`" >nul && `"$cmake`" -S `"$sourceDir`" -B `"$buildDir`" -G `"NMake Makefiles`" " +
                 "-DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded " +
                 "-DBUI_BUILD_TESTS=OFF -DBUI_BUILD_EXAMPLES=OFF -DBUI_BUILD_PYTHON_BINDINGS=OFF " +
                 "-DBUI_BUILD_LUA_BINDINGS=OFF -DBUI_BUILD_QT_BACKEND=OFF -DBUI_BUILD_IMGUI=OFF " +
