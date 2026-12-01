@@ -100,7 +100,10 @@ run without BUI, MSVC, a GPU or a window.
   pool. `composite-pool` drives two real MF readers over that same project at
   one output time and one frame later, with no window: both layer textures must
   be valid and distinct, both keys must swap, each target must be read once,
-  and shutdown must release both readers. `ui` dispatches real clicks and
+  and shutdown must release both readers. The same row checks the draw plan
+  against those real frames: an opaque top layer is a single blit and a
+  translucent top layer draws both, so the opaque-layer skip is covered without
+  a window. `ui` dispatches real clicks and
   changes against the built windowless UI: source toggles, record guards with no
   capture source, and the device dropdowns against an isolated settings file.
   `shot` drives a 60-step scrub over the real editor loop and reports

@@ -69,12 +69,9 @@ Layer :: struct {
 }
 
 Stats :: struct {
-	requests: int,
-	opens:    int,
-	reads:    int,
-	errors:   int,
-	live:     int,
-	readers:  int,
+	reads:   int,
+	live:    int,
+	readers: int,
 }
 
 Retired :: struct {
@@ -119,17 +116,13 @@ Service :: struct {
 
 	preview_width: int,
 	hooks:         Hooks,
-	readers:       [FOLLOWERS]media.Source,
 	slots:         [FOLLOWERS]Slot,
 	next_key:      u64,
 	retired:       [RETIRE_CAPACITY]Retired,
 	retired_count: int,
 
-	stat_requests: int,
-	stat_opens:    int,
-	stat_reads:    int,
-	stat_errors:   int,
-	stat_readers:  int,
+	stat_reads:   int,
+	stat_readers: int,
 
 	error_track: int,
 	has_error:   bool,
@@ -143,7 +136,6 @@ init :: proc(
 ) {
 	service.preview_width = preview_width
 	service.hooks = hooks
-	service.readers = readers
 	for index in 0 ..< FOLLOWERS {
 		service.slots[index].reader = readers[index]
 		service.slots[index].presented_frame = -1
@@ -367,10 +359,7 @@ failed :: proc(service: ^Service) -> (track: int, ok: bool) {
 // and is never reset.
 reset_stats :: proc(service: ^Service) {
 	sync.lock(&service.mutex)
-	service.stat_requests = 0
-	service.stat_opens = 0
 	service.stat_reads = 0
-	service.stat_errors = 0
 	sync.unlock(&service.mutex)
 }
 
@@ -384,12 +373,9 @@ stats :: proc(service: ^Service) -> Stats {
 		}
 	}
 	return {
-		requests = service.stat_requests,
-		opens    = service.stat_opens,
-		reads    = service.stat_reads,
-		errors   = service.stat_errors,
-		live     = live,
-		readers  = service.stat_readers,
+		reads   = service.stat_reads,
+		live    = live,
+		readers = service.stat_readers,
 	}
 }
 
@@ -504,9 +490,8 @@ due_locked :: proc(slot: ^Slot) -> bool {
 	if !slot.wanted || slot.failed || slot.retry_in > 0 || slot.request_path == "" {
 		return false
 	}
-	frame := preview_policy.frame_index(slot.cover.source_time, slot.cover.fps)
 	return !slot.valid || !slot.opened || slot.open_source != slot.cover.source ||
-		slot.open_path != slot.request_path || slot.presented_frame != frame
+		slot.open_path != slot.request_path || slot.presented_frame != slot.cover_frame
 }
 
 // Decodes one covered layer's frame for its current target. The newest frame
@@ -520,12 +505,12 @@ step :: proc(service: ^Service, index: int) -> bool {
 		return false
 	}
 	cover := slot.cover
+	cover_frame := slot.cover_frame
 	gen := slot.gen
 	back := 1 - slot.front
 	reopen := !slot.opened || slot.open_source != cover.source ||
 		slot.open_path != slot.request_path || slot.width <= 0
 	path := reopen && slot.request_path != "" ? strings.clone(slot.request_path) : ""
-	service.stat_requests += 1
 	sync.unlock(&service.mutex)
 	defer if path != "" {
 		delete(path)
@@ -548,7 +533,7 @@ step :: proc(service: ^Service, index: int) -> bool {
 	if slot.gen == gen && slot.wanted && slot.cover.track == cover.track {
 		slot.front = back
 		slot.presented = f64(pts) / 1e7
-		slot.presented_frame = preview_policy.frame_index(cover.source_time, cover.fps)
+		slot.presented_frame = cover_frame
 		slot.valid = true
 		slot.failed = false
 		slot.attempts = 0
@@ -567,7 +552,6 @@ step :: proc(service: ^Service, index: int) -> bool {
 mark_failed :: proc(service: ^Service, slot: ^Slot, track: int) {
 	sync.lock(&service.mutex)
 	slot.attempts += 1
-	service.stat_errors += 1
 	service.has_error = true
 	service.error_track = track
 	if slot.attempts >= RETRY_LIMIT {
@@ -640,7 +624,6 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) ->
 	slot.valid = false
 	slot.failed = false
 	sync.lock(&service.mutex)
-	service.stat_opens += 1
 	service.stat_readers += 1
 	sync.unlock(&service.mutex)
 	return true

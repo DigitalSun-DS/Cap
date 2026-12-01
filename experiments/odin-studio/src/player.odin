@@ -656,57 +656,100 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if rect[2] <= 0 || rect[3] <= 0 {
 		return
 	}
-	layers, direct, has_picture := player_draw_layers()
+	if !player.frame_valid {
+		if !player_direct_picture() {
+			return
+		}
+		black := [4]f32{0, 0, 0, 1}
+		bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
+		player_draw_program(r, rect, 1)
+		return
+	}
+	draws: [scene.MAX_LAYERS]Player_Draw
+	count, has_picture := player_draw_plan(&player.compositor, player.frame, player.frame_program, &draws)
 	if !has_picture {
 		return
 	}
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
-	if direct {
-		player_draw_program(r, rect, 1)
-		return
-	}
 	drawn := 0
-	for layer in layers {
-		if layer.track == player.frame_program {
-			player_draw_program(r, rect, layer.opacity)
+	for index in 0 ..< count {
+		draw := draws[index]
+		if draw.program {
+			player_draw_program(r, rect, draw.layer.opacity)
 			continue
 		}
-		decoded, ok := composite.layer(&player.compositor, layer.track)
-		if !ok {
-			continue
-		}
-		player_draw_texture(r, rect, decoded.texture, decoded.key, decoded.width, decoded.height, layer.opacity)
+		player_draw_texture(
+			r,
+			rect,
+			draw.decoded.texture,
+			draw.decoded.key,
+			draw.decoded.width,
+			draw.decoded.height,
+			draw.layer.opacity,
+		)
 		drawn += 1
 	}
 	player.layer_draws += u64(drawn)
 	player.layer_draws_max = max(player.layer_draws_max, drawn)
 }
 
-// The visible layers to composite this frame, bottom to top. Before the first
-// update there is no frame plan, so only the program layer is drawn.
-player_draw_layers :: proc() -> (layers: []scene.Layer, direct: bool, ok: bool) {
-	if !player.frame_valid {
-		if texture, _, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok &&
-		   texture != nil && tex_w > 0 && tex_h > 0 {
-			return nil, true, true
+Player_Draw :: struct {
+	layer:   scene.Layer,
+	decoded: composite.Layer,
+	program: bool,
+}
+
+// Resolves the draw list bottom to top with one pool probe per layer. A fully
+// opaque drawable layer hides everything under it, so the list starts there;
+// with every opacity at 1 that is a single full-frame blit.
+player_draw_plan :: proc(
+	service: ^composite.Service,
+	frame: scene.Frame,
+	program_track: int,
+	draws: ^[scene.MAX_LAYERS]Player_Draw,
+) -> (count: int, ok: bool) {
+	for index in 0 ..< frame.count {
+		layer := frame.layers[index]
+		draw := Player_Draw {
+			layer = layer,
 		}
-		argb, width, height, _, has_argb := playback_engine.presented(&player.engine)
-		if has_argb && len(argb) > 0 && width > 0 && height > 0 {
-			return nil, true, true
+		if layer.track == program_track {
+			draw.program = true
+		} else if decoded, has_layer := composite.layer(service, layer.track); has_layer {
+			draw.decoded = decoded
+		} else {
+			continue
 		}
-		return nil, false, false
+		draws[count] = draw
+		count += 1
 	}
-	for index in 0 ..< player.frame.count {
-		layer := player.frame.layers[index]
-		if layer.track == player.frame_program {
-			return player.frame.layers[:player.frame.count], false, true
-		}
-		if _, has_layer := composite.layer(&player.compositor, layer.track); has_layer {
-			return player.frame.layers[:player.frame.count], false, true
+	if count == 0 {
+		return 0, false
+	}
+	start := 0
+	for index := count - 1; index >= 0; index -= 1 {
+		if draws[index].layer.opacity >= 1 {
+			start = index
+			break
 		}
 	}
-	return nil, false, false
+	if start > 0 {
+		for index := start; index < count; index += 1 {
+			draws[index - start] = draws[index]
+		}
+		count -= start
+	}
+	return count, true
+}
+
+player_direct_picture :: proc() -> bool {
+	if texture, _, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok &&
+	   texture != nil && tex_w > 0 && tex_h > 0 {
+		return true
+	}
+	argb, width, height, _, has_argb := playback_engine.presented(&player.engine)
+	return has_argb && len(argb) > 0 && width > 0 && height > 0
 }
 
 player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32) {

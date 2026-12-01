@@ -114,12 +114,14 @@ Consequences:
   round-trips a two-media/two-audio project. Preview composites the visible
   upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.75 Slice C, compositor polish.** Slices A and B are done: the
-  pool has per-slot generations, UI-thread texture retirement, one program
-  selector, idle release and a bounded retry; the `composite-pool` windowless row
-  and the `lifecycle-multi` windowed row are green, and `player-multi` gates on
-  `composite_reads_per_frame`. Slice C is the opaque-layer skip, one layer probe
-  per frame, the `scene` affected row, dead state and the doc/fixture cleanup.
+- **Next: item 3, cursor-follow zoom.** Item 1.75 is done: the pool has per-slot
+  generations, UI-thread texture retirement, one program selector, idle release
+  and a bounded retry; `composite-pool` gates real decoders and the opaque draw
+  plan, `lifecycle-multi` gates reader release, and `player-multi` gates
+  `composite_reads_per_frame`. The zoom item starts with capture recording
+  timestamped cursor samples, because the anchor follows the cursor. Run one
+  windowed `player,player-cut,player-multi` pass on an active desktop before
+  relying on the draw-path numbers.
 
 ### Performance
 
@@ -249,7 +251,7 @@ full player row.
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
 
-### 1.75 Compositor audit follow-up (Slices A and B done, Slice C next)
+### 1.75 Compositor audit follow-up (done)
 
 The item-1 compositor landed (`961be45af`) and the reviewer audit then found
 defects the windowed row cannot see: `player-multi` measures cadence, not
@@ -316,24 +318,39 @@ do not roll straight into item 3 before it lands.
   `lifecycle-multi` PASS (`cycles=2`, `peak_composite_readers=1`,
   `composite_readers=0`, `live_leaks=0`); `commands`, `lifecycle`, `ui` and
   `player-seek` PASS. `player`, `player-cut` and `player-multi` skipped as
-  "window not drawing" in the last run because the desktop stopped delivering
-  frame callbacks; the same functional path passed in the Slice A run before
-  that and `player-seek` (direct updates) still passes. Re-run
-  `-Only "player,player-cut,player-multi"` on an active desktop to record the
-  new gate.
+  "window not drawing": the desktop was locked for that run. The same rows
+  passed earlier on an unlocked desktop (Slice A), and `lifecycle-multi` passed
+  at 15:20. Re-run `-Only "player,player-cut,player-multi"` on an active
+  desktop to record the new gate.
 
-#### Slice C — polish
+#### Slice C — done (polish)
 
-- Skip layers under an opaque one when every opacity is 1 (one full-frame blit
-  instead of N); `layer_draws` then counts composed layers, not the plan.
-- One `composite.layer` probe per frame instead of two (plan lookup + draw).
-- `scripts/affected.ps1`: add `player-multi` to the `scene` row, because
+- Done: **opaque-layer skip.** `player_draw_plan` resolves the draw list bottom
+  to top and starts at the topmost fully opaque drawable layer, so a stack of
+  opacity-1 layers is one full-frame blit; `layer_draws` counts the composed
+  draws, not the plan. A translucent top layer still draws the pair.
+- Done: **one probe per layer.** The old draw pass probed `composite.layer`
+  twice (once to decide a picture exists, once to draw). `player_draw_plan`
+  probes each non-program layer once and returns the resolved list.
+- Done: **tested without a window.** `composite-pool` runs the same plan over
+  its two real layer frames: `opaque_draws=1` and `translucent_draws=2`.
+- Done: `scripts/affected.ps1` maps `scene` to `player-multi` too, because
   `scene.layer_output_time` is preview-critical.
-- Dead state: `Service.readers` after `init`, unused `Stats` counters and the
-  duplicated `Slot.cover_frame` computation. Fold or remove.
-- Done in Slice A: `docs/performance.md` now records the fixed run (29.5/30
-  fps, 29 composite reads, 27 draws); the old 29.6/30 entry was measured with
-  the global-generation defect.
+- Done: dead state removed: `Service.readers` after `init`, the unused
+  `requests`/`opens`/`errors` stats and counters, and the duplicated
+  `Slot.cover_frame` computation in `due_locked`/`step`.
+- Done in Slice A: `docs/performance.md` records the fixed run (29.5/30 fps, 29
+  composite reads, 27 draws); the old 29.6/30 entry was measured with the
+  global-generation defect.
+- Validation: `composite-pool` PASS with `opaque_draws=1`,
+  `translucent_draws=2`, `readers=0`; `check.ps1 -Tier 0` PASS; `quick.ps1`
+  PASS (tier 0-1 and every windowless app row); `shot`, `render`, `commands`
+  PASS. The final windowed run reported the desktop locked, so
+  `lifecycle-multi`, `player-seek`, `player`, `player-cut` and `player-multi`
+  need one unlocked-desktop pass; `lifecycle-multi` and the player rows passed
+  earlier in Slice A/B. The single-track draw path is unchanged (the program is
+  still the one opaque draw), so the player bench is not expected to move; it
+  was not re-run under the lock.
 
 #### Validation
 
