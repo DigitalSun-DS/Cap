@@ -2,7 +2,8 @@
 param(
     [string]$Dir = ".build/fixtures",
     [switch]$Force,
-    [switch]$Verify
+    [switch]$Verify,
+    [switch]$UpdateManifest
 )
 
 Set-StrictMode -Version Latest
@@ -564,8 +565,7 @@ $manifestJson = $manifest | ConvertTo-Json -Depth 6
 $manifestPath = Join-Path $fixtureDir "manifest.json"
 Write-TextFile $manifestPath ($manifestJson + [Environment]::NewLine)
 Write-Output "manifest: $manifestPath"
-$defaultFixtureDir = [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures"))
-if ([string]::Equals($fixtureDir, $defaultFixtureDir, [StringComparison]::OrdinalIgnoreCase)) {
+if ($UpdateManifest) {
     $committedManifestPath = Join-Path $PSScriptRoot "fixtures.manifest.json"
     Write-TextFile $committedManifestPath ($manifestJson + [Environment]::NewLine)
     Write-Output "manifest: $committedManifestPath"

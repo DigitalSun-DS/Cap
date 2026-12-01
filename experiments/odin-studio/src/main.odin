@@ -13,6 +13,7 @@ import "bui"
 import "app_actions"
 import "capture_options"
 import "cli"
+import "editor_state"
 import "ffmpeg"
 import "harness"
 import "headless"
@@ -67,13 +68,6 @@ headless_playback: bool
 
 quality_items := capture_options.QUALITY_LABELS
 fps_items := capture_options.FPS_LABELS
-
-ACTION_UNDO :: uintptr(1)
-ACTION_REDO :: uintptr(2)
-ACTION_SAVE :: uintptr(3)
-ACTION_EXPORT :: uintptr(4)
-ACTION_OPEN :: uintptr(5)
-ACTION_PAUSE :: uintptr(6)
 
 label :: proc(text: cstring) -> ^bui.BKNode {
 	n := bui.node("label")
@@ -504,26 +498,28 @@ focus_main_window :: proc() {
 	}
 }
 
-expose_test_window :: proc() {
-	if app.win == nil {
-		return
+when SUITE_ENABLED {
+	expose_test_window :: proc() {
+		if app.win == nil {
+			return
+		}
+		handle := bui.BK_window_handle(app.win)
+		if handle == nil {
+			return
+		}
+		hwnd := win32.HWND(handle)
+		_ = win32.ShowWindow(hwnd, win32.SW_RESTORE)
+		_ = win32.SetWindowPos(
+			hwnd,
+			win32.HWND_TOPMOST,
+			0,
+			0,
+			0,
+			0,
+			win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_SHOWWINDOW,
+		)
+		_ = win32.SetForegroundWindow(hwnd)
 	}
-	handle := bui.BK_window_handle(app.win)
-	if handle == nil {
-		return
-	}
-	hwnd := win32.HWND(handle)
-	_ = win32.ShowWindow(hwnd, win32.SW_RESTORE)
-	_ = win32.SetWindowPos(
-		hwnd,
-		win32.HWND_TOPMOST,
-		0,
-		0,
-		0,
-		0,
-		win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_SHOWWINDOW,
-	)
-	_ = win32.SetForegroundWindow(hwnd)
 }
 
 update_area_label :: proc() {
@@ -1014,20 +1010,9 @@ emit :: proc "c" (_: rawptr, node: ^bui.BKNode, kind: c.int, ref: rawptr, a: f64
 	case bui.BK_EV_CHANGE:
 		on_change(node, a)
 	case bui.BK_EV_CALL:
-		switch uintptr(ref) {
-		case ACTION_UNDO:
-			editor_undo()
-		case ACTION_REDO:
-			editor_redo()
-		case ACTION_SAVE:
-			save_project()
-		case ACTION_EXPORT:
-			export_timeline()
-		case ACTION_OPEN:
-			open_recording()
-		case ACTION_PAUSE:
-			diag_log("hotkey pause")
-			editor_pause()
+		index := int(uintptr(ref)) - 1
+		if index >= 0 && index < len(editor_state.SHORTCUTS) {
+			_ = editor_execute_action(editor_state.SHORTCUTS[index].action, node)
 		}
 	case:
 	}
@@ -1042,11 +1027,13 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 		diag_window_state(win)
 	}
 	poll_recording()
-	if player_test_tick(win) {
-		return
-	}
-	if av_sync_tick(win) {
-		return
+	when SUITE_ENABLED {
+		if player_test_tick(win) {
+			return
+		}
+		if av_sync_tick(win) {
+			return
+		}
 	}
 	if player_seek_pending() && !player_playing() && win != nil {
 		player_update()
@@ -1056,8 +1043,10 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 		}
 		return
 	}
-	if rate_test_tick(win) {
-		return
+	when SUITE_ENABLED {
+		if rate_test_tick(win) {
+			return
+		}
 	}
 	if recorder.session_active() {
 		update_clock()
@@ -1078,14 +1067,16 @@ on_frame :: proc "c" (_: rawptr, win: ^bui.BKWindow) {
 	if editor.transport.playing {
 		input_pump(win)
 	}
-	if player_test_active {
-		_ = player_test_tick(nil)
-	}
-	if av_sync_active {
-		_ = av_sync_tick(nil)
-	}
-	if rate_test_active {
-		_ = rate_test_tick(nil)
+	when SUITE_ENABLED {
+		if player_test_active {
+			_ = player_test_tick(nil)
+		}
+		if av_sync_active {
+			_ = av_sync_tick(nil)
+		}
+		if rate_test_active {
+			_ = rate_test_tick(nil)
+		}
 	}
 	if editor.transport.playing {
 		bui.BK_window_request_frame(win, 1)
@@ -1147,7 +1138,9 @@ display_scale :: proc() -> f32 {
 
 main :: proc() {
 	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-	defer harness.test_finish_process()
+	when SUITE_ENABLED {
+		defer harness.test_finish_process()
+	}
 	opts := options.from_env()
 	defer options.destroy(&opts)
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
@@ -1213,6 +1206,7 @@ main :: proc() {
 			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui:
 			}
 		} else {
+			_ = ui_test_name
 			fmt.eprintln("cli: this build has no test suite; use build.ps1 -Suite for --list-tests, --run-suite and --test")
 			os.exit(2)
 		}
@@ -1265,13 +1259,9 @@ main :: proc() {
 		emit = emit,
 	}
 	bui.BK_context_set_host(app.ctx, &host)
-	bui.BK_bind(app.ctx, "ctrl+z", rawptr(ACTION_UNDO))
-	bui.BK_bind(app.ctx, "ctrl+shift+z", rawptr(ACTION_REDO))
-	bui.BK_bind(app.ctx, "ctrl+y", rawptr(ACTION_REDO))
-	bui.BK_bind(app.ctx, "ctrl+s", rawptr(ACTION_SAVE))
-	bui.BK_bind(app.ctx, "ctrl+e", rawptr(ACTION_EXPORT))
-	bui.BK_bind(app.ctx, "ctrl+o", rawptr(ACTION_OPEN))
-	bui.BK_bind(app.ctx, "F9", rawptr(ACTION_PAUSE))
+	for shortcut, index in editor_state.SHORTCUTS {
+		bui.BK_bind(app.ctx, cstring(raw_data(shortcut.combo)), rawptr(uintptr(index + 1)))
+	}
 
 	// The kit applies a theme to the context it exists in; setting it before
 	// `BK_context_new` leaves the new context on the default (light) theme.
@@ -1314,15 +1304,17 @@ main :: proc() {
 	bui.BK_window_show(app.win)
 	bui.BK_window_set_gpu(app.win, 1)
 	diag_subclass_window(app.win)
-	if ui_test_name != "" {
-		expose_test_window()
-	}
+	when SUITE_ENABLED {
+		if ui_test_name != "" {
+			expose_test_window()
+		}
 
-	switch run_ui_test(ui_test_name, &parsed.args, app.win) {
-	case .Done:
-		shutdown_app_window()
-		return
-	case .Needs_Window, .Not_Found:
+		switch run_ui_test(ui_test_name, &parsed.args, app.win) {
+		case .Done:
+			shutdown_app_window()
+			return
+		case .Needs_Window, .Not_Found:
+		}
 	}
 
 	bui.BK_window_timer(app.win, 1000)

@@ -21,7 +21,6 @@ $libDir = Join-Path $studio "src/lib"
 $outDir = $env:CAP_BUILD_DIR
 if (-not $outDir) { $outDir = Join-Path $studio ".build" }
 $exe = Join-Path $outDir "cap-studio.exe"
-$patch = Join-Path $studio "patches/bui-video-rate.patch"
 
 $buiCommit = "unknown"
 $revParse = & cmd.exe /d /c "git -C `"$bui`" rev-parse --short HEAD 2>nul"
@@ -32,11 +31,7 @@ if ($LASTEXITCODE -eq 0) {
         if ($firstLine.Trim() -ne "") { $buiCommit = $firstLine.Trim() }
     }
 }
-$patchKey = "nopatch"
-if (Test-Path $patch) {
-    $patchKey = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 12)
-}
-$cacheKey = "$buiCommit-$patchKey"
+$cacheKey = $buiCommit
 $cacheRoot = $env:CAP_BUI_LIB_DIR
 if (-not $cacheRoot) {
     if ($env:LOCALAPPDATA) {
@@ -172,18 +167,6 @@ if (-not $OdinOnly) {
         Start-Sleep -Milliseconds 500
     }
     try {
-        if (Test-Path $patch) {
-            & cmd.exe /d /c "git -C `"$bui`" apply --check `"$patch`" >nul 2>nul"
-            if ($LASTEXITCODE -eq 0) {
-                & cmd.exe /d /c "git -C `"$bui`" apply `"$patch`" >nul 2>nul"
-                if ($LASTEXITCODE -ne 0) { throw "Applying $patch failed with exit code $LASTEXITCODE" }
-            }
-            else {
-                & cmd.exe /d /c "git -C `"$bui`" apply --reverse --check `"$patch`" >nul 2>nul"
-                if ($LASTEXITCODE -ne 0) { throw "BUI at $bui has neither the base nor the patched video-rate sources." }
-            }
-        }
-
         if (-not $Rebuild -and (Test-BuiLibCache $cacheDir)) {
             Write-Host "> bui lib cache hit: $cacheDir" -ForegroundColor DarkGray
         }
@@ -225,7 +208,7 @@ else {
         $stamp = (Get-Content -LiteralPath $buiKeyPath -Raw).Trim()
     }
     if ($stamp -ne $cacheKey) {
-        throw "src/lib is stale for this BUI commit/patch; run build.ps1 -NoRun (without -OdinOnly)"
+        throw "src/lib is stale for this BUI commit; run build.ps1 -NoRun (without -OdinOnly)"
     }
 }
 

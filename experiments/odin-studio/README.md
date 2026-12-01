@@ -182,7 +182,7 @@ powershell -NoProfile -File build.ps1 -Release -NoRun
 powershell -NoProfile -File build.ps1 -Bench
 
 # rebuild only the Odin package after the BUI libs exist (fast inner loop;
-# refuses a src/lib whose .bui-key does not match the current BUI commit/patch)
+# refuses a src/lib whose .bui-key does not match the current BUI commit)
 powershell -NoProfile -File build.ps1 -Release -NoRun -OdinOnly
 
 # the BUI library key recorded by the last build (used by check.ps1 -SkipBuild)
@@ -365,18 +365,13 @@ exe. The harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the
 checks; the FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
 Set `CAP_BUILD_DIR` to build into a per-agent directory instead of `.build`.
 
-BUI is a submodule pinned to tag `v0.5.1`. The vendored copy carries a playback
-patch: `BK_video_set_rate` drops source frames when the frame rate asked for is
-higher than the display can show, so clip speeds above 1× apply to the preview.
-`build.ps1` applies `patches/bui-video-rate.patch` to the submodule (leaving it
-modified in `git status`) and forces a BUI rebuild the first time. The build
-copies `bui_kit.lib` / `bui_gpu.lib` / `bui_core.lib` into `src/lib/` (gitignored)
-from `.build/bui/`, then caches them under
-`.build/lib-cache/<bui-commit>-<patch-hash>/` (override with
-`CAP_BUI_LIB_DIR`). A fresh worktree or a cleaned `src/lib` restores the libs
-from that cache instead of rebuilding the BUI kit; `-Rebuild` bypasses it.
-`src/lib/.bui-key` records the commit/patch the libs came from; `-OdinOnly`
-refuses a stale stamp instead of linking mismatched libs.
+BUI is a submodule pinned to tag `v0.5.1` and used unmodified. The build copies
+`bui_kit.lib` / `bui_gpu.lib` / `bui_core.lib` into `src/lib/` (gitignored) from
+`.build/bui/`, then caches them under `.build/lib-cache/<bui-commit>/` (override
+with `CAP_BUI_LIB_DIR`). A fresh worktree or a cleaned `src/lib` restores the
+libs from that cache instead of rebuilding the BUI kit; `-Rebuild` bypasses it.
+`src/lib/.bui-key` records the commit the libs came from; `-OdinOnly` refuses a
+stale stamp instead of linking mismatched libs.
 
 ## Layout
 

@@ -1,6 +1,7 @@
 package editor_state
 
 import "core:testing"
+import "core:strings"
 
 import "../model"
 
@@ -27,6 +28,26 @@ release_event :: proc(x: f32) -> Input_Event {
 
 key_event :: proc(key: string, mods: Input_Mods = {}) -> Input_Event {
 	return {kind = .Key, key = key, mods = mods}
+}
+
+shortcut_event :: proc(combo: string) -> Input_Event {
+	event := Input_Event{kind = .Key}
+	rest := combo
+	for {
+		index := strings.index_byte(rest, '+')
+		if index < 0 {
+			break
+		}
+		switch rest[:index] {
+		case "ctrl":
+			event.mods += {.Ctrl}
+		case "shift":
+			event.mods += {.Shift}
+		}
+		rest = rest[index + 1:]
+	}
+	event.key = rest
+	return event
 }
 
 @(test)
@@ -321,4 +342,22 @@ test_action_leaves_unmapped_input_unhandled :: proc(t: ^testing.T) {
 		false,
 		"unknown input kind",
 	)
+}
+
+@(test)
+test_shortcut_table_resolves_through_key_action :: proc(t: ^testing.T) {
+	for shortcut in SHORTCUTS {
+		action := key_action(shortcut_event(shortcut.combo))
+		testing.expectf(
+			t,
+			action == shortcut.action,
+			"%s: got %v, want %v",
+			shortcut.combo,
+			action,
+			shortcut.action,
+		)
+	}
+	expect_action(t, key_action(key_event("space")), .Toggle_Play, true, "space")
+	expect_action(t, key_action(key_event("s")), .Split, true, "s")
+	expect_action(t, key_action(key_event("e")), .None, false, "e")
 }

@@ -89,19 +89,25 @@ run_continues :: proc(previous, next: model.Timeline_Clip) -> bool {
 		abs(next.source_in - previous.source_out) < 0.0005
 }
 
-run_end :: proc(timeline: ^model.Timeline, output: f64) -> f64 {
+run_span :: proc(timeline: ^model.Timeline, output: f64) -> (end: f64, last: int) {
 	index, _ := model.timeline_at(timeline, output)
 	if index < 0 || index >= len(timeline.clips) {
-		return output
+		return output, -1
 	}
-	clip := timeline.clips[index]
-	end := model.timeline_clip_start(timeline, index) + model.clip_duration(clip)
+	end = model.timeline_clip_end(timeline, index)
+	last = index
 	for next_index := index + 1; next_index < len(timeline.clips); next_index += 1 {
 		if !run_continues(timeline.clips[next_index - 1], timeline.clips[next_index]) {
 			break
 		}
 		end += model.clip_duration(timeline.clips[next_index])
+		last = next_index
 	}
+	return
+}
+
+run_end :: proc(timeline: ^model.Timeline, output: f64) -> f64 {
+	end, _ := run_span(timeline, output)
 	return end
 }
 
@@ -117,33 +123,15 @@ prepare_candidate :: proc(
 	active_clip: int,
 	lead := CUT_PREPARE_LEAD,
 ) -> (candidate: Prepare_Candidate, ok: bool) {
-	if len(timeline.clips) == 0 {
+	run, last := run_span(timeline, output)
+	if run <= output || run - output > lead {
 		return {}, false
 	}
-	run := run_end(timeline, output)
-	if run <= output + 0.001 || run - output > lead {
+	next := next_clip(timeline, last)
+	if !next.ok || next.index <= active_clip || !boundary_at(next.start, run) {
 		return {}, false
 	}
-	if run >= model.timeline_duration(timeline) - 0.01 {
-		return {}, false
-	}
-	next, _ := model.timeline_at(timeline, run + 0.0005)
-	if next <= active_clip || next >= len(timeline.clips) {
-		return {}, false
-	}
-	start := model.timeline_clip_start(timeline, next)
-	if abs(start - run) > 0.01 {
-		return {}, false
-	}
-	clip := timeline.clips[next]
-	if clip.source < 0 || clip.source >= len(timeline.sources) {
-		return {}, false
-	}
-	end := run_end(timeline, start)
-	if end <= start + 0.001 {
-		return {}, false
-	}
-	return {clip = next, start = start, end = end}, true
+	return {clip = next.index, start = next.start, end = run_end(timeline, next.start)}, true
 }
 
 Prepared_Run :: struct {
@@ -168,22 +156,23 @@ cut_action :: proc(
 	prepared: Prepared_Run,
 	audio_active, staged_ready, pending_ready: bool,
 ) -> Cut_Action {
-	next := active_clip + 1
-	if active_clip < 0 || next >= len(timeline.clips) {
+	next := next_clip(timeline, active_clip)
+	if next.index < 0 {
 		return .Finish
 	}
-	next_clip := timeline.clips[next]
-	next_start := model.timeline_clip_start(timeline, next)
+	if !next.ok {
+		return .Restart
+	}
 	clip := timeline.clips[active_clip]
+	following := timeline.clips[next.index]
 	if audio_active &&
-	   audio_run_end > next_start + 0.01 &&
-	   run_continues(clip, next_clip) {
+	   audio_run_end > next.start + CUT_BOUNDARY_TOLERANCE &&
+	   run_continues(clip, following) {
 		return .Continue_Run
 	}
 	if prepared.valid &&
-	   prepared.clip == next &&
-	   abs(prepared.start - next_start) < 0.01 &&
-	   next_clip.source >= 0 && next_clip.source < len(timeline.sources) {
+	   prepared.clip == next.index &&
+	   boundary_at(next.start, prepared.start) {
 		if staged_ready && (!prepared.has_audio || pending_ready) {
 			return .Use_Prepared
 		}

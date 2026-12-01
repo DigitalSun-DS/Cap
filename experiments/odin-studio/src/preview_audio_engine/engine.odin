@@ -455,28 +455,49 @@ prepare :: proc(
 	return true
 }
 
-pending_ready :: proc(engine: ^Engine) -> bool {
+Pending_State :: struct {
+	index:    int,
+	opened:   bool,
+	buffered: f64,
+	eof:      bool,
+	ready:    bool,
+}
+
+pending_state :: proc(engine: ^Engine) -> Pending_State {
 	pending := pending_session(engine)
-	return pending != nil && bool(sync.atomic_load(&pending.opened))
+	if pending == nil {
+		return {index = NONE}
+	}
+	state := Pending_State {
+		index    = engine.pending,
+		opened   = bool(sync.atomic_load(&pending.opened)),
+		buffered = pending_buffered(engine),
+		eof      = bool(sync.atomic_load(&pending.eof)),
+	}
+	state.ready = activation_ready(state.opened, state.buffered, state.eof)
+	return state
+}
+
+pending_ready :: proc(engine: ^Engine) -> bool {
+	return pending_state(engine).ready
 }
 
 activate_pending :: proc(engine: ^Engine, output_position: f64) -> bool {
-	pending := pending_session(engine)
-	if pending == nil {
+	state := pending_state(engine)
+	if state.index == NONE {
 		return false
 	}
-	pending_index := engine.pending
-	buffered := f64(audio_ring.available(&pending.ring)) / RATE
 	_, next_index, activation_ok := activate(
 		sync.atomic_load(&engine.active),
-		pending_index,
-		bool(sync.atomic_load(&pending.opened)),
-		buffered,
-		bool(sync.atomic_load(&pending.eof)),
+		state.index,
+		state.opened,
+		state.buffered,
+		state.eof,
 	)
 	if !activation_ok {
 		return false
 	}
+	pending := &engine.sessions[state.index]
 	previous := current(engine)
 	pending.signed_latency = true
 	sync.atomic_store(&pending.active, true)
@@ -566,6 +587,14 @@ start_at :: proc(engine: ^Engine, output_position: f64) -> bool {
 
 buffered_seconds :: proc(engine: ^Engine) -> f64 {
 	return f64(audio_ring.available(&current(engine).ring)) / RATE
+}
+
+pending_buffered :: proc(engine: ^Engine) -> f64 {
+	pending := pending_session(engine)
+	if pending == nil {
+		return 0
+	}
+	return f64(audio_ring.available(&pending.ring)) / RATE
 }
 
 position :: proc(engine: ^Engine) -> f64 {

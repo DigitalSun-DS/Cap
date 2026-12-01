@@ -186,21 +186,6 @@ test_size_matches_packed_frame_size :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_pack_rgb24_row_order :: proc(t: ^testing.T) {
-	src := []u8 {
-		0x10, 0x20, 0x30, 0xFF,
-		0x40, 0x50, 0x60, 0xFF,
-		0x70, 0x80, 0x90, 0xFF,
-	}
-	dst: [9]u8
-	pack_rgb24_row(dst[:], raw_data(src), 3)
-	expected := []u8{0x30, 0x20, 0x10, 0x60, 0x50, 0x40, 0x90, 0x80, 0x70}
-	for value, index in expected {
-		testing.expectf(t, dst[index] == value, "byte %d is 0x%x, want 0x%x", index, dst[index], value)
-	}
-}
-
-@(test)
 test_pack_argb_row_sets_alpha_and_order :: proc(t: ^testing.T) {
 	src := []u8 {
 		0x10, 0x20, 0x30, 0xFF,

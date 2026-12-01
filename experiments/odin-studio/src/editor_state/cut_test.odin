@@ -196,3 +196,107 @@ test_end_of_timeline_restarts_without_switching :: proc(t: ^testing.T) {
 	testing.expect(t, recorder.count == 1 && recorder.calls[0] == .Restart, "only the restart runs")
 	testing.expect(t, recorder.start == model.timeline_duration(&timeline), "the restart targets the end")
 }
+
+@(test)
+test_next_clip_reports_the_boundary_and_the_last_clip :: proc(t: ^testing.T) {
+	timeline := source_timeline(2)
+	defer model.timeline_clear(&timeline)
+	add_clip(&timeline, 0, 0, 2, 1)
+	add_clip(&timeline, 1, 1, 3, 1)
+
+	next := next_clip(&timeline, 0)
+	testing.expect(t, next.ok, "a valid next clip is usable")
+	testing.expect(t, next.index == 1, "the next index follows the active clip")
+	expect_near(t, next.start, 2, "the next boundary is the clip start")
+
+	last := next_clip(&timeline, 1)
+	testing.expect(t, last.index == -1 && !last.ok, "the last clip has no next clip")
+
+	empty: model.Timeline
+	defer model.timeline_clear(&empty)
+	missing := next_clip(&empty, 0)
+	testing.expect(t, missing.index == -1 && !missing.ok, "an empty timeline has no next clip")
+	testing.expect(t, cut_action(&empty, 0, 0, {}, false, false, false) == .Finish, "an empty timeline finishes")
+}
+
+@(test)
+test_next_clip_requires_a_clip_longer_than_the_tolerance :: proc(t: ^testing.T) {
+	timeline := source_timeline(1)
+	defer model.timeline_clear(&timeline)
+	add_clip(&timeline, 0, 0, 2, 1)
+	add_clip(&timeline, 0, 2, 2 + CUT_BOUNDARY_TOLERANCE, 1)
+
+	short := next_clip(&timeline, 0)
+	testing.expect(t, short.index == 1 && !short.ok, "a clip exactly at the tolerance is not usable")
+	expect_near(t, short.start, 2, "the unusable boundary is still reported")
+
+	timeline.clips[1].source_out = 2 + CUT_BOUNDARY_TOLERANCE * 2
+	testing.expect(t, next_clip(&timeline, 0).ok, "a clip just longer than the tolerance is usable")
+
+	timeline.clips[1].source = 4
+	invalid := next_clip(&timeline, 0)
+	testing.expect(t, invalid.index == -1 && !invalid.ok, "a missing source has no usable next clip")
+}
+
+@(test)
+test_boundary_tolerance_is_inclusive :: proc(t: ^testing.T) {
+	testing.expect(t, boundary_at(2, 2 + CUT_BOUNDARY_TOLERANCE), "a boundary at the tolerance matches")
+	testing.expect(t, !boundary_at(2, 2 + CUT_BOUNDARY_TOLERANCE * 2), "a boundary past the tolerance does not match")
+
+	timeline := source_timeline(2)
+	defer model.timeline_clear(&timeline)
+	add_clip(&timeline, 0, 0, 2, 1)
+	add_clip(&timeline, 1, 0, 2, 1)
+
+	prepared := Prepared_Run {
+		valid     = true,
+		has_audio = false,
+		clip      = 1,
+		start     = 2 + CUT_BOUNDARY_TOLERANCE,
+		end       = 4,
+	}
+	testing.expect(
+		t,
+		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Use_Prepared,
+		"a prepared run at the tolerance is used",
+	)
+
+	prepared.start = 2 + CUT_BOUNDARY_TOLERANCE * 2
+	testing.expect(
+		t,
+		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Restart,
+		"a prepared run past the tolerance restarts",
+	)
+}
+
+@(test)
+test_next_clip_agrees_with_cut_action :: proc(t: ^testing.T) {
+	timeline := source_timeline(2)
+	defer model.timeline_clear(&timeline)
+	add_clip(&timeline, 0, 0, 2, 1)
+	add_clip(&timeline, 1, 0, 2, 1)
+	prepared := Prepared_Run{valid = true, has_audio = false, clip = 1, start = 2, end = 4}
+
+	testing.expect(t, next_clip(&timeline, 0).ok, "the next clip is usable")
+	testing.expect(
+		t,
+		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Use_Prepared,
+		"a usable next clip is used",
+	)
+
+	timeline.clips[1].source_out = CUT_BOUNDARY_TOLERANCE
+	testing.expect(t, !next_clip(&timeline, 0).ok, "the next clip is too short to use")
+	testing.expect(
+		t,
+		cut_action(&timeline, 0, 0, prepared, false, true, true) == .Restart,
+		"an unusable next clip restarts",
+	)
+
+	testing.expect(t, next_clip(&timeline, 1).index == -1, "the last clip has no next clip")
+	testing.expect(
+		t,
+		cut_action(&timeline, 1, 0, prepared, false, true, true) == .Finish,
+		"the last clip finishes",
+	)
+}
+

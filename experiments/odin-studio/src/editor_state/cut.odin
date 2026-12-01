@@ -2,6 +2,34 @@ package editor_state
 
 import "../model"
 
+CUT_BOUNDARY_TOLERANCE :: 0.01
+
+Next_Clip :: struct {
+	index: int,
+	start: f64,
+	ok:    bool,
+}
+
+next_clip :: proc(timeline: ^model.Timeline, active: int) -> Next_Clip {
+	index := active + 1
+	if active < 0 || index >= len(timeline.clips) {
+		return {index = -1}
+	}
+	clip := timeline.clips[index]
+	if clip.source < 0 || clip.source >= len(timeline.sources) {
+		return {index = -1}
+	}
+	start := model.timeline_clip_start(timeline, index)
+	if model.clip_duration(clip) <= CUT_BOUNDARY_TOLERANCE {
+		return {index = index, start = start}
+	}
+	return {index = index, start = start, ok = true}
+}
+
+boundary_at :: proc(start, boundary: f64) -> bool {
+	return abs(start - boundary) <= CUT_BOUNDARY_TOLERANCE
+}
+
 Prepared_Kind :: enum {
 	Activated,
 	Restarted,
@@ -29,90 +57,63 @@ activate_prepared :: proc(
 	active_clip: int,
 	prepared: Prepared_Run,
 ) -> Prepared_Outcome {
-	next := active_clip + 1
-	if active_clip < 0 || next >= len(timeline.clips) {
-		outcome := Prepared_Outcome {
-			kind  = .Restarted,
-			start = model.timeline_duration(timeline),
-		}
-		if handoff.restart != nil {
-			handoff.restart(handoff.data, outcome.start)
-		}
-		return outcome
+	candidate := next_clip(timeline, active_clip)
+	start := candidate.start
+	if candidate.index < 0 {
+		start = model.timeline_duration(timeline)
 	}
-	next_start := model.timeline_clip_start(timeline, next)
-	if !prepared.valid {
-		outcome := Prepared_Outcome {
-			kind  = .Restarted,
-			start = next_start,
-		}
-		if handoff.restart != nil {
-			handoff.restart(handoff.data, outcome.start)
-		}
-		return outcome
-	}
-	if prepared.clip != next {
-		outcome := Prepared_Outcome {
-			kind  = .Restarted,
-			start = next_start,
-		}
-		if handoff.restart != nil {
-			handoff.restart(handoff.data, outcome.start)
-		}
-		return outcome
-	}
-	next_clip := timeline.clips[next]
-	if next_clip.source < 0 || next_clip.source >= len(timeline.sources) {
-		outcome := Prepared_Outcome {
-			kind  = .Restarted,
-			start = next_start,
-		}
-		if handoff.restart != nil {
-			handoff.restart(handoff.data, outcome.start)
-		}
-		return outcome
-	}
-	source := &timeline.sources[next_clip.source]
 	outcome := Prepared_Outcome {
-		clip  = next,
-		start = next_start,
-		end   = prepared.end,
+		kind  = .Restarted,
+		start = start,
 	}
-
-	audio_ok := true
-	if prepared.has_audio {
-		if handoff.activate_audio != nil {
-			audio_ok = handoff.activate_audio(handoff.data, next_start)
+	usable := candidate.ok &&
+		prepared.valid &&
+		prepared.clip == candidate.index &&
+		boundary_at(candidate.start, prepared.start)
+	activated := false
+	if usable {
+		next := timeline.clips[candidate.index]
+		source := &timeline.sources[next.source]
+		audio_ok := true
+		if prepared.has_audio {
+			if handoff.activate_audio != nil {
+				audio_ok = handoff.activate_audio(handoff.data, candidate.start)
+			} else {
+				audio_ok = false
+			}
 		} else {
-			audio_ok = false
+			if handoff.stop_audio != nil {
+				handoff.stop_audio(handoff.data)
+			}
+			if handoff.anchor_audio != nil {
+				handoff.anchor_audio(handoff.data, candidate.start)
+			}
 		}
-	} else {
-		if handoff.stop_audio != nil {
-			handoff.stop_audio(handoff.data)
-		}
-		if handoff.anchor_audio != nil {
-			handoff.anchor_audio(handoff.data, next_start)
-		}
-	}
 
-	switched := false
-	if audio_ok && handoff.switch_reader != nil {
-		switched = handoff.switch_reader(
-			handoff.data,
-			source.path,
-			next_clip.source_in,
-			model.clip_speed(next_clip),
-			source.width,
-			source.height,
-		)
+		switched := false
+		if audio_ok && handoff.switch_reader != nil {
+			switched = handoff.switch_reader(
+				handoff.data,
+				source.path,
+				next.source_in,
+				model.clip_speed(next),
+				source.width,
+				source.height,
+			)
+		}
+		if switched {
+			outcome = {
+				kind  = .Activated,
+				clip  = candidate.index,
+				start = candidate.start,
+				end   = prepared.end,
+			}
+			activated = true
+		}
 	}
-	if switched {
-		outcome.kind = .Activated
-		return outcome
-	}
-	outcome.kind = .Restarted
-	if handoff.restart != nil {
-		handoff.restart(handoff.data, next_start)
+	if !activated && handoff.restart != nil {
+		handoff.restart(handoff.data, start)
 	}
 	return outcome
 }
+

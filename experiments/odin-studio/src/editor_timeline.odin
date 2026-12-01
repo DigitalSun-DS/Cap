@@ -541,6 +541,10 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 		timeline_node_width(),
 	)
 
+	return editor_execute_action(action, node) ? 1 : 0
+}
+
+editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) -> bool {
 	switch action.kind {
 	case .Begin_Trim:
 		editor.selected = action.index
@@ -559,7 +563,9 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 	case .End_Trim:
 		editor_end_trim()
 	case .Hover_Edge:
-		bui.BK_custom_set_cursor(node, action.edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)
+		if node != nil {
+			bui.BK_custom_set_cursor(node, action.edge != 0 ? bui.BK_CURSOR_EW : bui.BK_CURSOR_DEFAULT)
+		}
 	case .Zoom:
 		editor_zoom(action.x, action.factor)
 	case .Toggle_Play:
@@ -591,9 +597,12 @@ timeline_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent)
 	case .Step_Backward, .Step_Forward:
 		editor_pause()
 		editor_show_time(clamp(editor.playhead + action.step, 0, editor_duration()), true)
+	case .Pause:
+		diag_log("hotkey pause")
+		editor_pause()
 	case .None:
 	}
-	return action.handled ? 1 : 0
+	return action.handled
 }
 
 timeline_grip_press :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {

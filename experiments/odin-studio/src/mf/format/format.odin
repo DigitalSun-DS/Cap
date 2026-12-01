@@ -28,16 +28,6 @@ size_matches :: proc(packed_size: u64, out_w, out_h: u32) -> bool {
 	return u32(packed_size >> 32) == out_w && u32(packed_size) == out_h
 }
 
-pack_rgb24_row :: proc(dst: []u8, src: [^]u8, width: int) {
-	for x in 0 ..< width {
-		s := x * 4
-		d := dst[x * 3:]
-		d[0] = src[s + 2]
-		d[1] = src[s + 1]
-		d[2] = src[s]
-	}
-}
-
 pack_argb_row :: proc(dst: []u32, src: [^]u8, width: int) {
 	for x in 0 ..< width {
 		s := x * 4

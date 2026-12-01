@@ -5,8 +5,8 @@ import "core:time"
 
 import "bui"
 import "harness"
-import "model"
 import "proc_metrics"
+import "scene"
 
 player_test_active: bool
 player_test_measuring: bool
@@ -47,7 +47,10 @@ run_player_seek_test :: proc(
 	}
 	target := clamp(seconds, 0, max(editor_duration() - 0.1, 0))
 	editor_show_time(target, true)
-	_, expected := model.timeline_at(&editor.timeline, target)
+	expected := 0.0
+	if frame, frame_ok := scene.frame_at(&editor.timeline, target); frame_ok {
+		expected = frame.layers[0].source_time
+	}
 	start := time.now()
 	for time.duration_seconds(time.since(start)) < 2 {
 		player_update()

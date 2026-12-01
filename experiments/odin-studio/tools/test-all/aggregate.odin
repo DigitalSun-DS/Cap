@@ -17,6 +17,7 @@ import "../../src/ffmpeg"
 import "../../src/harness"
 import "../../src/history"
 import "../../src/job"
+import "../../src/jsonfile"
 import "../../src/media"
 import "../../src/media_ffmpeg"
 import "../../src/mf/format"
@@ -61,6 +62,7 @@ SUITE_PATHS := [?]string {
 	harness.SUITE_PATH,
 	history.SUITE_PATH,
 	job.SUITE_PATH,
+	jsonfile.SUITE_PATH,
 	media.SUITE_PATH,
 	media_ffmpeg.SUITE_PATH,
 	format.SUITE_PATH,

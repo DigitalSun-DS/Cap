@@ -202,6 +202,36 @@ test_a_missing_metric_fails :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_a_save_mode_regression_is_a_warning :: proc(t: ^testing.T) {
+	baseline_case := make_record("scrub", "bench")
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
+	current := make_record("scrub", "bench")
+	add_metric(&current, "drag_p50_ms", 13, 12.8, 13.2, 3)
+
+	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = false, saving = true})
+	verdict, found := find_verdict(report, "drag_p50_ms")
+	testing.expect(t, found, "a saved regression is still reported")
+	testing.expect_value(t, verdict.status, Verdict_Status.Regressed)
+	testing.expect(t, !report.failed, "re-baselining does not fail on a regression")
+	testing.expect(t, find_warning(report, "regressed"), "the regression is reported as a warning")
+}
+
+@(test)
+test_a_save_mode_missing_metric_is_a_warning :: proc(t: ^testing.T) {
+	baseline_case := make_record("scrub", "bench")
+	add_metric(&baseline_case, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
+	current := make_record("scrub", "bench")
+	add_metric(&current, "requests", 306, 306, 306, 3)
+
+	report := compare([]Case_Record{current}, baseline_for(baseline_case), {tolerance_pct = 30, tail_tolerance_pct = 60, strict = false, saving = true})
+	verdict, found := find_verdict(report, "drag_p50_ms")
+	testing.expect(t, found, "the dropped metric is reported")
+	testing.expect_value(t, verdict.status, Verdict_Status.Missing_Metric)
+	testing.expect(t, !report.failed, "re-baselining does not fail on a dropped metric")
+	testing.expect(t, find_warning(report, "missing from this run"), "the dropped metric is reported as a warning")
+}
+
+@(test)
 test_a_skipped_case_fails_without_metrics :: proc(t: ^testing.T) {
 	baseline_case := make_record("player", "app")
 	add_metric(&baseline_case, "fps", 60, 59, 60, 3)

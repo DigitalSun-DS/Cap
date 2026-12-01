@@ -12,6 +12,7 @@ import "../audio_graph"
 import "../child"
 import "../ffmpeg"
 import "../model"
+import "../project_io"
 import "../scene"
 
 SUITE_PATH :: "src/export"
@@ -145,32 +146,31 @@ render_controlled :: proc(
 			return false, fmt.aprintf("source %d does not exist: %s", index, source.path)
 		}
 
-		if source.width <= 0 || source.height <= 0 || source.fps <= 0 {
-			width, height, fps, probe_err := ffmpeg.probe_video(source.path)
+		needs_probe :=
+			source.width <= 0 ||
+			source.height <= 0 ||
+			source.fps <= 0 ||
+			!ffmpeg.is_finite(source.duration) ||
+			source.duration <= 0 ||
+			!source.has_audio
+		if needs_probe {
+			duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
 			if probe_err != "" {
 				return false, probe_err
 			}
-			if source.width <= 0 || source.height <= 0 {
-				source.width = width
-				source.height = height
+			_ = project_io.fill_source_info(
+				&source,
+				{
+					duration = duration,
+					width = width,
+					height = height,
+					fps = fps,
+					has_audio = has_audio,
+				},
+			)
+			if !ffmpeg.is_finite(source.duration) {
+				source.duration = duration
 			}
-			if source.fps <= 0 {
-				source.fps = fps
-			}
-		}
-		if !ffmpeg.is_finite(source.duration) || source.duration <= 0 {
-			duration, probe_err := ffmpeg.probe_duration(source.path)
-			if probe_err != "" {
-				return false, probe_err
-			}
-			source.duration = duration
-		}
-		if !source.has_audio {
-			has_audio, probe_err := ffmpeg.probe_audio(source.path)
-			if probe_err != "" {
-				return false, probe_err
-			}
-			source.has_audio = has_audio
 		}
 		if source.width <= 0 || source.height <= 0 {
 			return false, fmt.aprintf("source %d has no usable video size", index)
@@ -271,30 +271,15 @@ render_controlled :: proc(
 		return false, fmt.aprintf("export cancelled")
 	}
 
-	stdout_r, stdout_w, stdout_err := os2.pipe()
-	if stdout_err != nil {
-		return false, fmt.aprintf("ffmpeg stdout pipe failed: %v", stdout_err)
+	spawned, started, spawn_err := child.spawn_stderr(args[:])
+	if !started {
+		defer delete(spawn_err)
+		return false, fmt.aprintf("ffmpeg could not start: %v", spawn_err)
 	}
-	defer os2.close(stdout_r)
-
-	stderr_r, stderr_w, stderr_err := os2.pipe()
-	if stderr_err != nil {
-		return false, fmt.aprintf("ffmpeg stderr pipe failed: %v", stderr_err)
-	}
-	defer os2.close(stderr_r)
-
-	process: os2.Process
-	{
-		defer os2.close(stdout_w)
-		defer os2.close(stderr_w)
-		start_err: os2.Error
-		process, start_err = child.start_desc(
-			{command = args[:], stdout = stdout_w, stderr = stderr_w},
-		)
-		if start_err != nil {
-			return false, fmt.aprintf("ffmpeg could not start: %v", start_err)
-		}
-	}
+	defer child.close(&spawned)
+	stdout_r := spawned.stdout
+	stderr_r := spawned.stderr
+	process := spawned.process
 
 	if control != nil {
 		sync.lock(&control.mutex)
@@ -398,7 +383,6 @@ render_controlled :: proc(
 		control.process = {}
 		sync.unlock(&control.mutex)
 	}
-	_ = os2.process_close(process)
 	if cancelled || control_cancelled(control) {
 		return false, fmt.aprintf("export cancelled")
 	}

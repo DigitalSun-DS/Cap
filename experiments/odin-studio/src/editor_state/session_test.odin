@@ -166,6 +166,21 @@ test_prepare_candidate_finds_the_next_source :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_prepare_candidate_reaches_the_cut_after_a_contiguous_run :: proc(t: ^testing.T) {
+	timeline := source_timeline(2)
+	defer model.timeline_clear(&timeline)
+	add_clip(&timeline, 0, 0, 2, 1)
+	add_clip(&timeline, 0, 2, 4, 1)
+	add_clip(&timeline, 1, 0, 2, 1)
+
+	candidate, ok := prepare_candidate(&timeline, 1.9, 0)
+	testing.expect(t, ok, "the cut after the run is prepared while the first clip is active")
+	testing.expect(t, candidate.clip == 2, "the candidate is the clip after the run")
+	expect_near(t, candidate.start, 4, "the candidate starts at the run end")
+	expect_near(t, candidate.end, 6, "the candidate covers its own clip")
+}
+
+@(test)
 test_prepare_candidate_rejects_missing_sources :: proc(t: ^testing.T) {
 	timeline := source_timeline(2)
 	defer model.timeline_clear(&timeline)

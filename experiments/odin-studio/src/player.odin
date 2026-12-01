@@ -455,7 +455,6 @@ player_update :: proc() {
 
 	selected := false
 	if playing {
-		editor_sync_playhead()
 		path := ""
 		target := 0.0
 		speed := 1.0

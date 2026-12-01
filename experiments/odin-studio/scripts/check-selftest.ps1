@@ -159,6 +159,14 @@ if (-not (Test-Path -LiteralPath $headlessExe -PathType Leaf)) {
         } else {
             Write-Host "ok  the benchmark report probe mode skips the baseline"
         }
+        $resaveOutput = @(& $headlessExe --bench-report --results $pass2 --baseline $baseline --save @identity 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            [void]$failures.Add("re-saving a regression over an existing baseline did not exit 0: $($resaveOutput -join ' ')")
+        } elseif (($resaveOutput -join " ") -notmatch "saved baseline") {
+            [void]$failures.Add("the benchmark report did not confirm the re-save: $($resaveOutput -join ' ')")
+        } else {
+            Write-Host "ok  the benchmark report re-baselines a regression"
+        }
     } finally {
         if (Test-Path -LiteralPath $reportDir) {
             Remove-Item -LiteralPath $reportDir -Recurse -Force -ErrorAction SilentlyContinue

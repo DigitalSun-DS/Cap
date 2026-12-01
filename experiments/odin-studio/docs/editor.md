@@ -154,14 +154,15 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    session instead. The MF disable is per file, so a different file retries the
    hardware path;
 3. requests are latest-wins. The MF reader keeps a one-sample look-ahead and
-   packs only the requested frame; `src/scrub` caches up to 48 raw ARGB frames
-   by source and frame number, and a request within 20 frames of the reader
+   packs only the requested frame; `src/scrub` caches raw ARGB frames within a
+   64 MB budget (at most 48 frames) by source and frame number, and a request
+   within 20 frames of the reader
    position decodes forward instead of seeking. A decode that was superseded
    while in flight is still delivered: the UI now shows the newest decoded frame
    even when the pointer has moved past it, so a fast seek-heavy drag keeps
    updating instead of freezing until it stops. The FFmpeg fallback prefetches
-   eight frames, caches the same 48, and reuses its stream within 24 frames; only
-   a backward or far jump restarts it;
+   eight frames, caches within the same 64 MB budget, and reuses its stream
+   within 24 frames; only a backward or far jump restarts it;
 4. the exact-frame overlay is a custom node that draws the borrowed `BKImBuf`
    through a streaming texture (`BUI_raster_image` with `stream` set). It never
    touches the shared image atlas and never calls `BK_node_set_imbuf`, so a drag

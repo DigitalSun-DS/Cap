@@ -14,6 +14,7 @@ import "../preview_policy"
 SUITE_PATH :: "src/scrub"
 
 CACHE_LIMIT :: 48
+CACHE_BYTES :: 64 * 1024 * 1024
 PREFETCH_FRAMES :: 8
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
@@ -91,6 +92,7 @@ Service :: struct {
 	reads:        int,
 	clock:        u64,
 	cache:        [dynamic]Entry,
+	cache_bytes:  int,
 	session:      Session,
 	generation:   u64,
 	request:      Request,
@@ -815,24 +817,38 @@ cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
 		}
 	}
 	append(&service.cache, Entry{key = key, frame = value, used = service.clock})
+	service.cache_bytes += frame_bytes(value)
 	service.clock += 1
-	if len(service.cache) <= CACHE_LIMIT {
-		return
+	for len(service.cache) > CACHE_LIMIT || service.cache_bytes > CACHE_BYTES {
+		if !cache_evict_one(service, key) {
+			break
+		}
 	}
+}
+
+frame_bytes :: proc(frame: Frame) -> int {
+	return len(frame.pixels) * size_of(u32)
+}
+
+cache_evict_one :: proc(service: ^Service, keep: Key) -> bool {
 	count := min(len(service.cache), CACHE_LIMIT + 1)
 	used: [CACHE_LIMIT + 1]u64
 	pinned: [CACHE_LIMIT + 1]bool
 	for entry, index in service.cache[:count] {
 		used[index] = entry.used
 		pinned[index] =
+			entry.key == keep ||
 			(service.has_pin && entry.key == service.pinned) ||
 			(service.ready && entry.key == service.ready_key)
 	}
 	oldest := cache_victim(used[:count], pinned[:count])
-	if oldest >= 0 {
-		delete(service.cache[oldest].frame.pixels)
-		ordered_remove(&service.cache, oldest)
+	if oldest < 0 {
+		return false
 	}
+	service.cache_bytes -= frame_bytes(service.cache[oldest].frame)
+	delete(service.cache[oldest].frame.pixels)
+	ordered_remove(&service.cache, oldest)
+	return true
 }
 
 clear_cache :: proc(service: ^Service) {
@@ -841,4 +857,5 @@ clear_cache :: proc(service: ^Service) {
 	}
 	delete(service.cache)
 	service.cache = nil
+	service.cache_bytes = 0
 }

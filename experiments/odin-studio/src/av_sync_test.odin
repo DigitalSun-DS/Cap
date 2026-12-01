@@ -8,6 +8,7 @@ import "core:time"
 import "bui"
 import "harness"
 import "model"
+import "scene"
 
 AV_SYNC_AUDIO_LIMIT_MS :: 50.0
 AV_SYNC_VIDEO_LIMIT_MS :: 50.0
@@ -186,10 +187,11 @@ av_sync_sample :: proc(now: time.Time, audio_ms, video_ms: ^f64) -> bool {
 	if editor.active_clip >= 0 && editor.active_clip < len(editor.timeline.clips) &&
 	   player_has_frame() &&
 	   time.duration_seconds(time.since(av_sync_video_anchor)) >= AV_SYNC_VIDEO_SETTLE_SECONDS {
-		clip := editor.timeline.clips[editor.active_clip]
-		clip_start := model.timeline_clip_start(&editor.timeline, editor.active_clip)
-		expected := clip.source_in + (editor.playhead - clip_start) * model.clip_speed(clip)
-		video_ms^ = max(video_ms^, abs(player_presented_time() - expected) * 1000)
+		if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok &&
+		   frame.layers[0].clip == editor.active_clip {
+			expected := frame.layers[0].source_time
+			video_ms^ = max(video_ms^, abs(player_presented_time() - expected) * 1000)
+		}
 	}
 	return measured
 }

@@ -48,6 +48,7 @@ $packageRows = [ordered]@{
     "ppm" = @("decode-ffmpeg")
     "bui" = @("smoke")
     "project_io" = @("commands", "cap-write")
+    "jsonfile" = @()
     "app_actions" = @("ui")
     "history" = @("commands")
     "job" = @("export-ui", "lifecycle")
@@ -215,7 +216,7 @@ function Get-AffectedCommands {
             continue
         }
         if ($relative -eq "vendor/bui" -or $relative.StartsWith("vendor/bui/")) {
-            [void]$result.Notes.Add("vendor/bui is dirty (the build applies patches/bui-video-rate.patch); if its commit changed, run build.ps1 -NoRun")
+            [void]$result.Notes.Add("vendor/bui changed; run build.ps1 -NoRun if its commit moved")
             continue
         }
         if (Test-Prefix $relative $tierZeroPrefixes) {
@@ -227,11 +228,6 @@ function Get-AffectedCommands {
             continue
         }
         if (Test-Prefix $relative $quickPrefixes) {
-            $result.Quick = $true
-            continue
-        }
-        if ($relative.StartsWith("patches/")) {
-            $result.Build = $true
             $result.Quick = $true
             continue
         }

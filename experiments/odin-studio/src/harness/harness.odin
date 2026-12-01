@@ -336,6 +336,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"settings", "", .Pure, .Package, "src/settings", "odin", "settings persistence", false, .None},
 	{"history", "", .Pure, .Package, "src/history", "odin", "undo/redo snapshots", false, .None},
 	{"project-io", "", .Pure, .Package, "src/project_io", "odin", "open kind, recording names, Cap folder targets and source metadata fill", false, .None},
+	{"jsonfile", "", .Pure, .Package, "src/jsonfile", "odin", "atomic JSON write and temp cleanup", false, .None},
 	{"harness", "", .Pure, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
 	{"bench-report", "", .Pure, .Package, "src/bench_report", "odin", "benchmark metric direction, aggregation, comparison and baseline merge", false, .None},
 	{"testargs", "", .Pure, .Package, "src/testargs", "odin", "test argument defaults and the gate list", false, .None},

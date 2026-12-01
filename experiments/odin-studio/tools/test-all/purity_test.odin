@@ -11,6 +11,15 @@ PURE_FORBIDDEN_PREFIXES := [?]string {
 	"vendor:",
 }
 
+// `child` creates the process pipes, so it must clear the inherit flag on the
+// end the parent keeps; that needs the Win32 handle API.
+PURE_IMPORT_EXCEPTIONS := [?]struct {
+	suite:       string,
+	import_path: string,
+} {
+	{"child", "core:sys/windows"},
+}
+
 pure_suite_names :: proc() -> [dynamic]string {
 	names := make([dynamic]string, 0, len(SUITE_PATHS))
 	for path in SUITE_PATHS {
@@ -133,6 +142,14 @@ test_pure_packages_import_only_pure_packages :: proc(t: ^testing.T) {
 				if strings.has_prefix(import_path, prefix) {
 					forbidden = true
 					break
+				}
+			}
+			if forbidden {
+				for exception in PURE_IMPORT_EXCEPTIONS {
+					if exception.suite == name && exception.import_path == import_path {
+						forbidden = false
+						break
+					}
 				}
 			}
 			if forbidden {

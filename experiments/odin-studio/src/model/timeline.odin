@@ -4,9 +4,10 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
-import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
+
+import "../jsonfile"
 
 SUITE_PATH :: "src/model"
 
@@ -428,22 +429,7 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 		}
 	}
 
-	data, marshal_err := json.marshal(file, {pretty = true})
-	if marshal_err != nil {
-		return false, fmt.tprintf("project JSON: %v", marshal_err)
-	}
-	defer delete(data)
-
-	temporary := fmt.aprintf("%s.tmp", path)
-	defer delete(temporary)
-	if write_err := os2.write_entire_file(temporary, data); write_err != nil {
-		return false, fmt.tprintf("could not write %s: %v", temporary, write_err)
-	}
-	if rename_err := os2.rename(temporary, path); rename_err != nil {
-		_ = os.remove(temporary)
-		return false, fmt.tprintf("could not replace %s: %v", path, rename_err)
-	}
-	return true, ""
+	return jsonfile.write_atomic(path, file, {pretty = true})
 }
 
 project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: bool, err: string) {

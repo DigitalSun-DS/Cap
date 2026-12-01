@@ -5,8 +5,6 @@ import "core:os"
 import "core:os/os2"
 import "core:time"
 
-import win32 "core:sys/windows"
-
 import "../child"
 import "../ffmpeg"
 
@@ -14,9 +12,8 @@ Encoder_Kind :: ffmpeg.Encoder_Kind
 encoder_kind_name :: ffmpeg.encoder_kind_name
 
 Encoder :: struct {
-	process:   os2.Process,
+	process:   child.Child,
 	stdin:     ^os2.File,
-	log:       ^os2.File,
 	path:      string,
 	in_w:      int,
 	in_h:      int,
@@ -48,27 +45,9 @@ encoder_start :: proc(
 		codec = ffmpeg.encoder_pick()
 	}
 
-	pipe_read, pipe_write: win32.HANDLE
-	sa := win32.SECURITY_ATTRIBUTES {
-		nLength        = size_of(win32.SECURITY_ATTRIBUTES),
-		bInheritHandle = true,
-	}
-	if !win32.CreatePipe(&pipe_read, &pipe_write, &sa, 0) {
-		return {}, "ffmpeg stdin pipe: CreatePipe failed"
-	}
-	if !win32.SetHandleInformation(pipe_write, win32.HANDLE_FLAG_INHERIT, 0) {
-		win32.CloseHandle(pipe_read)
-		win32.CloseHandle(pipe_write)
-		return {}, "ffmpeg stdin pipe: could not unset inherit on the write end"
-	}
-	stdin_r := os2.new_file(uintptr(pipe_read), "")
-	stdin_w := os2.new_file(uintptr(pipe_write), "")
-
 	log_path := fmt.aprintf("%s.log", path)
 	log_file, log_err := os2.open(log_path, {.Write, .Create, .Trunc, .Inheritable})
 	if log_err != nil {
-		os2.close(stdin_r)
-		os2.close(stdin_w)
 		err_text := fmt.tprintf("ffmpeg log %s: %v", log_path, log_err)
 		delete(log_path)
 		return {}, err_text
@@ -146,33 +125,25 @@ encoder_start :: proc(
 		"-y", path,
 	)
 
-	process, start_err := child.start_desc({
-		command = args[:],
-		stdin   = stdin_r,
-		stderr  = log_file,
-	})
+	spawned, stdin, started, start_err := child.spawn_stdin(args[:], log_file)
 	delete(args)
-	os2.close(stdin_r)
+	os2.close(log_file)
 
-	if start_err != nil {
-		os2.close(stdin_w)
-		os2.close(log_file)
+	if !started {
 		delete(size_arg)
 		delete(fps_arg)
 		delete(gop_arg)
-		if scale_arg != "" {
-			delete(scale_arg)
-		}
-		err_text := fmt.tprintf("ffmpeg start: %v", start_err)
+		delete(scale_arg)
+		err_text := fmt.tprintf("ffmpeg start: %s", start_err)
+		delete(start_err)
 		_ = os.remove(log_path)
 		delete(log_path)
 		return {}, err_text
 	}
 
 	return Encoder {
-		process = process,
-		stdin = stdin_w,
-		log = log_file,
+		process = spawned,
+		stdin = stdin,
 		path = path,
 		in_w = in_w,
 		in_h = in_h,
@@ -221,10 +192,8 @@ encoder_finish :: proc(enc: ^Encoder) -> (ok: bool, err: string) {
 	}
 	os2.close(enc.stdin)
 	enc.stdin = nil
-	os2.close(enc.log)
-	enc.log = nil
-	state, wait_err := os2.process_wait(enc.process)
-	_ = os2.process_close(enc.process)
+	state, wait_err := child.wait(&enc.process)
+	child.close(&enc.process)
 	enc.started = false
 	encoder_release_args(enc)
 
@@ -251,11 +220,9 @@ encoder_abort :: proc(enc: ^Encoder) {
 	}
 	os2.close(enc.stdin)
 	enc.stdin = nil
-	_ = os2.process_kill(enc.process)
-	_, _ = os2.process_wait(enc.process)
-	_ = os2.process_close(enc.process)
-	os2.close(enc.log)
-	enc.log = nil
+	child.kill(&enc.process)
+	_, _ = child.wait(&enc.process)
+	child.close(&enc.process)
 	enc.started = false
 	encoder_release_args(enc)
 	_ = os.remove(enc.log_path)

@@ -198,14 +198,6 @@ pump_until_buffered :: proc(engine: ^Engine, seconds: f64) -> bool {
 	return buffered_seconds(engine) >= seconds
 }
 
-pending_buffered :: proc(engine: ^Engine) -> f64 {
-	pending := pending_session(engine)
-	if pending == nil {
-		return 0
-	}
-	return f64(audio_ring.available(&pending.ring)) / RATE
-}
-
 pump_pending_until_buffered :: proc(engine: ^Engine, seconds: f64) -> bool {
 	session := pending_session(engine)
 	if session == nil {
@@ -294,8 +286,9 @@ test_prepare_activates_the_inactive_slot :: proc(t: ^testing.T) {
 
 	second := [1]Track{tone_track("b.wav", 0, 1)}
 	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
-	testing.expect(t, pending_ready(&engine), "the pending session has an open reader")
+	testing.expect(t, bool(sync.atomic_load(&engine.sessions[1].opened)), "the pending reader is open")
 	testing.expect(t, pump_pending_until_buffered(&engine, 0.02), "the pending session buffered")
+	testing.expect(t, pending_ready(&engine), "the buffered pending session is ready")
 	testing.expect(t, activate_pending(&engine, 0.5), "the pending session activates")
 	testing.expect(t, sync.atomic_load(&engine.active) == 1, "the active slot swapped")
 	testing.expect(t, engine.pending == NONE, "the pending slot is cleared")
@@ -373,10 +366,73 @@ test_activate_requires_a_buffer :: proc(t: ^testing.T) {
 	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, false, false), "the first session begins")
 	second := [1]Track{tone_track("b.wav", 0, 1)}
 	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
-	testing.expect(t, pending_ready(&engine), "the pending reader is open")
+	testing.expect(t, !pending_ready(&engine), "an opened empty session is not ready")
 	testing.expect(t, !activate_pending(&engine, 0.5), "an empty pending session cannot activate")
 	testing.expect(t, sync.atomic_load(&engine.active) == 0, "the active slot did not swap")
 	testing.expect(t, engine.pending == 1, "the pending slot is kept")
+}
+
+@(test)
+test_pending_readiness_matches_activation :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000, block = true}
+	sink: Fake_Sink
+	engine: Engine
+	init_manual(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	first := [1]Track{tone_track("a.wav", 0, 1)}
+	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, false, false), "the first session begins")
+	second := [1]Track{tone_track("b.wav", 0, 1)}
+	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
+	pending := pending_session(&engine)
+	if !testing.expect(t, pending != nil, "the pending session exists") {
+		return
+	}
+	testing.expect(t, bool(sync.atomic_load(&pending.opened)), "the pending reader opened")
+	testing.expect(t, pending_buffered(&engine) == 0, "the pending ring is empty")
+	testing.expect(t, !pending_ready(&engine), "an opened empty session is not ready")
+	testing.expect(t, !activate_pending(&engine, 0.5), "an opened empty session cannot activate")
+	testing.expect(t, sync.atomic_load(&engine.active) == 0, "the active slot did not swap")
+	testing.expect(t, engine.pending == 1, "the pending slot is kept")
+
+	control.readers[1].block = false
+	testing.expect(
+		t,
+		pump_pending_until_buffered(&engine, MIN_ACTIVATION_BUFFERED * 2),
+		"the pending session buffered",
+	)
+	testing.expect(t, pending_ready(&engine), "a buffered pending session is ready")
+	testing.expect(t, activate_pending(&engine, 0.5), "a buffered pending session activates")
+	testing.expect(t, sync.atomic_load(&engine.active) == 1, "the active slot swapped")
+	testing.expect(t, engine.pending == NONE, "the pending slot is cleared")
+}
+
+@(test)
+test_pending_readiness_accepts_eof :: proc(t: ^testing.T) {
+	control := Fake_Control{data_reads = 10000}
+	sink: Fake_Sink
+	engine: Engine
+	init_manual(&engine, fake_factory(&control), fake_device(&sink))
+	defer shutdown(&engine)
+
+	first := [1]Track{tone_track("a.wav", 0, 1)}
+	testing.expect(t, play(&engine, first[:], 1, 0, 1.0, false, true), "the first session plays")
+	testing.expect(t, pump_until_buffered(&engine, 0.02), "the first session buffered")
+
+	control.data_reads = 0
+	second := [1]Track{tone_track("b.wav", 0, 1)}
+	testing.expect(t, prepare(&engine, second[:], 1, 0.5, 0.5), "the second session prepares")
+	pending := pending_session(&engine)
+	if !testing.expect(t, pending != nil, "the pending session exists") {
+		return
+	}
+	testing.expect(t, pump_steps(pending) == .Finished, "the empty reader finishes")
+	finish_session(pending)
+	testing.expect(t, bool(sync.atomic_load(&pending.eof)), "the pending session reached eof")
+	testing.expect(t, pending_buffered(&engine) == 0, "the pending ring is still empty")
+	testing.expect(t, pending_ready(&engine), "eof makes an empty session ready")
+	testing.expect(t, activate_pending(&engine, 0.5), "an eof-ready session activates")
+	testing.expect(t, sync.atomic_load(&engine.active) == 1, "the active slot swapped")
 }
 
 @(test)

@@ -245,11 +245,6 @@ Readback_Result :: enum {
 	Failed,
 }
 
-Readback_Mode :: enum {
-	RGB24,
-	ARGB,
-}
-
 Reader :: struct {
 	reader:         ^IMFSourceReader,
 	duration_100ns: i64,
@@ -265,7 +260,6 @@ Reader :: struct {
 	error:          bool,
 	seeks:          int,
 	unsupported:    bool,
-	rgb:            [dynamic]u8,
 	staging:        Staging,
 }
 
@@ -484,7 +478,6 @@ close :: proc(r: ^Reader) {
 		r.reader->Release()
 		r.reader = nil
 	}
-	delete(r.rgb)
 	r^ = {}
 }
 
@@ -594,8 +587,6 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 		r.duration_100ns = i64(duration.value.uhVal)
 	}
 
-	frame_size := int(r.out_w) * int(r.out_h) * 3
-	resize(&r.rgb, frame_size)
 	return true, ""
 }
 
@@ -655,7 +646,6 @@ readback_dxgi :: proc(
 	sample: ^IMFSample,
 	dst: rawptr,
 	width, height: int,
-	mode: Readback_Mode,
 ) -> Readback_Result {
 	if d3d_device == nil || d3d_context == nil {
 		return .Failed
@@ -724,37 +714,12 @@ readback_dxgi :: proc(
 	if mapped.RowPitch < u32(width * 4) {
 		return .Failed
 	}
-	switch mode {
-	case .RGB24:
-		raw_out := cast([^]u8)dst
-		out := raw_out[:width * height * 3]
-		for row in 0 ..< height {
-			format.pack_rgb24_row(out[row * width * 3:], mapped_row(&mapped, row), width)
-		}
-	case .ARGB:
-		raw_out := cast([^]u32)dst
-		out := raw_out[:width * height]
-		for row in 0 ..< height {
-			format.pack_argb_row(out[row * width:], mapped_row(&mapped, row), width)
-		}
+	raw_out := cast([^]u32)dst
+	out := raw_out[:width * height]
+	for row in 0 ..< height {
+		format.pack_argb_row(out[row * width:], mapped_row(&mapped, row), width)
 	}
 	return .Ok
-}
-
-copy_rgb24 :: proc(r: ^Reader, sample: ^IMFSample) -> bool {
-	switch readback_dxgi(r, sample, cast(rawptr)raw_data(r.rgb), int(r.out_w), int(r.out_h), .RGB24) {
-	case .Ok:
-		return true
-	case .Not_Hardware:
-		r.error = true
-		if !r.unsupported {
-			r.unsupported = true
-			fmt.eprintln("scrub decoder: Media Foundation decoder is not DXGI hardware, using FFmpeg")
-		}
-	case .Failed:
-		r.error = true
-	}
-	return false
 }
 
 sample_duration :: proc(sample: ^IMFSample) -> i64 {
@@ -872,17 +837,6 @@ read_frame_sample :: proc(
 	return r.held, r.held_ts, sample_duration(r.held), true
 }
 
-read_frame :: proc(r: ^Reader, target_seconds: f64) -> (rgb: []u8, ts: i64, ok: bool) {
-	sample, frame_ts, _, found := read_frame_sample(r, target_seconds)
-	if !found {
-		return nil, 0, false
-	}
-	if !copy_rgb24(r, sample) {
-		return nil, 0, false
-	}
-	return r.rgb[:], frame_ts, true
-}
-
 read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	if len(dst) < int(r.out_w) * int(r.out_h) {
 		return 0, 0, false
@@ -891,7 +845,7 @@ read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, du
 	if !found {
 		return 0, 0, false
 	}
-	switch readback_dxgi(r, sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h), .ARGB) {
+	switch readback_dxgi(r, sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h)) {
 	case .Ok:
 		return frame_ts, duration, true
 	case .Not_Hardware:
@@ -962,7 +916,6 @@ read_next_argb :: proc(r: ^Reader, dst: []u32) -> (pts: i64, dur: i64, ok: bool)
 			cast(rawptr)raw_data(dst),
 			int(r.out_w),
 			int(r.out_h),
-			.ARGB,
 		)
 		if readback != .Ok {
 			sample->Release()

@@ -209,17 +209,17 @@ describes behaviour, caps and the design trade-offs behind them.
   the drawn preview width (up to 1280x720) and the worker reads each DXGI surface
   through a cached staging texture.
   A one-sample look-ahead keeps the next frame decoded, and only the requested
-  target frame is packed to ARGB; `src/scrub` caches up to 48 raw frames by
-  source and frame, and `decode.odin` turns the delivered frame into a `BKImBuf`
-  with `BK_imbuf_from_argb` (no PPM round trip). Requests within 20 frames of the
-  reader position decode forward, otherwise `SetCurrentPosition` seeks to the
-  keyframe before the target. The editor decodes at the drawn preview box, so the
-  common window decodes narrower than the 1280x720 cap. If MF or DXVA is
-  unavailable, the worker falls back to one persistent FFmpeg PPM stream per
-  source (`-ss`, 8-frame prefetch, 24-frame catch-up, 48-frame cache). A request
-  and a ready condition variable wake the worker and waiter directly, so a
-  cached frame is ready immediately. Drag, region-seek and fallback numbers are
-  in [`performance.md`](performance.md).
+  target frame is packed to ARGB; `src/scrub` caches raw frames by source and
+  frame within a 64 MB budget (at most 48 frames), and `decode.odin` turns the
+  delivered frame into a `BKImBuf` with `BK_imbuf_from_argb` (no PPM round trip).
+  Requests within 20 frames of the reader position decode forward, otherwise
+  `SetCurrentPosition` seeks to the keyframe before the target. The editor decodes
+  at the drawn preview box, so the common window decodes narrower than the
+  1280x720 cap. If MF or DXVA is unavailable, the worker falls back to one
+  persistent FFmpeg PPM stream per source (`-ss`, 8-frame prefetch, 24-frame
+  catch-up, 64 MB cache budget). A request and a ready condition variable wake
+  the worker and waiter directly, so a cached frame is ready immediately. Drag,
+  region-seek and fallback numbers are in [`performance.md`](performance.md).
   Preview audio uses a separate miniaudio device, opened through `audio_sink`
   (open/start/stop/position and latency), and an FFmpeg PCM stream; the two
   clocks are reconciled periodically rather than sample-locked.
@@ -340,13 +340,14 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
-| `editor_state` | view math, hit tests, trim/scrub sessions, transport, tick plan and input mapping |
+| `editor_state` | view math, hit tests, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
 | `history` | undo/redo snapshots |
 | `job` | background job lifecycle and autosave policy |
+| `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader and decode adapters |

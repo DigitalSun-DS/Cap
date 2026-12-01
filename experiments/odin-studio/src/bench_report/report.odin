@@ -756,7 +756,11 @@ compare :: proc(records: []Case_Record, baseline: Baseline, options: Options) ->
 				} else {
 					message = fmt.tprintf("%s/%s regressed %.1f%% (median %.3f vs baseline %.3f)", key, name, delta, current.median, baseline_metric.median)
 				}
-				append(&failures, message)
+				if options.saving {
+					append(&warnings, message)
+				} else {
+					append(&failures, message)
+				}
 			}
 			append(&verdicts, verdict)
 		}
@@ -768,7 +772,11 @@ compare :: proc(records: []Case_Record, baseline: Baseline, options: Options) ->
 			spec, _ := metric_spec(name)
 			if spec.direction != .None {
 				message := fmt.tprintf("%s/%s is missing from this run", key, name)
-				append(&failures, message)
+				if options.saving {
+					append(&warnings, message)
+				} else {
+					append(&failures, message)
+				}
 				append(&verdicts, Verdict {
 					case_key = key,
 					case_name = record.name,

@@ -118,3 +118,98 @@ test_fill_missing_source_info_keeps_known_fields_and_a_failed_probe :: proc(t: ^
 	testing.expect_value(t, broken.duration, 0)
 	testing.expect_value(t, broken.width, 0)
 }
+
+@(test)
+test_fill_source_info_only_fills_missing_fields :: proc(t: ^testing.T) {
+	source := model.Timeline_Source {
+		path      = "partial.mp4",
+		duration  = 4,
+		width     = 640,
+		height    = 360,
+		fps       = 0,
+		has_audio = false,
+	}
+	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, has_audio = true})
+	testing.expect(t, changed, "the missing fields change the source")
+	testing.expect_value(t, source.duration, 4)
+	testing.expect_value(t, source.width, 640)
+	testing.expect_value(t, source.height, 360)
+	testing.expect_value(t, source.fps, 60)
+	testing.expect(t, source.has_audio, "the audio flag is merged")
+}
+
+@(test)
+test_fill_source_info_reports_no_change_when_nothing_is_missing :: proc(t: ^testing.T) {
+	source := model.Timeline_Source {
+		path      = "complete.mp4",
+		duration  = 4,
+		width     = 640,
+		height    = 360,
+		fps       = 30,
+		has_audio = true,
+	}
+	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, has_audio = true})
+	testing.expect(t, !changed, "a complete source is left alone")
+	testing.expect_value(t, source.duration, 4)
+	testing.expect_value(t, source.width, 640)
+	testing.expect_value(t, source.height, 360)
+	testing.expect_value(t, source.fps, 30)
+}
+
+@(test)
+test_adopt_source_duration_extends_a_single_placeholder_clip :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
+	_ = model.timeline_add_clip(&timeline, 0, 0, 1, 1)
+
+	changed := adopt_source_duration(&timeline, 0, 12.5)
+	testing.expect(t, changed, "the probed duration is adopted")
+	testing.expect_value(t, timeline.sources[0].duration, 12.5)
+	testing.expect_value(t, timeline.clips[0].source_out, 12.5)
+}
+
+@(test)
+test_adopt_source_duration_leaves_a_multi_clip_timeline_alone :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
+	_ = model.timeline_add_clip(&timeline, 0, 0, 1, 1)
+	_ = model.timeline_add_clip(&timeline, 0, 1, 2, 1)
+
+	changed := adopt_source_duration(&timeline, 0, 12.5)
+	testing.expect(t, changed, "the source duration changes")
+	testing.expect_value(t, timeline.sources[0].duration, 12.5)
+	testing.expect_value(t, timeline.clips[0].source_out, 1)
+	testing.expect_value(t, timeline.clips[1].source_out, 2)
+}
+
+@(test)
+test_adopt_source_duration_ignores_invalid_input :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 60, true)
+	_ = model.timeline_add_clip(&timeline, 0, 0, 2, 1)
+
+	testing.expect(t, !adopt_source_duration(&timeline, -1, 5), "a negative index is ignored")
+	testing.expect(t, !adopt_source_duration(&timeline, 1, 5), "an out-of-range index is ignored")
+	testing.expect(t, !adopt_source_duration(&timeline, 0, 0), "a zero duration is ignored")
+	testing.expect(t, !adopt_source_duration(&timeline, 0, -2), "a negative duration is ignored")
+	testing.expect(t, !adopt_source_duration(&timeline, 0, 2), "the same duration changes nothing")
+	testing.expect_value(t, timeline.sources[0].duration, 2)
+	testing.expect_value(t, timeline.clips[0].source_out, 2)
+}
+
+@(test)
+test_adopt_source_duration_does_not_extend_another_source_clip :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "first.mp4", 0, 1920, 1080, 60, true)
+	_ = model.timeline_add_source(&timeline, "second.mp4", 2, 1920, 1080, 60, true)
+	_ = model.timeline_add_clip(&timeline, 1, 0, 1, 1)
+
+	changed := adopt_source_duration(&timeline, 0, 12.5)
+	testing.expect(t, changed, "the source duration changes")
+	testing.expect_value(t, timeline.sources[0].duration, 12.5)
+	testing.expect_value(t, timeline.clips[0].source_out, 1)
+}

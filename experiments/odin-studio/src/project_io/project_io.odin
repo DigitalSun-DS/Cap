@@ -73,6 +73,28 @@ cap_directory :: proc(directory, project_name: string) -> (path: string, ok: boo
 	return joined, true
 }
 
+fill_source_info :: proc(source: ^model.Timeline_Source, info: Probe_Info) -> bool {
+	changed := false
+	if source.duration <= 0 && source.duration != info.duration {
+		source.duration = info.duration
+		changed = true
+	}
+	if (source.width <= 0 || source.height <= 0) && (source.width != info.width || source.height != info.height) {
+		source.width = info.width
+		source.height = info.height
+		changed = true
+	}
+	if source.fps <= 0 && source.fps != info.fps {
+		source.fps = info.fps
+		changed = true
+	}
+	if !source.has_audio && info.has_audio {
+		source.has_audio = true
+		changed = true
+	}
+	return changed
+}
+
 fill_missing_source_info :: proc(timeline: ^model.Timeline, probe: Probe) -> int {
 	filled := 0
 	for &source in timeline.sources {
@@ -83,18 +105,24 @@ fill_missing_source_info :: proc(timeline: ^model.Timeline, probe: Probe) -> int
 		if !ok {
 			continue
 		}
-		if source.duration <= 0 {
-			source.duration = info.duration
-		}
-		if source.width <= 0 || source.height <= 0 {
-			source.width = info.width
-			source.height = info.height
-		}
-		if source.fps <= 0 {
-			source.fps = info.fps
-		}
-		source.has_audio = source.has_audio || info.has_audio
+		_ = fill_source_info(&source, info)
 		filled += 1
 	}
 	return filled
+}
+
+adopt_source_duration :: proc(timeline: ^model.Timeline, source_index: int, duration: f64) -> bool {
+	if duration <= 0 || source_index < 0 || source_index >= len(timeline.sources) {
+		return false
+	}
+	changed := timeline.sources[source_index].duration != duration
+	timeline.sources[source_index].duration = duration
+	if len(timeline.clips) == 1 {
+		clip := &timeline.clips[0]
+		if clip.source == source_index && clip.source_out <= 1.01 && clip.source_out != duration {
+			clip.source_out = duration
+			changed = true
+		}
+	}
+	return changed
 }

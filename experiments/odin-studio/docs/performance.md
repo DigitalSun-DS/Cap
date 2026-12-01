@@ -138,9 +138,9 @@ The default backend is one warm `IMFSourceReader` per source:
   `Lock2D`/`Lock` CPU copy path;
 - a one-sample held/pending pair keeps the next frame decoded, so repeated and
   one-frame-forward requests do no extra read; a target read (`read_frame_argb`)
-  packs only the requested frame to ARGB, and `src/scrub` caches up to 48 raw
-  frames by source and decoded frame. `decode.odin` converts the delivered frame
-  with `BK_imbuf_from_argb`, so there is no PPM encode/parse step;
+  packs only the requested frame to ARGB, and `src/scrub` caches raw frames by
+  source and decoded frame within a 64 MB budget. `decode.odin` converts the
+  delivered frame with `BK_imbuf_from_argb`, so there is no PPM encode/parse step;
 - `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
   the target are decoded but not packed. Requests within 20 frames of the current
   position decode forward instead of seeking;
@@ -200,7 +200,7 @@ Requests within 24 frames reuse the stream and prefetch eight frames; backward o
 farther jumps restart it. The `fps` filter emits frames on its own timebase, so
 sequential labels equal frame numbers. Session starts seek 1 ms before the
 requested frame so a request exactly on the final frame's PTS is not rounded past
-it. The scrub service caches up to 48 raw ARGB frames.
+it. The scrub service caches raw ARGB frames within a 64 MB budget.
 
 Historical stages remain for context; they were measured on earlier
 implementations and scrub widths, so they are not comparable with the current

@@ -664,11 +664,11 @@ function Test-FixtureHashes {
         $entry = $entries[$name]
         $item = Get-Item -LiteralPath $path
         if ([int64]$item.Length -ne [int64]$entry.bytes) {
-            throw "fixture $name is $($item.Length) bytes, manifest says $($entry.bytes); run scripts/fixtures.ps1 -Force"
+            throw "fixture $name is $($item.Length) bytes, manifest says $($entry.bytes); run scripts/fixtures.ps1 -Force (add -UpdateManifest for a deliberate manifest rewrite)"
         }
         $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($hash -ne [string]$entry.sha256) {
-            throw "fixture $name hash $hash does not match the manifest; run scripts/fixtures.ps1 -Force"
+            throw "fixture $name hash $hash does not match the manifest; run scripts/fixtures.ps1 -Force (add -UpdateManifest for a deliberate manifest rewrite)"
         }
     }
 }
@@ -688,13 +688,15 @@ function Initialize-Fixtures {
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-project.capodin.json")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json"))
     )
-    if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($FixturePaths[0])) {
-        throw "fixture not found: $($missing -join ', ') (only generated fixtures are created automatically)"
+    foreach ($missingFixture in $missing) {
+        if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($missingFixture)) {
+            throw "fixture not found: $missingFixture (only generated fixtures are created automatically)"
+        }
     }
     if (-not (Test-Path -LiteralPath $fixturesScript -PathType Leaf)) {
         throw "fixture missing and scripts/fixtures.ps1 was not found"
     }
-    $fixtureDir = Split-Path -Parent ([IO.Path]::GetFullPath($FixturePaths[0]))
+    $fixtureDir = Split-Path -Parent ([IO.Path]::GetFullPath($missing[0]))
     $fixtureLock = Enter-StudioLock -Name ("fixtures-" + (Resolve-UserPath $fixtureDir $studio)) -WaitSeconds 120
     if ($null -eq $fixtureLock) {
         throw "another agent is generating fixtures in $fixtureDir; wait for it to finish or set CAP_BUILD_DIR for this agent"
@@ -881,11 +883,12 @@ if ($canRun -and -not $script:modelOnly) {
                 $recordedKey = (Get-Content -LiteralPath $buildKeyPath -Raw).Trim()
             }
             $keyOutput = & $powershellExe -NoProfile -ExecutionPolicy Bypass -File $buildScript -PrintKey
+            $probeExit = $LASTEXITCODE
             $currentKey = ""
-            if ($LASTEXITCODE -eq 0) {
+            if ($probeExit -eq 0) {
                 $currentKey = ([string](@($keyOutput)[0])).Trim()
             }
-            $keyMatches = ($currentKey -eq "" -or $recordedKey -eq $currentKey)
+            $keyMatches = ($probeExit -eq 0 -and $currentKey -ne "" -and $recordedKey -eq $currentKey)
         }
         $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $hashSources |
             Sort-Object LastWriteTime -Descending |

@@ -8,8 +8,8 @@ import win32 "core:sys/windows"
 
 import "bui"
 import "editor_state"
-import "model"
 import "preview_policy"
+import "scene"
 import "thumbs"
 
 editor_media_ensure :: proc(index: int) -> ^Media {
@@ -269,19 +269,16 @@ editor_scrub_width :: proc(src_w, src_h: int) -> int {
 }
 
 editor_request_scrub_frame :: proc() {
-	clip_index, source_time := model.timeline_at(&editor.timeline, editor.scrub_time)
-	if clip_index < 0 {
+	frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time)
+	if !ok {
 		return
 	}
-	source_index := editor.timeline.clips[clip_index].source
-	if source_index < 0 || source_index >= len(editor.timeline.sources) {
-		return
-	}
-	source := &editor.timeline.sources[source_index]
+	layer := frame.layers[0]
+	source := &editor.timeline.sources[layer.source]
 	decode_request(
-		source_index,
+		layer.source,
 		source.path,
-		source_time,
+		layer.source_time,
 		f64(source.fps),
 		editor_scrub_width(int(source.width), int(source.height)),
 	)

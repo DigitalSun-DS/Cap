@@ -65,17 +65,15 @@ Numbers are in [`docs/performance.md`](docs/performance.md).
 
 ### 1. Harden the MF scrub backend
 
-Done: the hardware-only MF path with per-file fallback, the 300-seek case and
-the 1280×720 cap. Numbers and caveats are in
-[`docs/performance.md`](performance.md); feature status is in
-[`README.md`](README.md).
+Done: the hardware-only MF path with per-file fallback, the 300-seek case,
+the 1280×720 cap and the direct ARGB `BKImBuf` conversion (no PPM round trip).
+Numbers and caveats are in [`docs/performance.md`](performance.md); feature
+status is in [`README.md`](README.md).
 
 Remaining:
 
 - Exercise HEVC with the Windows HEVC extension installed and RDP/VM DXVA (both
   environment-blocked on this machine).
-- Convert MF scrub frames straight to a borrowed ARGB `BKImBuf` instead of
-  RGB24 → PPM → `BK_imbuf_decode`; measure before changing the shipped width.
 
 Done when: 300 alternating seeks across the fixture and a real recording have
 zero failures; unsupported files fall back once; first seek is bounded; no drag

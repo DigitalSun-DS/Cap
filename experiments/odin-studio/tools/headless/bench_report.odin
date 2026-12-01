@@ -219,7 +219,7 @@ run_report :: proc(args: []string) {
 		report = bench_report.report_only(records)
 	} else {
 		comparison := baseline
-		if parsed.save && !had_baseline {
+		if parsed.save {
 			comparison = merged
 		}
 		options := bench_report.Options {

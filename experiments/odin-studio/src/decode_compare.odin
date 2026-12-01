@@ -119,16 +119,18 @@ decode_compare_test :: proc(path: string) {
 	frame_bytes := mf_out_w * mf_out_h * 3
 	last_frame := max(int(info.Duration * fps) - 1, 0)
 	worst_rmse := 0.0
+	mf_argb := make([]u32, mf_out_w * mf_out_h)
+	defer delete(mf_argb)
 
 	for fraction in DECODE_COMPARE_FRACTIONS {
 		frame := int(f64(last_frame) * fraction)
-		// mf.read_frame returns the frame held at or before the target, while
+		// read_frame_argb returns the frame held at or before the target, while
 		// FFmpeg's -ss lands on the frame start, so the same frame number needs
 		// timestamps half a frame apart.
 		mf_at := (f64(frame) + 0.5) / fps
 		ffmpeg_at := f64(frame) / fps
 
-		mf_rgb, _, mf_ok := mf.read_frame(&reader, mf_at)
+		_, _, mf_ok := mf.read_frame_argb(&reader, mf_at, mf_argb)
 		if !mf_ok {
 			harness.test_abort("Media Foundation decode failed at frame %d", frame)
 			return
@@ -139,10 +141,9 @@ decode_compare_test :: proc(path: string) {
 			return
 		}
 
-		if len(mf_rgb) != frame_bytes || len(ffmpeg_rgb) != frame_bytes {
+		if len(ffmpeg_rgb) != frame_bytes {
 			harness.test_abort(
-				"frame size mismatch mf %d ffmpeg %d expected %d",
-				len(mf_rgb),
+				"frame size mismatch ffmpeg %d expected %d",
 				len(ffmpeg_rgb),
 				frame_bytes,
 			)
@@ -151,9 +152,12 @@ decode_compare_test :: proc(path: string) {
 		}
 
 		sum_squared := 0.0
-		for value, index in mf_rgb {
-			diff := f64(value) - f64(ffmpeg_rgb[index])
-			sum_squared += diff * diff
+		for pixel, index in mf_argb {
+			base := index * 3
+			diff_r := f64((pixel >> 16) & 0xFF) - f64(ffmpeg_rgb[base])
+			diff_g := f64((pixel >> 8) & 0xFF) - f64(ffmpeg_rgb[base + 1])
+			diff_b := f64(pixel & 0xFF) - f64(ffmpeg_rgb[base + 2])
+			sum_squared += diff_r * diff_r + diff_g * diff_g + diff_b * diff_b
 		}
 		delete(ffmpeg_rgb)
 

@@ -429,3 +429,61 @@ test_pending_request_is_deduplicated :: proc(t: ^testing.T) {
 	testing.expect(t, step(&service), "a taken frame can be requested again")
 	testing.expectf(t, stats(&service).requests == 2, "requests %d", stats(&service).requests)
 }
+
+@(test)
+test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
+	service: Service
+	defer clear_cache(&service)
+
+	small_w :: 32
+	small_h :: 18
+	for index in 0 ..< 3 {
+		pixels := make([]u32, small_w * small_h)
+		if !testing.expect(t, pixels != nil, "the small frame allocates") {
+			return
+		}
+		cache_add(&service, 0, index, Frame {pixels = pixels, width = small_w, height = small_h})
+	}
+
+	big_w :: 1280
+	big_h :: 720
+	big_bytes := big_w * big_h * size_of(u32)
+	count := CACHE_BYTES / big_bytes + 1
+	for index in 0 ..< count {
+		pixels := make([]u32, big_w * big_h)
+		if !testing.expect(t, pixels != nil, "the big frame allocates") {
+			return
+		}
+		for &pixel in pixels {
+			pixel = 0xFF00_0000 | u32(index)
+		}
+		cache_add(&service, 1, index, Frame {pixels = pixels, width = big_w, height = big_h})
+	}
+
+	total := 0
+	for entry in service.cache {
+		total += frame_bytes(entry.frame)
+	}
+	testing.expectf(t, total == service.cache_bytes, "cache bytes %d, summed %d", service.cache_bytes, total)
+	testing.expectf(
+		t,
+		service.cache_bytes <= CACHE_BYTES,
+		"cache holds %d bytes of %d",
+		service.cache_bytes,
+		CACHE_BYTES,
+	)
+	testing.expectf(t, len(service.cache) < CACHE_LIMIT, "the byte budget bounds %d entries", len(service.cache))
+	testing.expect(t, cache_find(&service, 0, 0) == nil, "the oldest small frame was evicted")
+
+	entry := cache_find(&service, 1, count - 1)
+	if !testing.expect(t, entry != nil, "the newest frame stays cached") {
+		return
+	}
+	testing.expectf(
+		t,
+		entry.frame.pixels[0] == (0xFF00_0000 | u32(count - 1)),
+		"cached pixel %#x",
+		entry.frame.pixels[0],
+	)
+	testing.expectf(t, len(entry.frame.pixels) == big_w * big_h, "cached pixels %d", len(entry.frame.pixels))
+}

@@ -57,6 +57,7 @@ Action_Kind :: enum u8 {
 	End,
 	Step_Backward,
 	Step_Forward,
+	Pause,
 }
 
 Action :: struct {
@@ -67,6 +68,54 @@ Action :: struct {
 	factor:  f64,
 	step:    f64,
 	handled: bool,
+}
+
+Shortcut :: struct {
+	combo:  string,
+	action: Action,
+}
+
+SHORTCUTS := [?]Shortcut {
+	{"ctrl+z", {kind = .Undo, handled = true}},
+	{"ctrl+shift+z", {kind = .Redo, handled = true}},
+	{"ctrl+y", {kind = .Redo, handled = true}},
+	{"ctrl+s", {kind = .Save, handled = true}},
+	{"ctrl+e", {kind = .Export, handled = true}},
+	{"ctrl+o", {kind = .Open, handled = true}},
+	{"F9", {kind = .Pause, handled = true}},
+}
+
+shortcut_combo :: proc(event: Input_Event, buf: []u8) -> string {
+	need := len(event.key)
+	if .Ctrl in event.mods {
+		need += len("ctrl+")
+	}
+	if .Shift in event.mods {
+		need += len("shift+")
+	}
+	if need > len(buf) {
+		return ""
+	}
+	n := 0
+	if .Ctrl in event.mods {
+		copy(buf[n:], "ctrl+")
+		n += len("ctrl+")
+	}
+	if .Shift in event.mods {
+		copy(buf[n:], "shift+")
+		n += len("shift+")
+	}
+	copy(buf[n:need], event.key)
+	return string(buf[:need])
+}
+
+shortcut_action :: proc(combo: string) -> (Action, bool) {
+	for shortcut in SHORTCUTS {
+		if shortcut.combo == combo {
+			return shortcut.action, true
+		}
+	}
+	return {}, false
 }
 
 timeline_action :: proc(
@@ -131,7 +180,17 @@ key_action :: proc(event: Input_Event) -> Action {
 	if event.key == "" {
 		return {}
 	}
-	ctrl := .Ctrl in event.mods
+	buf: [64]u8
+	if action, ok := shortcut_action(shortcut_combo(event, buf[:])); ok {
+		return action
+	}
+	if .Ctrl in event.mods && .Shift in event.mods {
+		unshifted := event
+		unshifted.mods -= {.Shift}
+		if action, ok := shortcut_action(shortcut_combo(unshifted, buf[:])); ok {
+			return action
+		}
+	}
 	shift := .Shift in event.mods
 	switch event.key {
 	case "space":
@@ -139,26 +198,7 @@ key_action :: proc(event: Input_Event) -> Action {
 	case "Delete", "BackSpace":
 		return {kind = .Delete_Selected, handled = true}
 	case "s":
-		return {kind = ctrl ? Action_Kind.Save : Action_Kind.Split, handled = true}
-	case "e":
-		if ctrl {
-			return {kind = .Export, handled = true}
-		}
-	case "o":
-		if ctrl {
-			return {kind = .Open, handled = true}
-		}
-	case "z":
-		if ctrl {
-			return {
-				kind = shift ? Action_Kind.Redo : Action_Kind.Undo,
-				handled = true,
-			}
-		}
-	case "y":
-		if ctrl {
-			return {kind = .Redo, handled = true}
-		}
+		return {kind = .Split, handled = true}
 	case "Escape":
 		return {kind = .Deselect, handled = true}
 	case "Home":

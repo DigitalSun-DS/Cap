@@ -7,6 +7,8 @@ import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 
+import "../jsonfile"
+
 SUITE_PATH :: "src/settings"
 
 App_Settings :: struct {
@@ -96,24 +98,15 @@ settings_save :: proc() -> bool {
 		}
 	}
 
-	data, marshal_err := json.marshal(app_settings, {pretty = true, use_spaces = true, spaces = 2})
-	if marshal_err != nil {
-		fmt.eprintln("settings: could not encode", marshal_err)
-		return false
+	ok, err := jsonfile.write_atomic(
+		path,
+		app_settings,
+		{pretty = true, use_spaces = true, spaces = 2},
+	)
+	if !ok {
+		fmt.eprintln("settings: could not save", path, err)
 	}
-	defer delete(data)
-
-	temporary := fmt.aprintf("%s.tmp", path)
-	defer delete(temporary)
-	if write_err := os2.write_entire_file(temporary, data); write_err != nil {
-		fmt.eprintln("settings: could not write", temporary, write_err)
-		return false
-	}
-	if rename_err := os2.rename(temporary, path); rename_err != nil {
-		_ = os2.remove(temporary)
-		return false
-	}
-	return true
+	return ok
 }
 
 settings_set_output :: proc(name: string) -> bool {

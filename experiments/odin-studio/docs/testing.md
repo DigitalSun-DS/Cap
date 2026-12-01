@@ -123,8 +123,7 @@ Use the suite row for acceptance and the bench target for the inner loop.
 `check.ps1 -Only "<rows>"` for a package or app file with rows, the tier 0 lane
 for registry, testargs, tool, script and build edits, the tier-1 headless lane
 for `src/headless/`, `quick.ps1` for `src/suite/` and anything else, and
-`build.ps1 -NoRun` for a patch change (a dirty BUI submodule is reported as a
-note). With no arguments it
+`build.ps1 -NoRun` for a BUI submodule change. With no arguments it
 reads `git diff --name-only HEAD` plus untracked files; pass paths explicitly,
 or `-Json` for a structured result. A performance-relevant path (decode, scrub,
 player, export, scene) also prints the default-scale benchmark command for the
@@ -204,9 +203,11 @@ metric a direction (`lower`, `higher`, `none`), a tolerance class (`percent`,
 absolute-value flag for signed metrics such as `lag_p95_ms`. `--list-metrics`
 prints the table. A value inside the baseline's observed `[min, max]` is noise;
 outside it, a regression must exceed both the relative tolerance and the floor.
-A missing compared metric fails; a new metric is recorded with a warning until
-it gets a spec. A commit with `-Save` reports a first-seen case as `new` instead
-of warning about a missing baseline.
+A missing compared metric fails. A new metric is recorded with a warning until
+it gets a spec. `-Save` is a re-baseline, not a check: it compares the saved
+cases with the merged baseline, reports a regression or a dropped metric as a
+warning instead of a failure, and exits 0 once the file is written. A first-seen
+case is reported as `new` instead of warning about a missing baseline.
 
 A baseline case records its identity: machine, git revision and dirty state,
 Odin version, fixture path and SHA-256, resolved `args`, the effective `CAP_*`
@@ -344,7 +345,7 @@ agent has to interpret from `calls`.
    `scripts/bench.ps1 -Case <row> -Save`. `scripts/affected.ps1` maps the owning
    source path to that case.
 8. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
-   then regenerate with `scripts/fixtures.ps1`.
+   then regenerate with `scripts/fixtures.ps1 -UpdateManifest`.
 9. If it renders a scene, add the scene to `src/render_test.odin`, record the
    golden with `check.ps1 -Only render -UpdateGoldens`, and add its `_pct` and
    `_max_delta` gates to the `render` config.
@@ -445,11 +446,14 @@ restores per-package isolation when a collision is suspected.
 
 ## Fixtures
 
-`scripts/fixtures.ps1` generates `.build/fixtures/` and refreshes
-`scripts/fixtures.manifest.json`. Do not hand-edit either. `check.ps1` verifies
-the required sizes and SHA-256 hashes before a run and fails with a regenerate
-hint; `-Verify` also probes the media. The sync pair is Main profile without
-B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
+`scripts/fixtures.ps1` generates `.build/fixtures/` and writes the local
+`.build/fixtures/manifest.json`. The tracked `scripts/fixtures.manifest.json` is
+only rewritten with `-UpdateManifest`, for a deliberate fixture change; a normal
+regeneration leaves it alone, so a validation run cannot dirty the tree with
+ffmpeg-version-specific hashes. Do not hand-edit either manifest. `check.ps1`
+verifies the required sizes and SHA-256 hashes before a run and fails with a
+regenerate hint; `-Verify` also probes the media. The sync pair is Main profile
+without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
 SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.

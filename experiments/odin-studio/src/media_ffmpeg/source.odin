@@ -1,6 +1,7 @@
 package media_ffmpeg
 
 import "core:fmt"
+import "core:os/os2"
 import "core:strings"
 import "core:time"
 
@@ -13,6 +14,7 @@ import "../preview_policy"
 SUITE_PATH :: "src/media_ffmpeg"
 
 READ_CHUNK :: 256 * 1024
+STDERR_TAIL_MAX :: 2048
 
 Session :: struct {
 	child:      child.Child,
@@ -22,6 +24,7 @@ Session :: struct {
 	rate:       f64,
 	next_frame: i64,
 	buffer:     [dynamic]u8,
+	stderr:     [dynamic]u8,
 	error:      media.Error,
 	eof:        bool,
 }
@@ -40,15 +43,69 @@ frame_duration :: proc(rate: f64) -> i64 {
 	return i64(1e7 / rate)
 }
 
+@(private)
+drain_stderr :: proc(session: ^Session) {
+	if session.child.stderr == nil {
+		return
+	}
+	buf: [4096]u8
+	for {
+		has, _ := os2.pipe_has_data(session.child.stderr)
+		if !has {
+			return
+		}
+		count, _ := os2.read(session.child.stderr, buf[:])
+		if count <= 0 {
+			return
+		}
+		_, _ = append(&session.stderr, ..buf[:count])
+		if overflow := len(session.stderr) - STDERR_TAIL_MAX; overflow > 0 {
+			copy(session.stderr[:], session.stderr[overflow:])
+			resize(&session.stderr, STDERR_TAIL_MAX)
+		}
+	}
+}
+
+@(private)
+exit_error :: proc(state: os2.Process_State, stderr: []byte) -> media.Error {
+	if state.exit_code == 0 {
+		return {}
+	}
+	failure := ffmpeg.process_failure("ffmpeg", state.exit_code, stderr)
+	defer delete(failure)
+	return media.make_error("FFmpeg source: %s", failure)
+}
+
+@(private)
+finish_stream :: proc(session: ^Session) {
+	drain_stderr(session)
+	state, wait_err := child.wait(&session.child, 0)
+	if wait_err != nil {
+		session.error = media.make_error("FFmpeg source: could not reap ffmpeg: %v", wait_err)
+		return
+	}
+	if !state.exited {
+		session.error = media.make_error("FFmpeg source: the stream ended before ffmpeg exited")
+		return
+	}
+	failure := exit_error(state, session.stderr[:])
+	if failure.present {
+		session.error = failure
+		return
+	}
+	session.eof = true
+}
+
 read_more :: proc(session: ^Session) -> bool {
-	if session.child.stdout == nil {
+	if session.error.present || session.child.stdout == nil {
 		return false
 	}
 	chunk: [READ_CHUNK]u8
 	misses := 0
 	for {
-		// Another child can inherit the write end, so end on the child's exit
-		// instead of waiting for EOF; see src/child.
+		drain_stderr(session)
+		// A descendant of the child can keep the write end open, so end the
+		// stream on the child's exit; see src/child.
 		has_data, exited := child.poll(&session.child)
 		if has_data {
 			count, _ := child.read(&session.child, chunk[:])
@@ -58,7 +115,7 @@ read_more :: proc(session: ^Session) -> bool {
 			}
 		}
 		if exited {
-			session.eof = true
+			finish_stream(session)
 			return false
 		}
 		if misses < 64 {
@@ -141,6 +198,7 @@ spawn :: proc(session: ^Session, seconds: f64) -> bool {
 	}
 	child.close(&session.child)
 	resize(&session.buffer, 0)
+	resize(&session.stderr, 0)
 	session.error = {}
 	session.eof = false
 
@@ -164,7 +222,7 @@ spawn :: proc(session: ^Session, seconds: f64) -> bool {
 		"-vcodec", "ppm",
 		"-",
 	}
-	spawned, started, spawn_err := child.spawn(args)
+	spawned, started, spawn_err := child.spawn_stderr(args)
 	if !started {
 		session.error = media.make_error("FFmpeg source: %s", spawn_err)
 		delete(spawn_err)
@@ -271,6 +329,8 @@ session_close :: proc(session: ^Session) {
 	}
 	delete(session.buffer)
 	session.buffer = nil
+	delete(session.stderr)
+	session.stderr = nil
 	session.path = ""
 	session.out_w = 0
 	session.out_h = 0

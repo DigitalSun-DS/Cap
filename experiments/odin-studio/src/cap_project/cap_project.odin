@@ -10,6 +10,7 @@ import "core:strings"
 import "core:unicode/utf8"
 
 import "../ffmpeg"
+import "../jsonfile"
 import "../model"
 
 SUITE_PATH :: "src/cap_project"
@@ -483,25 +484,7 @@ cap_media_place :: proc(source_path, destination: string) -> (ok: bool, err: str
 }
 
 cap_write_json :: proc(path: string, value: any) -> (ok: bool, err: string) {
-	data, marshal_err := json.marshal(
-		value,
-		{pretty = true, use_spaces = true, spaces = 2},
-	)
-	if marshal_err != nil {
-		return false, fmt.tprintf("JSON: %v", marshal_err)
-	}
-	defer delete(data)
-
-	temporary := fmt.aprintf("%s.tmp", path)
-	defer delete(temporary)
-	if write_err := os2.write_entire_file(temporary, data); write_err != nil {
-		return false, fmt.tprintf("could not write %s: %v", temporary, write_err)
-	}
-	if rename_err := os2.rename(temporary, path); rename_err != nil {
-		_ = os2.remove(temporary)
-		return false, fmt.tprintf("could not replace %s: %v", path, rename_err)
-	}
-	return true, ""
+	return jsonfile.write_atomic(path, value, {pretty = true, use_spaces = true, spaces = 2})
 }
 
 cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string) -> (ok: bool, err: string) {
