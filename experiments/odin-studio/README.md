@@ -41,8 +41,10 @@ change the Rust desktop app; it adds a parallel implementation under
   tracks, and use the header buttons for hide/mute, lock and audio gain. Click a
   header to select it (a media label also becomes the edit lane); **Remove
   track** removes the selected lane. Add and remove track buttons sit in the
-  project row. Editing and preview target one active media track (the first
-  media track on open, or the lane you click);
+  project row. Editing targets one active media track (the first media track on
+  open, or the lane you click); preview draws the active track as the program
+  layer and composites the visible layers above it with a bounded two-reader
+  pool (`src/composite`), so an upper lane covers the one below;
   every track and its state survive save/open and undo.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
@@ -81,9 +83,13 @@ overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale, and the
 cursor is burned in with no cursor effects or click metadata. The timeline
 draws every media and audio track and edits the active media lane; a clip can
-move between media tracks, but upper video tracks are not composited in preview
-and the preview decoder follows only the active track (falling back to the top
-visible lane when the active lane has no clip at that time). The playhead and
+move between media tracks. Preview composites the visible media tracks bottom to
+top with a bounded pool of two extra decoders, so an upper lane draws over the
+active one; a stack taller than the pool keeps its top layers and drops the
+bottom ones, and a layer under an opaque one is never decoded. The preview
+decoder follows the active track, falling back to the top visible lane when the
+active lane has no clip at that time. Layers are transparent-free today: opacity
+comes from `scene` and is always 1 until transitions exist. The playhead and
 scrub span the program duration, not the active lane. Export renders the primary
 media track. Odin projects save
 as `.capodin.json` (v2; v1 files migrate on load). Rust Cap project
@@ -99,7 +105,11 @@ same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a
 reader reopen. Preview video is a custom BUI node (`src/player.odin`):
 MF/DXVA sequential decode at up to 1280x720, four decode-ahead frames, and a
-smooth audio-mastered clock that corrects toward the audio device position. It
+smooth audio-mastered clock that corrects toward the audio device position. The
+upper media tracks come from `src/composite`: bounded decoder pool of two extra
+MF readers, each with its own double-buffered GPU texture, driven to the output
+time the program frame presents. Layers draw bottom to top with the `scene`
+layer opacity. It
 requires BUI's GPU renderer; the CPU raster is not used for 1080p60 playback.
 The player samples a BGRA8 slot texture on the shared D3D11 device
 (`BUI_PIXMAP_TEXTURE`), so playback has no CPU readback: MF's RGB32 sample is
@@ -172,6 +182,7 @@ odin test src/recorder/wav   # WAV header and sample count
 odin test src/recorder/audio_align # mic/system offsets, pad/trim and mixing
 odin test src/recorder/pacing      # CFR frame counts and encoder tick grid
 odin test src/playback_engine       # player open/seek/drain, staged cut and clock decisions
+odin test src/composite             # bounded layer decoder pool and composite plan
 odin test src/media                 # source port, fallback selection and error ownership
 odin test src/ppm                   # PPM header framing and ARGB packing
 odin test src/media_ffmpeg          # PPM framing and frame timing in the process adapter

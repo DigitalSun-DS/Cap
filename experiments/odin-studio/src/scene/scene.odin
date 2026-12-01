@@ -117,6 +117,26 @@ frame_at :: proc(timeline: ^model.Timeline, output: f64) -> (frame: Frame, ok: b
 	return frame, frame.count > 0
 }
 
+// The output time a source time on one layer belongs to: the inverse of
+// `frame_at` for that clip. Preview lines the other visible tracks up with the
+// frame the program decoder is presenting instead of with the wall clock.
+layer_output_time :: proc(
+	timeline: ^model.Timeline,
+	layer: Layer,
+	source_time: f64,
+) -> (f64, bool) {
+	if timeline == nil || layer.track < 0 || layer.track >= len(timeline.tracks) {
+		return 0, false
+	}
+	track := model.timeline_track(timeline, layer.track)
+	if track == nil || layer.clip < 0 || layer.clip >= len(track.clips) {
+		return 0, false
+	}
+	clip := track.clips[layer.clip]
+	start := model.track_clip_start(track, layer.clip)
+	return start + max(source_time - clip.source_in, 0) / model.clip_speed(clip), true
+}
+
 top_layer :: proc(frame: Frame) -> (Layer, bool) {
 	if frame.count <= 0 {
 		return {}, false

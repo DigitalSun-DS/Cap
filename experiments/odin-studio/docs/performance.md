@@ -373,8 +373,35 @@ player now measures 1.9 ms p95 at 1280x720 (decode p50 1.0 ms) with the GPU
 frame path, so decode is no longer the remaining gap. The exact-frame scrub
 overlay now samples a cached texture too: the bench `drag_p50/p95` is
 5.00/6.68 ms and the app row 5.17/7.86 ms, both within the bar. Playback
-cadence, dropped frames and A/V sync are at Rust parity; the remaining work is
-multi-track compositing and zoom.
+cadence, dropped frames and A/V sync are at Rust parity. Multi-track preview is
+composited: see below for its measurement; the remaining work is the export
+compositor and zoom.
+
+### Multi-track preview compositor (2026-12-01)
+
+`player-multi` plays the 2 s two-media-track project (`tiny-320x180-30.mp4` as
+the program layer, `tiny-b-320x180-30.mp4` over it) through the app binary, so
+the composite pool always has one real layer to decode. Measured on the Intel
+UHD 630, Release build, `check.ps1 -Only player-multi`:
+
+| Metric | Value |
+|---|---:|
+| Presented frames | 27 |
+| fps / expected | 29.6 / 30 (98.6%) |
+| Drops | 0 |
+| Composite layer draws | 27 (one per presented frame) |
+| Layer plan / drawn max | 2 / 1 |
+| Interval p50 / p99 / max | 33.4 / 37.9 / 37.9 ms |
+| Lag p50 / p95 | -8.5 / -7.2 ms |
+
+The pool is bounded at two extra readers, and a layer under an opaque program
+layer is never decoded, so a single-track project pays only the plan call. The
+fixture is 320x180, so this run proves the cadence and that the second decoder
+presents in step with the program; the 1280x720 decode cost per layer is the
+`player` row's (p95 1.9 ms) plus one `VideoProcessorBlt` (1.01 ms at 1080p
+source). `player-multi` is not a benchmark row: the player bench cases cover the
+single-layer path, and a 1080p two-layer fixture is the remaining measurement
+item.
 
 ## Capture queue
 

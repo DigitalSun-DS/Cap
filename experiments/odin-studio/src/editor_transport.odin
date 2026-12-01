@@ -46,23 +46,15 @@ editor_sync_playhead :: proc() {
 	}
 }
 
-editor_player_target :: proc(path: ^string, source_time: ^f64, speed: ^f64) -> bool {
+editor_player_layer :: proc() -> (scene.Layer, bool) {
 	if !editor.transport.playing {
-		return false
+		return {}, false
 	}
 	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
 	if !ok {
-		return false
+		return {}, false
 	}
-	layer, has_layer := editor_active_layer(frame)
-	if !has_layer {
-		return false
-	}
-	source := &editor.timeline.sources[layer.source]
-	path^ = source.path
-	source_time^ = layer.source_time
-	speed^ = layer.speed
-	return true
+	return editor_active_layer(frame)
 }
 
 editor_show_time :: proc(

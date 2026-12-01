@@ -66,10 +66,14 @@ dragged between media tracks or reordered inside one, and header drags reorder
 tracks; a clip's new position is its insertion slot because the track is
 gapless. The playhead and transport use the program duration (the longest media
 track); the active lane is used only for lane-local clip selection. Preview
-decodes the active track and falls back to the top visible lane when the active
-lane has no clip at that time; playback needs an active-lane clip at the
-playhead. Export renders the primary media track; multi-decoder compositing is
-the next milestone. The project model and the scene projection already carry
+decodes the active track as the program layer and composites the visible layers
+above it, bottom to top, with `src/composite`: a bounded pool of two extra MF
+readers, each decoded to the output time the program frame presents
+(`scene.layer_output_time`). A stack taller than the pool keeps its top layers,
+and a layer under an opaque one is never decoded, so the active lane alone costs
+nothing extra. Playback needs an active-lane clip at the playhead. Export renders
+the primary media track; the multi-track export render plan is the
+export-polish milestone. The project model and the scene projection already carry
 every track.
 
 Transitions and fullscreen text holds are not implemented, so output offsets are
@@ -147,10 +151,10 @@ Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
 widget. The node supplies the MF/DXVA reader adapter and the frame draw;
 `src/playback_engine` owns the worker, the open/seek/read pump and the frame
-queues. `scene.frame_at` returns the visible media layers bottom-to-top and the
-editor draws the layer for its active track (`editor_frame_layer`);
-`editor_player_target`, `editor_show_time` and `editor_scrub_to` consume that
-layer instead of re-deriving the mapping.
+queues, and `src/composite` owns the pooled decoders for the layers above the
+program layer. `scene.frame_at` returns the visible media layers bottom-to-top;
+`editor_player_layer`, `editor_show_time` and `editor_scrub_to` consume that
+plan instead of re-deriving the mapping.
 `scene.segments` maps the primary media track to clip ranges for export, and a
 parity test samples both projections at segment boundaries and midpoints.
 
@@ -537,8 +541,9 @@ editor pipeline. It is equivalent for straight cuts at speed 1 and is a
 deliberate first export slice. It renders the primary media track; upper video
 tracks, audio-track gain/mute and zoom join the shared `scene` render plan in
 the export-polish milestone. The shared `scene.segments` projection keeps the
-output→source mapping aligned with preview; transitions, camera and overlays
-still need the compositor.
+output→source mapping aligned with preview; preview composites the upper media
+tracks with `src/composite`, and export needs the same plan before transitions,
+camera and overlays match.
 
 ## Headless checks
 

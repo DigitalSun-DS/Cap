@@ -55,7 +55,9 @@ pure view, multi-lane layout and surface hit test, snapping, trim/scrub/move
 sessions, cut-transition decisions and the playing tick
 plan (pause reason, prepare candidate, audio start, playhead step and cut
 selection); `src/scene` owns the
-output-time frame plan and the export segment projection; `src/app_actions` owns
+output-time frame plan and the export segment projection; `src/composite` owns
+the bounded layer decoder pool and the composite order for the media tracks the
+program player does not decode; `src/app_actions` owns
 the capture source picker (mode, selection clamps, refresh identity and
 missing-source status); `src/editor.odin` holds the editor state types, globals,
 `editor_reset` and the unload lifecycle; `src/editor_timeline.odin` the custom
@@ -75,19 +77,20 @@ Timeline
   clips[]                   source, source_in, source_out, speed, name
 editor
   editor_state              view math, hit tests, trim/scrub session, run/cut action, input->action
-  scene.frame_at            output time -> layer list (today one opaque layer)
+  scene.frame_at            output time -> layer list (bottom-to-top, opacity)
   scene.audio_at            program track + output run -> embedded/mic/system tracks
   scene.segments            timeline -> clip ranges consumed by export
-  playback_engine           player slots, queue, open/seek/read pump, staging, clock
+  playback_engine           program player slots, queue, open/seek/read pump, staging, clock
+  composite                 bounded layer decoder pool above the program track
   preview_audio_engine      audio slots, FFmpeg reader pump, prepare/activate, position
-  player                    BUI node, frame draw and the MF reader adapter
+  player                    BUI node, composite draw and the MF reader adapter
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
   Thumb_Set per source      background JPEG filmstrip
   undo/redo                 clip-list snapshots
 ```
 
-`editor_player_target`, `editor_show_time` and `editor_scrub_to` consume
+`editor_player_layer`, `editor_show_time` and `editor_scrub_to` consume
 `scene.frame_at` instead of re-deriving output→source mapping. `timeline_event`
 is only a BUI translator: it builds an `editor_state.Input_Event`, calls
 `timeline_action`, and executes the returned `Action`. Press, motion, release,
@@ -96,7 +99,8 @@ wheel and every key binding therefore run at tier 0 without a window. Export con
 a parity test samples both projections at segment boundaries and midpoints, and
 the tier-1 export rows decode the rendered file and compare it with the source
 frame the same plan names.
-Today a frame has one layer at opacity 1; transitions, camera and overlays extend
+A frame has one layer per visible media track with its `scene` opacity;
+transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
 consume that plan instead of duplicating the geometry. `scene.audio_at` is the
 audio sibling: the caller passes the program track explicitly, and it maps an
@@ -120,7 +124,14 @@ supplies the adapters, the BUI frame draw and the thread hooks. The player's
 source is the MF adapter only; when MF rejects the file or a read fails, the
 source is reported as unsupported. There is no FFmpeg preview fallback:
 `src/media_ffmpeg` and `media.Fallback` remain for offline diagnostics and
-tests. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
+tests. `src/composite` is the sibling service for the upper media tracks: it owns
+a bounded pool of two extra MF readers, each with a double-buffered BGRA8
+texture, and decodes the frame at the output time the program player presents
+(`scene.layer_output_time` inverts a clip). `player.odin` draws the program slot
+and the pooled layers bottom-to-top with their opacity, one black fill for the
+window. A layer under an opaque one is never decoded: the pool covers the layers
+above the program layer, and a taller stack keeps its top layers. Every texture
+stays on the one shared device and the Blt path is serialized. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
 processor and `SHADER_RESOURCE` support) and on `window_wait_gpu` (BUI's GPU
 raster, bounded); a missing device is a fatal diagnostic, not a CPU preview.
 `CAP_MF_ADAPTER` is a contract: an unavailable index fails startup instead of
@@ -285,8 +296,9 @@ BUI, DXGI, Media Foundation or miniaudio, and it consumes
 `media` owns the source port and the offline/diagnostic fallback selection;
 `media_ffmpeg` is the FFmpeg source adapter for export, thumbnails and
 diagnostics, and stays free of BUI and win32. The player's source is MF only;
-`player.odin` keeps the BUI node, the MF adapter and the thread hooks,
-`decode.odin` keeps the scrub node and MF adapter, `preview_audio.odin` keeps the
+`player.odin` keeps the BUI node, the MF adapters and the thread hooks,
+`src/composite` keeps the pooled layer decoders over the same `media.Source`
+port (tier 0 with a fake reader), `decode.odin` keeps the scrub node and MF adapter, `preview_audio.odin` keeps the
 miniaudio adapter over `audio_sink`, and `src/child` is the only
 process-creation site (spawn, read, kill, reap, capture). The recorder's start/stop
 sequence is `src/recorder/session_engine` over a port table; its fake suite covers
@@ -351,6 +363,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
+| `composite` | bounded layer decoder pool and composite order above the program track |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, and track add/remove/reorder and clip-move guards with the active-track clamp |
 | `editor_state` | view math, multi-lane layout and surface hit test, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
 | `export` | export graph, output naming and the export status text |
@@ -464,8 +477,10 @@ PowerShell process, and a helper process would add a second failure mode.
   item 9 tracks the remaining adapters.
 - Preview/export parity now shares `scene.segments` for the primary media
   track's clip-range mapping,
-  so the old mirrored types cannot drift; pixel parity for transitions, camera
-  and overlays still needs the compositor and a real-media export check. The
+  so the old mirrored types cannot drift. Preview composites the upper media
+  tracks with `src/composite` (bounded pool, `player-multi` row); export still
+  renders the primary media track, and pixel parity for transitions, camera
+  and overlays still needs the export compositor and a real-media check. The
   `render` goldens cover the window layout and timeline, not playback: a
   windowed row still needs an unlocked desktop, and the goldens are per machine
   and raster adapter.

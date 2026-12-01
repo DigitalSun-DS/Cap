@@ -35,6 +35,7 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"export-ui", ui_export_test},
 	{"player", ui_player_test},
 	{"player-cut", ui_player_test},
+	{"player-multi", ui_player_test},
 	{"player-seek", ui_player_seek_test},
 	{"av-sync", ui_av_sync_test},
 	{"av-sync-cut", ui_av_sync_test},

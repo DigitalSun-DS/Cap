@@ -111,8 +111,9 @@ Consequences:
   Projects store ordered media and audio tracks (schema v2, v1 migrates on
   load); the track-aware clamps, load state and edit guards live in
   `src/editor_core`, and the `multi-track` tier-1 row loads, saves and
-  round-trips a two-media/two-audio project. The bounded multi-decoder
-  compositor is the following item.
+  round-trips a two-media/two-audio project. Preview composites the visible
+  upper media tracks through the bounded `src/composite` decoder pool;
+  `player-multi` is its windowed acceptance row.
 
 ### Performance
 
@@ -132,16 +133,18 @@ The GPU copy (`VideoProcessorBlt` X8→BGRA8) measures 0.29/0.69 ms p50/p95 at
 `--project-test`, `--cap-project-test`, `--cap-write-test`, `--thumbs-test`,
 `--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
 `--rate-test`, `--record-test`, `--ui-test`, `--lifecycle-test`, the tier-1
-rows, `render` and `--export-test` pass as recorded in
+rows, `render`, the `player-multi` two-media-track composite and
+`--export-test` pass as recorded in
 [`README.md`](README.md) and [`docs/performance.md`](docs/performance.md).
 
 ### Known limits
 
 - One active media track: the project stores ordered media and audio tracks,
-  the timeline draws every lane and clips move between media tracks, but
-  preview, trim/split/delete and playback edit the active media track only.
-  Overlapping video tracks are not composited yet and export renders the
-  primary media track; audio tracks are mixed in preview.
+  the timeline draws every lane, clips move between media tracks, and preview
+  composites the visible upper media tracks with a bounded two-reader pool;
+  preview, trim/split/delete and playback still edit the active media track
+  only. Export renders the primary media track; audio tracks are mixed in
+  preview.
 - No zoom or transition rendering in preview or export.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
@@ -224,9 +227,18 @@ full player row.
 - Done: the editor edits and previews one active track (the first media track on
   open); `editor_state` is track-scoped and `scene` resolves the preview layer
   for that track. Export renders the primary media track.
-- Remaining: the bounded multi-decoder compositor. The multi-lane timeline UI,
-  add/remove/reorder tracks and clip moves between tracks are done in item 2.
-  The multi-track export render plan is item 4.
+- Done: the bounded multi-decoder compositor. `src/composite` owns a pool of two
+  extra MF readers over the same `media.Source` port and the pure plan for the
+  layers above the program layer (`scene` order, opacity, source time); a layer
+  under an opaque one is never decoded and a taller stack keeps its top layers.
+  Each slot double-buffers two BGRA8 textures on the shared device, with BUI keys
+  above the player's range, and decodes the frame at the output time the program
+  player presents (`scene.layer_output_time`). `player.odin` draws the program
+  slot and the pooled layers bottom-to-top with their opacity; the tier-2
+  `player-multi` row plays the two-media-track project and gates on `layers`,
+  `layer_draws` and `layer_draws_max`. Measured: 29.5/30 fps, 0 drops, one
+  composite draw per presented frame (320x180 fixture). The multi-track export
+  render plan is item 4; a 1080p two-layer benchmark fixture is still open.
 
 Done when a project with two media tracks and two audio tracks loads, saves,
 round-trips and resolves the same output time in preview and export.
@@ -304,8 +316,10 @@ written, tested and checked without a package-main-wide edit.
   between lanes, a header mute click and a header reorder drag, plus the locked,
   selected-audio-removal and track-removal paths. The `tracks` render scene and
   golden cover three lanes.
-- Remaining polish: gain is a preset cycle instead of a slider, the active media
-  lane is the preview target, and the multi-decoder compositor is item 1.
+- Remaining polish: gain is a preset cycle instead of a slider; the preview
+  program layer is the active media lane and the composite pool draws the layers
+  above it (item 1), so a lane below a covering one needs hiding or reordering to
+  be seen.
 - Done when the edits are covered by `src/editor_state` unit tests and the
   `commands` row, with no regression in scrub latency. Measured: the
   `shot`/`player` default bench passed with comparison on after the layout
@@ -374,7 +388,8 @@ Done: the tiered loop, the `SUITE_ENABLED` suite host, the generated aggregate,
 
 Remaining:
 
-- A committed capture-like benchmark fixture and a multi-track preview benchmark.
+- A committed capture-like benchmark fixture and a multi-track preview benchmark
+  (the `player-multi` correctness row exists; its fixture is 320x180).
 - Presented-frame latency, `-Quick` and A/B interleave, and the separate app/suite
   split.
 - Player acceptance robustness: the 60 s `drops=0` bar failed twice on run-to-run

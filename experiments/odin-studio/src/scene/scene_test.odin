@@ -627,3 +627,26 @@ test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 	silent_frame := audio_at(&silent, -1, 1, 2)
 	testing.expect(t, silent_frame.count == 0, "silent and invalid audio clips add no tracks")
 }
+
+@(test)
+test_layer_output_time_inverts_the_clip_mapping :: proc(t: ^testing.T) {
+	timeline := make_timeline(2)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 2, 1)
+	_ = add_clip(&timeline, track, 1, 2, 6, 2)
+
+	early, ok := frame_at(&timeline, 1)
+	testing.expect(t, ok, "the first clip has a frame")
+	output, mapped := layer_output_time(&timeline, early.layers[0], 1)
+	testing.expect(t, mapped, "a source time maps back to output")
+	expect_close(t, output, 1, "speed 1 maps one to one")
+
+	late, _ := frame_at(&timeline, 3)
+	output_back, mapped_back := layer_output_time(&timeline, late.layers[0], late.layers[0].source_time)
+	testing.expect(t, mapped_back, "a fast clip maps back to output")
+	expect_close(t, output_back, 3, "the second clip keeps its output offset")
+
+	_, missing := layer_output_time(&timeline, Layer{track = 9, clip = 0}, 0)
+	testing.expect(t, !missing, "a layer without a track does not map")
+}

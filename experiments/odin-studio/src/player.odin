@@ -7,10 +7,12 @@ import "core:time"
 import "base:runtime"
 
 import "bui"
+import "composite"
 import "media"
 import "mf"
 import "model"
 import "playback_engine"
+import "scene"
 
 PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
 
@@ -78,7 +80,18 @@ Player :: struct {
 	frame_calls: u64,
 	draw_calls: u64,
 	gpu_draws: u64,
+	layer_draws: u64,
+	layer_draws_max: int,
+	layer_plan_max: int,
 	reader_cells: [2]^Player_Cell,
+	compositor: composite.Service,
+	composite_cells: [composite.FOLLOWERS]^Player_Cell,
+	frame: scene.Frame,
+	frame_program: int,
+	frame_valid: bool,
+	program_layer: scene.Layer,
+	program_valid: bool,
+	composite_error_shown: bool,
 	initialized: bool,
 	hold_clock: bool,
 }
@@ -144,6 +157,18 @@ mf_reader_read_texture :: proc(data: rawptr, _: []u32, texture: rawptr) -> (pts,
 	return mf.read_next_texture(cast(^mf.Reader)data, texture)
 }
 
+mf_reader_read_at_texture :: proc(
+	data: rawptr,
+	seconds: f64,
+	_: []u32,
+	texture: rawptr,
+) -> (
+	pts, dur: i64,
+	ok: bool,
+) {
+	return mf.read_frame_texture(cast(^mf.Reader)data, seconds, texture)
+}
+
 mf_texture_create :: proc(width, height: int) -> rawptr {
 	return mf.frame_texture_create(width, height)
 }
@@ -170,6 +195,7 @@ mf_reader :: proc(cell: ^mf.Reader) -> media.Source {
 		seek = mf_reader_seek,
 		read = mf_reader_read,
 		read_texture = mf_reader_read_texture,
+		read_at_texture = mf_reader_read_at_texture,
 		eof = mf_reader_eof,
 		close = mf_reader_close,
 	}
@@ -218,6 +244,24 @@ player_init :: proc(win: ^bui.BKWindow) {
 			texture_destroy = mf_texture_destroy,
 		},
 	)
+	readers: [composite.FOLLOWERS]media.Source
+	for index in 0 ..< composite.FOLLOWERS {
+		cell := new(Player_Cell)
+		_ = player_cell_reader(cell)
+		player.composite_cells[index] = cell
+		readers[index] = cell.reader
+	}
+	composite.init(
+		&player.compositor,
+		preview_width_cap,
+		readers,
+		{
+			thread_init = mf_thread_init,
+			thread_shutdown = mf_thread_shutdown,
+			texture_create = mf_texture_create,
+			texture_destroy = mf_texture_destroy,
+		},
+	)
 	player.initialized = true
 }
 
@@ -237,11 +281,13 @@ player_start :: proc() {
 		return
 	}
 	playback_engine.start(&player.engine)
+	_ = composite.start(&player.compositor)
 }
 
 player_shutdown :: proc() {
 	if player.initialized {
 		playback_engine.shutdown(&player.engine)
+		composite.shutdown(&player.compositor)
 	}
 	for index in 0 ..< 2 {
 		if cell := player.reader_cells[index]; cell != nil {
@@ -249,12 +295,21 @@ player_shutdown :: proc() {
 			player.reader_cells[index] = nil
 		}
 	}
+	for index in 0 ..< composite.FOLLOWERS {
+		if cell := player.composite_cells[index]; cell != nil {
+			free(cell)
+			player.composite_cells[index] = nil
+		}
+	}
 	player.node = nil
 	player.win = nil
 	player.initialized = false
 	player.render_valid = false
 	player.render_period = 0
+	player.frame_valid = false
+	player.program_valid = false
 	player_error_shown = false
+	player.composite_error_shown = false
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +389,13 @@ player_live_readers :: proc() -> int {
 	return playback_engine.live_readers(&player.engine)
 }
 
+player_composite_readers :: proc() -> int {
+	if !player.initialized {
+		return 0
+	}
+	return composite.stats(&player.compositor).readers
+}
+
 player_staged_ready :: proc(path: string, target: f64) -> bool {
 	if !player.initialized {
 		return false
@@ -381,6 +443,9 @@ player_stats_reset :: proc() {
 		return
 	}
 	playback_engine.reset_stats(&player.engine)
+	player.layer_draws = 0
+	player.layer_draws_max = 0
+	player.layer_plan_max = 0
 }
 
 player_stats :: proc() -> Player_Stats {
@@ -478,24 +543,69 @@ player_update :: proc() {
 
 	selected := false
 	if playing {
-		path := ""
-		target := 0.0
-		speed := 1.0
-		if editor_player_target(&path, &target, &speed) {
+		if layer, has_layer := editor_player_layer(); has_layer {
+			source := &editor.timeline.sources[layer.source]
 			selected = playback_engine.update(
 				&player.engine,
 				now,
-				path,
-				target,
-				speed,
+				source.path,
+				layer.source_time,
+				layer.speed,
 				player.hold_clock,
 			)
+			player.program_layer = layer
+			player.program_valid = true
 		}
 	} else {
+		player.program_valid = false
 		selected = playback_engine.update(&player.engine, now, "", 0, 1, false)
 	}
+	player_publish_composite(playing)
 	if selected && player.node != nil {
 		bui.BK_node_invalidate(player.node)
+	}
+}
+
+// Lines the other visible media tracks up with the frame the program decoder
+// presents, so every layer draws the same output time.
+player_publish_composite :: proc(playing: bool) {
+	if editor.scrub_shown || editor.scrubbing {
+		player.frame_valid = false
+		composite.update(&player.compositor, nil)
+		return
+	}
+	output := editor.playhead
+	if playing && player.program_valid &&
+	   playback_engine.presented_valid(&player.engine) &&
+	   !playback_engine.presented_stale(&player.engine) {
+		if mapped, ok := scene.layer_output_time(
+			&editor.timeline,
+			player.program_layer,
+			playback_engine.presented_time(&player.engine),
+		); ok {
+			output = mapped
+		}
+	}
+	frame, has_frame := scene.frame_at(&editor.timeline, output)
+	if !has_frame {
+		player.frame_valid = false
+		composite.update(&player.compositor, nil)
+		return
+	}
+	program_track := -1
+	if program, has_program := editor_preview_layer(frame); has_program {
+		program_track = program.track
+	}
+	covers: [composite.FOLLOWERS]composite.Cover
+	count := composite.plan(&editor.timeline, frame, program_track, &covers)
+	composite.update(&player.compositor, covers[:count])
+	player.frame = frame
+	player.frame_program = program_track
+	player.frame_valid = true
+	player.layer_plan_max = max(player.layer_plan_max, frame.count)
+	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
+		player.composite_error_shown = true
+		set_status("An upper video track needs a hardware decoder that is not available")
 	}
 }
 
@@ -520,35 +630,74 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if editor.scrub_shown {
 		return
 	}
-	texture, texture_key, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine)
-	argb, width, height, seq, ok := playback_engine.presented(&player.engine)
-	if gpu_ok {
-		width, height = tex_w, tex_h
-	} else if !ok || len(argb) == 0 {
-		return
-	}
-	if width <= 0 || height <= 0 {
-		return
-	}
 	rect: [4]c.int
 	bui.BK_node_rect(node, &rect[0])
-	w := f32(rect[2])
-	h := f32(rect[3])
-	if w <= 0 || h <= 0 {
+	if rect[2] <= 0 || rect[3] <= 0 {
+		return
+	}
+	layers, direct, has_picture := player_draw_layers()
+	if !has_picture {
 		return
 	}
 	black := [4]f32{0, 0, 0, 1}
-	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
-
-	aspect := f32(width) / f32(height)
-	draw_w := w
-	draw_h := w / aspect
-	if draw_h > h {
-		draw_h = h
-		draw_w = h * aspect
+	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
+	if direct {
+		player_draw_program(r, rect, 1)
+		return
 	}
-	x := f32(rect[0]) + (w - draw_w) * 0.5
-	y := f32(rect[1]) + (h - draw_h) * 0.5
+	drawn := 0
+	for layer in layers {
+		if layer.track == player.frame_program {
+			player_draw_program(r, rect, layer.opacity)
+			continue
+		}
+		decoded, ok := composite.layer(&player.compositor, layer.track)
+		if !ok {
+			continue
+		}
+		player_draw_texture(r, rect, decoded.texture, decoded.key, decoded.width, decoded.height, layer.opacity)
+		drawn += 1
+	}
+	player.layer_draws += u64(drawn)
+	player.layer_draws_max = max(player.layer_draws_max, drawn)
+}
+
+// The visible layers to composite this frame, bottom to top. Before the first
+// update there is no frame plan, so only the program layer is drawn.
+player_draw_layers :: proc() -> (layers: []scene.Layer, direct: bool, ok: bool) {
+	if !player.frame_valid {
+		if texture, _, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok &&
+		   texture != nil && tex_w > 0 && tex_h > 0 {
+			return nil, true, true
+		}
+		argb, width, height, _, has_argb := playback_engine.presented(&player.engine)
+		if has_argb && len(argb) > 0 && width > 0 && height > 0 {
+			return nil, true, true
+		}
+		return nil, false, false
+	}
+	for index in 0 ..< player.frame.count {
+		layer := player.frame.layers[index]
+		if layer.track == player.frame_program {
+			return player.frame.layers[:player.frame.count], false, true
+		}
+		if _, has_layer := composite.layer(&player.compositor, layer.track); has_layer {
+			return player.frame.layers[:player.frame.count], false, true
+		}
+	}
+	return nil, false, false
+}
+
+player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32) {
+	if texture, key, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
+		player.gpu_draws += 1
+		player_draw_texture(r, rect, texture, key, tex_w, tex_h, opacity)
+		return
+	}
+	argb, width, height, seq, ok := playback_engine.presented(&player.engine)
+	if !ok || len(argb) == 0 {
+		return
+	}
 	pixmap := bui.BuiPixmap {
 		px = raw_data(argb),
 		w = c.int(width),
@@ -557,15 +706,49 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		format = bui.BUI_PIXMAP_ARGB,
 		stream = PLAYER_STREAM,
 	}
-	if gpu_ok {
-		player.gpu_draws += 1
-		pixmap = bui.BuiPixmap {
-			px = cast([^]u32)texture,
-			w = c.int(width),
-			h = c.int(height),
-			key = texture_key,
-			format = bui.BUI_PIXMAP_TEXTURE,
-		}
+	player_draw_pixmap(r, rect, &pixmap, opacity)
+}
+
+player_draw_texture :: proc(
+	r: ^bui.BuiRaster,
+	rect: [4]c.int,
+	texture: rawptr,
+	key: u64,
+	width, height: int,
+	opacity: f32,
+) {
+	if texture == nil || width <= 0 || height <= 0 {
+		return
 	}
-	bui.BUI_raster_image(r, x, y, draw_w, draw_h, &pixmap, nil, 1, 0)
+	pixmap := bui.BuiPixmap {
+		px = cast([^]u32)texture,
+		w = c.int(width),
+		h = c.int(height),
+		key = key,
+		format = bui.BUI_PIXMAP_TEXTURE,
+	}
+	player_draw_pixmap(r, rect, &pixmap, opacity)
+}
+
+player_draw_pixmap :: proc(
+	r: ^bui.BuiRaster,
+	rect: [4]c.int,
+	pixmap: ^bui.BuiPixmap,
+	opacity: f32,
+) {
+	w := f32(rect[2])
+	h := f32(rect[3])
+	if w <= 0 || h <= 0 || pixmap.w <= 0 || pixmap.h <= 0 {
+		return
+	}
+	aspect := f32(pixmap.w) / f32(pixmap.h)
+	draw_w := w
+	draw_h := w / aspect
+	if draw_h > h {
+		draw_h = h
+		draw_w = h * aspect
+	}
+	x := f32(rect[0]) + (w - draw_w) * 0.5
+	y := f32(rect[1]) + (h - draw_h) * 0.5
+	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
 }

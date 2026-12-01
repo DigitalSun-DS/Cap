@@ -33,6 +33,7 @@ lifecycle_leaks :: proc() -> int {
 	if readers > playback_engine.SLOTS {
 		leaks += readers - playback_engine.SLOTS
 	}
+	leaks += player_composite_readers()
 	return leaks
 }
 

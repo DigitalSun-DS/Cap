@@ -81,3 +81,13 @@ read_next_texture :: proc(r: ^Reader, texture: rawptr) -> (pts, dur: i64, ok: bo
 	}
 	return read_next_into(r, cast(^d3d11.ITexture2D)texture, r.out_w, r.out_h)
 }
+
+// Decodes the frame containing `seconds` into a caller-owned texture. The
+// compositor drives a layer's clock with it, so it seeks only when the target
+// leaves the reader's look-ahead window.
+read_frame_texture :: proc(r: ^Reader, seconds: f64, texture: rawptr) -> (pts, dur: i64, ok: bool) {
+	if texture == nil || !gpu_available(r) {
+		return 0, 0, false
+	}
+	return read_frame_into(r, seconds, cast(^d3d11.ITexture2D)texture, r.out_w, r.out_h)
+}

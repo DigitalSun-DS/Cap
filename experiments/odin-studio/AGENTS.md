@@ -246,6 +246,12 @@ machine that cannot run it gets a clear error, not a slower mode.
   output→source mapping in `editor*.odin` or a compositor. Transitions, camera and
   overlays add layers and opacity in `scene`; export compositing must consume the
   same plan (the current FFmpeg fast path is the no-effect case).
+- Preview composites with `src/composite`, never in `player.odin`: the pool is
+  bounded (`composite.FOLLOWERS`), it decodes only the layers above the program
+  layer, and it targets the output time the program frame presents
+  (`scene.layer_output_time`). A pooled slot keeps two textures and swaps them
+  under its mutex; its BUI keys start at `composite.KEY_BASE` so they cannot
+  collide with the player's. The program layer stays in `playback_engine`.
 - Player queue order, free slots, presenting slot and drain accounting live in
   `player_state.Queue`; do not index the slot arrays directly. Staging matches go
   through `player_state.stage_matches`.

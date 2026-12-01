@@ -45,7 +45,8 @@ run without BUI, MSVC, a GPU or a window.
 - A package whose decision needs a device or a worker owns a port struct, and
   its suite scripts that port with fakes: `media.Source`, the player `Reader`,
   `audio_sink.Port`, the preview audio reader and sink, the scrub
-  `media.Source`, the recorder `session_engine.Ports` table, `recorder/loop`'s
+  `media.Source`, the composite layer decoders, the recorder
+  `session_engine.Ports` table, `recorder/loop`'s
   frame source and sink, and `job.Port`. A decision that needs no device gets no
   fake at all. The fake lives in the package's own `_test.odin` (Odin cannot
   share test-only code across packages), so each package scripts only what its
@@ -106,7 +107,10 @@ run without BUI, MSVC, a GPU or a window.
   and an audio lane, splits and deletes on the new lane, drives a real
   press/motion/release clip drag between lanes, clicks an audio mute header,
   drags a header to reorder tracks and checks the locked/removal paths, so only
-  the native file dialog itself is left untested.
+  the native file dialog itself is left untested. `player-multi` plays the
+  two-media-track project and gates on `layers`, `layer_draws` and
+  `layer_draws_max`: the upper lane must present a decoded frame from its own
+  decoder while the program layer runs, at the row's frame budget.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the
@@ -470,7 +474,8 @@ SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.
 `multi-track-project.capodin.json` is the schema v2 project with two media and
 two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) that the `multi-track`
-row loads, saves, reloads and resolves per track.
+row loads, saves, reloads and resolves per track and that `player-multi` plays
+through the preview composite.
 
 ## Goldens
 
