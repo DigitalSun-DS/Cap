@@ -47,9 +47,6 @@ editor_sync_playhead :: proc() {
 }
 
 editor_player_layer :: proc() -> (scene.Layer, bool) {
-	if !editor.transport.playing {
-		return {}, false
-	}
 	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
 	if !ok {
 		return {}, false

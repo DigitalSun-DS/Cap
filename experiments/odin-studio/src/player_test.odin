@@ -214,7 +214,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			audio_ms = abs(audio_position - audio_elapsed) * 1000
 		}
 		fmt.printf(
-			"player-test frames=%d fps=%.1f calls=%d draws=%d gpuDraws=%d layers=%d/%d layerDraws=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f playhead=%.3f audioPending=%v audioActive=%v audioPos=%.3f\n",
+			"player-test frames=%d fps=%.1f calls=%d draws=%d gpuDraws=%d layers=%d/%d layerDraws=%d compositeReads=%d intervalMs=%.1f/%.1f/%.1f/%.1f p10=%.1f p25=%.1f p75=%.1f p90=%.1f decodeMs=%.1f/%.1f/%.1f/%.1f lagMs=%.1f/%.1f/%.1f/%.1f drops=%d seeks=%d late=%d audioClockMs=%.1f error=%v srcFps=%.2f frameDur=%.1f renderPeriod=%.2f playhead=%.3f audioPending=%v audioActive=%v audioPos=%.3f\n",
 			stats.frames,
 			fps,
 			player.frame_calls,
@@ -223,6 +223,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 			player.layer_plan_max,
 			player.layer_draws_max,
 			player.layer_draws,
+			player_composite_reads(),
 			stats.interval[0],
 			stats.interval[1],
 			stats.interval[2],
@@ -289,6 +290,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("layers", f64(player.layer_plan_max))
 		harness.test_metric("layer_draws", f64(player.layer_draws))
 		harness.test_metric("layer_draws_max", f64(player.layer_draws_max))
+		harness.test_metric("composite_reads", f64(player_composite_reads()))
 		harness.test_metric("drops", dropped)
 		harness.test_metric("drop_pct", drop_pct)
 		harness.test_metric("interval_p50_ms", stats.interval[0])

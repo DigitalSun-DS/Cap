@@ -69,9 +69,12 @@ track); the active lane is used only for lane-local clip selection. Preview
 decodes the active track as the program layer and composites the visible layers
 above it, bottom to top, with `src/composite`: a bounded pool of two extra MF
 readers, each decoded to the output time the program frame presents
-(`scene.layer_output_time`). A stack taller than the pool keeps its top layers,
-and a layer under an opaque one is never decoded, so the active lane alone costs
-nothing extra. Playback needs an active-lane clip at the playhead. Export renders
+(`scene.layer_output_time`). The program layer is the active lane's layer
+whenever it has a clip; without one there is no program layer and the pool
+covers the stack from the top. A stack taller than the pool keeps its top
+layers, and a layer under an opaque one is never decoded, so the active lane
+alone costs nothing extra. Playback needs an active-lane clip at the playhead.
+Export renders
 the primary media track; the multi-track export render plan is the
 export-polish milestone. The project model and the scene projection already carry
 every track.

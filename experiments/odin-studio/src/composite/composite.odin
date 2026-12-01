@@ -23,11 +23,26 @@ FOLLOWERS :: 2
 // so compositor textures live above the player's range.
 KEY_BASE :: u64(1) << 48
 
+// An uncovered slot keeps its decoder across a cut or a one-frame fallback and
+// releases it after this many publishes.
+IDLE_TICKS :: 3
+
+// A target that still fails after these attempts latches until the frame or
+// the layer changes. The backoff is one publish per attempt.
+RETRY_LIMIT :: 3
+
+// A texture is retired from the worker and destroyed by the UI thread, which
+// may be rasterizing it right now. A slot retires at most two per publish, so
+// the queue covers every follower between collections; the worker waits for
+// space rather than freeing early.
+RETIRE_CAPACITY :: FOLLOWERS * 4
+
 Hooks :: struct {
+	user:            rawptr,
 	thread_init:     proc() -> (bool, string),
 	thread_shutdown: proc(),
-	texture_create:  proc(width, height: int) -> rawptr,
-	texture_destroy: proc(texture: rawptr, key: u64),
+	texture_create:  proc(user: rawptr, width, height: int) -> rawptr,
+	texture_destroy: proc(user: rawptr, texture: rawptr, key: u64),
 }
 
 // A layer the editor wants composited, resolved to one output time. `path` is
@@ -62,13 +77,22 @@ Stats :: struct {
 	readers:  int,
 }
 
+Retired :: struct {
+	texture: rawptr,
+	key:     u64,
+}
+
 Slot :: struct {
 	// The request, owned by the editing thread.
-	wanted:       bool,
-	cover:        Cover,
-	cover_frame:  int,
-	request_path: string,
-	gen:          u64,
+	wanted:          bool,
+	cover:           Cover,
+	cover_frame:     int,
+	request_path:    string,
+	gen:             u64,
+	uncovered:       int,
+	release_pending: bool,
+	attempts:        int,
+	retry_in:        int,
 
 	// The decode, owned by the worker thread.
 	reader:          media.Source,
@@ -98,7 +122,8 @@ Service :: struct {
 	readers:       [FOLLOWERS]media.Source,
 	slots:         [FOLLOWERS]Slot,
 	next_key:      u64,
-	generation:    u64,
+	retired:       [RETIRE_CAPACITY]Retired,
+	retired_count: int,
 
 	stat_requests: int,
 	stat_opens:    int,
@@ -143,6 +168,9 @@ start :: proc(service: ^Service) -> bool {
 
 shutdown :: proc(service: ^Service) {
 	if bool(sync.atomic_load(&service.running)) {
+		// A worker blocked on retire space must be able to drain before it can
+		// observe the stop flag and join.
+		collect_retired(service)
 		sync.atomic_store(&service.stop, true)
 		sync.lock(&service.mutex)
 		sync.cond_broadcast(&service.cond)
@@ -154,9 +182,10 @@ shutdown :: proc(service: ^Service) {
 		}
 		sync.atomic_store(&service.running, false)
 	}
+	collect_retired(service)
 	for index in 0 ..< FOLLOWERS {
 		close_reader(service, &service.slots[index])
-		close_frames(service, &service.slots[index])
+		destroy_frames(service, &service.slots[index])
 	}
 	sync.lock(&service.mutex)
 	for index in 0 ..< FOLLOWERS {
@@ -169,7 +198,7 @@ shutdown :: proc(service: ^Service) {
 		}
 	}
 	service.slots = {}
-	service.generation += 1
+	service.retired_count = 0
 	service.has_error = false
 	service.error_track = -1
 	sync.unlock(&service.mutex)
@@ -209,44 +238,95 @@ update :: proc(service: ^Service, covers: []Cover) {
 		used[slot_index] = true
 		slot := &service.slots[slot_index]
 		frame := preview_policy.frame_index(cover.source_time, cover.fps)
-		if !slot.wanted || slot.cover.track != cover.track ||
-		   slot.cover.source != cover.source || slot.request_path != cover.path ||
-		   slot.cover_frame != frame {
-			changed = true
-		}
-		if slot.request_path != cover.path {
+		path_changed := slot.request_path != cover.path
+		retarget := !slot.wanted || slot.cover.track != cover.track ||
+			slot.cover.source != cover.source || path_changed
+		target := retarget || slot.cover_frame != frame
+		if path_changed {
 			if slot.request_path != "" {
 				delete(slot.request_path)
 			}
 			slot.request_path = strings.clone(cover.path)
 		}
-		if !slot.wanted || slot.cover.track != cover.track || slot.cover.source != cover.source {
-			// A different layer may present the same frame index; never let the
-			// previous track's texture stand in for the new cover.
+		if retarget || target {
+			if retarget {
+				// A different layer may present the same frame index; never let
+				// the previous track's texture stand in for the new cover.
+				slot.valid = false
+				slot.presented_frame = -1
+			}
+			// The failed frame is behind us: a new target earns a fresh attempt.
 			slot.failed = false
-			slot.valid = false
-			slot.presented_frame = -1
+			slot.attempts = 0
+			slot.retry_in = 0
+			refresh_error_locked(service)
+		}
+		if target {
+			slot.gen += 1
+			changed = true
 		}
 		slot.wanted = true
 		slot.cover = cover
 		slot.cover.path = ""
 		slot.cover_frame = frame
+		slot.uncovered = 0
+		slot.release_pending = false
 	}
 	for index in 0 ..< FOLLOWERS {
+		slot := &service.slots[index]
 		if used[index] {
+			if slot.retry_in > 0 {
+				slot.retry_in -= 1
+				if slot.retry_in == 0 {
+					changed = true
+				}
+			}
 			continue
 		}
-		if service.slots[index].wanted {
+		if slot.wanted {
+			slot.wanted = false
+			slot.gen += 1
 			changed = true
-			service.slots[index].wanted = false
+		}
+		if slot.attempts != 0 || slot.failed {
+			slot.attempts = 0
+			slot.retry_in = 0
+			slot.failed = false
+			refresh_error_locked(service)
+		}
+		if slot.uncovered < IDLE_TICKS {
+			slot.uncovered += 1
+		}
+		if slot.uncovered >= IDLE_TICKS && !slot.release_pending &&
+		   (slot.opened || slot.textures[0] != nil || slot.textures[1] != nil) {
+			slot.release_pending = true
+			changed = true
 		}
 	}
 	if changed {
-		service.generation += 1
-		for index in 0 ..< FOLLOWERS {
-			service.slots[index].gen = service.generation
-		}
+		sync.cond_broadcast(&service.cond)
 	}
+	sync.unlock(&service.mutex)
+}
+
+// Drops every slot. The worker closes the readers and retires the textures; the
+// UI destroys them on its next publish.
+release_all :: proc(service: ^Service) {
+	sync.lock(&service.mutex)
+	for index in 0 ..< FOLLOWERS {
+		slot := &service.slots[index]
+		if slot.wanted {
+			slot.wanted = false
+			slot.gen += 1
+		}
+		slot.release_pending = true
+		slot.uncovered = 0
+		slot.attempts = 0
+		slot.retry_in = 0
+		slot.failed = false
+	}
+	service.has_error = false
+	service.error_track = -1
 	sync.cond_broadcast(&service.cond)
 	sync.unlock(&service.mutex)
 }
@@ -370,7 +450,7 @@ worker :: proc(t: ^thread.Thread) {
 	}
 	for !bool(sync.atomic_load(&service.stop)) {
 		sync.lock(&service.mutex)
-		for !bool(sync.atomic_load(&service.stop)) && !any_due_locked(service) {
+		for !bool(sync.atomic_load(&service.stop)) && !any_pending_locked(service) {
 			sync.cond_wait(&service.cond, &service.mutex)
 		}
 		stopped := bool(sync.atomic_load(&service.stop))
@@ -378,19 +458,31 @@ worker :: proc(t: ^thread.Thread) {
 		if stopped {
 			break
 		}
-		for index in 0 ..< FOLLOWERS {
-			_ = step(service, index)
-		}
+		pump(service)
 	}
+	// The readers must be released before the thread's shutdown hook. Textures
+	// stay queued for the UI thread, which is the only thread that destroys one.
 	for index in 0 ..< FOLLOWERS {
 		close_reader(service, &service.slots[index])
-		close_frames(service, &service.slots[index])
+		retire_frames(service, &service.slots[index])
 	}
 }
 
-any_due_locked :: proc(service: ^Service) -> bool {
+// One worker pass. Tests drive it directly so a slot release or a retry does
+// not depend on thread scheduling.
+pump :: proc(service: ^Service) {
 	for index in 0 ..< FOLLOWERS {
-		if due_locked(&service.slots[index]) {
+		release_slot(service, index)
+	}
+	for index in 0 ..< FOLLOWERS {
+		_ = step(service, index)
+	}
+}
+
+any_pending_locked :: proc(service: ^Service) -> bool {
+	for index in 0 ..< FOLLOWERS {
+		slot := &service.slots[index]
+		if slot.release_pending || due_locked(slot) {
 			return true
 		}
 	}
@@ -398,7 +490,7 @@ any_due_locked :: proc(service: ^Service) -> bool {
 }
 
 due_locked :: proc(slot: ^Slot) -> bool {
-	if !slot.wanted || slot.failed || slot.request_path == "" {
+	if !slot.wanted || slot.failed || slot.retry_in > 0 || slot.request_path == "" {
 		return false
 	}
 	frame := preview_policy.frame_index(slot.cover.source_time, slot.cover.fps)
@@ -448,7 +540,10 @@ step :: proc(service: ^Service, index: int) -> bool {
 		slot.presented_frame = preview_policy.frame_index(cover.source_time, cover.fps)
 		slot.valid = true
 		slot.failed = false
+		slot.attempts = 0
+		slot.retry_in = 0
 		service.stat_reads += 1
+		refresh_error_locked(service)
 		sync.unlock(&service.mutex)
 		return true
 	}
@@ -456,16 +551,34 @@ step :: proc(service: ^Service, index: int) -> bool {
 	return false
 }
 
+// Reports the layer while retries remain and latches only the frame that keeps
+// failing. The previous texture stays drawable through a transient failure.
 mark_failed :: proc(service: ^Service, slot: ^Slot, track: int) {
 	sync.lock(&service.mutex)
-	slot.failed = true
-	slot.valid = false
+	slot.attempts += 1
 	service.stat_errors += 1
-	if !service.has_error {
-		service.has_error = true
-		service.error_track = track
+	service.has_error = true
+	service.error_track = track
+	if slot.attempts >= RETRY_LIMIT {
+		slot.failed = true
+		slot.valid = false
+	} else {
+		slot.retry_in = slot.attempts
 	}
 	sync.unlock(&service.mutex)
+}
+
+refresh_error_locked :: proc(service: ^Service) {
+	service.has_error = false
+	service.error_track = -1
+	for index in 0 ..< FOLLOWERS {
+		slot := &service.slots[index]
+		if slot.failed || slot.attempts > 0 {
+			service.has_error = true
+			service.error_track = slot.cover.track
+			return
+		}
+	}
 }
 
 open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) -> bool {
@@ -491,14 +604,15 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) ->
 		return false
 	}
 	// A source change reuses the pair: destroying it here would free a texture
-	// the renderer may still be sampling this frame.
+	// the renderer may still be sampling this frame, so the old pair is retired
+	// to the UI thread instead.
 	if slot.textures[0] == nil || slot.width != info.out_w || slot.height != info.out_h {
-		close_frames(service, slot)
+		retire_frames(service, slot)
 		keys := alloc_keys(service, 2)
 		for index in 0 ..< 2 {
-			texture := service.hooks.texture_create(info.out_w, info.out_h)
+			texture := service.hooks.texture_create(service.hooks.user, info.out_w, info.out_h)
 			if texture == nil {
-				close_frames(service, slot)
+				retire_frames(service, slot)
 				media.close_source(&slot.reader)
 				return false
 			}
@@ -539,10 +653,66 @@ close_reader :: proc(service: ^Service, slot: ^Slot) {
 	slot.valid = false
 }
 
-close_frames :: proc(service: ^Service, slot: ^Slot) {
+release_slot :: proc(service: ^Service, index: int) {
+	slot := &service.slots[index]
+	sync.lock(&service.mutex)
+	pending := slot.release_pending
+	slot.release_pending = false
+	sync.unlock(&service.mutex)
+	if !pending {
+		return
+	}
+	close_reader(service, slot)
+	retire_frames(service, slot)
+}
+
+// Hands the slot's textures to the UI thread. Only the worker may call this
+// while it runs; shutdown destroys a leftover pair after the worker is joined.
+retire_frames :: proc(service: ^Service, slot: ^Slot) {
+	sync.lock(&service.mutex)
+	for index in 0 ..< 2 {
+		texture := slot.textures[index]
+		if texture == nil {
+			continue
+		}
+		for service.retired_count >= RETIRE_CAPACITY {
+			sync.cond_wait(&service.cond, &service.mutex)
+		}
+		service.retired[service.retired_count] = {
+			texture = texture,
+			key     = slot.keys[index],
+		}
+		service.retired_count += 1
+		slot.textures[index] = nil
+		slot.keys[index] = 0
+	}
+	slot.width = 0
+	slot.height = 0
+	slot.front = 0
+	slot.valid = false
+	sync.unlock(&service.mutex)
+}
+
+// Frees the queued textures on the thread that owns the raster.
+collect_retired :: proc(service: ^Service) {
+	sync.lock(&service.mutex)
+	count := service.retired_count
+	entries := service.retired
+	service.retired = {}
+	service.retired_count = 0
+	sync.cond_broadcast(&service.cond)
+	sync.unlock(&service.mutex)
+	for index in 0 ..< count {
+		if service.hooks.texture_destroy != nil {
+			service.hooks.texture_destroy(service.hooks.user, entries[index].texture, entries[index].key)
+		}
+	}
+}
+
+destroy_frames :: proc(service: ^Service, slot: ^Slot) {
 	for index in 0 ..< 2 {
 		if slot.textures[index] != nil && service.hooks.texture_destroy != nil {
-			service.hooks.texture_destroy(slot.textures[index], slot.keys[index])
+			service.hooks.texture_destroy(service.hooks.user, slot.textures[index], slot.keys[index])
 		}
 		slot.textures[index] = nil
 		slot.keys[index] = 0

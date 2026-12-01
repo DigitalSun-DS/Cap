@@ -178,6 +178,15 @@ mf_texture_destroy :: proc(texture: rawptr, key: u64) {
 	mf.frame_texture_destroy(texture)
 }
 
+composite_texture_create :: proc(_: rawptr, width, height: int) -> rawptr {
+	return mf.frame_texture_create(width, height)
+}
+
+composite_texture_destroy :: proc(_: rawptr, texture: rawptr, key: u64) {
+	bui.BUI_image_forget(key)
+	mf.frame_texture_destroy(texture)
+}
+
 mf_reader_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
@@ -258,8 +267,8 @@ player_init :: proc(win: ^bui.BKWindow) {
 		{
 			thread_init = mf_thread_init,
 			thread_shutdown = mf_thread_shutdown,
-			texture_create = mf_texture_create,
-			texture_destroy = mf_texture_destroy,
+			texture_create = composite_texture_create,
+			texture_destroy = composite_texture_destroy,
 		},
 	)
 	player.initialized = true
@@ -380,6 +389,7 @@ player_clear :: proc() {
 	}
 	player_error_shown = false
 	playback_engine.clear(&player.engine)
+	composite.release_all(&player.compositor)
 }
 
 player_live_readers :: proc() -> int {
@@ -394,6 +404,13 @@ player_composite_readers :: proc() -> int {
 		return 0
 	}
 	return composite.stats(&player.compositor).readers
+}
+
+player_composite_reads :: proc() -> int {
+	if !player.initialized {
+		return 0
+	}
+	return composite.stats(&player.compositor).reads
 }
 
 player_staged_ready :: proc(path: string, target: f64) -> bool {
@@ -555,6 +572,8 @@ player_update :: proc() {
 			)
 			player.program_layer = layer
 			player.program_valid = true
+		} else {
+			player.program_valid = false
 		}
 	} else {
 		player.program_valid = false
@@ -569,6 +588,7 @@ player_update :: proc() {
 // Lines the other visible media tracks up with the frame the program decoder
 // presents, so every layer draws the same output time.
 player_publish_composite :: proc(playing: bool) {
+	composite.collect_retired(&player.compositor)
 	if editor.scrub_shown || editor.scrubbing {
 		player.frame_valid = false
 		composite.update(&player.compositor, nil)
@@ -593,7 +613,7 @@ player_publish_composite :: proc(playing: bool) {
 		return
 	}
 	program_track := -1
-	if program, has_program := editor_preview_layer(frame); has_program {
+	if program, has_program := editor_player_layer(); has_program {
 		program_track = program.track
 	}
 	covers: [composite.FOLLOWERS]composite.Cover

@@ -387,12 +387,12 @@ UHD 630, Release build, `check.ps1 -Only player-multi`:
 | Metric | Value |
 |---|---:|
 | Presented frames | 27 |
-| fps / expected | 29.6 / 30 (98.6%) |
+| fps / expected | 29.5 / 30 (98.4%) |
 | Drops | 0 |
-| Composite layer draws | 27 (one per presented frame) |
+| Composite reads / layer draws | 29 / 27 (one draw per presented frame) |
 | Layer plan / drawn max | 2 / 1 |
-| Interval p50 / p99 / max | 33.4 / 37.9 / 37.9 ms |
-| Lag p50 / p95 | -8.5 / -7.2 ms |
+| Interval p50 / p99 / max | 33.3 / 37.6 / 37.6 ms |
+| Lag p50 / p95 | -9.0 / -7.5 ms |
 
 The pool is bounded at two extra readers, and a layer under an opaque program
 layer is never decoded, so a single-track project pays only the plan call. The

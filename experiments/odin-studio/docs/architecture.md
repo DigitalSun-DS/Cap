@@ -131,7 +131,18 @@ texture, and decodes the frame at the output time the program player presents
 and the pooled layers bottom-to-top with their opacity, one black fill for the
 window. A layer under an opaque one is never decoded: the pool covers the layers
 above the program layer, and a taller stack keeps its top layers. Every texture
-stays on the one shared device and the Blt path is serialized. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
+stays on the one shared device and the Blt path is serialized.
+
+The engine and the compositor agree on one program selector: the active media
+lane's layer at the playhead. When it has no clip, there is no program layer and
+the pool covers the stack from the top, so a stale player texture is never
+labelled as another track. Each slot carries its own request generation, so a
+layer whose target did not change keeps its in-flight read. The worker never
+destroys a texture: a slot whose source or output size changes moves the old
+pair to a retire queue and the UI thread destroys it at the start of the next
+publish, before the new plan is drawn. An uncovered slot releases its reader and
+pair after a few publishes, `player_clear` drops the whole pool, and a read
+failure is retried a bounded number of times before it latches for that frame. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
 processor and `SHADER_RESOURCE` support) and on `window_wait_gpu` (BUI's GPU
 raster, bounded); a missing device is a fatal diagnostic, not a CPU preview.
 `CAP_MF_ADAPTER` is a contract: an unavailable index fails startup instead of
