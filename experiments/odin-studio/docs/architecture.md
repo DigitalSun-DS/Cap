@@ -127,10 +127,12 @@ source is reported as unsupported. There is no FFmpeg preview fallback:
 tests. `src/composite` is the sibling service for the upper media tracks: it owns
 a bounded pool of two extra MF readers, each with a double-buffered BGRA8
 texture, and decodes the frame at the output time the program player presents
-(`scene.layer_output_time` inverts a clip). `player.odin` draws the program slot
-and the pooled layers bottom-to-top with their opacity, one black fill for the
-window. A layer under an opaque one is never decoded: the pool covers the layers
-above the program layer, and a taller stack keeps its top layers. Every texture
+(`scene.layer_output_time` inverts a clip). `player.odin` resolves the draw list
+once per frame with one pool probe per layer: it draws bottom-to-top from the
+topmost fully opaque drawable layer, so a stack of opacity-1 layers is one
+full-frame blit, after one black fill. A layer under an opaque one is never
+decoded either: the pool covers the layers above the program layer, and a taller
+stack keeps its top layers. Every texture
 stays on the one shared device and the Blt path is serialized.
 
 The engine and the compositor agree on one program selector: the active media
