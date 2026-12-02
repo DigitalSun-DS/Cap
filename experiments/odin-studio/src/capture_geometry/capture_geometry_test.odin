@@ -209,3 +209,129 @@ test_scale_fit_one_to_one_copies_channels :: proc(t: ^testing.T) {
 	scale_fit_rgba(src[:], 2, 1, dst[:], 2, 1)
 	testing.expectf(t, dst == src, "a 1:1 copy preserves every channel, got %v", dst)
 }
+
+@(test)
+test_area_handle_hit_corners_and_misses :: proc(t: ^testing.T) {
+	s := Edges{10, 10, 110, 60}
+	corners := [4][2]int{{10, 10}, {109, 10}, {10, 59}, {109, 59}}
+	for c in corners {
+		testing.expectf(t, area_handle_hit(s, c[0], c[1], 4), "corner %v is a handle", c)
+		testing.expectf(t, area_handle_hit(s, c[0] + 3, c[1] + 3, 4), "the handle reaches +3 from %v", c)
+		testing.expectf(t, area_handle_hit(s, c[0] - 4, c[1] - 4, 4), "the handle reaches -4 from %v", c)
+		testing.expectf(t, !area_handle_hit(s, c[0] + 4, c[1], 4), "the handle ends at +3 from %v", c)
+		testing.expectf(t, !area_handle_hit(s, c[0] - 5, c[1], 4), "the handle ends at -4 from %v", c)
+	}
+	testing.expectf(t, !area_handle_hit(s, 60, 35, 4), "the selection centre is not a handle")
+	testing.expectf(t, !area_handle_hit(s, 60, 10, 4), "a top edge midpoint is not a handle")
+}
+
+@(test)
+test_area_label_rect_below_selection :: proc(t: ^testing.T) {
+	got := area_label_rect(Edges{10, 10, 210, 60}, 50, 20, 400, 300)
+	testing.expectf(t, got == Edges{10, 66, 76, 94}, "the label sits below a top selection, got %v", got)
+}
+
+@(test)
+test_area_label_rect_above_selection :: proc(t: ^testing.T) {
+	got := area_label_rect(Edges{100, 250, 300, 290}, 50, 20, 400, 300)
+	testing.expectf(t, got == Edges{100, 216, 166, 244}, "the label sits above a bottom selection, got %v", got)
+}
+
+@(test)
+test_area_label_rect_falls_back_to_selection_top :: proc(t: ^testing.T) {
+	got := area_label_rect(Edges{100, 10, 300, 290}, 50, 20, 400, 300)
+	testing.expectf(
+		t,
+		got == Edges{100, 16, 166, 44},
+		"an overflowing below label moves inside the selection top, got %v",
+		got,
+	)
+}
+
+@(test)
+test_area_label_rect_clamps_horizontally :: proc(t: ^testing.T) {
+	right := area_label_rect(Edges{380, 100, 395, 200}, 50, 20, 400, 300)
+	testing.expectf(t, right == Edges{332, 66, 398, 94}, "a right-edge label is pulled inside, got %v", right)
+	left := area_label_rect(Edges{0, 100, 40, 200}, 50, 20, 400, 300)
+	testing.expectf(t, left == Edges{2, 66, 68, 94}, "a left-edge label is pushed inside, got %v", left)
+}
+
+@(test)
+test_area_label_rect_exact_fit :: proc(t: ^testing.T) {
+	got := area_label_rect(Edges{2, 2, 40, 4}, 50, 20, 70, 32)
+	testing.expectf(t, got == Edges{2, 2, 68, 30}, "a label that exactly fits is not clamped, got %v", got)
+}
+
+@(test)
+test_area_label_rect_empty_selection :: proc(t: ^testing.T) {
+	testing.expectf(t, area_label_rect({}, 50, 20, 400, 300) == Edges{}, "an empty selection has no label")
+}
+
+@(test)
+test_area_selection_from_drag_normalizes_directions :: proc(t: ^testing.T) {
+	drags := [][4]int {
+		{10, 20, 110, 80},
+		{110, 80, 10, 20},
+		{110, 20, 10, 80},
+		{10, 80, 110, 20},
+	}
+	for d in drags {
+		got, ok := area_selection_from_drag(d[0], d[1], d[2], d[3], 400, 300)
+		testing.expectf(t, ok, "drag %v is a valid selection", d)
+		testing.expectf(t, got == Edges{10, 20, 110, 80}, "drag %v normalizes, got %v", d, got)
+	}
+}
+
+@(test)
+test_area_selection_from_drag_clips_to_frame :: proc(t: ^testing.T) {
+	got, ok := area_selection_from_drag(-10, -20, 450, 350, 400, 300)
+	testing.expectf(t, ok, "a clipped selection that is still large enough is valid")
+	testing.expectf(t, got == Edges{0, 0, 400, 300}, "the drag is clipped to the frame, got %v", got)
+}
+
+@(test)
+test_area_selection_from_drag_enforces_min_size :: proc(t: ^testing.T) {
+	_, short_w := area_selection_from_drag(10, 10, 17, 18, 400, 300)
+	testing.expectf(t, !short_w, "a 7px wide drag is rejected")
+	_, short_h := area_selection_from_drag(10, 10, 18, 17, 400, 300)
+	testing.expectf(t, !short_h, "a 7px tall drag is rejected")
+	_, clipped_short := area_selection_from_drag(399, 10, 450, 20, 400, 300)
+	testing.expectf(t, !clipped_short, "a drag clipped below the minimum is rejected")
+
+	got, exact := area_selection_from_drag(10, 10, 18, 18, 400, 300)
+	testing.expectf(t, exact, "an 8px drag is accepted")
+	testing.expectf(t, got == Edges{10, 10, 18, 18}, "the accepted drag keeps its edges, got %v", got)
+}
+
+@(test)
+test_edges_translate_by_origin :: proc(t: ^testing.T) {
+	testing.expectf(
+		t,
+		edges_translate(Edges{10, 20, 30, 40}, 100, 200) == Edges{110, 220, 130, 240},
+		"a positive origin is added",
+	)
+	testing.expectf(
+		t,
+		edges_translate(Edges{10, 20, 30, 40}, -1920, -50) == Edges{-1910, -30, -1890, -10},
+		"a negative origin is added",
+	)
+}
+
+@(test)
+test_edges_include_accumulates_dirty_regions :: proc(t: ^testing.T) {
+	dirty: Edges
+	edges_include(&dirty, {})
+	testing.expectf(t, edges_empty(dirty), "an empty rect does not seed the dirty region")
+
+	edges_include(&dirty, Edges{10, 10, 20, 20})
+	testing.expectf(t, dirty == Edges{10, 10, 20, 20}, "the first rect seeds the dirty region, got %v", dirty)
+
+	edges_include(&dirty, Edges{15, 5, 25, 15})
+	testing.expectf(t, dirty == Edges{10, 5, 25, 20}, "an overlapping rect is unioned, got %v", dirty)
+
+	edges_include(&dirty, Edges{40, 40, 50, 50})
+	testing.expectf(t, dirty == Edges{10, 5, 50, 50}, "a disjoint rect extends the bounds, got %v", dirty)
+
+	edges_include(&dirty, Edges{12, 12, 18, 18})
+	testing.expectf(t, dirty == Edges{10, 5, 50, 50}, "a contained rect does not change the bounds, got %v", dirty)
+}

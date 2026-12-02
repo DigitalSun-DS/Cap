@@ -5,6 +5,15 @@ import "core:mem"
 
 SUITE_PATH :: "src/capture_geometry"
 
+AREA_BORDER_WIDTH    :: 2
+AREA_HANDLE_HALF     :: 4
+AREA_HANDLE_MIN_SPAN :: 20
+AREA_MIN_SIZE        :: 8
+AREA_LABEL_PAD_X     :: 8
+AREA_LABEL_PAD_Y     :: 4
+AREA_LABEL_GAP       :: 6
+AREA_EDGE_INSET      :: 2
+
 Rect :: struct {
 	x, y, w, h: int,
 }
@@ -68,6 +77,84 @@ edges_union :: proc(a, b: Edges) -> Edges {
 
 edges_expand :: proc(e: Edges, margin: int) -> Edges {
 	return {e.left - margin, e.top - margin, e.right + margin, e.bottom + margin}
+}
+
+edges_translate :: proc(e: Edges, dx, dy: int) -> Edges {
+	return {e.left + dx, e.top + dy, e.right + dx, e.bottom + dy}
+}
+
+edges_include :: proc(acc: ^Edges, r: Edges) {
+	if edges_empty(r) {
+		return
+	}
+	if edges_empty(acc^) {
+		acc^ = r
+	} else {
+		acc^ = edges_union(acc^, r)
+	}
+}
+
+area_handle_hit :: proc(e: Edges, x, y, half: int) -> bool {
+	corners := [4][2]int {
+		{e.left, e.top},
+		{e.right - 1, e.top},
+		{e.left, e.bottom - 1},
+		{e.right - 1, e.bottom - 1},
+	}
+	for c in corners {
+		if x >= c[0] - half && x <= c[0] + half - 1 &&
+		   y >= c[1] - half && y <= c[1] + half - 1 {
+			return true
+		}
+	}
+	return false
+}
+
+area_selection_valid :: proc(e: Edges) -> bool {
+	return e.right - e.left >= AREA_MIN_SIZE && e.bottom - e.top >= AREA_MIN_SIZE
+}
+
+area_selection_from_drag :: proc(
+	start_x, start_y, current_x, current_y, frame_w, frame_h: int,
+) -> (Edges, bool) {
+	e := edges_clip(
+		edges_from_points(start_x, start_y, current_x, current_y),
+		{0, 0, frame_w, frame_h},
+	)
+	return e, area_selection_valid(e)
+}
+
+area_label_rect :: proc(s: Edges, label_w, label_h, frame_w, frame_h: int) -> Edges {
+	if edges_empty(s) {
+		return {}
+	}
+	box_w := label_w + 2 * AREA_LABEL_PAD_X
+	box_h := label_h + 2 * AREA_LABEL_PAD_Y
+	if box_w <= 0 || box_h <= 0 {
+		return {}
+	}
+
+	lx := s.left
+	ly := s.top - box_h - AREA_LABEL_GAP
+	if ly < AREA_EDGE_INSET {
+		ly = s.bottom + AREA_LABEL_GAP
+	}
+	if ly + box_h > frame_h - AREA_EDGE_INSET {
+		ly = s.top + AREA_LABEL_GAP
+	}
+	if ly < AREA_EDGE_INSET {
+		ly = AREA_EDGE_INSET
+	}
+	if ly + box_h > frame_h - AREA_EDGE_INSET {
+		ly = frame_h - box_h - AREA_EDGE_INSET
+	}
+	if lx + box_w > frame_w - AREA_EDGE_INSET {
+		lx = frame_w - box_w - AREA_EDGE_INSET
+	}
+	if lx < AREA_EDGE_INSET {
+		lx = AREA_EDGE_INSET
+	}
+	return {lx, ly, lx + box_w, ly + box_h}
 }
 
 crop_display :: proc(output: Rect) -> (Rect, bool) {

@@ -35,12 +35,6 @@ ULW_ALPHA :: 0x0000_0002
 
 AREA_CLASS_NAME    :: "OdinAreaSelect"
 AREA_WINDOW_TITLE  :: "Select area"
-BORDER_WIDTH       :: 2
-HANDLE_HALF        :: 4
-MIN_SELECTION      :: 8
-LABEL_PAD_X        :: 8
-LABEL_PAD_Y        :: 4
-LABEL_GAP          :: 6
 
 PIXEL_DIM    :: u32(0x8000_0000)
 PIXEL_CLEAR  :: u32(0x0000_0000)
@@ -90,22 +84,6 @@ area_client_y :: proc(lparam: win32.LPARAM) -> int {
 	return int(win32.GET_Y_LPARAM(lparam))
 }
 
-area_is_handle_pixel :: proc(x, y: int, s: capture_geometry.Edges) -> bool {
-	corners := [4][2]int {
-		{s.left, s.top},
-		{s.right - 1, s.top},
-		{s.left, s.bottom - 1},
-		{s.right - 1, s.bottom - 1},
-	}
-	for c in corners {
-		if x >= c[0] - HANDLE_HALF && x <= c[0] + HANDLE_HALF - 1 &&
-		   y >= c[1] - HANDLE_HALF && y <= c[1] + HANDLE_HALF - 1 {
-			return true
-		}
-	}
-	return false
-}
-
 area_paint_region :: proc(dirty: capture_geometry.Edges) {
 	r := capture_geometry.edges_clip(dirty, {0, 0, area_picker.width, area_picker.height})
 	if capture_geometry.edges_empty(r) {
@@ -114,22 +92,25 @@ area_paint_region :: proc(dirty: capture_geometry.Edges) {
 
 	s := area_picker.sel
 	has_selection := !capture_geometry.edges_empty(s)
-	show_handles := has_selection && s.right - s.left >= 20 && s.bottom - s.top >= 20
+	show_handles := has_selection &&
+		s.right - s.left >= capture_geometry.AREA_HANDLE_MIN_SPAN &&
+		s.bottom - s.top >= capture_geometry.AREA_HANDLE_MIN_SPAN
 
 	for y in r.top ..< r.bottom {
 		base := y * area_picker.width
 		for x in r.left ..< r.right {
 			px := PIXEL_DIM
 			if has_selection && x >= s.left && x < s.right && y >= s.top && y < s.bottom {
-				if x < s.left + BORDER_WIDTH ||
-				   x >= s.right - BORDER_WIDTH ||
-				   y < s.top + BORDER_WIDTH ||
-				   y >= s.bottom - BORDER_WIDTH {
+				if x < s.left + capture_geometry.AREA_BORDER_WIDTH ||
+				   x >= s.right - capture_geometry.AREA_BORDER_WIDTH ||
+				   y < s.top + capture_geometry.AREA_BORDER_WIDTH ||
+				   y >= s.bottom - capture_geometry.AREA_BORDER_WIDTH {
 					px = PIXEL_ACCENT
 				} else {
 					px = PIXEL_CLEAR
 				}
-				if show_handles && area_is_handle_pixel(x, y, s) {
+				if show_handles &&
+				   capture_geometry.area_handle_hit(s, x, y, capture_geometry.AREA_HANDLE_HALF) {
 					px = PIXEL_WHITE
 				}
 			}
@@ -170,8 +151,8 @@ area_draw_label :: proc() {
 	_ = win32.SetTextColor(area_picker.mem_dc, 0x00FF_FFFF)
 	_ = win32.TextOutW(
 		area_picker.mem_dc,
-		win32.INT(area_picker.label.left + LABEL_PAD_X),
-		win32.INT(area_picker.label.top + LABEL_PAD_Y),
+		win32.INT(area_picker.label.left + capture_geometry.AREA_LABEL_PAD_X),
+		win32.INT(area_picker.label.top + capture_geometry.AREA_LABEL_PAD_Y),
 		win32.LPCWSTR(raw_data(wide)),
 		win32.INT(len(wide)),
 	)
@@ -237,66 +218,33 @@ area_measure_label :: proc() {
 	}
 }
 
-area_label_rect :: proc(s: capture_geometry.Edges) -> capture_geometry.Edges {
-	if capture_geometry.edges_empty(s) {
-		return {}
-	}
-	box_w := area_picker.label_text_w + 2 * LABEL_PAD_X
-	box_h := area_picker.label_text_h + 2 * LABEL_PAD_Y
-	if box_w <= 0 || box_h <= 0 {
-		return {}
-	}
-
-	lx := s.left
-	ly := s.top - box_h - LABEL_GAP
-	if ly < 2 {
-		ly = s.bottom + LABEL_GAP
-	}
-	if ly + box_h > area_picker.height - 2 {
-		ly = s.top + LABEL_GAP
-	}
-	if ly < 2 {
-		ly = 2
-	}
-	if ly + box_h > area_picker.height - 2 {
-		ly = area_picker.height - box_h - 2
-	}
-	if lx + box_w > area_picker.width - 2 {
-		lx = area_picker.width - box_w - 2
-	}
-	if lx < 2 {
-		lx = 2
-	}
-	return {lx, ly, lx + box_w, ly + box_h}
-}
-
-area_include_dirty :: proc(dirty: ^capture_geometry.Edges, r: capture_geometry.Edges) {
-	if capture_geometry.edges_empty(r) {
-		return
-	}
-	if capture_geometry.edges_empty(dirty^) {
-		dirty^ = r
-	} else {
-		dirty^ = capture_geometry.edges_union(dirty^, r)
-	}
-}
-
 area_update_selection :: proc(local_x, local_y: int) {
-	next := capture_geometry.edges_clip(
-		capture_geometry.edges_from_points(area_picker.drag_start_x, area_picker.drag_start_y, local_x, local_y),
-		{0, 0, area_picker.width, area_picker.height},
+	next, _ := capture_geometry.area_selection_from_drag(
+		area_picker.drag_start_x,
+		area_picker.drag_start_y,
+		local_x,
+		local_y,
+		area_picker.width,
+		area_picker.height,
 	)
 
-	next_label := area_label_rect(next)
+	next_label := capture_geometry.area_label_rect(
+		next,
+		area_picker.label_text_w,
+		area_picker.label_text_h,
+		area_picker.width,
+		area_picker.height,
+	)
 	if next == area_picker.sel && next_label == area_picker.label {
 		return
 	}
 
+	margin := capture_geometry.AREA_HANDLE_HALF + capture_geometry.AREA_BORDER_WIDTH
 	dirty: capture_geometry.Edges
-	area_include_dirty(&dirty, capture_geometry.edges_expand(area_picker.sel, HANDLE_HALF + 2))
-	area_include_dirty(&dirty, capture_geometry.edges_expand(next, HANDLE_HALF + 2))
-	area_include_dirty(&dirty, area_picker.label)
-	area_include_dirty(&dirty, next_label)
+	capture_geometry.edges_include(&dirty, capture_geometry.edges_expand(area_picker.sel, margin))
+	capture_geometry.edges_include(&dirty, capture_geometry.edges_expand(next, margin))
+	capture_geometry.edges_include(&dirty, area_picker.label)
+	capture_geometry.edges_include(&dirty, next_label)
 
 	area_picker.sel = next
 	area_picker.label = next_label
@@ -312,17 +260,14 @@ area_finish_selection :: proc() {
 	}
 	area_picker.done = true
 
-	w := area_picker.sel.right - area_picker.sel.left
-	h := area_picker.sel.bottom - area_picker.sel.top
-	if w < MIN_SELECTION || h < MIN_SELECTION {
-		area_picker.cancelled = true
+	if capture_geometry.area_selection_valid(area_picker.sel) {
+		area_picker.result = capture_geometry.edges_translate(
+			area_picker.sel,
+			area_picker.origin_x,
+			area_picker.origin_y,
+		)
 	} else {
-		area_picker.result = {
-			left   = area_picker.origin_x + area_picker.sel.left,
-			top    = area_picker.origin_y + area_picker.sel.top,
-			right  = area_picker.origin_x + area_picker.sel.right,
-			bottom = area_picker.origin_y + area_picker.sel.bottom,
-		}
+		area_picker.cancelled = true
 	}
 
 	_ = win32.DestroyWindow(area_picker.hwnd)
