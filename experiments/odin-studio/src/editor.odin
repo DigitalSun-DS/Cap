@@ -46,6 +46,7 @@ Editor :: struct {
 	project_name:   string,
 	dirty:          bool,
 	last_edit:      time.Time,
+	autosave_failed: bool,
 
 	video:          ^bui.BKVideo,
 	preview:        ^bui.BKNode,
@@ -177,6 +178,7 @@ editor_reset :: proc() {
 	}
 	editor.dirty = false
 	editor.last_edit = {}
+	editor.autosave_failed = false
 	editor.track = 0
 	editor.selected_track = 0
 	editor.selected = -1

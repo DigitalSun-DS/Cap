@@ -174,7 +174,9 @@ editor_save_project :: proc(path: string, quiet := false) -> bool {
 	}
 	ok, err := model.project_save(path, &editor.timeline, editor.project_name)
 	if !ok {
-		set_status("Save project failed: %s", err)
+		if !quiet {
+			set_status("Save project failed: %s", err)
+		}
 		return false
 	}
 	saved := strings.clone(path)
@@ -183,6 +185,7 @@ editor_save_project :: proc(path: string, quiet := false) -> bool {
 	}
 	editor.project_path = saved
 	editor.dirty = false
+	editor.autosave_failed = false
 	if !quiet {
 		set_status("Saved project %s", string(filepath.base(path)))
 	}
@@ -205,7 +208,13 @@ editor_autosave_tick :: proc() {
 	}
 	if !editor_save_project(editor.project_path, true) {
 		editor.last_edit = time.now()
+		if !editor.autosave_failed {
+			editor.autosave_failed = true
+			set_status("Autosave failed; use Save to see the error")
+		}
+		return
 	}
+	editor.autosave_failed = false
 }
 
 editor_save_cap :: proc(directory: string) -> bool {

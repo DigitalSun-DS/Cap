@@ -114,10 +114,11 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.6 Slice D's `timeline_validate`, then Slice C (the editor
-  document package) and item 4 zoom export.** Slice B is done: the tick plan
-  carries the resolved clip span and the duration decision, and the
-  area-selection geometry is pure. Item
+- **Next: item 1.6 Slice C (the editor document package), then item 4 zoom
+  export.** Slice B is done: the tick plan carries the resolved clip span and the
+  duration decision, and the area-selection geometry is pure. Slice D now covers
+  the whole-document snapshot, the embedded-audio tri-state and structural
+  validation. Item
   3 is done: capture, auto regions, the
   anchor resolver, the zoom lane editor surface and the preview draw. Every
   recording saves timestamped cursor samples and clicks beside the video,
@@ -512,9 +513,17 @@ showed a windowed row passing over a frozen layer.
   `check.ps1 -Tier 0` and `-Tier 1 -Headless` PASS (15 rows); windowless
   `commands,render,ui,export-ui,lifecycle,shot` PASS; the `export,export-cut`
   bench is unchanged (`rmse_src=0.006`, `audio_db=-24.10`, wall −6.6%/−16.9%).
-- Next: `timeline_validate(timeline) -> []Error` called by load, save and tests,
-  so a hand-written scenario fixture fails instead of resolving to surprising
-  output.
+- Done: **structural validation.** `model.timeline_validate` returns
+  `[dynamic]Timeline_Error{code, track, item}` for source path/metadata,
+  duplicate paths, track limits, a media track, total clips, clip source/raw
+  range/speed (`timescale >= 0.01`), gain on every track, and zoom
+  count/span/amount. `project_validate_file` runs on the parsed JSON before the
+  builders normalize it, `project_save` validates before writing, and
+  `project_load` validates both the raw file and the built document, so a corrupt
+  file or document is rejected instead of clamped. `editor_autosave_tick`
+  surfaces a still-failing retry once, and a successful save clears the latch.
+  Tests: `model` 71/71, `project_io` 19/19, aggregate 797/797; `check.ps1 -Tier 0`
+  PASS; the 15 tier-1 rows PASS; `commands,edit,multi-track` PASS.
 
 Then: `scene.draw_spec` consumed by preview and export, so an effect is a pure
 function of metadata and time and parity is a tier-0 boundary test.

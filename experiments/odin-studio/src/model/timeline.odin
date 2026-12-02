@@ -110,6 +110,29 @@ Timeline :: struct {
 	zoom_regions: [dynamic]Zoom_Region,
 }
 
+Error_Code :: enum u8 {
+	Source_Path,
+	Source_Info,
+	Source_Duplicate,
+	No_Media_Track,
+	No_Clips,
+	Media_Track_Limit,
+	Audio_Track_Limit,
+	Clip_Source,
+	Clip_Range,
+	Clip_Speed,
+	Track_Gain,
+	Zoom_Limit,
+	Zoom_Range,
+	Zoom_Amount,
+}
+
+Timeline_Error :: struct {
+	code:  Error_Code,
+	track: int,
+	item:  int,
+}
+
 clip_source_span :: proc(clip: Timeline_Clip) -> f64 {
 	return max(clip.source_out - clip.source_in, 0)
 }
@@ -382,6 +405,266 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
 		resize(&timeline.zoom_regions, MAX_ZOOM_REGIONS)
 	}
+}
+
+timeline_bad_number :: proc(value: f64) -> bool {
+	return math.is_nan(value) || math.is_inf(value)
+}
+
+timeline_problem :: proc(code: Error_Code, track: int = -1, item: int = -1) -> Timeline_Error {
+	return Timeline_Error{code = code, track = track, item = item}
+}
+
+timeline_source_invalid :: proc(duration: f64, width, height, fps: int) -> bool {
+	return timeline_bad_number(duration) || duration < 0 || width < 0 || height < 0 || fps < 0
+}
+
+timeline_clip_source_invalid :: proc(source, source_count: int) -> bool {
+	return source < 0 || source >= source_count
+}
+
+timeline_clip_speed_invalid :: proc(speed: f64) -> bool {
+	return timeline_bad_number(speed) || speed < 0.01
+}
+
+timeline_clip_range_invalid :: proc(source_in, source_out, source_duration: f64) -> bool {
+	if timeline_bad_number(source_in) ||
+	   timeline_bad_number(source_out) ||
+	   source_in < 0 ||
+	   source_out <= source_in {
+		return true
+	}
+	return source_duration > 0 && source_out > source_duration + 1e-6
+}
+
+timeline_gain_invalid :: proc(gain: f32) -> bool {
+	return timeline_bad_number(f64(gain)) || gain < 0 || gain > 4
+}
+
+timeline_validate :: proc(timeline: ^Timeline) -> [dynamic]Timeline_Error {
+	problems: [dynamic]Timeline_Error
+	if timeline == nil {
+		append(&problems, timeline_problem(.No_Media_Track))
+		return problems
+	}
+	for source, source_index in timeline.sources {
+		if source.path == "" {
+			append(&problems, timeline_problem(.Source_Path, item = source_index))
+		}
+		if timeline_source_invalid(source.duration, source.width, source.height, source.fps) {
+			append(&problems, timeline_problem(.Source_Info, item = source_index))
+		}
+	}
+
+	media_count := 0
+	audio_count := 0
+	for &track in timeline.tracks {
+		switch track.kind {
+		case .Media:
+			media_count += 1
+		case .Audio:
+			audio_count += 1
+		}
+	}
+	if media_count > MAX_MEDIA_TRACKS {
+		append(&problems, timeline_problem(.Media_Track_Limit))
+	}
+	if audio_count > MAX_AUDIO_TRACKS {
+		append(&problems, timeline_problem(.Audio_Track_Limit))
+	}
+	if media_count == 0 {
+		append(&problems, timeline_problem(.No_Media_Track))
+	}
+	if timeline_clip_count(timeline) == 0 {
+		append(&problems, timeline_problem(.No_Clips))
+	}
+
+	for &track, track_index in timeline.tracks {
+		if timeline_gain_invalid(track.gain) {
+			append(&problems, timeline_problem(.Track_Gain, track = track_index))
+		}
+		for clip, clip_index in track.clips {
+			source_valid := !timeline_clip_source_invalid(clip.source, len(timeline.sources))
+			if !source_valid {
+				append(&problems, timeline_problem(.Clip_Source, track_index, clip_index))
+			}
+			if timeline_clip_speed_invalid(clip.speed) {
+				append(&problems, timeline_problem(.Clip_Speed, track_index, clip_index))
+			}
+			source_duration := 0.0
+			if source_valid {
+				source_duration = timeline.sources[clip.source].duration
+			}
+			if timeline_clip_range_invalid(clip.source_in, clip.source_out, source_duration) {
+				append(&problems, timeline_problem(.Clip_Range, track_index, clip_index))
+			}
+		}
+	}
+
+	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
+		append(&problems, timeline_problem(.Zoom_Limit))
+	}
+	duration := timeline_duration(timeline)
+	for region, region_index in timeline.zoom_regions {
+		range_bad :=
+			timeline_bad_number(region.start) ||
+			timeline_bad_number(region.end) ||
+			region.start < 0 ||
+			region.end <= region.start ||
+			region.end - region.start < MIN_ZOOM_SECONDS - 1e-9 ||
+			(duration > 0 && region.end > duration + 1e-6)
+		amount_bad :=
+			timeline_bad_number(region.amount) ||
+			region.amount < MIN_ZOOM_AMOUNT ||
+			region.amount > MAX_ZOOM_AMOUNT
+		if range_bad {
+			append(&problems, timeline_problem(.Zoom_Range, item = region_index))
+		} else if amount_bad {
+			append(&problems, timeline_problem(.Zoom_Amount, item = region_index))
+		}
+	}
+	return problems
+}
+
+file_clip_problems :: proc(
+	problems: ^[dynamic]Timeline_Error,
+	file: ^Project_File,
+	source_count, track_index, clip_index: int,
+	clip: Project_Clip,
+) {
+	source_valid := !timeline_clip_source_invalid(clip.recordingSegment, source_count)
+	if !source_valid {
+		append(problems, timeline_problem(.Clip_Source, track_index, clip_index))
+	}
+	if timeline_clip_speed_invalid(clip.timescale) {
+		append(problems, timeline_problem(.Clip_Speed, track_index, clip_index))
+	}
+	source_duration := 0.0
+	if source_valid {
+		source_duration = file.sources[clip.recordingSegment].duration
+	}
+	if timeline_clip_range_invalid(clip.start, clip.end, source_duration) {
+		append(problems, timeline_problem(.Clip_Range, track_index, clip_index))
+	}
+}
+
+project_validate_file :: proc(file: ^Project_File) -> [dynamic]Timeline_Error {
+	problems: [dynamic]Timeline_Error
+	if file == nil {
+		append(&problems, timeline_problem(.No_Media_Track))
+		return problems
+	}
+	for source, source_index in file.sources {
+		if source.path == "" {
+			append(&problems, timeline_problem(.Source_Path, item = source_index))
+		}
+		if timeline_source_invalid(source.duration, source.width, source.height, source.fps) {
+			append(&problems, timeline_problem(.Source_Info, item = source_index))
+		}
+	}
+	for first, first_index in file.sources {
+		if first.path == "" {
+			continue
+		}
+		for second, second_index in file.sources {
+			if second_index <= first_index || second.path == "" {
+				continue
+			}
+			if strings.equal_fold(first.path, second.path) {
+				append(&problems, timeline_problem(.Source_Duplicate, first_index, second_index))
+			}
+		}
+	}
+
+	media_count := 0
+	audio_count := 0
+	for track in file.tracks {
+		kind, kind_ok := project_parse_kind(track.kind)
+		if !kind_ok {
+			continue
+		}
+		switch kind {
+		case .Media:
+			media_count += 1
+		case .Audio:
+			audio_count += 1
+		}
+	}
+	if len(file.tracks) == 0 && len(file.clips) > 0 {
+		media_count += 1
+	}
+	if media_count > MAX_MEDIA_TRACKS {
+		append(&problems, timeline_problem(.Media_Track_Limit))
+	}
+	if audio_count > MAX_AUDIO_TRACKS {
+		append(&problems, timeline_problem(.Audio_Track_Limit))
+	}
+	if media_count == 0 {
+		append(&problems, timeline_problem(.No_Media_Track))
+	}
+
+	clip_total := 0
+	for track in file.tracks {
+		clip_total += len(track.clips)
+	}
+	if len(file.tracks) == 0 {
+		clip_total += len(file.clips)
+	}
+	if clip_total == 0 {
+		append(&problems, timeline_problem(.No_Clips))
+	}
+
+	for track, track_index in file.tracks {
+		if timeline_gain_invalid(track.gain) {
+			append(&problems, timeline_problem(.Track_Gain, track = track_index))
+		}
+	}
+	source_count := len(file.sources)
+	for track, track_index in file.tracks {
+		for clip, clip_index in track.clips {
+			file_clip_problems(&problems, file, source_count, track_index, clip_index, clip)
+		}
+	}
+	if len(file.tracks) == 0 {
+		for clip, clip_index in file.clips {
+			file_clip_problems(&problems, file, source_count, 0, clip_index, clip)
+		}
+	}
+	return problems
+}
+
+timeline_error_text :: proc(err: Timeline_Error) -> string {
+	switch err.code {
+	case .Source_Path:
+		return fmt.tprintf("source %d has no path", err.item)
+	case .Source_Info:
+		return fmt.tprintf("source %d has invalid metadata", err.item)
+	case .Source_Duplicate:
+		return fmt.tprintf("sources %d and %d use the same path", err.track, err.item)
+	case .No_Media_Track:
+		return fmt.tprintf("the timeline has no video track")
+	case .No_Clips:
+		return fmt.tprintf("the timeline has no clips")
+	case .Media_Track_Limit:
+		return fmt.tprintf("the timeline has too many video tracks (max %d)", MAX_MEDIA_TRACKS)
+	case .Audio_Track_Limit:
+		return fmt.tprintf("the timeline has too many audio tracks (max %d)", MAX_AUDIO_TRACKS)
+	case .Clip_Source:
+		return fmt.tprintf("track %d clip %d references an invalid source", err.track, err.item)
+	case .Clip_Range:
+		return fmt.tprintf("track %d clip %d has an invalid source range", err.track, err.item)
+	case .Clip_Speed:
+		return fmt.tprintf("track %d clip %d has an invalid speed", err.track, err.item)
+	case .Track_Gain:
+		return fmt.tprintf("track %d has an invalid gain", err.track)
+	case .Zoom_Limit:
+		return fmt.tprintf("the timeline has too many zoom regions (max %d)", MAX_ZOOM_REGIONS)
+	case .Zoom_Range:
+		return fmt.tprintf("zoom region %d has an invalid span", err.item)
+	case .Zoom_Amount:
+		return fmt.tprintf("zoom region %d has an invalid amount", err.item)
+	}
+	return fmt.tprintf("the timeline is invalid")
 }
 
 zoom_region_compare :: proc(a, b: Zoom_Region) -> bool {
@@ -921,13 +1204,13 @@ project_parse_kind :: proc(text: string) -> (kind: Track_Kind, ok: bool) {
 }
 
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
-	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
-		return false, fmt.tprintf(
-			"the timeline has %d zoom regions (max %d)",
-			len(timeline.zoom_regions),
-			MAX_ZOOM_REGIONS,
-		)
+	problems := timeline_validate(timeline)
+	if len(problems) > 0 {
+		text := timeline_error_text(problems[0])
+		delete(problems)
+		return false, text
 	}
+	delete(problems)
 	file := Project_File {
 		version     = PROJECT_VERSION,
 		name        = name,
@@ -1024,20 +1307,17 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	if len(file.sources) == 0 {
 		return {}, "", false, "the project has no media sources"
 	}
-	for source in file.sources {
-		if source.path == "" {
-			return {}, "", false, "the project has a source without a path"
-		}
+	file_problems := project_validate_file(&file)
+	if len(file_problems) > 0 {
+		text := timeline_error_text(file_problems[0])
+		delete(file_problems)
+		return {}, "", false, text
 	}
-	if len(file.zoomRegions) > MAX_ZOOM_REGIONS {
-		return {}, "", false, fmt.tprintf(
-			"the project has %d zoom regions (max %d)",
-			len(file.zoomRegions),
-			MAX_ZOOM_REGIONS,
-		)
-	}
+	delete(file_problems)
 
-	for source in file.sources {
+	source_map := make([]int, len(file.sources))
+	defer delete(source_map)
+	for source, source_position in file.sources {
 		resolved := project_resolve_source(path, source.path)
 		if !os.exists(resolved) {
 			timeline_clear(&timeline)
@@ -1053,6 +1333,7 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			source.fps,
 			audio_state_from_project(source.hasAudio, source.audioState),
 		)
+		source_map[source_position] = source_index
 		timeline.sources[source_index].mic = project_load_audio(
 			path,
 			source.micPath,
@@ -1088,16 +1369,13 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			loaded.muted = track.muted
 			loaded.hidden = track.hidden
 			loaded.locked = track.locked
-			if track.gain > 0 {
-				loaded.gain = clamp(track.gain, 0, 4)
+			if track.gain > 0 || timeline_bad_number(f64(track.gain)) {
+				loaded.gain = track.gain
 			}
 			for clip in track.clips {
-				if clip.recordingSegment < 0 || clip.recordingSegment >= len(file.sources) {
-					continue
-				}
 				_ = track_add_clip(
 					loaded,
-					clip.recordingSegment,
+					source_map[clip.recordingSegment],
 					clip.start,
 					clip.end,
 					clip.timescale,
@@ -1108,12 +1386,9 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	} else if len(file.clips) > 0 {
 		track := timeline_track(&timeline, timeline_add_track(&timeline, .Media, "Video 1"))
 		for clip in file.clips {
-			if clip.recordingSegment < 0 || clip.recordingSegment >= len(file.sources) {
-				continue
-			}
 			_ = track_add_clip(
 				track,
-				clip.recordingSegment,
+				source_map[clip.recordingSegment],
 				clip.start,
 				clip.end,
 				clip.timescale,
@@ -1122,17 +1397,17 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 		}
 	}
 
-	if timeline_clip_count(&timeline) == 0 {
-		timeline_clear(&timeline)
-		return {}, "", false, "the project has no clips"
-	}
 	if len(file.zoomRegions) > 0 {
 		append(&timeline.zoom_regions, ..file.zoomRegions)
 	}
-	if timeline_media_track(&timeline) < 0 {
+	problems := timeline_validate(&timeline)
+	if len(problems) > 0 {
+		text := timeline_error_text(problems[0])
+		delete(problems)
 		timeline_clear(&timeline)
-		return {}, "", false, "the project has no video track"
+		return {}, "", false, text
 	}
+	delete(problems)
 	timeline_clamp(&timeline)
 
 	name = strings.clone(file.name)

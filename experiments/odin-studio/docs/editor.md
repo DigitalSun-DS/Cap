@@ -389,10 +389,19 @@ project fills a source that has no inline cursor arrays from the same sidecar.
 The project embeds the same arrays so trims, splits and retimes never rewrite
 them.
 Saving writes a `.tmp` file and atomically renames it over the destination.
-Loading fails rather than silently dropping missing media. After an
-edit, a project that already has a path is autosaved in the background once it
-has been idle for two seconds; the status line stays quiet for autosaves. A Cap
-import has no `.capodin.json` path, so it never autosaves over Cap files.
+Loading fails rather than silently dropping missing media. Load and save check
+the fields they enforce - source path and metadata, duplicate source paths,
+track counts and a media track, total clip count, clip source index plus raw
+range and speed (`timescale` at least 0.01), gain on every track, and zoom
+count/span/amount - and reject the file instead of clamping a corrupt one; the
+JSON is validated before the builders sanitize it. A track's JSON `gain` of 0
+means the default 1 (mute is a separate flag). A probe-pending source
+`duration: 0` is clamped to the probed duration on open, not rejected.
+`track_clamp` still expands a clip shorter than `MIN_CLIP_SECONDS` on open.
+After an edit, a project that already has a path is autosaved in the background
+once it has been idle for two seconds; the status line stays quiet for autosaves
+unless a retry is still failing. A Cap import has no `.capodin.json` path, so it
+never autosaves over Cap files.
 
 This is an Odin-only schema. It is shaped like the Rust timeline
 (`recordingSegment`, `timescale`, `start`, `end`, derived output) but is not a

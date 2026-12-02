@@ -1234,3 +1234,907 @@ test_copying_a_timeline_into_itself_keeps_it :: proc(t: ^testing.T) {
 	testing.expect(t, timeline.sources[0].path == "a.mp4", "the source path survives")
 	testing.expect(t, timeline.tracks[0].clips[0].name == "alpha", "the clip name survives")
 }
+
+find_problem :: proc(problems: []Timeline_Error, code: Error_Code) -> (Timeline_Error, bool) {
+	for problem in problems {
+		if problem.code == code {
+			return problem, true
+		}
+	}
+	return {}, false
+}
+
+expect_no_problems :: proc(t: ^testing.T, timeline: ^Timeline, label: string) {
+	problems := timeline_validate(timeline)
+	defer delete(problems)
+	testing.expectf(t, len(problems) == 0, "%s: %d problems", label, len(problems))
+}
+
+expect_problem :: proc(
+	t: ^testing.T,
+	timeline: ^Timeline,
+	code: Error_Code,
+	label: string,
+) -> Timeline_Error {
+	problems := timeline_validate(timeline)
+	defer delete(problems)
+	problem, found := find_problem(problems[:], code)
+	testing.expectf(t, found, "%s: expected %v, got %d problems", label, code, len(problems))
+	return problem
+}
+
+write_project_file :: proc(t: ^testing.T, path: string, file: Project_File) -> bool {
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal project") {
+		return false
+	}
+	defer delete(data)
+	return testing.expect(t, os.write_entire_file(path, data), "write project")
+}
+
+@(test)
+test_timeline_validate_accepts_a_valid_document :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	media := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	audio := timeline_track(&timeline, timeline_add_track(&timeline, .Audio))
+	_ = track_add_clip(media, source, 0, 4, 1)
+	_ = track_add_clip(audio, source, 1, 3, 1)
+	audio.gain = 0.8
+	append(
+		&timeline.zoom_regions,
+		Zoom_Region{start = 3, end = 4, amount = 1.5},
+		Zoom_Region{start = 1, end = 2, amount = 2},
+		Zoom_Region{start = 1.5, end = 2.5, amount = 3},
+	)
+
+	expect_no_problems(t, &timeline, "a valid two-track document with unsorted overlapping zoom regions")
+}
+
+@(test)
+test_timeline_validate_nil_is_one_problem :: proc(t: ^testing.T) {
+	problems := timeline_validate(nil)
+	defer delete(problems)
+	expect_equal(t, len(problems), 1, "a nil timeline is one problem")
+	testing.expect(t, problems[0].code == .No_Media_Track, "a nil timeline has no video track")
+}
+
+@(test)
+test_timeline_validate_sources :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 4, 1)
+
+	expect_no_problems(t, &timeline, "a valid source")
+
+	delete(timeline.sources[0].path)
+	timeline.sources[0].path = ""
+	problem := expect_problem(t, &timeline, .Source_Path, "an empty source path")
+	expect_equal(t, problem.item, 0, "the source path problem names the source")
+	timeline.sources[0].path = strings.clone("a.mp4")
+
+	timeline.sources[0].duration = math.nan_f64()
+	problem = expect_problem(t, &timeline, .Source_Info, "a NaN source duration")
+	expect_equal(t, problem.item, 0, "the source info problem names the source")
+	timeline.sources[0].duration = -1
+	_ = expect_problem(t, &timeline, .Source_Info, "a negative source duration")
+
+	timeline.sources[0].duration = 10
+	timeline.sources[0].width = -1
+	_ = expect_problem(t, &timeline, .Source_Info, "a negative source width")
+	timeline.sources[0].width = 1920
+	timeline.sources[0].height = -1
+	_ = expect_problem(t, &timeline, .Source_Info, "a negative source height")
+	timeline.sources[0].height = 1080
+	timeline.sources[0].fps = -1
+	_ = expect_problem(t, &timeline, .Source_Info, "a negative source fps")
+
+	timeline.sources[0].fps = 30
+	timeline.sources[0].duration = 0
+	expect_no_problems(t, &timeline, "an unprobed source duration of zero is allowed")
+}
+
+@(test)
+test_timeline_validate_requires_a_media_track_and_clips :: proc(t: ^testing.T) {
+	audio_only: Timeline
+	defer timeline_clear(&audio_only)
+	source := timeline_add_source(&audio_only, "a.mp4", 10, 1920, 1080, 30, .Present)
+	audio := timeline_track(&audio_only, timeline_add_track(&audio_only, .Audio))
+	_ = track_add_clip(audio, source, 0, 4, 1)
+
+	problems := timeline_validate(&audio_only)
+	defer delete(problems)
+	_, no_media := find_problem(problems[:], .No_Media_Track)
+	testing.expect(t, no_media, "an audio-only timeline has no video track")
+	_, no_clips := find_problem(problems[:], .No_Clips)
+	testing.expect(t, !no_clips, "an audio clip satisfies the total clip count")
+	expect_equal(t, len(problems), 1, "the audio-only timeline has one structural problem")
+
+	empty_media: Timeline
+	defer timeline_clear(&empty_media)
+	source = timeline_add_source(&empty_media, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = timeline_add_track(&empty_media, .Media)
+	audio = timeline_track(&empty_media, timeline_add_track(&empty_media, .Audio))
+	_ = track_add_clip(audio, source, 0, 4, 1)
+	expect_no_problems(t, &empty_media, "an empty media track with an audio clip is valid")
+
+	empty: Timeline
+	defer timeline_clear(&empty)
+	_ = timeline_add_track(&empty, .Media)
+	_ = expect_problem(t, &empty, .No_Clips, "a timeline with no clips at all")
+}
+
+@(test)
+test_timeline_validate_media_track_limit :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	for _ in 0 ..< MAX_MEDIA_TRACKS + 1 {
+		_ = timeline_add_track(&timeline, .Media)
+	}
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 4, 1)
+
+	_ = expect_problem(t, &timeline, .Media_Track_Limit, "more media tracks than the limit")
+}
+
+@(test)
+test_timeline_validate_audio_track_limit :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = timeline_add_track(&timeline, .Media)
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 4, 1)
+	for _ in 0 ..< MAX_AUDIO_TRACKS + 1 {
+		_ = timeline_add_track(&timeline, .Audio)
+	}
+
+	_ = expect_problem(t, &timeline, .Audio_Track_Limit, "more audio tracks than the limit")
+}
+
+@(test)
+test_timeline_validate_clips :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 4, 1)
+
+	track.clips[0].source = 5
+	problem := expect_problem(t, &timeline, .Clip_Source, "a dangling source index")
+	expect_equal(t, problem.track, 0, "the source problem names the track")
+	expect_equal(t, problem.item, 0, "the source problem names the clip")
+
+	track.clips[0].source = source
+	track.clips[0].source_in = 2
+	track.clips[0].source_out = 2
+	_ = expect_problem(t, &timeline, .Clip_Range, "a zero-length source span")
+
+	track.clips[0].source_in = 3
+	track.clips[0].source_out = 2
+	_ = expect_problem(t, &timeline, .Clip_Range, "an inverted source span")
+
+	track.clips[0].source_in = 0
+	track.clips[0].source_out = 11
+	_ = expect_problem(t, &timeline, .Clip_Range, "a source span past the known duration")
+
+	track.clips[0].source_out = 4
+	track.clips[0].source_in = math.nan_f64()
+	_ = expect_problem(t, &timeline, .Clip_Range, "a NaN source in")
+
+	track.clips[0].source_in = 0
+	track.clips[0].speed = math.nan_f64()
+	_ = expect_problem(t, &timeline, .Clip_Speed, "a NaN clip speed")
+	track.clips[0].speed = 0
+	_ = expect_problem(t, &timeline, .Clip_Speed, "a zero clip speed")
+	track.clips[0].speed = -1
+	_ = expect_problem(t, &timeline, .Clip_Speed, "a negative clip speed")
+	track.clips[0].speed = 0.005
+	_ = expect_problem(t, &timeline, .Clip_Speed, "a clip speed below the normalizer threshold")
+
+	track.clips[0].speed = 1
+	expect_no_problems(t, &timeline, "a valid clip")
+}
+
+@(test)
+test_timeline_validate_audio_gain :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	media := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	audio := timeline_track(&timeline, timeline_add_track(&timeline, .Audio))
+	_ = track_add_clip(media, source, 0, 4, 1)
+
+	audio.gain = 5
+	problem := expect_problem(t, &timeline, .Track_Gain, "a gain above four")
+	expect_equal(t, problem.track, 1, "the gain problem names the audio track")
+
+	audio.gain = f32(math.nan_f64())
+	_ = expect_problem(t, &timeline, .Track_Gain, "a NaN audio gain")
+
+	audio.gain = 1
+	media.gain = 5
+	problem = expect_problem(t, &timeline, .Track_Gain, "a media gain above four")
+	expect_equal(t, problem.track, 0, "the media gain problem names the media track")
+
+	media.gain = f32(math.inf_f64(1))
+	_ = expect_problem(t, &timeline, .Track_Gain, "an infinite media gain")
+
+	media.gain = 0
+	expect_no_problems(t, &timeline, "a zero media gain is valid")
+	media.gain = 1
+	expect_no_problems(t, &timeline, "a one media gain is valid")
+}
+
+@(test)
+test_timeline_validate_zoom_regions :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 10, 1)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 5, end = 4, amount = 2})
+	problem := expect_problem(t, &timeline, .Zoom_Range, "an inverted zoom span")
+	expect_equal(t, problem.item, 0, "the zoom problem names the region")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 1, end = 1 + MIN_ZOOM_SECONDS * 0.5, amount = 2})
+	_ = expect_problem(t, &timeline, .Zoom_Range, "a zoom span below the minimum")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 9, end = 11, amount = 2})
+	_ = expect_problem(t, &timeline, .Zoom_Range, "a zoom span past the timeline duration")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = -1, end = 1, amount = 2})
+	_ = expect_problem(t, &timeline, .Zoom_Range, "a negative zoom start")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 1, end = 2, amount = 0.5})
+	_ = expect_problem(t, &timeline, .Zoom_Amount, "a zoom amount below one")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 1, end = 2, amount = 6})
+	_ = expect_problem(t, &timeline, .Zoom_Amount, "a zoom amount above five")
+	resize(&timeline.zoom_regions, 0)
+
+	append(&timeline.zoom_regions, Zoom_Region{start = 1, end = 2, amount = math.nan_f64()})
+	_ = expect_problem(t, &timeline, .Zoom_Amount, "a NaN zoom amount")
+	resize(&timeline.zoom_regions, 0)
+
+	for index in 0 ..< MAX_ZOOM_REGIONS + 1 {
+		start := f64(index) * 0.01
+		append(&timeline.zoom_regions, Zoom_Region{start = start, end = start + 0.2, amount = 2})
+	}
+	_ = expect_problem(t, &timeline, .Zoom_Limit, "more zoom regions than the cap")
+}
+
+@(test)
+test_timeline_error_text_names_indices :: proc(t: ^testing.T) {
+	text := timeline_error_text(timeline_problem(.Clip_Source, track = 1, item = 2))
+	testing.expectf(t, strings.contains(text, "track 1 clip 2"), "unexpected text: %s", text)
+	text = timeline_error_text(timeline_problem(.Source_Path, item = 7))
+	testing.expectf(t, strings.contains(text, "source 7"), "unexpected text: %s", text)
+	text = timeline_error_text(timeline_problem(.Source_Duplicate, track = 2, item = 5))
+	testing.expectf(t, strings.contains(text, "sources 2 and 5 use the same path"), "unexpected text: %s", text)
+	text = timeline_error_text(timeline_problem(.Zoom_Range, item = 0))
+	testing.expectf(t, strings.contains(text, "zoom region 0"), "unexpected text: %s", text)
+	text = timeline_error_text(timeline_problem(.Zoom_Amount, item = 3))
+	testing.expectf(t, strings.contains(text, "zoom region 3 has an invalid amount"), "unexpected text: %s", text)
+	text = timeline_error_text(timeline_problem(.No_Media_Track))
+	testing.expectf(t, strings.contains(text, "no video track"), "unexpected text: %s", text)
+}
+
+@(test)
+test_project_save_refuses_an_invalid_timeline :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	project := test_temp_path(dir, "model-test-invalid-save.capodin.json")
+	defer delete(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
+	_ = track_add_clip(track, source, 0, 4, 1)
+	track.clips[0].source = 5
+
+	ok, err := project_save(project, &timeline, "invalid")
+	testing.expect(t, !ok, "a dangling source does not save")
+	testing.expectf(t, strings.contains(err, "invalid source"), "unexpected error: %s", err)
+	testing.expect(t, !os.exists(project), "a refused save writes nothing")
+}
+
+@(test)
+test_project_load_rejects_an_out_of_range_segment :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-bad-segment.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-bad-segment.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "bad-segment",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 5, timescale = 1, start = 0, end = 5},
+				},
+			},
+		},
+	}
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal the bad project") {
+		return
+	}
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, data), "write the bad project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	testing.expect(t, !ok, "an out-of-range recording segment is rejected")
+	if ok {
+		return
+	}
+	testing.expectf(t, strings.contains(err, "track 0 clip 0"), "unexpected error: %s", err)
+	testing.expectf(t, strings.contains(err, "invalid source"), "unexpected error: %s", err)
+	expect_equal(t, len(loaded.sources), 0, "a rejected project clears the timeline")
+	expect_equal(t, len(loaded.tracks), 0, "a rejected project clears the tracks")
+}
+
+@(test)
+test_project_load_rejects_an_invalid_zoom_region :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-bad-zoom.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-bad-zoom.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "bad-zoom",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 5},
+				},
+			},
+		},
+		zoomRegions = []Zoom_Region {
+			{start = 5, end = 4, amount = 2},
+		},
+	}
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal the bad project") {
+		return
+	}
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, data), "write the bad project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	testing.expect(t, !ok, "an invalid zoom region is rejected")
+	if ok {
+		return
+	}
+	testing.expectf(t, strings.contains(err, "zoom region 0"), "unexpected error: %s", err)
+	expect_equal(t, len(loaded.zoom_regions), 0, "a rejected project clears the zoom regions")
+}
+
+@(test)
+test_project_load_accepts_a_valid_file :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-valid-load.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-valid-load.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "valid-load",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30, hasAudio = true},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+			{
+				kind  = "audio",
+				name  = "Music",
+				gain  = 0.8,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 1, end = 3},
+				},
+			},
+		},
+		zoomRegions = []Zoom_Region {
+			{start = 1, end = 2, amount = 2},
+		},
+	}
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal the valid project") {
+		return
+	}
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, data), "write the valid project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load valid project: %s", err) {
+		return
+	}
+	expect_equal(t, len(loaded.tracks), 2, "the valid project keeps both tracks")
+	expect_equal(t, len(loaded.zoom_regions), 1, "the valid project keeps its zoom region")
+	expect_near(t, timeline_duration(&loaded), 4, "the valid project duration")
+}
+
+@(test)
+test_project_load_validates_track_gain :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-gain.mp4")
+	defer delete(media)
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+
+	bad_project := test_temp_path(dir, "model-test-gain-bad.capodin.json")
+	defer delete(bad_project)
+	bad := Project_File {
+		version = 3,
+		name    = "gain-bad",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+			{kind = "audio", name = "Music", gain = 5},
+		},
+	}
+	bad_data, bad_marshal := json.marshal(bad, json.Marshal_Options{})
+	if !testing.expect(t, bad_marshal == nil, "marshal the bad gain project") {
+		return
+	}
+	defer delete(bad_data)
+	if !testing.expect(t, os.write_entire_file(bad_project, bad_data), "write the bad gain project") {
+		return
+	}
+
+	loaded_bad, bad_name, bad_ok, bad_err := project_load(bad_project)
+	defer timeline_clear(&loaded_bad)
+	defer delete(bad_name)
+	testing.expect(t, !bad_ok, "a gain above four is rejected")
+	if !bad_ok {
+		testing.expectf(t, strings.contains(bad_err, "invalid gain"), "unexpected error: %s", bad_err)
+		testing.expectf(t, strings.contains(bad_err, "track 1"), "unexpected error: %s", bad_err)
+	}
+
+	good_project := test_temp_path(dir, "model-test-gain-good.capodin.json")
+	defer delete(good_project)
+	good := Project_File {
+		version = 3,
+		name    = "gain-good",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+			{kind = "audio", name = "Music", gain = 0.5},
+		},
+	}
+	good_data, good_marshal := json.marshal(good, json.Marshal_Options{})
+	if !testing.expect(t, good_marshal == nil, "marshal the fractional gain project") {
+		return
+	}
+	defer delete(good_data)
+	if !testing.expect(t, os.write_entire_file(good_project, good_data), "write the fractional gain project") {
+		return
+	}
+
+	loaded_good, good_name, good_ok, good_err := project_load(good_project)
+	defer timeline_clear(&loaded_good)
+	defer delete(good_name)
+	if !testing.expectf(t, good_ok, "load gain 0.5: %s", good_err) {
+		return
+	}
+	expect_near(t, f64(loaded_good.tracks[1].gain), 0.5, "a fractional gain loads")
+
+	round_project := test_temp_path(dir, "model-test-gain-round.capodin.json")
+	defer delete(round_project)
+	saved, save_err := project_save(round_project, &loaded_good, "gain-round")
+	if !testing.expectf(t, saved, "save gain 0.5: %s", save_err) {
+		return
+	}
+	reloaded, reloaded_name, reloaded_ok, reloaded_err := project_load(round_project)
+	defer timeline_clear(&reloaded)
+	defer delete(reloaded_name)
+	if !testing.expectf(t, reloaded_ok, "reload gain 0.5: %s", reloaded_err) {
+		return
+	}
+	expect_near(t, f64(reloaded.tracks[1].gain), 0.5, "a fractional gain round-trips")
+
+	omitted_project := test_temp_path(dir, "model-test-gain-omitted.capodin.json")
+	defer delete(omitted_project)
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	omitted_text := fmt.aprintf(
+		`{{"version":3,"name":"gain-omitted","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0}}]}},{{"kind":"audio","name":"Music","clips":[]}}]}}`,
+		escaped,
+	)
+	defer delete(omitted_text)
+	if !testing.expect(t, os.write_entire_file(omitted_project, transmute([]u8)omitted_text), "write the omitted gain project") {
+		return
+	}
+	loaded_omitted, omitted_name, omitted_ok, omitted_err := project_load(omitted_project)
+	defer timeline_clear(&loaded_omitted)
+	defer delete(omitted_name)
+	if !testing.expectf(t, omitted_ok, "load omitted gain: %s", omitted_err) {
+		return
+	}
+	expect_near(t, f64(loaded_omitted.tracks[1].gain), 1, "an omitted gain loads as the default one")
+}
+
+@(test)
+test_project_load_rejects_media_track_gain :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-media-gain.mp4")
+	defer delete(media)
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+
+	high_path := test_temp_path(dir, "model-test-media-gain-high.capodin.json")
+	defer delete(high_path)
+	high_file := Project_File {
+		version = 3,
+		name    = "media-gain-high",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 5,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, high_path, high_file) {
+		return
+	}
+	_, high_name, high_ok, high_err := project_load(high_path)
+	defer delete(high_name)
+	testing.expect(t, !high_ok, "a media track gain above four is rejected")
+	if !high_ok {
+		testing.expectf(t, strings.contains(high_err, "track 0 has an invalid gain"), "unexpected error: %s", high_err)
+	}
+
+	infinite_path := test_temp_path(dir, "model-test-media-gain-infinite.capodin.json")
+	defer delete(infinite_path)
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	infinite_text := fmt.aprintf(
+		`{{"version":3,"name":"media-gain-infinite","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1e40,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0}}]}}]}}`,
+		escaped,
+	)
+	defer delete(infinite_text)
+	if !testing.expect(t, os.write_entire_file(infinite_path, transmute([]u8)infinite_text), "write the infinite gain project") {
+		return
+	}
+	_, infinite_name, infinite_ok, infinite_err := project_load(infinite_path)
+	defer delete(infinite_name)
+	testing.expect(t, !infinite_ok, "an infinite media gain is rejected")
+	if !infinite_ok {
+		testing.expectf(t, strings.contains(infinite_err, "track 0 has an invalid gain"), "unexpected error: %s", infinite_err)
+	}
+}
+
+@(test)
+test_project_load_rejects_raw_structural_values :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-raw.mp4")
+	defer delete(media)
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+
+	speed_path := test_temp_path(dir, "model-test-raw-speed.capodin.json")
+	defer delete(speed_path)
+	speed_file := Project_File {
+		version = 3,
+		name    = "raw-speed",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 0, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, speed_path, speed_file) {
+		return
+	}
+	_, speed_name, speed_ok, speed_err := project_load(speed_path)
+	defer delete(speed_name)
+	testing.expect(t, !speed_ok, "a zero timescale is rejected before normalization")
+	if !speed_ok {
+		testing.expectf(t, strings.contains(speed_err, "invalid speed"), "unexpected error: %s", speed_err)
+	}
+
+	low_speed_path := test_temp_path(dir, "model-test-raw-low-speed.capodin.json")
+	defer delete(low_speed_path)
+	low_speed_file := Project_File {
+		version = 3,
+		name    = "raw-low-speed",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 0.005, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, low_speed_path, low_speed_file) {
+		return
+	}
+	_, low_speed_name, low_speed_ok, low_speed_err := project_load(low_speed_path)
+	defer delete(low_speed_name)
+	testing.expect(t, !low_speed_ok, "a timescale below the normalizer threshold is rejected")
+	if !low_speed_ok {
+		testing.expectf(t, strings.contains(low_speed_err, "invalid speed"), "unexpected error: %s", low_speed_err)
+	}
+
+	start_path := test_temp_path(dir, "model-test-raw-start.capodin.json")
+	defer delete(start_path)
+	start_file := Project_File {
+		version = 3,
+		name    = "raw-start",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = -1, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, start_path, start_file) {
+		return
+	}
+	_, start_name, start_ok, start_err := project_load(start_path)
+	defer delete(start_name)
+	testing.expect(t, !start_ok, "a negative start is rejected before sanitization")
+	if !start_ok {
+		testing.expectf(t, strings.contains(start_err, "invalid source range"), "unexpected error: %s", start_err)
+	}
+
+	duration_path := test_temp_path(dir, "model-test-raw-duration.capodin.json")
+	defer delete(duration_path)
+	duration_file := Project_File {
+		version = 3,
+		name    = "raw-duration",
+		sources = []Project_Source {
+			{path = media, duration = -1, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, duration_path, duration_file) {
+		return
+	}
+	_, duration_name, duration_ok, duration_err := project_load(duration_path)
+	defer delete(duration_name)
+	testing.expect(t, !duration_ok, "a negative source duration is rejected before clamping")
+	if !duration_ok {
+		testing.expectf(t, strings.contains(duration_err, "invalid metadata"), "unexpected error: %s", duration_err)
+	}
+}
+
+@(test)
+test_project_load_rejects_duplicate_sources :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-duplicate.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-duplicate.capodin.json")
+	defer delete(project)
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	case_path, case_ok := strings.replace_all(media, "model-test", "MODEL-TEST")
+	defer delete(case_path)
+	if !testing.expect(t, case_ok, "make a case variant of the media path") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "duplicate-sources",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+			{path = case_path, duration = 12, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 1, timescale = 1, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, project, file) {
+		return
+	}
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	testing.expect(t, !ok, "duplicate source paths are rejected")
+	if !ok {
+		testing.expectf(t, strings.contains(err, "sources 0 and 1 use the same path"), "unexpected error: %s", err)
+	}
+	expect_equal(t, len(loaded.sources), 0, "a rejected duplicate-source project allocates no sources")
+}
+
+@(test)
+test_project_load_accepts_audio_clip_with_empty_media_track :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-empty-media.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-empty-media.capodin.json")
+	defer delete(project)
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "empty-media",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{kind = "media", name = "Video 1", gain = 1},
+			{
+				kind  = "audio",
+				name  = "Music",
+				gain  = 0.5,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 4},
+				},
+			},
+		},
+	}
+	if !write_project_file(t, project, file) {
+		return
+	}
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load an empty media track with an audio clip: %s", err) {
+		return
+	}
+	expect_equal(t, len(loaded.tracks), 2, "both tracks load")
+	expect_equal(t, timeline_clip_count(&loaded), 1, "the audio clip is the only clip")
+}
