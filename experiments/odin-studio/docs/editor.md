@@ -176,9 +176,11 @@ parity test samples both projections at segment boundaries and midpoints.
 
 Playback:
 
-The per-frame plan (pause reason, prepare candidate, audio start, playhead step
-and cut action) is `editor_state.tick_plan`; `timeline_frame` only applies the
-plan and owns the player/audio calls.
+The per-frame plan (pause reason, prepare candidate, audio start, playhead step,
+cut action and the resolved clip span) is `editor_state.tick_plan`, and
+`editor_state.duration_decision` owns the adopt/wait/error branches for a
+source's duration; `timeline_frame` only applies both and owns the player/audio
+calls.
 
 1. `editor_play_from` starts the player at the mapped source time and prepares
    the audio session.

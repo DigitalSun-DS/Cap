@@ -398,14 +398,14 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `bench_report` | benchmark metric contract, aggregation, comparison and baseline merge |
 | `bui` | hand-written Odin binding over the BUI kit C API (subset) |
 | `cap_project` | Cap project read/write, path remap and non-destructive save |
-| `capture_geometry` | capture rect, crop, display overlap and RGBA fit |
+| `capture_geometry` | capture rect, crop, display overlap, RGBA fit and the area-selection overlay geometry (handle hit, label placement, drag/min-size, screen translate) |
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool, composite order above the program track and the resolved draw list |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
-| `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
+| `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
 | `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |

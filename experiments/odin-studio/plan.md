@@ -114,7 +114,9 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.6, the testability boundary, then item 4 export polish.** Item
+- **Next: item 1.6 Slice C, the editor document package, then item 4 zoom
+  export.** Slice B is done: the tick plan carries the resolved clip span and the
+  duration decision, and the area-selection geometry is pure. Item
   3 is done: capture, auto regions, the
   anchor resolver, the zoom lane editor surface and the preview draw. Every
   recording saves timestamped cursor samples and clicks beside the video,
@@ -123,8 +125,9 @@ Consequences:
   draws a zoom lane with create/drag/amount/instant controls, and preview draws
   every layer through the resolved source crop. Export now renders the program
   media track through a pure render plan, overlays the visible upper media
-  layers in track order and mixes every unmuted audio track; zoom is the next
-  slice. Item 1.75 is done too: the pool has
+  layers in track order and mixes every unmuted audio track; the padded base and
+  the covered middle layer now have real-media rows, and export zoom is the next
+  export slice. Item 1.75 is done too: the pool has
   per-slot generations, UI-thread texture retirement, one program selector,
   idle release and a bounded retry; `composite-pool` gates real decoders, the
   opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
@@ -450,12 +453,24 @@ showed a windowed row passing over a frozen layer.
   The `render` row carries no gate numbers, so the rule has one owner. Tests pin
   the pixel-fraction limit, the delta limit and the reject path.
 
-#### Slice B — tick application (next)
+#### Slice B — done (tick application and area geometry)
 
-- `editor_state.tick_plan` returns the resolved clip, playhead and audio-start
-  latch so `timeline_frame` stops re-deriving `track_clip_start`/`clip_duration`
-  itself (`editor_transport.odin`). The duration-adoption sequence moves too.
-- Area-selection rect math (`area_select.odin`) moves into a pure module.
+- Done: `editor_state.Tick_Plan` carries `has_clip`, `clip_index`, `clip_start`
+  and `clip_end`; `tick_plan` resolves them once and the app's audio-start clamp
+  uses them instead of re-deriving `track_clip_start`/`clip_duration` in
+  `editor_transport.odin`.
+- Done: `editor_state.duration_decision` owns the adopt/wait/error branches for
+  a source duration; `timeline_frame` keeps the BUI query,
+  `project_io.adopt_source_duration`, commit/fit/thumbs and status wiring.
+- Done: the area-selection overlay rect policy (corner-handle hit, label
+  placement/clamp, drag normalize/clip, 8x8 cancel, screen translation, dirty
+  union) lives in `src/capture_geometry`; `area_select.odin` keeps the window,
+  DIB paint, GDI label and message loop. Tier-0 tests cover each branch.
+- Validation: `odin test src/editor_state` 110/110, `odin test
+  src/capture_geometry` 34/34, `odin test tools/test-all -all-packages` 769/769,
+  `check.ps1 -Tier 0` PASS (both vet lanes), `check.ps1 -Only "commands,render"`
+  PASS (metrics unchanged). The windowed `player*` and `shot` rows were not run
+  because the desktop was locked.
 
 #### Slice C — the editor composition
 
@@ -768,6 +783,21 @@ them on an active desktop.
   `audio_db` -24.1); `check.ps1 -Tier 1 -Headless` PASS (13 rows);
   `bench.ps1 -Case "export,export-cut" -Repeat 3` PASS (wall 0.759/0.757 s,
   +1.9%/-10.5%).
+- Done: **real-media rows for the padded base and the covered layer.**
+  `export-pad` runs a 2 s program against a 3 s upper layer and gates
+  `duration_s>=2.9`, `pads_audio=1`, `layers=1` and the `scene.top_layer`
+  content check; it exposed a real defect (the `tpad` path added zero frames
+  because `trim,setpts` leaves the frame rate unset), fixed by pinning
+  `fps=<program fps>` before `tpad` in the pad path only. `export-cover` exports
+  three media tracks whose middle layer is fully covered and gates `layers=1`
+  (the plan layer count, not draws) plus `media_tracks=3`, so the skip is proven
+  on real decoders. The headless export path now reports `layers`,
+  `pads_audio` and `media_tracks`. Fixtures: `tiny-pad` (3 s), `tiny-c` and the
+  `pad-project`/`cover-project` v3 projects. Measured: `export-pad`
+  `duration_s=3`, `layers=1`, `pads_audio=1`, `rmse_src=0.003`,
+  `audio_db=-25.862`, wall 0.78 s; `export-cover` `layers=1`,
+  `media_tracks=3`, `rmse_src=0.003`, `audio_db=-24.101`, wall 0.71 s; the
+  existing `export`/`export-cut`/`export-multi` rows are unchanged.
 - Remaining: **zoom export (next slice).** `docs/performance.md` records the
   measured prototype: per-frame `crop@z` `x`/`y` via `sendcmd` (or `t`
   expressions) reproduces the preview rect, but `crop` `w`/`h` silently
@@ -778,10 +808,12 @@ them on an active desktop.
   constant-viewport graph. Keep the straight-cut fast path when there is no
   effect. The program base is decoded even when a fully opaque top layer covers
   it; skipping it is a later decode-input optimization.
-- Remaining: a real-media row for the new paths the tier-0 tests alone cover: an
-  upper layer that outlasts the program (the black/silence padding) and a
-  three-media-track project with a covered middle layer. The current
-  `export-multi` fixture is full-length and single-layer.
+- Validation: `odin test src/export` 27/27, `src/harness` 33/33, `src/runplan`
+  7/7, `src/suite` 22/22; `check.ps1 -Tier 1 -Headless` 15/15 PASS;
+  `check.ps1 -Only "export,export-cut,export-multi,export-pad,export-cover,export-ui"`
+  PASS; `bench.ps1 -Case "export,export-cut" -Repeat 3` PASS (`wall_s` −5.5% /
+  −5.7%, new `layers`/`pads_audio`/`media_tracks` metrics recorded with no
+  baseline yet).
 
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.

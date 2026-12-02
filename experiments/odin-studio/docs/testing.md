@@ -87,7 +87,11 @@ run without BUI, MSVC, a GPU or a window.
   dropped audio track fails instead of only turning quiet. Video 2 covers Video 1
   for the whole timeline, so the row proves the full-length top overlay, not a
   partial span or the coverage skip; the tier-0 graph tests cover the offsets,
-  spans, speed retime, padding and the covered-layer skip. The fixture's audio
+  spans and speed retime. `export-pad` runs a 2 s program against a 3 s upper
+layer and gates `pads_audio=1`/`duration_s>=2.9`, so the real `tpad`/`apad` path
+cannot silently regress; `export-cover` exports three media tracks whose middle
+layer is fully covered and gates `layers=1` (plan layers, not draws), so the skip
+is proven with real decoders. The fixture's audio
   tracks are single clips at zero, so the row proves the sum, not the placement;
   placement was checked by hand against the bundled FFmpeg with
   `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus
@@ -311,12 +315,15 @@ things:
 `scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
 matches each row to the binary it built. `source` selects the media argument:
 `none`, `file`, `compare_file`, `cap_project`, `file_or_project`,
-`cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
+`cut_project`, `tiny_cut_project`, `multi_track_project`, `pad_project`,
+`cover_project`, `tiny_file`. The two
 cut sources are the source-changing regression for `player-cut`, `av-sync-cut`
 and `export-cut`; a single-fixture run never crosses a source boundary. The
 `multi_track_project` source is the schema v2 project with two media and two
-audio tracks. `tiny_file` is the 2 s 320x180 clip, so a correctness export does
-not pay for a 30 s 1080p encode.
+audio tracks. `pad_project` is a 2 s program with a 3 s upper layer (the padded
+base and audio), and `cover_project` has three media tracks whose middle layer is
+fully covered by the top one. `tiny_file` is the 2 s 320x180 clip, so a
+correctness export does not pay for a 30 s 1080p encode.
 
 `variant_of` re-runs another row's runner with an optional `variant_env` or with
 the measurement scale. It is data, not a branch in `check.ps1`. A measurement row
@@ -514,7 +521,10 @@ two visibly different sources and its export can prove the source change.
 `multi-track-project.capodin.json` is the schema v2 project with two media and
 two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) that the `multi-track`
 row loads, saves, reloads and resolves per track and that `player-multi` plays
-through the preview composite.
+through the preview composite. `tiny-pad-320x180-30.mp4` is the 3 s clip for
+`pad-project.capodin.json`, and `tiny-c-320x180-30.mp4` is the third distinct
+source for `cover-project.capodin.json`; the two projects back the `export-pad`
+and `export-cover` rows.
 
 ## Goldens
 

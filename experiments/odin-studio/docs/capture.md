@@ -82,7 +82,10 @@ path, which only sees what is on screen.
 ## Area selection overlay
 
 `src/area_select.odin` is a modal layered window over the entire virtual
-screen. It keeps the desktop live and applies per-pixel alpha: the area outside
+screen. Its rect policy lives in `src/capture_geometry` (corner-handle hit,
+label placement and clamping, drag normalization/clipping, the 8x8 cancel and
+the origin translation); the app file keeps the window, DIB paint, label text
+and message loop. It keeps the desktop live and applies per-pixel alpha: the area outside
 the drag is dimmed, the selection is transparent, and the border/handles and
 live size label are opaque. It uses the virtual-screen physical coordinates
 returned by `GetSystemMetrics`, so the result maps directly to Desktop
