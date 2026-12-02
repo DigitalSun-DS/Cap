@@ -72,8 +72,9 @@ region add/amount/instant/drag adapters;
 handoff and the playing tick; `src/editor_media.odin` media load and attach,
 filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
 `src/editor_project.odin` project open/save/autosave (`.capodin.json` and Cap)
-plus the probe and load; `src/export/` consumes `scene.segments` for the same
-ranges. See [`editor.md`](editor.md) for the full model and formulas.
+plus the probe and load; `src/export/` consumes `scene.track_segments` for the
+same ranges and overlays the upper media tracks in track order. See
+[`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
@@ -403,7 +404,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
-| `export` | export render plan (program segments and the audio-track mix), graph, output naming and the export status text |
+| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
@@ -515,10 +516,11 @@ PowerShell process, and a helper process would add a second failure mode.
 - Preview/export parity now shares `scene.segments` for the primary media
   track's clip-range mapping,
   so the old mirrored types cannot drift. Preview composites the upper media
-  tracks with `src/composite` (bounded pool, `player-multi` row); export still
-  renders the primary media track, and pixel parity for transitions, camera
-  and overlays still needs the export compositor and a real-media check. The
-  `render` goldens cover the window layout and timeline, not playback: a
-  windowed row still needs an unlocked desktop, and the goldens are per machine
-  and raster adapter.
+  tracks with `src/composite` (bounded pool, `player-multi` row); export
+  projects the same visible upper tracks and overlays their segments in track
+  order, dropping a layer a higher opaque layer fully covers. Pixel parity for
+  transitions, camera and zoom still needs the export effect plan and a
+  real-media check. The `render` goldens cover the window layout and timeline,
+  not playback: a windowed row still needs an unlocked desktop, and the goldens
+  are per machine and raster adapter.
 - GPL/AGPL applies to the whole linked app.

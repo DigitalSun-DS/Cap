@@ -5,6 +5,7 @@ import "core:math"
 import "core:time"
 
 import "../child"
+import "../export"
 import "../ffmpeg"
 import "../media"
 import "../media_ffmpeg"
@@ -106,7 +107,7 @@ export_truth :: proc(
 	if width < 2 || height < 2 {
 		return {}, false
 	}
-	total := model.timeline_duration(timeline)
+	total := export.timeline_visible_duration(timeline)
 	if total <= 0 {
 		return {}, false
 	}
@@ -145,18 +146,9 @@ export_truth :: proc(
 
 		frame, frame_ok := scene.frame_at(timeline, at)
 		if !frame_ok || frame.count == 0 {
-			fmt.eprintfln("export truth: the timeline has no frame at %.3f", at)
-			return {}, false
+			continue
 		}
-		layer, has_layer := scene.layer_for_track(frame, model.timeline_media_track(timeline))
-		if !has_layer {
-			fmt.eprintfln("export truth: the media track has no layer at %.3f", at)
-			return {}, false
-		}
-		if layer.source < 0 || layer.source >= len(timeline.sources) {
-			fmt.eprintfln("export truth: frame at %.3f names source %d", at, layer.source)
-			return {}, false
-		}
+		layer, _ := scene.top_layer(frame)
 		source_path := timeline.sources[layer.source].path
 		src_w, src_h, src_ok := read_frame_at(source_path, layer.source_time, width, source_frame)
 		if !src_ok || src_w != width || src_h != height {

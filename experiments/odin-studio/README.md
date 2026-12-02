@@ -56,7 +56,9 @@ change the Rust desktop app; it adds a parallel implementation under
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
   selection and AAC, filling missing source audio with silence and mixing every
   unmuted audio track at its gain over the program audio. It renders the program
-  media track; upper video layers and zoom are not in the export graph yet.
+  media track and overlays the visible upper media layers in track order; a layer
+  fully covered by a higher one is left out. Zoom regions are not in the export
+  graph yet.
   `CAP_ENCODER`
   forces an encoder; export may use x264, while capture accepts only NVENC,
   Quick Sync or AMF and reports an error otherwise. `CAP_EXPORT_BPP` (for example

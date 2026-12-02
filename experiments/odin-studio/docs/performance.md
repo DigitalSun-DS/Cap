@@ -496,7 +496,40 @@ The tier-1 content gates use the tiny fixtures at 320x180 in a debug build:
 with `rmse_src` 0.0062 again. A same-source control (two testsrc2 frames 1.3 s
 apart) measured `ab_diff` 0.255, so the cut gate is 0.4 and the source gate is
 0.05. The frame comparison opens the source at the output width so both frames
-have the same size.
+have the same size. `export-multi` (two media and two audio tracks) measured
+`rmse_src` 0.003 against the top layer, `ab_diff` 0.013, `out_luma` 0.412 and
+`audio_db` -17.1 dB in 0.62 s; the overlay over the program track costs one
+extra input and filter chain per upper layer segment.
+
+### Zoom export prototype (2026-12-01)
+
+Measured with the vendored FFmpeg 7.1 at
+`target/ffmpeg/bin/ffmpeg.exe` (the `ffmpeg` on `PATH` is ImageMagick's 4.x and
+lacks `amix normalize`). The 2 s 320x180 fixture rendered through libx264
+veryfast: no zoom 81–83 ms, `sendcmd` crop+scale 94–114 ms, `zoompan` 89–95 ms.
+The 2 s 1080p60 bars fixture: no zoom 465 ms, `sendcmd` crop+scale 960x540 to
+1920x1080 857 ms, animated `zoompan` 818 ms.
+
+- A named `crop@z` with per-frame `x`/`y` from `sendcmd` and a constant `w`/`h`
+  tracks the preview source rect to within 2 luma at 320x180. A plain `crop`
+  whose `x`/`y` are `t` expressions is equivalent and needs no file.
+- **`crop` `w`/`h` cannot change mid-stream.** `sendcmd` accepts the command and
+  reports success, but the output silently truncates at that frame (30 of 60
+  frames for one change, 1 of 60 for a per-frame table). The animated zoom
+  amount therefore cannot be a `crop` size table.
+- `zoompan` animates `z`/`x`/`y` from `on`/`time` expressions and is the
+  cheapest animated path (f0 1.0x → f59 2.0x verified), but it cannot read the
+  `scene.zoom_at` spring table; it is only viable for expression-shaped motion.
+- `scale=eval=frame` (whole-frame upscale with the per-frame zoom factor) plus a
+  constant-size `crop` reproduces the geometry when `crop` `x`/`y` come from
+  `t`/`sendcmd`; per-frame `scale` reconfiguration is the cost to measure at
+  1080p before choosing it over a chunked constant-viewport graph.
+- Sizes and times are integer-quantized: `crop` silently rounds odd `w`/`h` down
+  to even (and `exact=1` makes libx264 fail on an odd width), and `sendcmd`
+  applies a command to the first frame whose PTS in integer µs is at or past the
+  time (emit `floor(i*1e6/fps)`, never rounded up, or the crop lags one frame).
+  `sendcmd=f='C\:/dir/zoom.cmd'` needs the quotes, forward slashes and the `\:`
+  escape, and commands must target the named `crop@z`.
 
 ## Reproduce
 

@@ -81,11 +81,15 @@ run without BUI, MSVC, a GPU or a window.
   `ab_diff` compares the first and last sample so a cut between two sources
   cannot silently export one of them, `out_luma` catches a black render and
   `audio_db` catches a silent mix. `export-multi` exports the two-media/two-audio
-  project and gates `audio_db>=-20`: the program audio alone measures -24.1 dB
-  and the 0.5/0.75-gain track mix measures -17.1 dB, so a dropped audio track
-  fails instead of only turning quiet. Its tracks are single clips at zero, so
-  the row proves the sum, not the placement; placement was checked by hand
-  against the bundled FFmpeg with
+  project and gates `rmse_src=0.05` against the top layer `scene.frame_at`
+  returns (Video 2) plus `audio_db>=-20`: without the overlay the render cannot
+  match that layer, and the 0.5/0.75-gain track mix measures -17.1 dB so a
+  dropped audio track fails instead of only turning quiet. Video 2 covers Video 1
+  for the whole timeline, so the row proves the full-length top overlay, not a
+  partial span or the coverage skip; the tier-0 graph tests cover the offsets,
+  spans, speed retime, padding and the covered-layer skip. The fixture's audio
+  tracks are single clips at zero, so the row proves the sum, not the placement;
+  placement was checked by hand against the bundled FFmpeg with
   `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus
   `silencedetect`, which reported 0–1 s silent for a clip at output 1.0 s. The
   `cap-project` row only runs with

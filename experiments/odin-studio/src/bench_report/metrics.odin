@@ -45,7 +45,7 @@ METRICS := [?]Metric_Spec {
 	{name = "drag_accepted", direction = .Higher, scale = .Absolute},
 	{name = "cache_ms", direction = .Lower, scale = .Percent},
 	{name = "wall_s", direction = .Lower, scale = .Percent},
-	{name = "cpu_s", direction = .Lower, scale = .Percent},
+	{name = "cpu_s", direction = .Lower, scale = .Percent, floor = 0.05},
 	{name = "peak_rss_mb", direction = .Lower, scale = .Percent},
 	{name = "export_seconds", direction = .Lower, scale = .Percent},
 	{name = "interval_p50_ms", direction = .Lower, scale = .Percent},

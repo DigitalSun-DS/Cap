@@ -535,11 +535,12 @@ source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
-`src/export/` renders the program media track with one FFmpeg
-`filter_complex`. `plan_build` takes the segments from `scene.track_segments`
-over the first media track (the same projection preview samples with
-`frame_at`) and one entry per clip of every unmuted audio track, then opens one
-input per segment and builds:
+`src/export/` renders the program media track overlaid by the visible upper
+media layers in one FFmpeg `filter_complex`. `plan_build` takes the program
+segments from `scene.track_segments` over the first media track (the same
+projection preview samples with `frame_at`), projects every visible media track
+above it, and adds one entry per clip of every unmuted audio track. It then
+opens one input per segment and builds:
 
 ```text
 [k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
@@ -547,8 +548,29 @@ input per segment and builds:
      pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[vk]
 [k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,
      aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=<chain>[ak]
-[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vout][aout]
+[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vprog][aout]
 ```
+
+Each upper layer segment is scaled and padded like a program segment, shifted to
+its output start and overlaid over the running base, enabled only over its span:
+
+```text
+[k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS+<output_start>/TB,
+     scale=W:H:force_original_aspect_ratio=decrease,
+     pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[lk]
+[base][lk]overlay=eof_action=pass:enable='between(t,<start>,<end>)'[vout]
+```
+
+The chain starts at `[vprog]` and ends at `[vout]`. Hidden tracks contribute no
+layer, and a layer fully covered by opaque layers above it is dropped, matching
+preview's topmost-opaque draw rule; all media layers are opaque today. The first
+visible media track is the program (preview's program layer), and the program
+track stays as the base because its embedded audio feeds the concat and it fills
+gaps where an upper track ends early. Export runs to the longest visible media
+track: when an upper track outlasts the program, the base is padded with black
+and the program audio with silence to that end. A visible upper track that
+cannot project every clip, or more than `MAX_PLAN_LAYER_SEGMENTS` layer segments,
+fails the export instead of being dropped silently.
 
 Sources without audio get an `anullsrc` segment of the clip's output duration,
 so the export always has an AAC track. Audible audio tracks are added after the
@@ -592,16 +614,16 @@ is unchanged.
   struct, so the UI thread never blocks on FFmpeg or the worker.
 
 This is not the Rust renderer, which composites every output frame through the
-editor pipeline. It is equivalent for straight cuts at speed 1 and is a
-deliberate first export slice. It renders the program media track and mixes the
-audio tracks; upper video tracks and zoom still join the shared `scene` render
-plan in the export-polish milestone. Preview already consumes the zoom plan: the
-player resolves the region at the published output time and samples
-`zoom_source_rect` through the same `BUI_raster_image` call, one source-rect blit
-per layer. The shared `scene.track_segments` projection keeps the
-output→source mapping aligned with preview; preview composites the upper media
-tracks with `src/composite`, and export needs the same plan before transitions,
-camera and overlays match.
+editor pipeline. It is equivalent for straight cuts at speed 1 plus opaque upper
+layers and is a deliberate export slice. It renders the program media track,
+overlays the visible upper media layers and mixes the audio tracks; zoom still
+joins the shared `scene` render plan in the export-polish milestone. Preview
+already consumes the zoom plan: the player resolves the region at the published
+output time and samples `zoom_source_rect` through the same `BUI_raster_image`
+call, one source-rect blit per layer. The shared `scene.track_segments`
+projection keeps the output→source mapping aligned with preview; preview
+composites the upper media tracks with `src/composite`, and export overlays the
+same layer plan through FFmpeg.
 
 ## Headless checks
 

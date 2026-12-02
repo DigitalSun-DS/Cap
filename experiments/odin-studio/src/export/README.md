@@ -65,8 +65,38 @@ chained within FFmpeg's 0.5..2.0 range. Every segment is normalized to 48 kHz
 fltp stereo so `concat` sees a matching layout:
 
 ```text
-[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vout][aout]
+[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vprog][aout]
 ```
+
+The program concat is `[vout]` unchanged when there are no upper layers. Every
+visible media track above the program track projects its own clip list and is
+overlaid in track order (bottom to top), offset to its output time and enabled
+only over its segment span:
+
+```text
+[k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS+<output_start>/TB,
+     scale=W:H:force_original_aspect_ratio=decrease,
+     pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[l<k>]
+[<base>][l<k>]overlay=eof_action=pass:enable='between(t,<start>,<end>)'[vout]
+```
+
+The overlay chain starts at `[vprog]` and the last overlay produces `[vout]`.
+Layer inputs come after the program inputs, so each audio-track input index
+moves by the number of layer segments. A hidden track contributes no layer, and
+a layer wholly covered by opaque layers above it is dropped: preview starts its
+draw at the topmost opaque layer, so the covered layer can never be seen. Every
+media layer is opaque today (`scene.frame_at` sets opacity to 1), so coverage is
+exact. The program track stays as the base even when an upper layer covers it:
+its embedded audio feeds the concat and it fills the gaps where an upper track
+ends early.
+
+Export runs to the longest visible media track, not only to the program's end.
+When an upper track outlasts the program, the base is padded with black
+(`tpad=stop_mode=add:color=black`) and, with no audible audio track, the program
+audio is padded with silence (`apad`) to the same end; the audio mix already
+pads to the total duration. The graph is written beside the staging file and
+passed with `-filter_complex_script`, so its length is not limited by the
+Windows command line (the one-input-per-segment `-i` list still is).
 
 The concat outputs are mapped explicitly. With audible audio tracks, each audio
 clip of those tracks gets its own input after the segments, and the program
@@ -93,14 +123,16 @@ bits-per-pixel target from `CAP_EXPORT_BPP` via
 `ffmpeg.encoder_export_bitrate_args`; audio is AAC at 192k,
 `-movflags +faststart`, and CFR at the first source's fps when known.
 
-`odin test src/export` covers the render plan, the filter graph, `atempo`
-chaining, output duration and rate parsing without FFmpeg, a window, or the
-capture stack.
+`odin test src/export` covers the render plan, the layer projection and opaque
+skip, the filter graph, `atempo` chaining, output duration and rate parsing
+without FFmpeg, a window, or the capture stack.
 
 ## Limitations and risks
 
 - Every clip opens its own input, even when clips share a source. Very long
-  timelines can exceed the Windows command-line length limit.
+  timelines can exceed the Windows command-line length limit; the filter graph
+  itself is a script file. Layer segments are capped at
+  `MAX_PLAN_LAYER_SEGMENTS` (128) with an explicit failure.
 - A source without audio gets a silent AAC segment, so the output always has an
   audio track.
 - Audio shorter than the video trim can still shorten that concat segment; the
@@ -110,8 +142,12 @@ capture stack.
 - A clip end may overrun the reported source duration by up to 50 ms to absorb
   container and frame rounding; larger overruns are rejected.
 - Output is H.264 MP4 with AAC audio (silent for sources without audio). Upper
-  media tracks and zoom regions are not rendered yet; there are no transitions,
-  effects, overlays, or per-clip frame rates.
+  media layers are overlaid in track order; zoom regions are not rendered yet,
+  and there are no transitions, effects, or per-clip frame rates.
+- Each upper layer segment is its own input, so the input count grows with the
+  number of visible tracks and clips. Everything is still decoded, including the
+  program track a fully opaque top layer covers; the program is the base and
+  carries the audio.
 - Audio-track sources must be video sources: `probe_media` reports a file with no
   video stream as an error, so an audio-only source on an audio track fails the
   export instead of being mixed.

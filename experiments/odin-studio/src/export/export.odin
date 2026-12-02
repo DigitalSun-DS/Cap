@@ -14,6 +14,7 @@ import "../child"
 import "../ffmpeg"
 import "../model"
 import "../project_io"
+import "../scene"
 
 SUITE_PATH :: "src/export"
 
@@ -105,24 +106,12 @@ render_controlled :: proc(
 		}
 	}
 
-	for segment, index in plan.segments {
-		if segment.source < 0 || segment.source >= len(sources) {
-			return false, fmt.aprintf(
-				"clip %d references source %d, but there are %d sources",
-				index,
-				segment.source,
-				len(sources),
-			)
-		}
-		if !ffmpeg.is_finite(segment.source_in) || !ffmpeg.is_finite(segment.source_out) {
-			return false, fmt.aprintf("clip %d has a non-finite trim range", index)
-		}
-		if segment.source_in < 0 {
-			return false, fmt.aprintf("clip %d starts before zero", index)
-		}
-		span := segment.source_out - segment.source_in
-		if !ffmpeg.is_finite(span) || span <= 0 {
-			return false, fmt.aprintf("clip %d has a non-positive source span", index)
+	if seg_err := validate_segment_list(plan.segments, sources, "clip"); seg_err != "" {
+		return false, seg_err
+	}
+	for layer in plan.layers {
+		if seg_err := validate_segment_list(layer.segments, sources, "layer clip"); seg_err != "" {
+			return false, seg_err
 		}
 	}
 	for audio, index in plan.audio {
@@ -147,6 +136,11 @@ render_controlled :: proc(
 	defer delete(used)
 	for segment in plan.segments {
 		used[segment.source] = true
+	}
+	for layer in plan.layers {
+		for segment in layer.segments {
+			used[segment.source] = true
+		}
 	}
 	for audio in plan.audio {
 		used[audio.source] = true
@@ -202,25 +196,12 @@ render_controlled :: proc(
 	}
 	plan.audio = plan_audio_heard(plan.audio, resolved[:])
 
-	for segment, index in plan.segments {
-		source := resolved[segment.source]
-		if source.duration > 0 && segment.source_out > source.duration + duration_tolerance {
-			return false, fmt.aprintf(
-				"clip %d ends at %.3f s, beyond source %d's %.3f s",
-				index,
-				segment.source_out,
-				segment.source,
-				source.duration,
-			)
-		}
-		if source.duration > 0 && segment.source_in >= source.duration {
-			return false, fmt.aprintf(
-				"clip %d starts at %.3f s, at or beyond source %d's %.3f s",
-				index,
-				segment.source_in,
-				segment.source,
-				source.duration,
-			)
+	if seg_err := segment_list_duration_error(plan.segments, resolved[:], "clip"); seg_err != "" {
+		return false, seg_err
+	}
+	for layer in plan.layers {
+		if seg_err := segment_list_duration_error(layer.segments, resolved[:], "layer clip"); seg_err != "" {
+			return false, seg_err
 		}
 	}
 	for audio, index in plan.audio {
@@ -266,12 +247,23 @@ render_controlled :: proc(
 	for segment in segments {
 		append(&args, "-i", resolved[segment.source].path)
 	}
+	for layer in plan.layers {
+		for segment in layer.segments {
+			append(&args, "-i", resolved[segment.source].path)
+		}
+	}
 	for audio in plan.audio {
 		append(&args, "-i", resolved[audio.source].path)
 	}
-	append(&args, "-filter_complex", filter)
+	filter_path := fmt.aprintf("%s.filter.txt", staging)
+	defer delete(filter_path)
+	if write_err := os2.write_entire_file(filter_path, transmute([]u8)filter); write_err != nil {
+		return false, fmt.aprintf("could not write the export filter graph: %v", write_err)
+	}
+	defer os.remove(filter_path)
+	append(&args, "-filter_complex_script", filter_path)
 	append(&args, "-map", "[vout]")
-	if plan_mixes_audio(&plan) {
+	if plan_mixes_audio(&plan) || plan_pads_audio(&plan) {
 		append(&args, "-map", "[aoutmix]")
 	} else {
 		append(&args, "-map", "[aout]")
@@ -443,6 +435,141 @@ render_controlled :: proc(
 }
 
 @(private="package")
+plan_layer_segment_count :: proc(plan: ^Render_Plan) -> int {
+	total := 0
+	for layer in plan.layers {
+		total += len(layer.segments)
+	}
+	return total
+}
+
+@(private="package")
+validate_segment_list :: proc(
+	segments: []scene.Segment,
+	sources: []model.Timeline_Source,
+	kind: string,
+) -> string {
+	for segment, index in segments {
+		if err := validate_video_segment(segment, sources, kind, index); err != "" {
+			return err
+		}
+	}
+	return ""
+}
+
+@(private="package")
+segment_list_duration_error :: proc(
+	segments: []scene.Segment,
+	sources: []model.Timeline_Source,
+	kind: string,
+) -> string {
+	for segment, index in segments {
+		if err := segment_duration_error(segment, sources, kind, index); err != "" {
+			return err
+		}
+	}
+	return ""
+}
+
+@(private="package")
+validate_video_segment :: proc(
+	segment: scene.Segment,
+	sources: []model.Timeline_Source,
+	kind: string,
+	index: int,
+) -> string {
+	if segment.source < 0 || segment.source >= len(sources) {
+		return fmt.aprintf(
+			"%s %d references source %d, but there are %d sources",
+			kind,
+			index,
+			segment.source,
+			len(sources),
+		)
+	}
+	if !ffmpeg.is_finite(segment.source_in) || !ffmpeg.is_finite(segment.source_out) {
+		return fmt.aprintf("%s %d has a non-finite trim range", kind, index)
+	}
+	if segment.source_in < 0 {
+		return fmt.aprintf("%s %d starts before zero", kind, index)
+	}
+	span := segment.source_out - segment.source_in
+	if !ffmpeg.is_finite(span) || span <= 0 {
+		return fmt.aprintf("%s %d has a non-positive source span", kind, index)
+	}
+	return ""
+}
+
+@(private="package")
+segment_duration_error :: proc(
+	segment: scene.Segment,
+	sources: []model.Timeline_Source,
+	kind: string,
+	index: int,
+) -> string {
+	source := sources[segment.source]
+	if source.duration > 0 && segment.source_out > source.duration + duration_tolerance {
+		return fmt.aprintf(
+			"%s %d ends at %.3f s, beyond source %d's %.3f s",
+			kind,
+			index,
+			segment.source_out,
+			segment.source,
+			source.duration,
+		)
+	}
+	if source.duration > 0 && segment.source_in >= source.duration {
+		return fmt.aprintf(
+			"%s %d starts at %.3f s, at or beyond source %d's %.3f s",
+			kind,
+			index,
+			segment.source_in,
+			segment.source,
+			source.duration,
+		)
+	}
+	return ""
+}
+
+@(private="package")
+write_video_chain :: proc(
+	builder: ^strings.Builder,
+	input_index: int,
+	segment: scene.Segment,
+	width, height: int,
+	output_start: f64,
+	offset: bool,
+) {
+	speed := segment.speed
+	if !ffmpeg.is_finite(speed) || speed <= 0 {
+		speed = 1
+	}
+	fmt.sbprintf(
+		builder,
+		"[%d:v]trim=start=%.6f:end=%.6f,setpts=",
+		input_index,
+		segment.source_in,
+		segment.source_out,
+	)
+	if speed == 1 {
+		strings.write_string(builder, "PTS-STARTPTS")
+	} else {
+		fmt.sbprintf(builder, "(PTS-STARTPTS)/%.9f", speed)
+	}
+	if offset {
+		fmt.sbprintf(builder, "+%.6f/TB", output_start)
+	}
+	fmt.sbprintf(
+		builder,
+		",scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p",
+		width,
+		height,
+		width,
+		height,
+	)
+}
+
+@(private="package")
 write_filter_graph :: proc(
 	builder: ^strings.Builder,
 	plan: ^Render_Plan,
@@ -458,27 +585,8 @@ write_filter_graph :: proc(
 		if !ffmpeg.is_finite(speed) || speed <= 0 {
 			speed = 1
 		}
-		fmt.sbprintf(
-			builder,
-			"[%d:v]trim=start=%.6f:end=%.6f,setpts=",
-			index,
-			segment.source_in,
-			segment.source_out,
-		)
-		if speed == 1 {
-			strings.write_string(builder, "PTS-STARTPTS")
-		} else {
-			fmt.sbprintf(builder, "(PTS-STARTPTS)/%.9f", speed)
-		}
-		fmt.sbprintf(
-			builder,
-			",scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v%d]",
-			width,
-			height,
-			width,
-			height,
-			index,
-		)
+		write_video_chain(builder, index, segment, width, height, 0, false)
+		fmt.sbprintf(builder, "[v%d]", index)
 
 		strings.write_byte(builder, ';')
 		if sources[segment.source].has_audio {
@@ -507,9 +615,71 @@ write_filter_graph :: proc(
 		fmt.sbprintf(builder, "[v%d]", index)
 		fmt.sbprintf(builder, "[a%d]", index)
 	}
-	fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(segments))
+	overlay_count := plan_layer_segment_count(plan)
+	program_end := segments[len(segments) - 1].output_end
+	pad_duration := max(plan.total_duration - program_end, 0)
+	if overlay_count == 0 {
+		fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(segments))
+	} else {
+		fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vprog][aout]", len(segments))
+	}
+
+	base_label := "vprog"
+	if overlay_count > 0 && pad_duration > SPAN_EPSILON {
+		// An upper layer may outlast the program track; preview shows black
+		// underneath it, never a frozen program frame.
+		fmt.sbprintf(
+			builder,
+			";[vprog]tpad=stop_mode=add:stop_duration=%.6f:color=black[vbase]",
+			pad_duration,
+		)
+		base_label = "vbase"
+	}
+
+	overlay_index := 0
+	for layer in plan.layers {
+		for segment in layer.segments {
+			strings.write_byte(builder, ';')
+			write_video_chain(
+				builder,
+				len(segments) + overlay_index,
+				segment,
+				width,
+				height,
+				segment.output_start,
+				true,
+			)
+			fmt.sbprintf(builder, "[l%d]", overlay_index)
+			if overlay_index == 0 {
+				fmt.sbprintf(builder, ";[%s]", base_label)
+			} else {
+				fmt.sbprintf(builder, ";[vlay%d]", overlay_index - 1)
+			}
+			fmt.sbprintf(
+				builder,
+				"[l%d]overlay=eof_action=pass:enable='between(t,%.6f,%.6f)'",
+				overlay_index,
+				segment.output_start,
+				segment.output_end,
+			)
+			if overlay_index == overlay_count - 1 {
+				strings.write_string(builder, "[vout]")
+			} else {
+				fmt.sbprintf(builder, "[vlay%d]", overlay_index)
+			}
+			overlay_index += 1
+		}
+	}
 
 	if !plan_mixes_audio(plan) {
+		if plan_pads_audio(plan) {
+			fmt.sbprintf(
+				builder,
+				";[aout]apad=whole_dur=%.6f,atrim=0:%.6f[aoutmix]",
+				plan.total_duration,
+				plan.total_duration,
+			)
+		}
 		return
 	}
 
@@ -517,7 +687,7 @@ write_filter_graph :: proc(
 		fmt.sbprintf(
 			builder,
 			";[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
-			len(segments) + index,
+			len(segments) + overlay_count + index,
 			audio.source_in,
 			audio.source_out,
 		)

@@ -133,6 +133,28 @@ test_drops_floor_tolerates_startup_noise :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_cpu_floor_absorbs_process_clock_quanta :: proc(t: ^testing.T) {
+	baseline_case := make_record("export", "app")
+	add_metric(&baseline_case, "cpu_s", 0.015625, 0.015625, 0.015625, 3)
+
+	quantum_noise := make_record("export", "app")
+	add_metric(&quantum_noise, "cpu_s", 0.046875, 0.046875, 0.046875, 3)
+	noise_report := compare([]Case_Record{quantum_noise}, baseline_for(baseline_case), {tolerance_pct = 10, tail_tolerance_pct = 10, strict = true})
+	noise_verdict, noise_found := find_verdict(noise_report, "cpu_s")
+	testing.expect(t, noise_found, "the cpu rise is compared")
+	testing.expect_value(t, noise_verdict.status, Verdict_Status.Ok)
+	testing.expect(t, !noise_report.failed, "two extra clock quanta stay inside the floor")
+
+	real_rise := make_record("export", "app")
+	add_metric(&real_rise, "cpu_s", 0.078125, 0.078125, 0.078125, 3)
+	rise_report := compare([]Case_Record{real_rise}, baseline_for(baseline_case), {tolerance_pct = 10, tail_tolerance_pct = 10, strict = true})
+	rise_verdict, rise_found := find_verdict(rise_report, "cpu_s")
+	testing.expect(t, rise_found, "the larger cpu rise is compared")
+	testing.expect_value(t, rise_verdict.status, Verdict_Status.Regressed)
+	testing.expect(t, rise_report.failed, "a real cpu rise still fails")
+}
+
+@(test)
 test_negative_quality_metric_uses_its_floor :: proc(t: ^testing.T) {
 	baseline_case := make_record("export", "app")
 	add_metric(&baseline_case, "audio_db", -24, -24.5, -23.5, 3)
@@ -473,4 +495,9 @@ test_benchmark_metric_specs :: proc(t: ^testing.T) {
 	cut_gap, cut_gap_found := metric_spec("cut_gap_ms")
 	testing.expect(t, cut_gap_found, "cut_gap_ms has a spec")
 	testing.expect_value(t, cut_gap.floor, 10.0)
+
+	cpu, cpu_found := metric_spec("cpu_s")
+	testing.expect(t, cpu_found, "cpu_s has a spec")
+	testing.expect_value(t, cpu.scale, Metric_Scale.Percent)
+	testing.expect_value(t, cpu.floor, 0.05)
 }

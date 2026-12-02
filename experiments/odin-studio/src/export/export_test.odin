@@ -144,7 +144,8 @@ test_plan_takes_segments_from_the_program_track :: proc(t: ^testing.T) {
 	testing.expect_value(t, plan.program_track, 0)
 	testing.expect_value(t, len(plan.segments), 1)
 	expect_rate(t, plan.segments[0].source_out, 2.0, "program clip end")
-	expect_rate(t, plan.total_duration, 2.0, "plan duration")
+	expect_rate(t, plan.total_duration, 4.0, "plan reaches the longest visible track")
+	testing.expect(t, plan_pads_audio(&plan), "the program audio is padded to the upper layer's end")
 }
 
 @(test)
@@ -197,6 +198,263 @@ test_plan_audio_skips_unheard_tracks :: proc(t: ^testing.T) {
 	heard_only := plan_audio_heard(plan.audio, timeline.sources[:])
 	testing.expect_value(t, len(heard_only), 1)
 	expect_rate(t, f64(heard_only[0].gain), 0.75, "only the audible track is mixed")
+}
+
+@(test)
+test_plan_layers_project_tracks_above_the_program :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 1, 0, 4, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.layers), 1)
+	testing.expect_value(t, plan.layers[0].track, 1)
+	testing.expect_value(t, len(plan.layers[0].segments), 1)
+	expect_rate(t, plan.layers[0].segments[0].output_end, 4.0, "layer clip end")
+	testing.expect(t, plan_has_layers(&plan), "the plan reports its layers")
+}
+
+@(test)
+test_plan_layers_skip_a_fully_covered_layer :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	middle := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(middle, 0, 0, 2, 1)
+	top := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(top, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.layers), 1)
+	testing.expect_value(t, plan.layers[0].track, 2)
+}
+
+@(test)
+test_plan_layers_keep_a_partially_covered_layer :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 4, 1)
+	middle := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(middle, 0, 0, 4, 1)
+	top := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(top, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.layers), 2)
+	testing.expect_value(t, plan.layers[0].track, 1)
+	testing.expect_value(t, plan.layers[1].track, 2)
+}
+
+@(test)
+test_plan_layers_skip_hidden_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 2, 1)
+	upper.hidden = true
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.layers), 0)
+	testing.expect(t, !plan_has_layers(&plan), "a hidden track is not a layer")
+}
+
+@(test)
+test_spans_cover_merges_adjacent_ranges :: proc(t: ^testing.T) {
+	spans := []Span{{start = 0, end = 1}, {start = 1, end = 2}}
+	testing.expect(t, spans_cover(spans, 0, 2), "adjacent spans cover the whole range")
+	testing.expect(t, spans_cover(spans, 0.5, 1.5), "a range inside the union is covered")
+	testing.expect(t, !spans_cover(spans, 0.5, 2.5), "a range beyond the union is not covered")
+	testing.expect(t, !spans_cover(spans, 2, 3), "an uncovered range is rejected")
+}
+
+@(test)
+test_layer_clip_validation_messages :: proc(t: ^testing.T) {
+	sources := []model.Timeline_Source{{path = "a.mp4", duration = 10}}
+	out_of_range := scene.Segment{source = 3, source_in = 0, source_out = 1, speed = 1}
+	range_err := validate_video_segment(out_of_range, sources, "layer clip", 2)
+	testing.expect(t, strings.contains(range_err, "layer clip 2 references source 3"), "the layer error names the clip and source")
+	delete(range_err)
+
+	negative := scene.Segment{source = 0, source_in = -1, source_out = 1, speed = 1}
+	negative_err := validate_video_segment(negative, sources, "layer clip", 0)
+	testing.expect(t, strings.contains(negative_err, "layer clip 0 starts before zero"), "a negative trim fails")
+	delete(negative_err)
+
+	empty := scene.Segment{source = 0, source_in = 1, source_out = 1, speed = 1}
+	empty_err := validate_video_segment(empty, sources, "layer clip", 1)
+	testing.expect(t, strings.contains(empty_err, "layer clip 1 has a non-positive source span"), "an empty trim fails")
+	delete(empty_err)
+
+	overrun := scene.Segment{source = 0, source_in = 0, source_out = 30, speed = 1}
+	overrun_err := segment_duration_error(overrun, sources, "layer clip", 4)
+	testing.expect(t, strings.contains(overrun_err, "layer clip 4 ends at 30.000 s"), "an overrun names the layer clip")
+	delete(overrun_err)
+}
+
+@(test)
+test_filter_graph_overlays_upper_layers :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 1, 0, 1, 1)
+	_ = model.track_add_clip(upper, 1, 1, 2, 1)
+	music := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(music, 0, 0, 2, 1)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "concat=n=1:v=1:a=1[vprog][aout]"), "the program concat feeds the overlay")
+	testing.expect(t, strings.contains(graph, "[1:v]trim=start=0.000000:end=1.000000,setpts=PTS-STARTPTS+0.000000/TB"), "the first layer clip starts at output zero")
+	testing.expect(t, strings.contains(graph, "[2:v]trim=start=1.000000:end=2.000000,setpts=PTS-STARTPTS+1.000000/TB"), "the second layer clip is shifted to its output time")
+	testing.expect(t, strings.contains(graph, ";[vprog][l0]overlay=eof_action=pass:enable='between(t,0.000000,1.000000)'[vlay0]"), "the first overlay enables over its span")
+	testing.expect(t, strings.contains(graph, ";[vlay0][l1]overlay=eof_action=pass:enable='between(t,1.000000,2.000000)'[vout]"), "the last overlay closes the chain")
+	testing.expect(t, strings.contains(graph, ";[3:a]atrim=start=0.000000:end=2.000000"), "the audio input index follows the layer inputs")
+}
+
+@(test)
+test_plan_skips_an_empty_visible_track :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	_ = model.timeline_add_track(&timeline, .Media)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "an empty visible track does not fail the plan")
+	testing.expect_value(t, len(plan.layers), 1)
+	testing.expect_value(t, plan.layers[0].track, 2)
+}
+
+@(test)
+test_plan_chooses_the_first_track_with_clips :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_track(&timeline, .Media)
+	second := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(second, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, plan.program_track, 1)
+	expect_rate(t, plan.total_duration, 2.0, "the empty track adds no duration")
+}
+
+@(test)
+test_filter_graph_overlays_use_the_layer_speed :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 1, 1)
+	_ = model.track_add_clip(upper, 0, 0, 2, 2)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "[2:v]trim=start=0.000000:end=2.000000,setpts=(PTS-STARTPTS)/2.000000000+1.000000/TB"), "a sped-up layer clip retimes before it is offset to its output start")
+	testing.expect(t, strings.contains(graph, "enable='between(t,1.000000,2.000000)'"), "the enabled span follows the retimed clip")
+}
+
+@(test)
+test_filter_graph_pads_for_a_long_upper_layer :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 4, 1)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "tpad=stop_mode=add:stop_duration=2.000000:color=black[vbase]"), "the program base is padded with black to the upper layer's end")
+	testing.expect(t, strings.contains(graph, ";[vbase][l0]overlay="), "the overlay chain starts from the padded base")
+	testing.expect(t, strings.contains(graph, ";[aout]apad=whole_dur=4.000000,atrim=0:4.000000[aoutmix]"), "the program audio is padded to the same duration")
+}
+
+@(test)
+test_plan_rejects_an_invalid_upper_track :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 7, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, !ok, "a visible upper track with an invalid clip fails the plan")
+	testing.expect_value(t, len(plan.layers), 0)
+}
+
+@(test)
+test_plan_excludes_a_hidden_track_from_the_duration :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	hidden := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(hidden, 0, 0, 4, 1)
+	hidden.hidden = true
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	expect_rate(t, plan.total_duration, 2.0, "a hidden track does not extend the export")
+	testing.expect_value(t, len(plan.layers), 0)
+}
+
+@(test)
+test_plan_uses_the_first_visible_media_track :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	hidden := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(hidden, 0, 0, 2, 1)
+	hidden.hidden = true
+	visible := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(visible, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, plan.program_track, 1)
 }
 
 @(test)

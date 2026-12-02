@@ -121,8 +121,9 @@ Consequences:
   resolves the cursor cluster into `{scale, centre, viewport}`. The timeline
   draws a zoom lane with create/drag/amount/instant controls, and preview draws
   every layer through the resolved source crop. Export now renders the program
-  media track through a pure render plan and mixes every unmuted audio track;
-  upper layers and zoom are the next slices. Item 1.75 is done too: the pool has
+  media track through a pure render plan, overlays the visible upper media
+  layers in track order and mixes every unmuted audio track; zoom is the next
+  slice. Item 1.75 is done too: the pool has
   per-slot generations, UI-thread texture retirement, one program selector,
   idle release and a bounded retry; `composite-pool` gates real decoders, the
   opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
@@ -157,15 +158,19 @@ rows, `render`, the `player-multi` two-media-track composite and
   the timeline draws every lane, clips move between media tracks, and preview
   composites the visible upper media tracks with a bounded two-reader pool;
   preview, trim/split/delete and playback still edit the active media track
-  only. Export renders the program (first) media track and mixes every unmuted
-  audio track at its gain; upper media layers are not composited in export.
+  only. Export renders the first visible media track as the program, overlays
+  the visible upper media layers in track order and mixes every unmuted audio
+  track at its gain; a layer fully covered by a higher opaque layer is dropped,
+  and the export runs to the longest visible media track with black/silence
+  underneath an upper layer that outlasts the program. Zoom is not composited
+  in export.
 - No zoom or transition rendering in export. Cursor samples and clicks are
   recorded beside a recording and stored per project source. Zoom regions
   persist in the project, `scene` resolves the cursor-followed
   `{scale, centre, viewport}`, the zoom lane creates and edits regions, and
   preview draws the resolved crop as one GPU source-rect blit. Export renders
-  the program media track and mixes the audio tracks, but does not consume the
-  zoom or layer plan yet; transitions have no model at all.
+  the program media track and the upper layers and mixes the audio tracks, but
+  does not consume the zoom plan yet; transitions have no model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -633,12 +638,74 @@ them on an active desktop.
   misplaced clips (`audio_db` only proves the sum) — give it a leading silent
   clip and a second clip at a non-zero start; the mix has no limiter, matching
   preview.
-- Next in this item: upper media layers as `overlay` over the program concat
-  (offset inputs by output start, opaque-layer skip), then zoom. Zoom needs a
-  measured prototype: `crop`+`scale` with a per-frame rect table
-  (`sendcmd`) reproduces the preview source-rect blit exactly, while `zoompan`
-  cannot express the cluster interpolation. Land the layer plan first so both
-  share one output-time model.
+#### Slice B — done (upper media layers)
+
+- Done: **the layer plan.** `export.Layer_Segments` pairs a track index with its
+  `scene.track_segments` projection, and `Render_Plan.layers` holds every visible
+  media track above the program track bottom-to-top. A hidden track contributes
+  no layer. `layer_covered` over `spans_cover` drops a layer whose whole span is
+  covered by opaque layers above it, matching preview's topmost-opaque draw rule
+  (every media layer is opaque today). The program track stays the base: its
+  embedded audio feeds the concat and it fills gaps where an upper track ends
+  early.
+- Done: **the overlay graph.** Layer segments get their own inputs after the
+  program inputs; each is trimmed, retimed to
+  `PTS-STARTPTS+<output_start>/TB` (speed included), scaled and padded like the
+  program, and overlaid with
+  `eof_action=pass:enable='between(t,<start>,<end>)'`. The chain starts at
+  `[vprog]` and the last overlay emits `[vout]`; the audio input indices shift by
+  the layer segment count. With no layers the frozen straight-cut graph string is
+  unchanged. Layer segment sources take part in validation, probing and the
+  `used` set.
+- Done: **`export-multi` gates the overlay.** `export_truth` samples
+  `scene.top_layer` instead of the program track, so the row's existing
+  `rmse_src=0.05` gate now proves the rendered picture is Video 2; the old
+  program-only render would fail it. Measured: `rmse_src=0.003`, `ab_diff=0.013`,
+  `out_luma=0.412`, `duration_s=2`, `audio_db=-17.072`, wall 0.68 s. Video 2
+  covers Video 1 for the whole fixture, so the row proves the full-length top
+  overlay, not partial spans or the covered-layer skip; the tier-0 graph tests
+  cover those.
+- Done: **review follow-ups.** Export now runs to the longest visible media
+  track, not the program's end: the base is padded with black (`tpad`) and the
+  program audio with silence (`apad`) when an upper track outlasts it, so a
+  long upper layer is not clipped and `export_truth` samples the same duration.
+  The program is the first visible media track (preview's program layer), a
+  visible upper track that cannot project every clip fails the plan instead of
+  vanishing, and layer segments are capped at `MAX_PLAN_LAYER_SEGMENTS` (128).
+  The filter graph is written beside the staging file and passed with
+  `-filter_complex_script`, so its length is no longer bounded by the Windows
+  command line (the `-i` list still is). The program and layer video chains and
+  the two validation loops share one helper each.
+- Done: tier-0 tests cover layer order and projection, a fully covered layer
+  dropped, a partially covered layer kept, hidden tracks, the span-union cover,
+  the overlay graph's start offsets and speed, the audio input index after the
+  layer inputs, and the unchanged straight-cut string.
+- Done: **benchmark hygiene.** `cpu_s` gained a 0.05 s absolute floor. Windows
+  reports process CPU in 15.625 ms quanta, so the single-track export moved
+  between 1 and 3 quanta with identical output; the floor absorbs quantum noise
+  and `src/bench_report` pins the spec, a 2-quantum rise as ok and a 4-quantum
+  rise as regressed. Export `wall_s` and `export_seconds` remain the real gates.
+- Validation: `odin test src/export` 27/27; `odin test tools/test-all
+  -all-packages` 740/740; `check.ps1 -Tier 0` PASS (both vet lanes);
+  `check.ps1 -Only "export,export-cut,export-multi,export-ui"` PASS
+  (`export`/`export-cut` unchanged at `rmse_src=0.006`, `ab_diff` 0.255/0.579,
+  `audio_db` -24.1); `check.ps1 -Tier 1 -Headless` PASS (13 rows);
+  `bench.ps1 -Case "export,export-cut" -Repeat 3` PASS (wall 0.759/0.757 s,
+  +1.9%/-10.5%).
+- Remaining: **zoom export (next slice).** `docs/performance.md` records the
+  measured prototype: per-frame `crop@z` `x`/`y` via `sendcmd` (or `t`
+  expressions) reproduces the preview rect, but `crop` `w`/`h` silently
+  truncates the output when changed mid-stream, so the animated amount cannot be
+  a crop table. `zoompan` is the cheapest animated path but cannot read the
+  `zoom_at` spring; `scale=eval=frame` plus a constant-size crop matches the
+  geometry and needs a 1080p cost measurement before it is chosen over a chunked
+  constant-viewport graph. Keep the straight-cut fast path when there is no
+  effect. The program base is decoded even when a fully opaque top layer covers
+  it; skipping it is a later decode-input optimization.
+- Remaining: a real-media row for the new paths the tier-0 tests alone cover: an
+  upper layer that outlasts the program (the black/silence padding) and a
+  three-media-track project with a covered middle layer. The current
+  `export-multi` fixture is full-length and single-layer.
 
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.
