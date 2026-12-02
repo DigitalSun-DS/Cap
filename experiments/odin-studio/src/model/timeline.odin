@@ -736,6 +736,9 @@ track_copy :: proc(destination: ^Timeline_Track, source: ^Timeline_Track) {
 }
 
 timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
+	if destination == source {
+		return
+	}
 	timeline_clear(destination)
 	for item in source.sources {
 		append(

@@ -468,12 +468,21 @@ showed a windowed row passing over a frozen layer.
 
 #### Slice D — document safety
 
-- `history` snapshots the whole document through `timeline_copy`: sources,
-  cursor data and mic/system paths are not covered today, so a future
-  source-referencing effect would escape undo silently.
-- `Timeline_Source.audio_state: Unknown | Present | Absent` replaces the
+- Done: `history` snapshots the whole document. `Snapshot` owns one
+  `model.Timeline` copied by `timeline_copy` and applied by move, so sources,
+  cursor samples/clicks, mic/system metadata, track flags and zoom regions all
+  survive undo/redo; the per-field `Snapshot_Track` list is gone, so a new
+  document field can no longer escape a snapshot. `timeline_copy` is alias-safe
+  (copying a timeline into itself keeps it). History is cleared on open through
+  `editor_unload`/`editor_reset`, so an undo never crosses documents.
+- Next: `Timeline_Source.audio_state: Unknown | Present | Absent` replaces the
   `has_audio` bool that doubles as "not probed"; export needs a second probe
   because of it.
+
+Validation (Slice D): `odin test src/history` 13/13, `odin test src/model`
+46/46, `odin test tools/test-all -all-packages` 750/750, `check.ps1 -Tier 0`
+PASS (both vet lanes), `check.ps1 -Only commands` PASS (`undo_clips=2`,
+`undo_depth=1`, `zoom_undo_end=16.875`, `zoom_regions=1`).
 - `timeline_validate(timeline) -> []Error` called by load, save and tests, so a
   hand-written scenario fixture fails instead of resolving to surprising output.
 

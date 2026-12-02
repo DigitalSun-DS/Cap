@@ -1019,3 +1019,20 @@ test_project_round_trip_after_clip_move :: proc(t: ^testing.T) {
 	expect_near(t, track_duration(&loaded.tracks[1]), 4 + 3, "the destination track duration persists")
 	expect_near(t, timeline_duration(&loaded), 7, "the moved order sets the project duration")
 }
+
+@(test)
+test_copying_a_timeline_into_itself_keeps_it :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, false)
+	_ = timeline_add_track(&timeline, .Media, "Main")
+	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 4, 1, "alpha")
+
+	timeline_copy(&timeline, &timeline)
+
+	expect_equal(t, len(timeline.sources), 1, "a self copy keeps the sources")
+	expect_equal(t, len(timeline.tracks), 1, "a self copy keeps the tracks")
+	expect_equal(t, len(timeline.tracks[0].clips), 1, "a self copy keeps the clips")
+	testing.expect(t, timeline.sources[0].path == "a.mp4", "the source path survives")
+	testing.expect(t, timeline.tracks[0].clips[0].name == "alpha", "the clip name survives")
+}

@@ -1,26 +1,13 @@
 package history
 
-import "core:strings"
-
 import "../model"
 
 SUITE_PATH :: "src/history"
 
 MAX_SNAPSHOTS :: 64
 
-Snapshot_Track :: struct {
-	name:   string,
-	kind:   model.Track_Kind,
-	clips:  []model.Timeline_Clip,
-	muted:  bool,
-	hidden: bool,
-	locked: bool,
-	gain:   f32,
-}
-
 Snapshot :: struct {
-	tracks:       []Snapshot_Track,
-	zoom_regions: []model.Zoom_Region,
+	timeline: model.Timeline,
 }
 
 Stack :: struct {
@@ -29,72 +16,19 @@ Stack :: struct {
 }
 
 take :: proc(timeline: ^model.Timeline) -> Snapshot {
-	snapshot := Snapshot {
-		tracks = make([]Snapshot_Track, len(timeline.tracks)),
-		zoom_regions = make([]model.Zoom_Region, len(timeline.zoom_regions)),
-	}
-	copy(snapshot.zoom_regions, timeline.zoom_regions[:])
-	for &track, track_index in timeline.tracks {
-		captured := &snapshot.tracks[track_index]
-		captured.name = strings.clone(track.name)
-		captured.kind = track.kind
-		captured.muted = track.muted
-		captured.hidden = track.hidden
-		captured.locked = track.locked
-		captured.gain = track.gain
-		captured.clips = make([]model.Timeline_Clip, len(track.clips))
-		for clip, clip_index in track.clips {
-			captured.clips[clip_index] = clip
-			captured.clips[clip_index].name = strings.clone(clip.name)
-		}
-	}
+	snapshot: Snapshot
+	model.timeline_copy(&snapshot.timeline, timeline)
 	return snapshot
 }
 
 free :: proc(snapshot: ^Snapshot) {
-	for &track in snapshot.tracks {
-		for clip in track.clips {
-			delete(clip.name)
-		}
-		delete(track.clips)
-		delete(track.name)
-	}
-	delete(snapshot.tracks)
-	delete(snapshot.zoom_regions)
-	snapshot^ = {}
+	model.timeline_clear(&snapshot.timeline)
 }
 
 apply :: proc(snapshot: ^Snapshot, timeline: ^model.Timeline) {
-	for &track in timeline.tracks {
-		for clip in track.clips {
-			delete(clip.name)
-		}
-		delete(track.clips)
-		delete(track.name)
-	}
-	delete(timeline.tracks)
-	timeline.tracks = nil
-	for &captured in snapshot.tracks {
-		track := model.Timeline_Track {
-			name   = captured.name,
-			kind   = captured.kind,
-			muted  = captured.muted,
-			hidden = captured.hidden,
-			locked = captured.locked,
-			gain   = captured.gain,
-		}
-		for clip in captured.clips {
-			append(&track.clips, clip)
-		}
-		delete(captured.clips)
-		append(&timeline.tracks, track)
-	}
-	delete(timeline.zoom_regions)
-	timeline.zoom_regions = nil
-	append(&timeline.zoom_regions, ..snapshot.zoom_regions)
-	delete(snapshot.tracks)
-	delete(snapshot.zoom_regions)
-	snapshot^ = {}
+	model.timeline_clear(timeline)
+	timeline^ = snapshot.timeline
+	snapshot.timeline = {}
 }
 
 stack_init :: proc(limit := MAX_SNAPSHOTS) -> Stack {

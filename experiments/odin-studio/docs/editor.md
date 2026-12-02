@@ -132,8 +132,10 @@ a plain running sum.
   be deleted while the project still has another clip; deleting the project's
   last clip is rejected.
 - **Undo / redo**: `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` or the buttons.
-  Snapshots contain every track with its clip list, name and mute/hidden/lock/
-  gain state, capped at 64 entries, and live in `src/history` (`Stack`). An edit
+  Snapshots contain the whole document - every source with its mic/system
+  metadata and cursor track, every track with its clip list, name and mute/
+  hidden/lock/gain state, and the zoom regions - capped at 64 entries, and live
+  in `src/history` (`Stack`). An edit
   pushes its snapshot at pointer-down and clears redo only when the edit
   commits; a cancelled trim or a rejected split drops the snapshot and keeps
   redo. Playhead and selection are not restored; they are clamped to the new

@@ -92,7 +92,7 @@ editor
   BKVideo per source        metadata only (duration/size)
   timeline custom node      ruler, clip bars, trim handles, playhead
   Thumb_Set per source      background JPEG filmstrip
-  undo/redo                 clip-list snapshots
+  undo/redo                 whole-document snapshots
 ```
 
 `editor_player_layer`, `editor_show_time` and `editor_scrub_to` consume
@@ -410,7 +410,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
-| `history` | undo/redo snapshots over every track and the timeline zoom regions |
+| `history` | undo/redo snapshots of the whole document via `model.timeline_copy` |
 | `job` | background job lifecycle and autosave policy |
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
