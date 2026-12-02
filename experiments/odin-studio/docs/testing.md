@@ -396,9 +396,10 @@ agent has to interpret from `calls`.
    source path to that case.
 8. If it needs media, add the fixture to `scripts/fixtures.ps1` and the manifest,
    then regenerate with `scripts/fixtures.ps1 -UpdateManifest`.
-9. If it renders a scene, add the scene to `src/render_test.odin`, record the
-   golden with `check.ps1 -Only render -UpdateGoldens`, and add its `_pct` and
-   `_max_delta` gates to the `render` config.
+9. If it renders a scene, add the scene to `src/render_test.odin` and record the
+   golden with `check.ps1 -Only render -UpdateGoldens`. The row reports
+   `<scene>_pct` and `<scene>_max_delta`; `render_check.evaluate` owns the shared
+   limits and fails the row, so a new scene needs no gate row.
 
 A new case edits no scheduler: `src/suite` and `check.ps1` both read the
 registry, and a `variant_of` row reuses its base runner.
@@ -523,9 +524,11 @@ desktop or media. It sets a fixed source/device list and a synthetic two-clip
 timeline, then compares five scenes (`empty`, `timeline`, `zoom`, `trim`,
 `tracks`) with `goldens/render/*.png`; `tracks` adds a second media lane and an
 audio lane to check the multi-lane headers and drop layout. Each scene reports
-`<scene>_pct` and `<scene>_max_delta`;
-the default gates allow 0.35 % changed pixels and a 128 channel delta, which
-absorbs font and rounding noise but fails a layout or colour change.
+`<scene>_pct` and `<scene>_max_delta`; the limits live once in `render_check`
+(0.35 % changed pixels and a 128 channel delta above a tolerance of 8), and
+`evaluate` fails the row itself, which absorbs font and rounding noise but fails
+a layout or colour change. The row carries no gate numbers, so a deliberate
+limit change edits one package and its tests.
 
 A failure writes `render-<scene>.png` and `render-<scene>-diff.png` under the
 case directory and names both paths in the result detail. A missing baseline

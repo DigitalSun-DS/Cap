@@ -136,3 +136,52 @@ test_diff_image_marks_only_changed_pixels :: proc(t: ^testing.T) {
 	testing.expect(t, pixels[8] == 255 && pixels[9] == 0 && pixels[10] == 0 && pixels[11] == 255, "a changed pixel is red")
 	testing.expect(t, pixels[12] == 24 && pixels[13] == 24 && pixels[14] == 24 && pixels[15] == 255, "a pixel at the tolerance is unchanged")
 }
+
+@(test)
+test_evaluate_passes_identical_buffers :: proc(t: ^testing.T) {
+	pixels := []u8{
+		10, 20, 30, 255,
+		40, 50, 60, 255,
+	}
+	verdict := evaluate(pixels, pixels, 2, 1)
+	testing.expect(t, verdict.ok, "equal buffers compare")
+	testing.expect(t, verdict.pass, "an identical image passes")
+	testing.expect(t, verdict.diff.changed_pct == 0, "nothing changed")
+}
+
+@(test)
+test_evaluate_fails_a_pixel_fraction_over_the_limit :: proc(t: ^testing.T) {
+	baseline := []u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+	actual := []u8{246, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+	verdict := evaluate(baseline, actual, 4, 1)
+	testing.expect(t, verdict.ok, "the buffers compare")
+	testing.expect(t, verdict.diff.changed_pct == 25, "one of four pixels changed")
+	testing.expect(t, verdict.diff.max_delta == 9, "the delta is under the channel limit")
+	testing.expect(t, !verdict.pass, "a quarter of the image is over the pixel limit")
+}
+
+@(test)
+test_evaluate_fails_a_delta_over_the_limit_below_the_pixel_limit :: proc(t: ^testing.T) {
+	width := 300
+	baseline := make([]u8, width * CHANNELS)
+	actual := make([]u8, width * CHANNELS)
+	defer delete(baseline)
+	defer delete(actual)
+	for index in 0 ..< width {
+		baseline[index * CHANNELS + 3] = 255
+		actual[index * CHANNELS + 3] = 255
+	}
+	actual[0] = 200
+	verdict := evaluate(baseline, actual, width, 1)
+	testing.expect(t, verdict.ok, "the buffers compare")
+	testing.expect(t, verdict.diff.changed_pct < PCT_LIMIT, "one pixel in 300 is under the pixel limit")
+	testing.expect(t, verdict.diff.max_delta == 200, "the channel delta is reported")
+	testing.expect(t, !verdict.pass, "a single large delta still fails")
+}
+
+@(test)
+test_evaluate_rejects_mismatched_buffers :: proc(t: ^testing.T) {
+	verdict := evaluate(nil, nil, 2, 2)
+	testing.expect(t, !verdict.ok, "missing buffers compare false")
+	testing.expect(t, !verdict.pass, "a rejected comparison never passes")
+}

@@ -590,3 +590,77 @@ test_shutdown_releases_the_reader :: proc(t: ^testing.T) {
 	_, ok := layer(&service, 1)
 	testing.expect(t, !ok, "no frame survives shutdown")
 }
+
+@(test)
+test_draw_plan_starts_at_the_top_opaque_layer :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(2, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the upper layer decodes")
+
+	frame := scene.Frame{count = 2}
+	frame.layers[0] = scene.Layer{track = 1, opacity = 1}
+	frame.layers[1] = scene.Layer{track = 2, opacity = 1}
+
+	draws: [scene.MAX_LAYERS]Draw
+	count, ok := draw_plan(&service, frame, 1, &draws)
+	testing.expect(t, ok, "the frame resolves")
+	testing.expect(t, count == 1, "an opaque top layer hides the program")
+	testing.expect(t, draws[0].layer.track == 2 && !draws[0].program, "the top layer is the draw")
+	testing.expect(t, draws[0].decoded.texture != nil, "the draw carries the pooled frame")
+
+	frame.layers[1].opacity = 0.5
+	count, ok = draw_plan(&service, frame, 1, &draws)
+	testing.expect(t, ok, "the translucent frame resolves")
+	testing.expect(t, count == 2, "a translucent layer keeps everything under it")
+	testing.expect(t, draws[0].program && draws[0].layer.track == 1, "the program comes first")
+	testing.expect(t, !draws[1].program && draws[1].layer.track == 2, "the pooled layer comes last")
+}
+
+@(test)
+test_draw_plan_skips_a_layer_without_a_pooled_frame :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	frame := scene.Frame{count = 2}
+	frame.layers[0] = scene.Layer{track = 1, opacity = 1}
+	frame.layers[1] = scene.Layer{track = 2, opacity = 1}
+
+	draws: [scene.MAX_LAYERS]Draw
+	count, ok := draw_plan(&service, frame, 1, &draws)
+	testing.expect(t, ok, "the program layer still resolves")
+	testing.expect(t, count == 1, "a layer that never published a frame is skipped")
+	testing.expect(t, draws[0].program && draws[0].layer.track == 1, "no picture is drawn for the upper layer")
+}
+
+@(test)
+test_draw_plan_draws_the_top_without_a_program :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(2, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the only layer decodes")
+
+	frame := scene.Frame{count = 1}
+	frame.layers[0] = scene.Layer{track = 2, opacity = 1}
+
+	draws: [scene.MAX_LAYERS]Draw
+	count, ok := draw_plan(&service, frame, -1, &draws)
+	testing.expect(t, ok, "a frame with no program still resolves")
+	testing.expect(t, count == 1, "the pooled layer is the draw")
+	testing.expect(t, !draws[0].program && draws[0].layer.track == 2, "no layer is labelled as the program")
+	testing.expect(t, draws[0].decoded.texture != nil, "the draw carries the pooled frame")
+
+	count, ok = draw_plan(&service, scene.Frame{}, 0, &draws)
+	testing.expect(t, !ok && count == 0, "an empty frame has no draw")
+}

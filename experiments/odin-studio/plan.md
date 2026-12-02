@@ -114,7 +114,8 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4, export polish.** Item 3 is done: capture, auto regions, the
+- **Next: item 1.6, the testability boundary, then item 4 export polish.** Item
+  3 is done: capture, auto regions, the
   anchor resolver, the zoom lane editor surface and the preview draw. Every
   recording saves timestamped cursor samples and clicks beside the video,
   projects carry them per source, `scene` can generate Cap's click regions and
@@ -343,12 +344,13 @@ do not roll straight into item 3 before it lands.
 
 #### Slice C — done (polish)
 
-- Done: **opaque-layer skip.** `player_draw_plan` resolves the draw list bottom
+- Done: **opaque-layer skip.** `composite.draw_plan` (then
+  `player_draw_plan`) resolves the draw list bottom
   to top and starts at the topmost fully opaque drawable layer, so a stack of
   opacity-1 layers is one full-frame blit; `layer_draws` counts the composed
   draws, not the plan. A translucent top layer still draws the pair.
 - Done: **one probe per layer.** The old draw pass probed `composite.layer`
-  twice (once to decide a picture exists, once to draw). `player_draw_plan`
+  twice (once to decide a picture exists, once to draw). `composite.draw_plan`
   probes each non-program layer once and returns the resolved list.
 - Done: **tested without a window.** `composite-pool` runs the same plan over
   its two real layer frames: `opaque_draws=1` and `translucent_draws=2`.
@@ -424,6 +426,71 @@ package-main-wide edit.
 
 Done: the foundations above are checked in and the first item-2 slice can be
 written, tested and checked without a package-main-wide edit.
+
+### 1.6 Testability boundary (in progress, before item 4)
+
+Goal: every decision that is not an adapter runs in a package with `@(test)`,
+and the document plus its edit composition can be driven end to end without
+BUI. The 2026-12-01 review found the document is pure metadata (verified by the
+aggregate purity scan) but `package main` is ~8,100 lines with zero `@(test)`
+procs: the *order* of edit/transport/draw operations is covered only by the
+BUI-linked `.App` rows. That is the slow loop, and the compositor audit already
+showed a windowed row passing over a frozen layer.
+
+#### Slice A — pure policy out of `package main` (done)
+
+- Done: `composite.draw_plan` owns the opaque-layer draw list (it was
+  `player.odin:player_draw_plan`, already called from `composite_check`).
+  `composite_check` now calls the pure proc instead of a proc that lived in
+  `player.odin`, and `composite` is tier-0 tested for the opaque start, the
+  translucent pair, the no-program top, the undecoded layer and the empty frame.
+- Done: `render_check.evaluate` owns the golden tolerance and pass rule
+  (`TOLERANCE=8`, `PCT_LIMIT=0.35`, `DELTA_LIMIT=128`); `render.odin` keeps the
+  raster, PNG I/O and report text, and the diff image uses the same tolerance.
+  The `render` row carries no gate numbers, so the rule has one owner. Tests pin
+  the pixel-fraction limit, the delta limit and the reject path.
+
+#### Slice B — tick application (next)
+
+- `editor_state.tick_plan` returns the resolved clip, playhead and audio-start
+  latch so `timeline_frame` stops re-deriving `track_clip_start`/`clip_duration`
+  itself (`editor_transport.odin`). The duration-adoption sequence moves too.
+- Area-selection rect math (`area_select.odin`) moves into a pure module.
+
+#### Slice C — the editor composition
+
+- `editor_document` package: document + sessions + history + commit/undo/split/
+  delete/move/zoom orchestration over a port table (status, invalidate, thumbs,
+  autosave, probe). `Editor` keeps nodes/media/textures and embeds it. Then a
+  tier-0 test runs `build -> add zoom -> split -> undo -> seek -> tick -> export
+  plan` with fakes, and `commands_test`/`composite_check`/headless call the same
+  API instead of re-wiring production.
+
+#### Slice D — document safety
+
+- `history` snapshots the whole document through `timeline_copy`: sources,
+  cursor data and mic/system paths are not covered today, so a future
+  source-referencing effect would escape undo silently.
+- `Timeline_Source.audio_state: Unknown | Present | Absent` replaces the
+  `has_audio` bool that doubles as "not probed"; export needs a second probe
+  because of it.
+- `timeline_validate(timeline) -> []Error` called by load, save and tests, so a
+  hand-written scenario fixture fails instead of resolving to surprising output.
+
+Then: `scene.draw_spec` consumed by preview and export, so an effect is a pure
+function of metadata and time and parity is a tier-0 boundary test.
+
+Validation (Slice A): `odin test src/composite` 19/19, `odin test
+src/render_check` 10/10; `check.ps1 -Tier 0` PASS (747 tests, 3.8 s, both vet
+lanes); `check.ps1 -Only "composite-pool,render,shot"` PASS (`render` deltas all
+0, so the move is behaviour-identical, and the row now reports its metrics with
+no gate numbers; `composite-pool` `opaque_draws=1`, `translucent_draws=2`,
+`layers=2`, `readers=0`). The change-set review found the golden limits
+duplicated in the `render` row gates and a pixel test that only exercised the
+delta rule; both are fixed here, so the limits have one owner. The windowed rows
+(`player`, `player-cut`, `player-multi`, `player-zoom`, `player-seek`,
+`lifecycle-multi`) reported the desktop locked, so the player bench was not run;
+rerun both on an active desktop.
 
 ### 2. Video-track editing (done)
 

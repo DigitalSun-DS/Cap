@@ -131,20 +131,20 @@ run_composite_test :: proc(project_path: string) {
 	}
 	reads_after := composite.stats(&service).reads
 
-	draws: [scene.MAX_LAYERS]Player_Draw
+	draws: [scene.MAX_LAYERS]composite.Draw
 	opaque_draws := 0
 	translucent_draws := 0
 	opaque_top := false
 	both_drawn := false
 	if next_count == 2 {
 		opaque_ok: bool
-		opaque_draws, opaque_ok = player_draw_plan(&service, next_frame, 0, &draws)
+		opaque_draws, opaque_ok = composite.draw_plan(&service, next_frame, 0, &draws)
 		opaque_top = opaque_ok && opaque_draws == 1 && !draws[0].program &&
 			draws[0].layer.track == next_frame.layers[next_frame.count - 1].track
 		translucent := next_frame
 		translucent.layers[translucent.count - 1].opacity = 0.5
 		translucent_ok: bool
-		translucent_draws, translucent_ok = player_draw_plan(&service, translucent, 0, &draws)
+		translucent_draws, translucent_ok = composite.draw_plan(&service, translucent, 0, &draws)
 		both_drawn = translucent_ok && translucent_draws == 2
 	}
 

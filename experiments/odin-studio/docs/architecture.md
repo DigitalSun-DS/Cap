@@ -132,8 +132,9 @@ source is reported as unsupported. There is no FFmpeg preview fallback:
 tests. `src/composite` is the sibling service for the upper media tracks: it owns
 a bounded pool of two extra MF readers, each with a double-buffered BGRA8
 texture, and decodes the frame at the output time the program player presents
-(`scene.layer_output_time` inverts a clip). `player.odin` resolves the draw list
-once per frame with one pool probe per layer: it draws bottom-to-top from the
+(`scene.layer_output_time` inverts a clip). `composite.draw_plan` resolves the
+draw list once per frame with one pool probe per layer, so the player and the
+`composite-pool` row share one tested rule: it draws bottom-to-top from the
 topmost fully opaque drawable layer, so a stack of opacity-1 layers is one
 full-frame blit, after one black fill. A layer under an opaque one is never
 decoded either: the pool covers the layers above the program layer, and a taller
@@ -360,8 +361,9 @@ or win32, and that the headless lane links no `src/lib`.
 
 The visual seam is the `render` row: it rasterizes the app offscreen without a
 window, sets a fixed source/device list and a synthetic timeline, and compares
-four scenes with committed goldens. `render_check` owns the pixel diff;
-`src/render.odin` owns the raster capture and PNG I/O; `render_test.odin` owns
+four scenes with committed goldens. `render_check` owns the pixel diff, the
+golden tolerance and the pass rule; `src/render.odin` owns the raster capture,
+PNG I/O and the report text; `render_test.odin` owns
 the scenes. A layout change therefore fails in about a second with an actual and
 diff PNG, instead of waiting for a human to open the app.
 
@@ -400,7 +402,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
-| `composite` | bounded layer decoder pool and composite order above the program track |
+| `composite` | bounded layer decoder pool, composite order above the program track and the resolved draw list |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
@@ -432,7 +434,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/session_engine` | capture start/stop sequence, cleanup and paths over a port table |
 | `recorder/session_state` | capture start/stop planning, output size and note precedence |
 | `recorder/wav` | WAV header and sample count |
-| `render_check` | RGBA image comparison and diff images |
+| `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |
 | `scrub` | scrub request, cache, prefetch and session reuse |

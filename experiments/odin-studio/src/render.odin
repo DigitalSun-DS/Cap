@@ -17,10 +17,6 @@ Render_Image :: struct {
 	height: int,
 }
 
-RENDER_TOLERANCE :: u8(8)
-RENDER_PCT_LIMIT :: 0.35
-RENDER_DELTA_LIMIT :: 128
-
 render_frame :: proc(width, height: int) -> Render_Image {
 	raster := bui.BUI_raster_create(c.int(width), c.int(height))
 	if raster == nil {
@@ -144,18 +140,12 @@ render_compare_scene :: proc(
 		)
 	}
 
-	diff, compared := render_check.compare(
-		base.pixels,
-		image.pixels,
-		image.width,
-		image.height,
-		RENDER_TOLERANCE,
-	)
-	if !compared {
+	verdict := render_check.evaluate(base.pixels, image.pixels, image.width, image.height)
+	if !verdict.ok {
 		return harness.test_fail("%s image buffers do not match", name)
 	}
-	harness.test_metric(pct_metric, diff.changed_pct)
-	harness.test_metric(delta_metric, f64(diff.max_delta))
+	harness.test_metric(pct_metric, verdict.diff.changed_pct)
+	harness.test_metric(delta_metric, f64(verdict.diff.max_delta))
 
 	diff_name := fmt.aprintf("render-%s-diff.png", name)
 	defer delete(diff_name)
@@ -166,7 +156,7 @@ render_compare_scene :: proc(
 		image.pixels,
 		image.width,
 		image.height,
-		RENDER_TOLERANCE,
+		render_check.TOLERANCE,
 	); ok {
 		defer delete(pixels)
 		_ = render_write_png(
@@ -175,12 +165,12 @@ render_compare_scene :: proc(
 		)
 	}
 
-	if diff.changed_pct > RENDER_PCT_LIMIT || diff.max_delta > RENDER_DELTA_LIMIT {
+	if !verdict.pass {
 		return harness.test_fail(
 			"%s differs: %.3f%% pixels, max delta %d (actual %s, diff %s)",
 			name,
-			diff.changed_pct,
-			diff.max_delta,
+			verdict.diff.changed_pct,
+			verdict.diff.max_delta,
 			actual,
 			diff_path,
 		)

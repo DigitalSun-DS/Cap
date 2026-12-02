@@ -6,6 +6,13 @@ CHANNELS :: 4
 CHANGED_COLOR :: [CHANNELS]u8{255, 0, 0, 255}
 UNCHANGED_COLOR :: [CHANNELS]u8{24, 24, 24, 255}
 
+// Golden comparison limits. A golden passes when at most PCT_LIMIT percent of
+// its pixels move and no channel moves by more than DELTA_LIMIT, both measured
+// above TOLERANCE.
+TOLERANCE :: u8(8)
+PCT_LIMIT :: 0.35
+DELTA_LIMIT :: u8(128)
+
 Diff :: struct {
 	changed:     int,
 	total:       int,
@@ -31,6 +38,27 @@ compare :: proc(baseline, actual: []u8, width, height: int, tolerance: u8) -> (d
 	diff.changed_pct = f64(diff.changed) / f64(diff.total) * 100
 	diff.mean_delta = f64(sum) / f64(diff.total * CHANNELS)
 	return diff, true
+}
+
+Verdict :: struct {
+	diff: Diff,
+	ok:   bool,
+	pass: bool,
+}
+
+// One golden check: compare at the golden tolerance, then apply the pass rule.
+// `ok` is false only when the buffers cannot be compared at all; `pass` is the
+// gate a caller reports.
+evaluate :: proc(baseline, actual: []u8, width, height: int) -> Verdict {
+	diff, ok := compare(baseline, actual, width, height, TOLERANCE)
+	if !ok {
+		return {}
+	}
+	return {
+		diff = diff,
+		ok = true,
+		pass = diff.changed_pct <= PCT_LIMIT && diff.max_delta <= DELTA_LIMIT,
+	}
 }
 
 diff_image :: proc(
