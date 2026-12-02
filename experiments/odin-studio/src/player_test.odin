@@ -189,6 +189,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		player_test_last_report = now
 		player_test_calls_start = player.frame_calls
 		player_stats_reset()
+		editor.playhead_moves = 0
 		if preview_audio_active() {
 			player_test_audio_start = preview_audio_position()
 			player_test_audio_started = now
@@ -294,6 +295,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("zoom_travel", max(player.zoom_centre_max - player.zoom_centre_min, 0))
 		harness.test_metric("zoom_draws", f64(player.zoom_draws))
 		harness.test_metric("zoom_src_min", player.zoom_src_min)
+		harness.test_metric("playhead_moves", f64(editor.playhead_moves))
 		composite_reads := player_composite_reads()
 		harness.test_metric("composite_reads", f64(composite_reads))
 		harness.test_metric("composite_reads_per_frame", f64(composite_reads) / max(presented, 1))

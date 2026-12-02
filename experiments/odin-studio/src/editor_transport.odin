@@ -637,6 +637,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 
 		if editor.transport.playing {
 			bui.BK_custom_request_frame(node, 16)
+			editor_repaint_playhead()
 			if time.since(editor.last_label) > 100 * time.Millisecond {
 				editor_update_labels()
 			}

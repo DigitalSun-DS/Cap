@@ -93,6 +93,11 @@ Editor :: struct {
 	zoom_label_instant: bool,
 	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
+	scrub_zoom:     scene.Zoom_Cache,
+	scrub_zoom_draws: u64,
+	scrub_zoom_src_min: f64,
+	playhead_drawn: editor_state.Playhead_Mark,
+	playhead_moves: u64,
 	last_label:     time.Time,
 	last_seek:      time.Time,
 	last_thumb:     int,
@@ -216,6 +221,11 @@ editor_reset :: proc() {
 	editor.scrub_frame_w = 0
 	editor.scrub_frame_h = 0
 	editor.scrub_time = 0
+	scene.zoom_cache_destroy(&editor.scrub_zoom)
+	editor.scrub_zoom_draws = 0
+	editor.scrub_zoom_src_min = 1
+	editor.playhead_drawn = {}
+	editor.playhead_moves = 0
 	editor.grip_dragging = false
 	editor.grip_press_y = 0
 	editor.grip_start_height = 0
@@ -290,6 +300,7 @@ editor_init :: proc() {
 		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", TIMELINE_DEFAULT_HEIGHT)
 	}
 	editor.last_thumb = -1
+	editor.scrub_zoom_src_min = 1
 	editor_update_play_button()
 	editor_update_labels()
 	editor_refresh_zoom_controls()

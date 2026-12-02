@@ -162,6 +162,27 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		key = editor.scrub_key,
 		format = bui.BUI_PIXMAP_TEXTURE,
 	}
+	layer: scene.Layer
+	has_layer := false
+	if frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
+		layer, has_layer = editor_preview_layer(frame)
+	}
+	view := scene.zoom_cache_resolve(
+		&editor.scrub_zoom,
+		&editor.timeline,
+		editor.scrub_time,
+		layer,
+		has_layer,
+	)
+	src := scene.zoom_source_rect(view, int(width), int(height))
+	if view.scale > 1.0005 {
+		pixels := f64(width) * f64(height)
+		editor.scrub_zoom_src_min = min(
+			editor.scrub_zoom_src_min,
+			f64(src[2]) * f64(src[3]) / pixels,
+		)
+		editor.scrub_zoom_draws += 1
+	}
 	bui.BUI_raster_image(
 		r,
 		f32(rect[0]) + (w - draw_w) * 0.5,
@@ -169,7 +190,7 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		draw_w,
 		draw_h,
 		&pixmap,
-		nil,
+		&src[0],
 		1,
 		0,
 	)

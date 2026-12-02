@@ -91,19 +91,7 @@ Player :: struct {
 	frame_valid: bool,
 	program_layer: scene.Layer,
 	program_valid: bool,
-	zoom: scene.Zoom_Timeline,
-	zoom_valid: bool,
-	zoom_track: int,
-	zoom_clip: int,
-	zoom_source: int,
-	zoom_clip_start: f64,
-	zoom_source_in: f64,
-	zoom_source_out: f64,
-	zoom_speed: f64,
-	zoom_start: f64,
-	zoom_end: f64,
-	zoom_amount: f64,
-	zoom_instant: bool,
+	zoom_cache: scene.Zoom_Cache,
 	zoom_view: scene.Zoom_View,
 	zoom_active: bool,
 	zoom_scale_max: f64,
@@ -335,8 +323,7 @@ player_shutdown :: proc() {
 	player.node = nil
 	player.win = nil
 	player.initialized = false
-	scene.zoom_timeline_destroy(&player.zoom)
-	player.zoom_valid = false
+	scene.zoom_cache_destroy(&player.zoom_cache)
 	player.zoom_active = false
 	player.render_valid = false
 	player.render_period = 0
@@ -664,11 +651,10 @@ player_publish_composite :: proc(playing: bool) {
 	}
 }
 
-// Resolves the zoom region that owns the published output time. The cluster
-// build allocates, so it is cached by the program layer and the region; the
-// per-frame resolver stays allocation-free.
+// Resolves the zoom region that owns the published output time. The cache key
+// is the program layer plus the region, so the per-frame resolver is
+// allocation-free after the first build.
 player_resolve_zoom :: proc(frame: scene.Frame, output: f64, program_track: int) {
-	region, _, has_region := scene.zoom_region_at(&editor.timeline, output)
 	layer: scene.Layer
 	has_layer := false
 	if program, has_program := scene.layer_for_track(frame, program_track); has_program {
@@ -678,58 +664,24 @@ player_resolve_zoom :: proc(frame: scene.Frame, output: f64, program_track: int)
 		layer = top
 		has_layer = true
 	}
-	if !has_region || !has_layer {
-		player_drop_zoom()
-		return
-	}
-	clip := model.Timeline_Clip{}
-	clip_start := 0.0
-	if track := model.timeline_track(&editor.timeline, layer.track); track != nil &&
-	   layer.clip >= 0 && layer.clip < len(track.clips) {
-		clip = track.clips[layer.clip]
-		clip_start = model.track_clip_start(track, layer.clip)
-	}
-	speed := model.clip_speed(clip)
-	if !player.zoom_valid ||
-	   player.zoom_track != layer.track ||
-	   player.zoom_clip != layer.clip ||
-	   player.zoom_source != layer.source ||
-	   player.zoom_clip_start != clip_start ||
-	   player.zoom_source_in != clip.source_in ||
-	   player.zoom_source_out != clip.source_out ||
-	   player.zoom_speed != speed ||
-	   player.zoom_start != region.start ||
-	   player.zoom_end != region.end ||
-	   player.zoom_amount != region.amount ||
-	   player.zoom_instant != region.instant {
-		scene.zoom_timeline_destroy(&player.zoom)
-		player.zoom = scene.zoom_timeline_build(&editor.timeline, layer, region)
-		player.zoom_valid = true
-		player.zoom_track = layer.track
-		player.zoom_clip = layer.clip
-		player.zoom_source = layer.source
-		player.zoom_clip_start = clip_start
-		player.zoom_source_in = clip.source_in
-		player.zoom_source_out = clip.source_out
-		player.zoom_speed = speed
-		player.zoom_start = region.start
-		player.zoom_end = region.end
-		player.zoom_amount = region.amount
-		player.zoom_instant = region.instant
-	}
-	view := scene.zoom_at(player.zoom, output)
+	view := scene.zoom_cache_resolve(
+		&player.zoom_cache,
+		&editor.timeline,
+		output,
+		layer,
+		has_layer,
+	)
 	player.zoom_view = view
 	player.zoom_active = view.scale > 1.0005
-	player.zoom_scale_max = max(player.zoom_scale_max, view.scale)
-	player.zoom_centre_min = min(player.zoom_centre_min, view.centre.x)
-	player.zoom_centre_max = max(player.zoom_centre_max, view.centre.x)
+	if player.zoom_active {
+		player.zoom_scale_max = max(player.zoom_scale_max, view.scale)
+		player.zoom_centre_min = min(player.zoom_centre_min, view.centre.x)
+		player.zoom_centre_max = max(player.zoom_centre_max, view.centre.x)
+	}
 }
 
 player_drop_zoom :: proc() {
-	if player.zoom_valid {
-		scene.zoom_timeline_destroy(&player.zoom)
-	}
-	player.zoom_valid = false
+	scene.zoom_cache_destroy(&player.zoom_cache)
 	player.zoom_active = false
 	player.zoom_view = scene.zoom_identity()
 }

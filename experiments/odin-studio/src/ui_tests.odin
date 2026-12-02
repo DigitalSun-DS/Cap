@@ -28,6 +28,7 @@ Ui_Runner_Entry :: struct {
 UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"smoke", run_smoke_test},
 	{"shot", run_shot_test},
+	{"shot-zoom", run_shot_test},
 	{"render", run_render_test},
 	{"commands", ui_commands_test},
 	{"lifecycle", ui_lifecycle_test},
@@ -126,7 +127,7 @@ ui_rate_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 }
 
 run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
-	harness.test_begin("shot", .Hardware)
+	harness.test_begin(args.name, .Hardware)
 	if args.open_project == "" && args.open_path == "" {
 		harness.test_abort("needs --open <video> or --open-project <project>")
 		return
@@ -204,6 +205,8 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		scrub_path := harness.test_path("scrub-shot.png")
 		defer delete(scrub_path)
 		render_shot(1180, 760, strings.clone_to_cstring(scrub_path, context.temp_allocator))
+		harness.test_metric("scrub_zoom_draws", f64(editor.scrub_zoom_draws))
+		harness.test_metric("scrub_zoom_src_min", editor.scrub_zoom_src_min)
 		editor_end_scrub()
 		for _ in 0 ..< 100 {
 			timeline_frame(nil, editor.timeline_node)

@@ -74,8 +74,12 @@ timeline node, its events and the split/delete/speed/undo adapters;
 clip drag/drop adapters; `src/editor_zoom.odin` the zoom lane draw and the
 region add/amount/instant/drag adapters;
 `src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
-handoff and the playing tick; `src/editor_media.odin` media load and attach,
-filmstrip thumbs, the preview/scrub overlay and pending scrub requests;
+handoff and the playing tick. The tick invalidates the timeline node only when
+the rounded playhead pixel changes (`editor_state.playhead_pixel`/
+`playhead_repaint` own that comparison, and `editor.playhead_moves` counts actual
+repaints), so a slow playhead does not redraw at display rate.
+`src/editor_media.odin` media load and attach, filmstrip thumbs, the
+preview/scrub overlay and pending scrub requests;
 `src/editor_project.odin` project open/save/autosave (`.capodin.json` and Cap)
 plus the probe and load; `src/export/` consumes `scene.track_segments` for the
 same ranges and overlays the upper media tracks in track order. See
@@ -164,19 +168,23 @@ advances the clock at clip speed and corrects it toward the audio device
 position. A seek repositions the reader and drains to the requested frame off
 the render thread.
 
-Zoom is one draw transform, not a second renderer. `player.odin` resolves the
-region that owns the published output time (`scene.zoom_region_at`), caches one
-`scene.zoom_timeline_build` per program layer and region, and asks
-`scene.zoom_at` for `{scale, centre, viewport}` on each publish. The draw passes
+Zoom is one draw transform, not a second renderer. `src/scene/zoom_cache` owns
+the region-to-timeline cache: `zoom_cache_resolve` finds the region that owns an
+output time, keeps one `zoom_timeline_build` per draw layer and region, and
+returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
+returns identity when no region or layer owns the time. Both draws use it.
+`player.odin` resolves at the published output time before its draw; the scrub
+overlay (`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time` over
+the same preview layer its decode request used. Each draw passes
 `scene.zoom_source_rect(view, w, h)` as the `src` argument of the existing
-`BUI_raster_image` call, so the program and every composite layer sample the
-same crop with no CPU resample and no extra texture. The cache key is the
-program layer (track/clip/source), the clip's output start, source range and
-speed, plus the region value; a rebuild re-anchors the clusters after any edit
-that moves them. `editor_reset`/`player_clear` drop the cache so a new document
-never reuses another document's clusters. An edit requests one frame, which
-re-crops the texture already on screen. A region with
-no cursor samples centres the frame.
+`BUI_raster_image` call, so the program, every composite layer and the scrub
+overlay sample the same crop with no CPU resample and no extra texture. The
+cache key is the draw layer (track/clip/source), the clip's output start,
+source range and speed, plus the region value; a rebuild re-anchors the clusters
+after any edit that moves them. `editor_reset` destroys both caches (`player_clear`
+destroys the player's) so a new document never reuses another document's clusters.
+An edit requests one frame, which re-crops the texture already on screen. A
+region with no cursor samples centres the frame.
 The editor also keeps a JPEG filmstrip at 1–4 thumbs/second for trim previews and
 a `src/scrub` service over the same source port for scrubbing. During a drag the
 editor:

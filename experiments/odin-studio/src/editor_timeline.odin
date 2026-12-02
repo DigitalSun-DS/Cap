@@ -155,6 +155,23 @@ editor_invalidate_timeline :: proc() {
 	}
 }
 
+editor_playhead_pixel :: proc() -> i32 {
+	width := timeline_node_width()
+	track_w := width - editor_state.HEADER_WIDTH - editor_state.TIMELINE_INSET * 2
+	if track_w <= 0 {
+		return 0
+	}
+	return editor_state.playhead_pixel(editor_view(), editor_display_time(), track_w)
+}
+
+// BUI draws a custom node only for damaged regions; damage the timeline when the
+// rounded playhead moves so a slow playhead does not repaint at display rate.
+editor_repaint_playhead :: proc() {
+	if editor_state.playhead_repaint(editor.playhead_drawn, editor_playhead_pixel()) {
+		editor_invalidate_timeline()
+	}
+}
+
 editor_fit :: proc() {
 	view := editor_state.fit(editor_duration())
 	editor.view_start = view.start
@@ -409,6 +426,11 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	editor_draw_move_indicator(r, x, y, w, layout)
 
 	current := editor_display_time()
+	drawn := editor_state.playhead_pixel(editor_view(), current, track_w)
+	if editor_state.playhead_repaint(editor.playhead_drawn, drawn) {
+		editor.playhead_moves += 1
+	}
+	editor.playhead_drawn = {x = drawn, valid = true}
 	px := track_x + editor_state.x_at(editor_view(), current, track_w)
 	if px >= track_x - 1 && px <= track_x + track_w + 1 {
 		bui.BUI_raster_line(r, px, y + 4, px, y + h - 4, 2, &accent[0])

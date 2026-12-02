@@ -101,7 +101,7 @@ run without BUI, MSVC, a GPU or a window.
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -130,7 +130,11 @@ run without BUI, MSVC, a GPU or a window.
   capture source, and the device dropdowns against an isolated settings file.
   `shot` drives a 60-step scrub over the real editor loop and reports
   `drag_latency_median_ms`, `drag_latency_p95_ms` and `drag_updates_per_s` from
-  request to exact frame, so a frozen preview fails without a window.
+  request to exact frame, so a frozen preview fails without a window. `shot-zoom`
+  runs the same loop against the two-media-track project and gates
+  `scrub_zoom_draws>=1` and `scrub_zoom_src_min=0.9` (a maximum): the scrub
+  overlay must resolve the project's zoom region and pass a crop smaller than
+  the frame, not `nil`.
   `export-ui` drives the export command through real button clicks: an empty
   timeline, a rejected path, the cancel path (which must leave neither the
   destination nor a staging file) and a completed export, then asserts the
@@ -144,12 +148,14 @@ run without BUI, MSVC, a GPU or a window.
   right handle through a real press/motion/release, undo the span and remove the
   region. `player-multi` plays the
   two-media-track project and gates on `layers`, `layer_draws`,
-  `layer_draws_max` and `composite_reads_per_frame`: the upper lane must present
-  a decoded frame from its own decoder while the program layer runs, and the
-  pool must read about once per presented frame, so one frozen decode cannot
+  `layer_draws_max`, `composite_reads_per_frame` and `playhead_moves>=10`: the
+  upper lane must present a decoded frame from its own decoder while the program
+  layer runs, the pool must read about once per presented frame, and the
+  timeline must repaint as the playhead moves, so one frozen decode cannot
   pass on redraws alone. `player-zoom` plays the same project and gates
-  `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10` and
-  `zoom_src_min=0.9` (a maximum): the resolved view must leave identity, the
+  `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10`,
+  `zoom_src_min=0.9` (a maximum) and `playhead_moves>=10`: the resolved view
+  must leave identity, the
   anchor must
   follow the recorded cursor, the preview must draw through the source crop, and
   the crop actually passed to `BUI_raster_image` must be smaller than the frame,
