@@ -29,6 +29,10 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.tiny_cut_project, "cut-tiny-project.capodin.json"), "the tiny cut project is the default one")
 	testing.expect(t, strings.has_suffix(paths.multi_track_project, "multi-track-project.capodin.json"), "the multi-track project is the default one")
 	testing.expect(t, filepath.dir(paths.multi_track_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the multi-track project shares the default directory")
+	testing.expect(t, strings.has_suffix(paths.pad_project, "pad-project.capodin.json"), "the pad project is the default one")
+	testing.expect(t, strings.has_suffix(paths.cover_project, "cover-project.capodin.json"), "the cover project is the default one")
+	testing.expect(t, filepath.dir(paths.pad_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the pad project shares the default directory")
+	testing.expect(t, filepath.dir(paths.cover_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the cover project shares the default directory")
 	testing.expect(t, paths.open_project == "", "no project is opened by default")
 	testing.expect(t, paths.cap_project == "", "no Cap project is opened by default")
 }
@@ -183,6 +187,20 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 	if len(multi_rows) == 1 {
 		multi_args := row_arguments(multi_rows[0], paths, false)
 		testing.expect(t, multi_args[2] == "--open-project" && multi_args[3] == paths.multi_track_project, "the multi-track project is opened as a project")
+	}
+
+	pad_rows, pad_problems := select_rows(Select{tier = 1, only = "export-pad", scopes = .Headless}, paths, &args)
+	testing.expectf(t, len(pad_problems) == 0, "the export-pad row is scheduled: %v", pad_problems)
+	if len(pad_rows) == 1 {
+		pad_args := row_arguments(pad_rows[0], paths, false)
+		testing.expect(t, pad_args[2] == "--open-project" && pad_args[3] == paths.pad_project, "the pad project is opened as a project")
+	}
+
+	cover_rows, cover_problems := select_rows(Select{tier = 1, only = "export-cover", scopes = .Headless}, paths, &args)
+	testing.expectf(t, len(cover_problems) == 0, "the export-cover row is scheduled: %v", cover_problems)
+	if len(cover_rows) == 1 {
+		cover_args := row_arguments(cover_rows[0], paths, false)
+		testing.expect(t, cover_args[2] == "--open-project" && cover_args[3] == paths.cover_project, "the cover project is opened as a project")
 	}
 
 	player_rows, _ := select_rows(Select{tier = 2, only = "player", perf = true, scopes = .App}, paths, &args)

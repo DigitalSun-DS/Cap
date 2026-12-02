@@ -37,6 +37,28 @@ $videoFixtures = @(
         pattern = "bars"
     },
     [ordered]@{
+        name = "tiny-c-320x180-30.mp4"
+        duration = 2.0
+        width = 320
+        height = 180
+        fps = 30
+        crf = 28
+        gop = 30
+        audioBitrate = "96k"
+        pattern = "testsrc"
+    },
+    [ordered]@{
+        name = "tiny-pad-320x180-30.mp4"
+        duration = 3.0
+        width = 320
+        height = 180
+        fps = 30
+        crf = 28
+        gop = 30
+        audioBitrate = "96k"
+        pattern = "testsrc"
+    },
+    [ordered]@{
         name = "sync-a-1080p60.mp4"
         duration = 30.0
         width = 1920
@@ -64,6 +86,8 @@ $tinyBarsFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
 $tinyProjectFixture = "cut-tiny-project.capodin.json"
 $multiTrackProjectFixture = "multi-track-project.capodin.json"
+$padProjectFixture = "pad-project.capodin.json"
+$coverProjectFixture = "cover-project.capodin.json"
 
 $syncSpec = $videoFixtures | Where-Object { $_["name"] -eq "sync-a-1080p60.mp4" } | Select-Object -First 1
 if ($null -eq $syncSpec) {
@@ -127,8 +151,11 @@ function New-VideoArguments {
     $rate = $Spec["fps"].ToString($invariant)
     $size = "$($Spec["width"])x$($Spec["height"])"
     $pattern = "testsrc2=size=${size}:rate=${rate}:duration=${duration}"
-    if ($Spec.Contains("pattern") -and $Spec["pattern"] -eq "bars") {
-        $pattern = "smptehdbars=size=${size}:rate=${rate}:duration=${duration}"
+    if ($Spec.Contains("pattern")) {
+        switch ($Spec["pattern"]) {
+            "bars" { $pattern = "smptehdbars=size=${size}:rate=${rate}:duration=${duration}" }
+            "testsrc" { $pattern = "testsrc=size=${size}:rate=${rate}:duration=${duration}" }
+        }
     }
     $arguments = New-Object System.Collections.ArrayList
     # Main profile without B-frames matches the capture encoder (p1/ull) and the
@@ -439,6 +466,84 @@ function New-MultiTrackProject {
     return ($project | ConvertTo-Json -Depth 6)
 }
 
+function New-PadProject {
+    $sources = @()
+    foreach ($spec in @(
+            [ordered]@{ name = "tiny-320x180-30.mp4"; duration = 2 },
+            [ordered]@{ name = "tiny-pad-320x180-30.mp4"; duration = 3 })) {
+        $sources += [ordered]@{
+            path = $spec["name"]
+            duration = $spec["duration"]
+            width = 320
+            height = 180
+            fps = 30
+            hasAudio = $true
+        }
+    }
+    $tracks = @(
+        [ordered]@{
+            kind = "media"
+            name = "Video 1"
+            clips = @([ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 2; name = "program" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 2"
+            clips = @([ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 3; name = "upper" })
+            gain = 1
+        }
+    )
+    $project = [ordered]@{
+        version = 3
+        name = "pad-project"
+        sources = $sources
+        tracks = $tracks
+    }
+    return ($project | ConvertTo-Json -Depth 6)
+}
+
+function New-CoverProject {
+    $sources = @()
+    foreach ($name in @("tiny-320x180-30.mp4", $tinyBarsFixture, "tiny-c-320x180-30.mp4")) {
+        $sources += [ordered]@{
+            path = $name
+            duration = 2
+            width = 320
+            height = 180
+            fps = 30
+            hasAudio = $true
+        }
+    }
+    $tracks = @(
+        [ordered]@{
+            kind = "media"
+            name = "Video 1"
+            clips = @([ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 2; name = "program" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 2"
+            clips = @([ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 2; name = "covered" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 3"
+            clips = @([ordered]@{ recordingSegment = 2; timescale = 1; start = 0; end = 2; name = "top" })
+            gain = 1
+        }
+    )
+    $project = [ordered]@{
+        version = 3
+        name = "cover-project"
+        sources = $sources
+        tracks = $tracks
+    }
+    return ($project | ConvertTo-Json -Depth 6)
+}
+
 $fixtureDir = Resolve-UserPath $Dir $studio
 $ffmpeg = Resolve-Tool "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
 $ffprobe = Resolve-Tool "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
@@ -514,6 +619,20 @@ if ($Verify) {
         Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 3
     }
 
+    $padProjectPath = Join-Path $fixtureDir $padProjectFixture
+    if (-not (Test-Path -LiteralPath $padProjectPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $padProjectPath")
+    } else {
+        Add-ProjectProblems $padProjectFixture $padProjectPath $problems -Version 3
+    }
+
+    $coverProjectPath = Join-Path $fixtureDir $coverProjectFixture
+    if (-not (Test-Path -LiteralPath $coverProjectPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $coverProjectPath")
+    } else {
+        Add-ProjectProblems $coverProjectFixture $coverProjectPath $problems -Version 3
+    }
+
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems
 
     if ($problems.Count -gt 0) {
@@ -579,6 +698,24 @@ if ((Test-Path -LiteralPath $multiTrackPath -PathType Leaf) -and -not $Force) {
     $multiTrackJson = New-MultiTrackProject
     Write-TextFile $multiTrackPath ($multiTrackJson + [Environment]::NewLine)
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
+}
+
+$padProjectPath = Join-Path $fixtureDir $padProjectFixture
+if ((Test-Path -LiteralPath $padProjectPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $padProjectFixture exists, skipped (use -Force to regenerate) $padProjectPath"
+} else {
+    $padProjectJson = New-PadProject
+    Write-TextFile $padProjectPath ($padProjectJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $padProjectFixture, (Get-Item -LiteralPath $padProjectPath).Length, $padProjectPath))
+}
+
+$coverProjectPath = Join-Path $fixtureDir $coverProjectFixture
+if ((Test-Path -LiteralPath $coverProjectPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $coverProjectFixture exists, skipped (use -Force to regenerate) $coverProjectPath"
+} else {
+    $coverProjectJson = New-CoverProject
+    Write-TextFile $coverProjectPath ($coverProjectJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $coverProjectFixture, (Get-Item -LiteralPath $coverProjectPath).Length, $coverProjectPath))
 }
 
 $manifestFixtures = New-Object System.Collections.ArrayList
@@ -650,6 +787,20 @@ Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $tinyPr
         command = "scripts/fixtures.ps1 New-MultiTrackProject"
     })
 Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $padProjectFixture
+        bytes = (Get-Item -LiteralPath $padProjectPath).Length
+        sha256 = (Get-FileHash -LiteralPath $padProjectPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-PadProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $padProjectFixture, (Get-Item -LiteralPath $padProjectPath).Length, $padProjectPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $coverProjectFixture
+        bytes = (Get-Item -LiteralPath $coverProjectPath).Length
+        sha256 = (Get-FileHash -LiteralPath $coverProjectPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-CoverProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $coverProjectFixture, (Get-Item -LiteralPath $coverProjectPath).Length, $coverProjectPath))
 
 $generator = $PSCommandPath
 if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {

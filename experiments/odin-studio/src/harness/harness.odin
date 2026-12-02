@@ -41,6 +41,8 @@ Test_Source :: enum u8 {
 	Cut_Project,
 	Tiny_Cut_Project,
 	Multi_Track_Project,
+	Pad_Project,
+	Cover_Project,
 	Tiny_File,
 }
 
@@ -141,6 +143,8 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
 	{name = "export-cut", preferred = true, export_bpp = true, bench_runner = .App, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
 	{name = "export-multi", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=1.9;audio_db>=-20"},
+	{name = "export-pad", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=2.9;layers=1;pads_audio=1;audio_db>=-45"},
+	{name = "export-cover", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=1.9;layers=1;media_tracks=3;audio_db>=-45"},
 	{name = "decode-ffmpeg", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=5;total_frames>=50"},
 	{name = "player-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
 	{name = "scrub-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
@@ -379,6 +383,8 @@ TEST_SPECS := [?]Test_Spec {
 	{"export-perf", "", .Software, .Headless, "", "1080p60 fixture, encoder", "FFmpeg timeline export at acceptance size", true, .File_Or_Project},
 	{"export-cut", "", .Software, .Headless, "", "project with a source-changing cut", "FFmpeg timeline export across sources", true, .Tiny_Cut_Project},
 	{"export-multi", "", .Software, .Headless, "", "project with two media and two audio tracks", "FFmpeg export mixes every audio track at its gain", true, .Multi_Track_Project},
+	{"export-pad", "", .Software, .Headless, "", "project whose upper layer outlasts the program", "FFmpeg export pads the program base and audio to the upper layer", true, .Pad_Project},
+	{"export-cover", "", .Software, .Headless, "", "project with three media tracks and a covered middle", "FFmpeg export drops a fully covered media layer", true, .Cover_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
 	{"decode-ffmpeg", "", .Software, .Headless, "", "video file", "FFmpeg source port decode, seek and end of stream", true, .Tiny_File},
@@ -734,7 +740,7 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
+	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, pad_project, cover_project, tiny_file, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
@@ -771,6 +777,10 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "tiny_cut_project"
 	case .Multi_Track_Project:
 		return "multi_track_project"
+	case .Pad_Project:
+		return "pad_project"
+	case .Cover_Project:
+		return "cover_project"
 	case .Tiny_File:
 		return "tiny_file"
 	}

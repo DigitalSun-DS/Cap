@@ -22,6 +22,26 @@
                          "command":  "ffmpeg -y -hide_banner -loglevel error -f lavfi -i smptehdbars=size=320x180:rate=30:duration=2 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:v libx264 -preset veryfast -profile:v main -bf 0 -crf 28 -g 30 -pix_fmt yuv420p -c:a aac -b:a 96k -shortest -movflags +faststart .\\.build\\fixtures\\tiny-b-320x180-30.mp4"
                      },
                      {
+                         "name":  "tiny-c-320x180-30.mp4",
+                         "bytes":  39055,
+                         "sha256":  "06ddf1d1020553ec5d9437cfc7bae1f3ffc68f7026491e695d87045419397c76",
+                         "duration":  2,
+                         "width":  320,
+                         "height":  180,
+                         "fps":  30,
+                         "command":  "ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc=size=320x180:rate=30:duration=2 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -c:v libx264 -preset veryfast -profile:v main -bf 0 -crf 28 -g 30 -pix_fmt yuv420p -c:a aac -b:a 96k -shortest -movflags +faststart .\\.build\\fixtures\\tiny-c-320x180-30.mp4"
+                     },
+                     {
+                         "name":  "tiny-pad-320x180-30.mp4",
+                         "bytes":  58280,
+                         "sha256":  "86cf2fec2bb8cadf21d544e97b1ccfcee95ec73dedc1bd29c067c77fff96708e",
+                         "duration":  3,
+                         "width":  320,
+                         "height":  180,
+                         "fps":  30,
+                         "command":  "ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc=size=320x180:rate=30:duration=3 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=3 -c:v libx264 -preset veryfast -profile:v main -bf 0 -crf 28 -g 30 -pix_fmt yuv420p -c:a aac -b:a 96k -shortest -movflags +faststart .\\.build\\fixtures\\tiny-pad-320x180-30.mp4"
+                     },
+                     {
                          "name":  "sync-a-1080p60.mp4",
                          "bytes":  58494716,
                          "sha256":  "9c038958b8bc1de5bd5215e5aaff959cf5c3005440ecd4868a01c298275232d1",
@@ -68,6 +88,18 @@
                          "bytes":  6621,
                          "sha256":  "c10075d05f42092647398acf91b13def9f458dbebce716b448d492e41c651e2f",
                          "command":  "scripts/fixtures.ps1 New-MultiTrackProject"
+                     },
+                     {
+                         "name":  "pad-project.capodin.json",
+                         "bytes":  1968,
+                         "sha256":  "64aa2170a9c559589d77e18a6c5f96784e45aac5974074d178bcef61767e12ed",
+                         "command":  "scripts/fixtures.ps1 New-PadProject"
+                     },
+                     {
+                         "name":  "cover-project.capodin.json",
+                         "bytes":  2887,
+                         "sha256":  "7b018f5ac7c5f55cff40a4e3ef0e4011322e6834d39edfc15abbe335d0cac83b",
+                         "command":  "scripts/fixtures.ps1 New-CoverProject"
                      }
                  ]
 }

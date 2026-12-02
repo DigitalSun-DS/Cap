@@ -319,6 +319,25 @@ test_validate_registry_skips_variants :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_export_fixture_rows_register_their_sources_and_gates :: proc(t: ^testing.T) {
+	pad, pad_known := test_spec_by_name("export-pad")
+	testing.expect(t, pad_known, "export-pad has a registry row")
+	testing.expect_value(t, pad.source, Test_Source.Pad_Project)
+	pad_config, pad_config_known := config_for("export-pad")
+	testing.expect(t, pad_config_known, "export-pad has a config row")
+	testing.expect(t, strings.contains(pad_config.gates, "pads_audio=1"), "export-pad gates the audio pad")
+	testing.expect(t, strings.contains(pad_config.gates, "duration_s>=2.9"), "export-pad gates the padded duration")
+
+	cover, cover_known := test_spec_by_name("export-cover")
+	testing.expect(t, cover_known, "export-cover has a registry row")
+	testing.expect_value(t, cover.source, Test_Source.Cover_Project)
+	cover_config, cover_config_known := config_for("export-cover")
+	testing.expect(t, cover_config_known, "export-cover has a config row")
+	testing.expect(t, strings.contains(cover_config.gates, "layers=1"), "export-cover gates the dropped layer")
+	testing.expect(t, strings.contains(cover_config.gates, "media_tracks=3"), "export-cover gates the three media tracks")
+}
+
+@(test)
 test_bench_runners_are_registry_data :: proc(t: ^testing.T) {
 	scrub, scrub_known := config_for("scrub")
 	testing.expect(t, scrub_known, "the scrub row is registered")

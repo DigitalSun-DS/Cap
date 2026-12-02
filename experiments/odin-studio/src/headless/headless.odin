@@ -145,6 +145,18 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_metric("fps", f64(out_fps))
 	harness.test_metric("audio", out_audio ? 1 : 0)
 	harness.test_metric("wall_s", wall_s)
+	if planned, planned_ok := export.plan_build(timeline); planned_ok {
+		defer export.plan_destroy(&planned)
+		harness.test_metric("layers", f64(len(planned.layers)))
+		harness.test_metric("pads_audio", export.plan_pads_audio(&planned) ? 1 : 0)
+	}
+	media_tracks := 0
+	for &track in timeline.tracks {
+		if track.kind == .Media {
+			media_tracks += 1
+		}
+	}
+	harness.test_metric("media_tracks", f64(media_tracks))
 	if info, stat_err := os.stat(output, context.temp_allocator); stat_err == nil {
 		file_bytes := f64(info.size)
 		harness.test_metric("file_bytes", file_bytes)

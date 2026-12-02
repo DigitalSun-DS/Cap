@@ -23,6 +23,8 @@ Paths :: struct {
 	cut_project:         string,
 	tiny_cut_project:    string,
 	multi_track_project: string,
+	pad_project:         string,
+	cover_project:       string,
 	cap_project:         string,
 	open_project:        string,
 }
@@ -84,6 +86,14 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string, cap_pr
 	) or_else default_dir
 	paths.multi_track_project = filepath.join(
 		{default_dir, "multi-track-project.capodin.json"},
+		context.temp_allocator,
+	) or_else default_dir
+	paths.pad_project = filepath.join(
+		{default_dir, "pad-project.capodin.json"},
+		context.temp_allocator,
+	) or_else default_dir
+	paths.cover_project = filepath.join(
+		{default_dir, "cover-project.capodin.json"},
 		context.temp_allocator,
 	) or_else default_dir
 	if open_project != "" {
@@ -380,6 +390,10 @@ source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: str
 		return "--open-project", paths.tiny_cut_project
 	case .Multi_Track_Project:
 		return "--open-project", paths.multi_track_project
+	case .Pad_Project:
+		return "--open-project", paths.pad_project
+	case .Cover_Project:
+		return "--open-project", paths.cover_project
 	case .Tiny_File:
 		return "--open", paths.tiny_fixture
 	}

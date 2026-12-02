@@ -18,7 +18,7 @@ test_graph :: proc(t: ^testing.T, timeline: ^model.Timeline) -> string {
 
 	builder := strings.builder_make()
 	defer strings.builder_destroy(&builder)
-	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080)
+	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080, 30)
 	return strings.clone(strings.to_string(builder))
 }
 
@@ -401,7 +401,7 @@ test_filter_graph_pads_for_a_long_upper_layer :: proc(t: ^testing.T) {
 	graph := test_graph(t, &timeline)
 	defer delete(graph)
 
-	testing.expect(t, strings.contains(graph, "tpad=stop_mode=add:stop_duration=2.000000:color=black[vbase]"), "the program base is padded with black to the upper layer's end")
+	testing.expect(t, strings.contains(graph, "fps=30,tpad=stop_mode=add:stop_duration=2.000000:color=black[vbase]"), "the program base is padded with black to the upper layer's end")
 	testing.expect(t, strings.contains(graph, ";[vbase][l0]overlay="), "the overlay chain starts from the padded base")
 	testing.expect(t, strings.contains(graph, ";[aout]apad=whole_dur=4.000000,atrim=0:4.000000[aoutmix]"), "the program audio is padded to the same duration")
 }

@@ -227,7 +227,7 @@ render_controlled :: proc(
 	segments := plan.segments
 	filter_builder := strings.builder_make()
 	defer strings.builder_destroy(&filter_builder)
-	write_filter_graph(&filter_builder, &plan, resolved[:], out_width, out_height)
+	write_filter_graph(&filter_builder, &plan, resolved[:], out_width, out_height, first.fps)
 	filter := strings.to_string(filter_builder)
 
 	total_duration := plan.total_duration
@@ -574,7 +574,7 @@ write_filter_graph :: proc(
 	builder: ^strings.Builder,
 	plan: ^Render_Plan,
 	sources: []model.Timeline_Source,
-	width, height: int,
+	width, height, fps: int,
 ) {
 	segments := plan.segments
 	for segment, index in segments {
@@ -627,12 +627,23 @@ write_filter_graph :: proc(
 	base_label := "vprog"
 	if overlay_count > 0 && pad_duration > SPAN_EPSILON {
 		// An upper layer may outlast the program track; preview shows black
-		// underneath it, never a frozen program frame.
-		fmt.sbprintf(
-			builder,
-			";[vprog]tpad=stop_mode=add:stop_duration=%.6f:color=black[vbase]",
-			pad_duration,
-		)
+		// underneath it, never a frozen program frame. trim/setpts leaves the
+		// frame rate unset, so tpad's duration resolves to zero frames unless
+		// fps pins it first.
+		if fps > 0 {
+			fmt.sbprintf(
+				builder,
+				";[vprog]fps=%d,tpad=stop_mode=add:stop_duration=%.6f:color=black[vbase]",
+				fps,
+				pad_duration,
+			)
+		} else {
+			fmt.sbprintf(
+				builder,
+				";[vprog]tpad=stop_mode=add:stop_duration=%.6f:color=black[vbase]",
+				pad_duration,
+			)
+		}
 		base_label = "vbase"
 	}
 
