@@ -261,7 +261,7 @@ plan_audio :: proc(timeline: ^model.Timeline) -> []Audio_Clip {
 plan_audio_heard :: proc(clips: []Audio_Clip, sources: []model.Timeline_Source) -> []Audio_Clip {
 	kept := 0
 	for clip in clips {
-		if clip.source < 0 || clip.source >= len(sources) || !sources[clip.source].has_audio {
+		if clip.source < 0 || clip.source >= len(sources) || sources[clip.source].audio_state != .Present {
 			continue
 		}
 		clips[kept] = clip

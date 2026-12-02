@@ -37,7 +37,7 @@ run_project :: proc(path: string, keep := false) {
 	}
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
 	track := model.timeline_add_track(&timeline, .Media)
 	mid := clamp(duration * 0.5, 0, max(duration - model.MIN_CLIP_SECONDS, 0))
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, mid, 1)
@@ -92,7 +92,7 @@ run_export :: proc(path: string, name := "export") {
 	}
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
 	track := model.timeline_add_track(&timeline, .Media)
 	mid := duration * 0.5
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, mid, 1)
@@ -493,7 +493,7 @@ run_edit :: proc(path: string) {
 	defer history.stack_clear(&undo)
 	defer history.stack_clear(&redo)
 
-	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, has_audio)
+	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
 	track := model.timeline_add_track(&timeline, .Media)
 	full := min(duration, 3.0)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, full, 1)
@@ -669,8 +669,8 @@ run_cap_write :: proc(source_path: string) {
 	defer model.timeline_clear(&timeline)
 	unused_path := harness.test_path("cap-write-unused.mp4")
 	defer delete(unused_path)
-	_ = model.timeline_add_source(&timeline, unused_path, duration, f64(width), f64(height), fps, false)
-	source := model.timeline_add_source(&timeline, source_path, duration, f64(width), f64(height), fps, has_audio)
+	_ = model.timeline_add_source(&timeline, unused_path, duration, f64(width), f64(height), fps, .Absent)
+	source := model.timeline_add_source(&timeline, source_path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
 
 	first_out := min(1.0, duration)
 	second_in := 2.0

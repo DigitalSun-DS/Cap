@@ -34,8 +34,8 @@ render_clear_editor :: proc() {
 
 render_two_clips :: proc() {
 	render_clear_editor()
-	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&editor.timeline, "C:/media/outro.mp4", 3, 1280, 720, 30, false)
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/outro.mp4", 3, 1280, 720, 30, .Absent)
 	track := model.timeline_ensure_media_track(&editor.timeline)
 	editor.track = track
 	_ = model.track_add_clip(model.timeline_track(&editor.timeline, track), 0, 0, 4, 1, "Intro")
@@ -73,8 +73,8 @@ render_trim :: proc() {
 
 render_three_tracks :: proc() {
 	render_clear_editor()
-	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&editor.timeline, "C:/media/overlay.mp4", 3, 1280, 720, 30, true)
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/intro.mp4", 4, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&editor.timeline, "C:/media/overlay.mp4", 3, 1280, 720, 30, .Present)
 	base := model.timeline_ensure_media_track(&editor.timeline)
 	overlay := model.timeline_add_track(&editor.timeline, .Media, "Overlay")
 	audio := model.timeline_add_track(&editor.timeline, .Audio, "Music")

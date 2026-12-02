@@ -6,10 +6,10 @@ import "../model"
 
 tick_timeline :: proc(different_sources: bool) -> model.Timeline {
 	timeline: model.Timeline
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	if different_sources {
-		_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+		_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
 		_ = model.track_add_clip(track, 0, 0, 4, 1)
 		_ = model.track_add_clip(track, 1, 0, 4, 1)
 	} else {
@@ -256,7 +256,7 @@ test_tick_plan_restarts_without_a_prepared_run :: proc(t: ^testing.T) {
 test_tick_plan_finishes_at_the_last_clip :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 0, 4, 1)
 	transport := tick_playing(3.9, 0, false)

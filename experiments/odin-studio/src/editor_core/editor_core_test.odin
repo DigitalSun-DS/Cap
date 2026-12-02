@@ -6,7 +6,7 @@ import "../model"
 
 make_media_timeline :: proc(clip_durations: []f64) -> model.Timeline {
 	timeline: model.Timeline
-	source := model.timeline_add_source(&timeline, "a.mp4", 100, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "a.mp4", 100, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	offset := 0.0
 	for duration in clip_durations {
@@ -139,7 +139,7 @@ test_history_guard_and_messages :: proc(t: ^testing.T) {
 test_recording_load_state :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 
 	load := recording_load(&timeline, source, 10)
 	testing.expect_value(t, load.track, 0)
@@ -166,8 +166,8 @@ test_recording_load_state :: proc(t: ^testing.T) {
 test_project_load_picks_first_media_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "audio.wav", 10, 0, 0, 0, true)
-	video_source := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "audio.wav", 10, 0, 0, 0, .Present)
+	video_source := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, .Present)
 	_ = model.timeline_add_track(&timeline, .Audio)
 	media := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(media, video_source, 0, 10, 1)
@@ -182,7 +182,7 @@ test_project_load_picks_first_media_track :: proc(t: ^testing.T) {
 
 	audio_only: model.Timeline
 	defer model.timeline_clear(&audio_only)
-	_ = model.timeline_add_source(&audio_only, "music.wav", 10, 0, 0, 0, true)
+	_ = model.timeline_add_source(&audio_only, "music.wav", 10, 0, 0, 0, .Present)
 	_ = model.timeline_add_track(&audio_only, .Audio)
 	empty := project_load(&audio_only)
 	testing.expect_value(t, empty.track, 0)
@@ -191,7 +191,7 @@ test_project_load_picks_first_media_track :: proc(t: ^testing.T) {
 
 	pending: model.Timeline
 	defer model.timeline_clear(&pending)
-	pending_source := model.timeline_add_source(&pending, "later.mp4", 0, 0, 0, 0, true)
+	pending_source := model.timeline_add_source(&pending, "later.mp4", 0, 0, 0, 0, .Present)
 	pending_media := model.timeline_track(&pending, model.timeline_add_track(&pending, .Media))
 	_ = model.track_add_clip(pending_media, pending_source, 0, 1, 1)
 	waiting := project_load(&pending)

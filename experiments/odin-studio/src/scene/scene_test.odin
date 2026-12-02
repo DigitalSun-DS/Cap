@@ -11,7 +11,7 @@ make_timeline :: proc(sources: int) -> model.Timeline {
 	for index in 0 ..< sources {
 		path := fmt.aprintf("source-%d.mp4", index)
 		defer delete(path)
-		_ = model.timeline_add_source(&timeline, path, 10, 1920, 1080, 30, false)
+		_ = model.timeline_add_source(&timeline, path, 10, 1920, 1080, 30, .Absent)
 	}
 	return timeline
 }
@@ -228,8 +228,8 @@ test_top_layer :: proc(t: ^testing.T) {
 test_segments_match_frame_at :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	first := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	second := model.timeline_add_source(&timeline, "b.mp4", 20, 1280, 720, 30, false)
+	first := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	second := model.timeline_add_source(&timeline, "b.mp4", 20, 1280, 720, 30, .Absent)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, first, 1, 5, 1)
 	_ = add_clip(&timeline, track, second, 2, 6, 2)
@@ -248,7 +248,6 @@ test_segments_match_frame_at :: proc(t: ^testing.T) {
 	expect_close(t, first_segment.speed, 1, "first speed")
 	expect_close(t, first_segment.output_start, 0, "first output start")
 	expect_close(t, first_segment.output_end, 4, "first output end")
-	testing.expect(t, first_segment.has_audio, "the first source has audio")
 
 	second_segment := projected[1]
 	testing.expect(t, second_segment.clip == 1, "the second segment is the second clip")
@@ -259,7 +258,6 @@ test_segments_match_frame_at :: proc(t: ^testing.T) {
 	expect_close(t, second_segment.speed, 2, "second speed")
 	expect_close(t, second_segment.output_start, 4, "second output start")
 	expect_close(t, second_segment.output_end, 6, "second output end")
-	testing.expect(t, !second_segment.has_audio, "the second source has no audio")
 
 	for segment in projected {
 		samples := []f64{
@@ -320,7 +318,7 @@ test_segments_reject_invalid_input :: proc(t: ^testing.T) {
 
 	invalid_source: model.Timeline
 	defer model.timeline_clear(&invalid_source)
-	_ = model.timeline_add_source(&invalid_source, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&invalid_source, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_add_track(&invalid_source, .Media)
 	_ = add_clip(&invalid_source, track, 4, 0, 1, 1)
 	invalid_segments, invalid_ok := segments(&invalid_source)
@@ -329,7 +327,7 @@ test_segments_reject_invalid_input :: proc(t: ^testing.T) {
 
 	zero_span: model.Timeline
 	defer model.timeline_clear(&zero_span)
-	_ = model.timeline_add_source(&zero_span, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&zero_span, "a.mp4", 10, 1920, 1080, 30, .Present)
 	zero_track := model.timeline_add_track(&zero_span, .Media)
 	_ = add_clip(&zero_span, zero_track, 0, 2, 2, 1)
 	zero_segments, zero_ok := segments(&zero_span)
@@ -338,7 +336,7 @@ test_segments_reject_invalid_input :: proc(t: ^testing.T) {
 
 	audio_only: model.Timeline
 	defer model.timeline_clear(&audio_only)
-	_ = model.timeline_add_source(&audio_only, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&audio_only, "a.mp4", 10, 1920, 1080, 30, .Present)
 	audio_track := model.timeline_add_track(&audio_only, .Audio)
 	_ = add_clip(&audio_only, audio_track, 0, 0, 4, 1)
 	_, audio_ok := segments(&audio_only)
@@ -349,8 +347,8 @@ test_segments_reject_invalid_input :: proc(t: ^testing.T) {
 test_track_segments_for_second_media_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	first := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	second := model.timeline_add_source(&timeline, "b.mp4", 20, 1280, 720, 30, true)
+	first := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	second := model.timeline_add_source(&timeline, "b.mp4", 20, 1280, 720, 30, .Present)
 	primary := model.timeline_add_track(&timeline, .Media)
 	upper := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, primary, first, 1, 5, 1)
@@ -388,7 +386,7 @@ test_track_segments_for_second_media_track :: proc(t: ^testing.T) {
 
 	empty: model.Timeline
 	defer model.timeline_clear(&empty)
-	_ = model.timeline_add_source(&empty, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&empty, "a.mp4", 10, 1920, 1080, 30, .Present)
 	empty_track := model.timeline_add_track(&empty, .Media)
 	empty_segments, empty_ok := track_segments(&empty, empty_track)
 	testing.expect(t, !empty_ok, "an empty track has no segments")
@@ -399,7 +397,7 @@ test_track_segments_for_second_media_track :: proc(t: ^testing.T) {
 test_audio_at_selects_embedded_and_cap_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, .Present)
 	timeline.sources[source].mic = {
 		path     = strings.clone("mic.wav"),
 		duration = 4,
@@ -440,7 +438,7 @@ test_audio_at_selects_embedded_and_cap_tracks :: proc(t: ^testing.T) {
 test_audio_at_scales_with_clip_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 1, 5, 2)
 
@@ -454,7 +452,7 @@ test_audio_at_scales_with_clip_speed :: proc(t: ^testing.T) {
 test_audio_at_skips_silent_and_duplicate_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, false)
+	source := model.timeline_add_source(&timeline, "display.mp4", 10, 1920, 1080, 30, .Absent)
 	timeline.sources[source].mic = {path = strings.clone("display.mp4"), duration = 4, gain = 1}
 	timeline.sources[source].system = {path = strings.clone("system.wav"), duration = 4, gain = 0}
 	track := model.timeline_add_track(&timeline, .Media)
@@ -468,7 +466,7 @@ test_audio_at_skips_silent_and_duplicate_tracks :: proc(t: ^testing.T) {
 test_audio_at_clamps_to_source_duration :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "display.mp4", 3, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "display.mp4", 3, 1920, 1080, 30, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, track, source, 0, 3, 1)
 
@@ -481,9 +479,9 @@ test_audio_at_clamps_to_source_duration :: proc(t: ^testing.T) {
 test_audio_at_mixes_audio_tracks_with_gain :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, true)
-	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, true)
-	voice := model.timeline_add_source(&timeline, "voice.wav", 10, 0, 0, 0, true)
+	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, .Present)
+	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, .Present)
+	voice := model.timeline_add_source(&timeline, "voice.wav", 10, 0, 0, 0, .Present)
 
 	media := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, media, video, 0, 10, 1)
@@ -527,7 +525,7 @@ test_audio_at_mixes_audio_tracks_with_gain :: proc(t: ^testing.T) {
 test_audio_track_maps_clip_to_source_time :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, true)
+	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, .Present)
 	track := model.timeline_add_track(&timeline, .Audio)
 	_ = add_clip(&timeline, track, music, 4, 6, 2)
 
@@ -548,8 +546,8 @@ test_audio_track_maps_clip_to_source_time :: proc(t: ^testing.T) {
 test_audio_uses_the_program_media_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	bottom_source := model.timeline_add_source(&timeline, "bottom.mp4", 10, 1920, 1080, 30, true)
-	top_source := model.timeline_add_source(&timeline, "top.mp4", 10, 1920, 1080, 30, true)
+	bottom_source := model.timeline_add_source(&timeline, "bottom.mp4", 10, 1920, 1080, 30, .Present)
+	top_source := model.timeline_add_source(&timeline, "top.mp4", 10, 1920, 1080, 30, .Present)
 	bottom := model.timeline_add_track(&timeline, .Media)
 	top := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, bottom, bottom_source, 0, 10, 1)
@@ -568,8 +566,8 @@ test_audio_uses_the_program_media_track :: proc(t: ^testing.T) {
 test_audio_program_track_off_media_keeps_output_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, true)
-	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, true)
+	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, .Present)
+	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, .Present)
 	media := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, media, video, 0, 10, 1)
 	audio := model.timeline_add_track(&timeline, .Audio)
@@ -588,8 +586,8 @@ test_audio_program_track_off_media_keeps_output_tracks :: proc(t: ^testing.T) {
 test_audio_track_span_stops_at_its_clip_end :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, true)
-	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, true)
+	video := model.timeline_add_source(&timeline, "video.mp4", 10, 1920, 1080, 30, .Present)
+	music := model.timeline_add_source(&timeline, "music.wav", 10, 0, 0, 0, .Present)
 
 	media := model.timeline_add_track(&timeline, .Media)
 	_ = add_clip(&timeline, media, video, 0, 10, 1)
@@ -611,7 +609,7 @@ test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 
 	invalid: model.Timeline
 	defer model.timeline_clear(&invalid)
-	_ = model.timeline_add_source(&invalid, "display.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&invalid, "display.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_add_track(&invalid, .Media)
 	_ = add_clip(&invalid, track, 4, 0, 1, 1)
 	invalid_frame := audio_at(&invalid, track, 0, 1)
@@ -619,7 +617,7 @@ test_audio_at_rejects_invalid_input :: proc(t: ^testing.T) {
 
 	silent: model.Timeline
 	defer model.timeline_clear(&silent)
-	quiet := model.timeline_add_source(&silent, "quiet.mp4", 10, 0, 0, 0, false)
+	quiet := model.timeline_add_source(&silent, "quiet.mp4", 10, 0, 0, 0, .Absent)
 	audio_track := model.timeline_add_track(&silent, .Audio)
 	_ = add_clip(&silent, audio_track, quiet, 0, 10, 1)
 	invalid_track := model.timeline_add_track(&silent, .Audio)

@@ -34,7 +34,6 @@ Segment :: struct {
 	speed:        f64,
 	output_start: f64,
 	output_end:   f64,
-	has_audio:    bool,
 }
 
 segments :: proc(timeline: ^model.Timeline) -> ([]Segment, bool) {
@@ -68,7 +67,6 @@ track_segments :: proc(
 			speed        = model.clip_speed(clip),
 			output_start = model.track_clip_start(track, index),
 			output_end   = model.track_clip_end(track, index),
-			has_audio    = timeline.sources[clip.source].has_audio,
 		}
 	}
 	return projected, true
@@ -218,7 +216,7 @@ audio_add_layer :: proc(
 	speed := model.clip_speed(clip)
 	source_end := audio_source_end(track, clip_index, run_end, source.duration)
 
-	if source.has_audio && next < MAX_AUDIO_TRACKS {
+	if source.audio_state == .Present && next < MAX_AUDIO_TRACKS {
 		tracks[next] = {
 			path  = source.path,
 			start = source_time,
@@ -269,7 +267,7 @@ audio_add_output_track :: proc(
 		return count
 	}
 	source := timeline.sources[clip.source]
-	if !source.has_audio {
+	if source.audio_state != .Present {
 		return count
 	}
 	source_end := audio_source_end(track, clip_index, run_end, source.duration)

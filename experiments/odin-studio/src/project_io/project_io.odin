@@ -15,11 +15,11 @@ Kind :: enum u8 {
 }
 
 Probe_Info :: struct {
-	duration:  f64,
-	width:     int,
-	height:    int,
-	fps:       int,
-	has_audio: bool,
+	duration:    f64,
+	width:       int,
+	height:      int,
+	fps:         int,
+	audio_state: model.Audio_State,
 }
 
 Probe :: #type proc(path: string) -> (info: Probe_Info, ok: bool)
@@ -89,8 +89,8 @@ fill_source_info :: proc(source: ^model.Timeline_Source, info: Probe_Info) -> bo
 		source.fps = info.fps
 		changed = true
 	}
-	if !source.has_audio && info.has_audio {
-		source.has_audio = true
+	if source.audio_state == .Unknown && info.audio_state != .Unknown {
+		source.audio_state = info.audio_state
 		changed = true
 	}
 	return changed
@@ -99,7 +99,8 @@ fill_source_info :: proc(source: ^model.Timeline_Source, info: Probe_Info) -> bo
 fill_missing_source_info :: proc(timeline: ^model.Timeline, probe: Probe) -> int {
 	filled := 0
 	for &source in timeline.sources {
-		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 {
+		if source.duration > 0 && source.width > 0 && source.height > 0 && source.fps > 0 &&
+		   source.audio_state != .Unknown {
 			continue
 		}
 		info, ok := probe(source.path)

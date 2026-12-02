@@ -30,9 +30,9 @@ test_graph_at :: proc(t: ^testing.T, timeline: ^model.Timeline, fps: int) -> str
 test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, false)
-	_ = model.timeline_add_source(&timeline, "c.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Absent)
+	_ = model.timeline_add_source(&timeline, "c.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 1, 3, 1)
 	_ = model.track_add_clip(track, 1, 0, 2, 2)
@@ -53,8 +53,8 @@ test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
 test_filter_graph_splits_two_sources_into_clips :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 1, 3, 1)
 	_ = model.track_add_clip(track, 1, 2, 4, 0.5)
@@ -73,7 +73,7 @@ test_filter_graph_splits_two_sources_into_clips :: proc(t: ^testing.T) {
 test_filter_graph_guards_invalid_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 0, 2, 0)
 
@@ -111,7 +111,7 @@ test_atempo_chains_out_of_range_speeds :: proc(t: ^testing.T) {
 test_segments_output_duration_sums_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 0, 2, 1)
 	_ = model.track_add_clip(track, 0, 0, 4, 2)
@@ -135,7 +135,7 @@ add_audio_track :: proc(t: ^testing.T, timeline: ^model.Timeline, gain: f32, mut
 test_plan_takes_segments_from_the_program_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -156,7 +156,7 @@ test_plan_takes_segments_from_the_program_track :: proc(t: ^testing.T) {
 test_plan_audio_places_tracks_in_output_time :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	_ = model.track_add_clip(base, 0, 2, 4, 1)
@@ -181,8 +181,8 @@ test_plan_audio_places_tracks_in_output_time :: proc(t: ^testing.T) {
 test_plan_audio_skips_unheard_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "silent.mp4", 10, 1920, 1080, 30, false)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "silent.mp4", 10, 1920, 1080, 30, .Absent)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 
@@ -205,11 +205,69 @@ test_plan_audio_skips_unheard_tracks :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_plan_audio_heard_requires_present_audio :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "present.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "unknown.mp4", 10, 1920, 1080, 30)
+	_ = model.timeline_add_source(&timeline, "absent.mp4", 10, 1920, 1080, 30, .Absent)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+
+	present := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(present, 0, 0, 2, 1)
+	unknown := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(unknown, 1, 0, 2, 1)
+	absent := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(absent, 2, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	heard := plan_audio_heard(plan.audio, timeline.sources[:])
+	testing.expect_value(t, len(heard), 1)
+	testing.expect_value(t, heard[0].source, 0)
+}
+
+@(test)
+test_source_needs_probe_follows_metadata_and_audio_state :: proc(t: ^testing.T) {
+	complete := model.Timeline_Source{duration = 4, width = 1920, height = 1080, fps = 30}
+	present := complete
+	present.audio_state = .Present
+	absent := complete
+	absent.audio_state = .Absent
+	unknown := complete
+
+	testing.expect(t, !source_needs_probe(present), "complete present audio does not need a probe")
+	testing.expect(t, !source_needs_probe(absent), "complete absent audio does not need a probe")
+	testing.expect(t, source_needs_probe(unknown), "complete unknown audio needs a probe")
+
+	no_width := present
+	no_width.width = 0
+	testing.expect(t, source_needs_probe(no_width), "a missing width needs a probe")
+	no_height := present
+	no_height.height = 0
+	testing.expect(t, source_needs_probe(no_height), "a missing height needs a probe")
+	no_fps := present
+	no_fps.fps = 0
+	testing.expect(t, source_needs_probe(no_fps), "a missing fps needs a probe")
+	nan_duration := present
+	nan_duration.duration = math.nan_f64()
+	testing.expect(t, source_needs_probe(nan_duration), "a non-finite duration needs a probe")
+	zero_duration := present
+	zero_duration.duration = 0
+	testing.expect(t, source_needs_probe(zero_duration), "a zero duration needs a probe")
+	negative_duration := present
+	negative_duration.duration = -1
+	testing.expect(t, source_needs_probe(negative_duration), "a negative duration needs a probe")
+}
+
+@(test)
 test_plan_layers_project_tracks_above_the_program :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -229,7 +287,7 @@ test_plan_layers_project_tracks_above_the_program :: proc(t: ^testing.T) {
 test_plan_layers_skip_a_fully_covered_layer :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	middle := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -248,7 +306,7 @@ test_plan_layers_skip_a_fully_covered_layer :: proc(t: ^testing.T) {
 test_plan_layers_keep_a_partially_covered_layer :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 4, 1)
 	middle := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -268,7 +326,7 @@ test_plan_layers_keep_a_partially_covered_layer :: proc(t: ^testing.T) {
 test_plan_layers_skip_hidden_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -319,8 +377,8 @@ test_layer_clip_validation_messages :: proc(t: ^testing.T) {
 test_filter_graph_overlays_upper_layers :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -344,7 +402,7 @@ test_filter_graph_overlays_upper_layers :: proc(t: ^testing.T) {
 test_plan_skips_an_empty_visible_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	_ = model.timeline_add_track(&timeline, .Media)
@@ -362,7 +420,7 @@ test_plan_skips_an_empty_visible_track :: proc(t: ^testing.T) {
 test_plan_chooses_the_first_track_with_clips :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = model.timeline_add_track(&timeline, .Media)
 	second := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(second, 0, 0, 2, 1)
@@ -378,7 +436,7 @@ test_plan_chooses_the_first_track_with_clips :: proc(t: ^testing.T) {
 test_filter_graph_overlays_use_the_layer_speed :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -396,7 +454,7 @@ test_filter_graph_overlays_use_the_layer_speed :: proc(t: ^testing.T) {
 test_filter_graph_pads_for_a_long_upper_layer :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -414,7 +472,7 @@ test_filter_graph_pads_for_a_long_upper_layer :: proc(t: ^testing.T) {
 test_filter_graph_pads_without_a_frame_rate :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -431,7 +489,7 @@ test_filter_graph_pads_without_a_frame_rate :: proc(t: ^testing.T) {
 test_plan_rejects_an_invalid_upper_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -447,7 +505,7 @@ test_plan_rejects_an_invalid_upper_track :: proc(t: ^testing.T) {
 test_plan_excludes_a_hidden_track_from_the_duration :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(base, 0, 0, 2, 1)
 	hidden := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
@@ -465,7 +523,7 @@ test_plan_excludes_a_hidden_track_from_the_duration :: proc(t: ^testing.T) {
 test_plan_uses_the_first_visible_media_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	hidden := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(hidden, 0, 0, 2, 1)
 	hidden.hidden = true
@@ -482,7 +540,7 @@ test_plan_uses_the_first_visible_media_track :: proc(t: ^testing.T) {
 test_filter_graph_straight_cut_is_unchanged :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 0, 2, 1)
 
@@ -502,8 +560,8 @@ test_filter_graph_straight_cut_is_unchanged :: proc(t: ^testing.T) {
 test_filter_graph_mixes_audio_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, 0, 0, 2, 1)
 	_ = model.track_add_clip(track, 1, 0, 2, 1)

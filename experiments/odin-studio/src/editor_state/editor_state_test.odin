@@ -10,7 +10,7 @@ expect_near :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 
 three_clips :: proc() -> model.Timeline {
 	timeline: model.Timeline
-	source := model.timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, false)
+	source := model.timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, .Absent)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, source, 0, 2, 1)
 	_ = model.track_add_clip(track, source, 4, 8, 1)

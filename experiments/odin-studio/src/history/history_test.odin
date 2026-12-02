@@ -8,7 +8,7 @@ import "../model"
 
 make_timeline :: proc() -> model.Timeline {
 	timeline: model.Timeline
-	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, source, 0, 5, 1, "first")
 	_ = model.track_add_clip(track, source, 5, 9, 2, "second")
@@ -55,7 +55,7 @@ test_snapshot_round_trips_names_and_ranges :: proc(t: ^testing.T) {
 test_snapshot_restores_track_order_and_state :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	media := model.timeline_add_track(&timeline, .Media, "Video")
 	audio := model.timeline_add_track(&timeline, .Audio, "Music")
 	_ = model.track_add_clip(model.timeline_track(&timeline, media), source, 0, 4, 1)
@@ -87,7 +87,7 @@ test_stack_caps_and_drops_the_oldest :: proc(t: ^testing.T) {
 
 	for index in 0 ..< 5 {
 		timeline: model.Timeline
-		source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, false)
+		source := model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Absent)
 		track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 		_ = model.track_add_clip(track, source, 0, f64(index + 1), 1)
 		stack_push(&stack, take(&timeline))

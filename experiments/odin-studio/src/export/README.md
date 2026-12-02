@@ -32,9 +32,10 @@ cancelled := export.control_cancelled(&control)
 - `Timeline_Clip.source` indexes into `sources`; `source_in` and `source_out`
   are seconds in the source, and `speed` must be finite and greater than zero.
 - `Timeline_Source.path` is required. Missing width, height, fps, duration, or
-  audio information is filled in with `ffprobe`. `has_audio = false` is also
-  treated as unknown and checked, because false is the zero value. An audio
-  track's source is dropped from the mix when the probe finds no audio.
+  embedded-audio state is filled in with `ffprobe`. An unprobed source
+  (`.Unknown`) is probed, and a known present/absent state is never
+  overwritten. An audio track's source is dropped from the mix unless the probe
+  found audio.
 - Only sources referenced by a segment or an audio track are probed and
   validated.
 - The output size is the first segment's source size rounded down to even

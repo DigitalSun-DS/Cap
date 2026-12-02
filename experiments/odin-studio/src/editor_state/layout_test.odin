@@ -10,7 +10,7 @@ layout_x :: proc(view: View, seconds: f64, region: f32) -> f32 {
 
 move_timeline :: proc() -> model.Timeline {
 	timeline := three_clips()
-	source := model.timeline_add_source(&timeline, "b.mp4", 20, 1920, 1080, 30, true)
+	source := model.timeline_add_source(&timeline, "b.mp4", 20, 1920, 1080, 30, .Present)
 	second := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(second, source, 0, 4, 1)
 	audio := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Audio))
@@ -170,7 +170,7 @@ test_snap_time_prefers_zero_playhead_and_clip_edges :: proc(t: ^testing.T) {
 test_snap_time_ignores_the_dragged_clip :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, false)
+	source := model.timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, .Absent)
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(track, source, 0, 2, 1)
 

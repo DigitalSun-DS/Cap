@@ -114,9 +114,10 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.6 Slice C, the editor document package, then item 4 zoom
-  export.** Slice B is done: the tick plan carries the resolved clip span and the
-  duration decision, and the area-selection geometry is pure. Item
+- **Next: item 1.6 Slice D's `timeline_validate`, then Slice C (the editor
+  document package) and item 4 zoom export.** Slice B is done: the tick plan
+  carries the resolved clip span and the duration decision, and the
+  area-selection geometry is pure. Item
   3 is done: capture, auto regions, the
   anchor resolver, the zoom lane editor surface and the preview draw. Every
   recording saves timestamped cursor samples and clicks beside the video,
@@ -494,16 +495,26 @@ showed a windowed row passing over a frozen layer.
   document field can no longer escape a snapshot. `timeline_copy` is alias-safe
   (copying a timeline into itself keeps it). History is cleared on open through
   `editor_unload`/`editor_reset`, so an undo never crosses documents.
-- Next: `Timeline_Source.audio_state: Unknown | Present | Absent` replaces the
-  `has_audio` bool that doubles as "not probed"; export needs a second probe
-  because of it.
-
-Validation (Slice D): `odin test src/history` 13/13, `odin test src/model`
-46/46, `odin test tools/test-all -all-packages` 750/750, `check.ps1 -Tier 0`
-PASS (both vet lanes), `check.ps1 -Only commands` PASS (`undo_clips=2`,
-`undo_depth=1`, `zoom_undo_end=16.875`, `zoom_regions=1`).
-- `timeline_validate(timeline) -> []Error` called by load, save and tests, so a
-  hand-written scenario fixture fails instead of resolving to surprising output.
+- Done: **embedded-audio state.** `Timeline_Source.has_audio: bool` is now
+  `model.Audio_State { Unknown, Present, Absent }`: `.Unknown` is unprobed and
+  `.Absent` is a successful probe that found no audio, so export re-probes only
+  `.Unknown` instead of every `hasAudio:false` source. Probe adapters convert the
+  FFmpeg bool through `audio_state_from_probe`;
+  `project_io.fill_source_info` upgrades only `.Unknown`, and
+  `fill_missing_source_info` now probes a complete source whose audio state is
+  unknown. Project JSON stays v3 and additive: `hasAudio` is still written for
+  old readers plus `audioState` (`present`/`absent`, omitted when unknown); a file
+  without `audioState` reads `hasAudio:true` as present and `false` as unprobed.
+  `timeline_copy` carries the state, so undo/redo keeps it. The dead
+  `scene.Segment.has_audio` is gone. `export.source_needs_probe` owns the
+  re-probe gate and is tier-0 tested. Tests: `model` 52/52, `project_io` 19/19,
+  `export` 30/30, `scene` 39/39, `cap_project` 10/10, aggregate 778/778;
+  `check.ps1 -Tier 0` and `-Tier 1 -Headless` PASS (15 rows); windowless
+  `commands,render,ui,export-ui,lifecycle,shot` PASS; the `export,export-cut`
+  bench is unchanged (`rmse_src=0.006`, `audio_db=-24.10`, wall −6.6%/−16.9%).
+- Next: `timeline_validate(timeline) -> []Error` called by load, save and tests,
+  so a hand-written scenario fixture fails instead of resolving to surprising
+  output.
 
 Then: `scene.draw_spec` consumed by preview and export, so an effect is a pure
 function of metadata and time and parity is a tier-0 boundary test.

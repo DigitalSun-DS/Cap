@@ -13,13 +13,16 @@ import "project_io"
 
 editor_load_recording :: proc(path: string, name: string = "") {
 	editor_unload()
+	audio_state: model.Audio_State
 	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
+		delete(probe_err)
 		duration = 0
 		width = 0
 		height = 0
 		fps = 0
-		has_audio = false
+	} else {
+		audio_state = model.audio_state_from_probe(has_audio)
 	}
 	source_index := model.timeline_add_source(
 		&editor.timeline,
@@ -28,7 +31,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 		f64(width),
 		f64(height),
 		fps,
-		has_audio,
+		audio_state,
 	)
 	editor_media_load(source_index)
 	if source_index >= 0 && source_index < len(editor.timeline.sources) {
@@ -105,9 +108,16 @@ editor_open_cap_project :: proc(path: string) {
 editor_probe_info :: proc(path: string) -> (info: project_io.Probe_Info, ok: bool) {
 	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
+		delete(probe_err)
 		return {}, false
 	}
-	return {duration = duration, width = width, height = height, fps = fps, has_audio = has_audio}, true
+	return {
+		duration = duration,
+		width = width,
+		height = height,
+		fps = fps,
+		audio_state = model.audio_state_from_probe(has_audio),
+	}, true
 }
 
 editor_open_capodin_project :: proc(path: string) {

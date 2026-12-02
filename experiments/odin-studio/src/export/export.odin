@@ -24,6 +24,16 @@ error_tail_limit :: 500
 @(private="package")
 duration_tolerance :: 0.05
 
+@(private="package")
+source_needs_probe :: proc(source: model.Timeline_Source) -> bool {
+	return source.width <= 0 ||
+		source.height <= 0 ||
+		source.fps <= 0 ||
+		!ffmpeg.is_finite(source.duration) ||
+		source.duration <= 0 ||
+		source.audio_state == .Unknown
+}
+
 Render_Control :: struct {
 	mutex:       sync.Mutex,
 	progress:    f64,
@@ -161,13 +171,7 @@ render_controlled :: proc(
 			return false, fmt.aprintf("source %d does not exist: %s", index, source.path)
 		}
 
-		needs_probe :=
-			source.width <= 0 ||
-			source.height <= 0 ||
-			source.fps <= 0 ||
-			!ffmpeg.is_finite(source.duration) ||
-			source.duration <= 0 ||
-			!source.has_audio
+		needs_probe := source_needs_probe(source)
 		if needs_probe {
 			duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
 			if probe_err != "" {
@@ -180,7 +184,7 @@ render_controlled :: proc(
 					width = width,
 					height = height,
 					fps = fps,
-					has_audio = has_audio,
+					audio_state = model.audio_state_from_probe(has_audio),
 				},
 			)
 			if !ffmpeg.is_finite(source.duration) {
@@ -589,7 +593,7 @@ write_filter_graph :: proc(
 		fmt.sbprintf(builder, "[v%d]", index)
 
 		strings.write_byte(builder, ';')
-		if sources[segment.source].has_audio {
+		if sources[segment.source].audio_state == .Present {
 			fmt.sbprintf(
 				builder,
 				"[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",

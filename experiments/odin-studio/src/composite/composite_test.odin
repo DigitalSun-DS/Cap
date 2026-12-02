@@ -189,7 +189,7 @@ make_timeline :: proc(sources: int) -> model.Timeline {
 	for index in 0 ..< sources {
 		path := fmt.aprintf("source-%d.mp4", index)
 		defer delete(path)
-		_ = model.timeline_add_source(&timeline, path, 10, 1920, 1080, 30, false)
+		_ = model.timeline_add_source(&timeline, path, 10, 1920, 1080, 30, .Absent)
 	}
 	return timeline
 }

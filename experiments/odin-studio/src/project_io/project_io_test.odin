@@ -36,11 +36,11 @@ test_temp_path :: proc(dir, name: string) -> string {
 }
 
 probe_complete :: proc(path: string) -> (Probe_Info, bool) {
-	return {duration = 1, width = 2, height = 3, fps = 4, has_audio = true}, true
+	return {duration = 1, width = 2, height = 3, fps = 4, audio_state = .Present}, true
 }
 
 probe_filled :: proc(path: string) -> (Probe_Info, bool) {
-	return {duration = 12.5, width = 1920, height = 1080, fps = 60, has_audio = true}, true
+	return {duration = 12.5, width = 1920, height = 1080, fps = 60, audio_state = .Present}, true
 }
 
 probe_partial_source :: proc(path: string) -> (Probe_Info, bool) {
@@ -102,20 +102,33 @@ test_cap_directory_joins_and_rejects_an_empty_root :: proc(t: ^testing.T) {
 test_fill_missing_source_info_leaves_complete_sources_alone :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "complete.mp4", 10, 1920, 1080, 30, false)
+	_ = model.timeline_add_source(&timeline, "complete.mp4", 10, 1920, 1080, 30, .Absent)
+	_ = model.timeline_add_source(&timeline, "complete-present.mp4", 10, 1920, 1080, 30, .Present)
 
 	filled := fill_missing_source_info(&timeline, probe_complete)
 	testing.expect_value(t, filled, 0)
 	testing.expect_value(t, timeline.sources[0].width, 1920)
 	testing.expect_value(t, timeline.sources[0].fps, 30)
-	testing.expect(t, !timeline.sources[0].has_audio, "a complete source keeps its audio flag")
+	testing.expect(t, timeline.sources[0].audio_state == .Absent, "a complete absent source keeps its audio state")
+	testing.expect(t, timeline.sources[1].audio_state == .Present, "a complete present source keeps its audio state")
+}
+
+@(test)
+test_fill_missing_source_info_probes_unknown_audio :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "unknown.mp4", 10, 1920, 1080, 30)
+
+	filled := fill_missing_source_info(&timeline, probe_complete)
+	testing.expect_value(t, filled, 1)
+	testing.expect(t, timeline.sources[0].audio_state == .Present, "complete metadata with unknown audio is probed")
 }
 
 @(test)
 test_fill_missing_source_info_fills_every_missing_field :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "empty.mp4", 0, 0, 0, 0, false)
+	_ = model.timeline_add_source(&timeline, "empty.mp4", 0, 0, 0, 0, .Unknown)
 
 	filled := fill_missing_source_info(&timeline, probe_filled)
 	testing.expect_value(t, filled, 1)
@@ -124,15 +137,15 @@ test_fill_missing_source_info_fills_every_missing_field :: proc(t: ^testing.T) {
 	testing.expect_value(t, source.width, 1920)
 	testing.expect_value(t, source.height, 1080)
 	testing.expect_value(t, source.fps, 60)
-	testing.expect(t, source.has_audio, "the probe audio flag is merged")
+	testing.expect(t, source.audio_state == .Present, "the probe audio state is merged")
 }
 
 @(test)
 test_fill_missing_source_info_keeps_known_fields_and_a_failed_probe :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "partial.mp4", 0, 640, 360, 0, true)
-	_ = model.timeline_add_source(&timeline, "broken.mp4", 0, 0, 0, 0, false)
+	_ = model.timeline_add_source(&timeline, "partial.mp4", 0, 640, 360, 0, .Present)
+	_ = model.timeline_add_source(&timeline, "broken.mp4", 0, 0, 0, 0, .Unknown)
 
 	filled := fill_missing_source_info(&timeline, probe_partial_source)
 	testing.expect_value(t, filled, 1)
@@ -142,7 +155,7 @@ test_fill_missing_source_info_keeps_known_fields_and_a_failed_probe :: proc(t: ^
 	testing.expect_value(t, partial.height, 360)
 	testing.expect_value(t, partial.duration, 5)
 	testing.expect_value(t, partial.fps, 30)
-	testing.expect(t, partial.has_audio, "a known audio flag stays on")
+	testing.expect(t, partial.audio_state == .Present, "a known audio state stays on")
 
 	broken := timeline.sources[1]
 	testing.expect_value(t, broken.duration, 0)
@@ -152,33 +165,33 @@ test_fill_missing_source_info_keeps_known_fields_and_a_failed_probe :: proc(t: ^
 @(test)
 test_fill_source_info_only_fills_missing_fields :: proc(t: ^testing.T) {
 	source := model.Timeline_Source {
-		path      = "partial.mp4",
-		duration  = 4,
-		width     = 640,
-		height    = 360,
-		fps       = 0,
-		has_audio = false,
+		path        = "partial.mp4",
+		duration    = 4,
+		width       = 640,
+		height      = 360,
+		fps         = 0,
+		audio_state = .Unknown,
 	}
-	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, has_audio = true})
+	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, audio_state = .Present})
 	testing.expect(t, changed, "the missing fields change the source")
 	testing.expect_value(t, source.duration, 4)
 	testing.expect_value(t, source.width, 640)
 	testing.expect_value(t, source.height, 360)
 	testing.expect_value(t, source.fps, 60)
-	testing.expect(t, source.has_audio, "the audio flag is merged")
+	testing.expect(t, source.audio_state == .Present, "the audio state is merged")
 }
 
 @(test)
 test_fill_source_info_reports_no_change_when_nothing_is_missing :: proc(t: ^testing.T) {
 	source := model.Timeline_Source {
-		path      = "complete.mp4",
-		duration  = 4,
-		width     = 640,
-		height    = 360,
-		fps       = 30,
-		has_audio = true,
+		path        = "complete.mp4",
+		duration    = 4,
+		width       = 640,
+		height      = 360,
+		fps         = 30,
+		audio_state = .Present,
 	}
-	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, has_audio = true})
+	changed := fill_source_info(&source, {duration = 9, width = 1920, height = 1080, fps = 60, audio_state = .Present})
 	testing.expect(t, !changed, "a complete source is left alone")
 	testing.expect_value(t, source.duration, 4)
 	testing.expect_value(t, source.width, 640)
@@ -187,10 +200,28 @@ test_fill_source_info_reports_no_change_when_nothing_is_missing :: proc(t: ^test
 }
 
 @(test)
+test_fill_source_info_upgrades_only_unknown_audio :: proc(t: ^testing.T) {
+	present := model.Timeline_Source{path = "present.mp4", audio_state = .Unknown}
+	changed := fill_source_info(&present, {audio_state = .Present})
+	testing.expect(t, changed, "an unknown audio state is filled")
+	testing.expect(t, present.audio_state == .Present, "the probe audio state is adopted")
+
+	absent := model.Timeline_Source{path = "absent.mp4", audio_state = .Unknown}
+	changed = fill_source_info(&absent, {audio_state = .Absent})
+	testing.expect(t, changed, "an unknown audio state accepts an absent probe")
+	testing.expect(t, absent.audio_state == .Absent, "the absent audio state is adopted")
+
+	known := model.Timeline_Source{path = "known.mp4", audio_state = .Present}
+	changed = fill_source_info(&known, {audio_state = .Absent})
+	testing.expect(t, !changed, "a known audio state is not overwritten")
+	testing.expect(t, known.audio_state == .Present, "the known audio state stays")
+}
+
+@(test)
 test_adopt_source_duration_extends_a_single_placeholder_clip :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), 0, 0, 1, 1)
 
@@ -204,7 +235,7 @@ test_adopt_source_duration_extends_a_single_placeholder_clip :: proc(t: ^testing
 test_adopt_source_duration_leaves_a_multi_clip_timeline_alone :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, true)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 0, 1920, 1080, 60, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), 0, 0, 1, 1)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), 0, 1, 2, 1)
@@ -220,7 +251,7 @@ test_adopt_source_duration_leaves_a_multi_clip_timeline_alone :: proc(t: ^testin
 test_adopt_source_duration_ignores_invalid_input :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 60, true)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 60, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), 0, 0, 2, 1)
 
@@ -237,8 +268,8 @@ test_adopt_source_duration_ignores_invalid_input :: proc(t: ^testing.T) {
 test_adopt_source_duration_does_not_extend_another_source_clip :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "first.mp4", 0, 1920, 1080, 60, true)
-	_ = model.timeline_add_source(&timeline, "second.mp4", 2, 1920, 1080, 60, true)
+	_ = model.timeline_add_source(&timeline, "first.mp4", 0, 1920, 1080, 60, .Present)
+	_ = model.timeline_add_source(&timeline, "second.mp4", 2, 1920, 1080, 60, .Present)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), 1, 0, 1, 1)
 
@@ -309,8 +340,8 @@ test_attach_missing_cursors_fills_only_empty_sources :: proc(t: ^testing.T) {
 
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, video, 3, 0, 0, 0, false)
-	second := model.timeline_add_source(&timeline, "C:/missing/other.mp4", 3, 0, 0, 0, false)
+	_ = model.timeline_add_source(&timeline, video, 3, 0, 0, 0, .Absent)
+	second := model.timeline_add_source(&timeline, "C:/missing/other.mp4", 3, 0, 0, 0, .Absent)
 	append(&timeline.sources[second].cursor.samples, cursor.Sample{time = 1, x = 1, y = 1})
 
 	attached := attach_missing_cursors(&timeline)

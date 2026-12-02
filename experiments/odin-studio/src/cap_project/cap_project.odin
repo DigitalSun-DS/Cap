@@ -207,6 +207,7 @@ cap_probe_audio :: proc(path: string) -> (duration: f64, ok: bool) {
 	if probe_err == "" {
 		return probed, has_audio && probed > 0
 	}
+	delete(probe_err)
 	// ffmpeg.probe_media requires a video stream first, so audio-only Cap tracks
 	// fall back to a duration probe that ffprobe can answer from the container.
 	return cap_probe_audio_duration(path)
@@ -267,7 +268,13 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 		return -1, fmt.tprintf("missing media: %s", missing)
 	}
 
-	duration, width, height, fps, has_audio, _ := ffmpeg.probe_media(resolved)
+	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(resolved)
+	audio_state: model.Audio_State
+	if probe_err == "" {
+		audio_state = model.audio_state_from_probe(has_audio)
+	} else {
+		delete(probe_err)
+	}
 	if display.fps > 0 {
 		fps = int(display.fps + 0.5)
 	}
@@ -278,7 +285,7 @@ cap_importer_source :: proc(importer: ^Cap_Importer, segment: int) -> (source: i
 		f64(width),
 		f64(height),
 		fps,
-		has_audio,
+		audio_state,
 	)
 	mic_meta := importer.segments[segment].mic
 	if _, has_mic := mic_meta.?; !has_mic {
@@ -565,7 +572,7 @@ cap_project_write :: proc(path: string, timeline: ^model.Timeline, name: string)
 				start_time = 0,
 			},
 		}
-		if source.has_audio {
+		if source.audio_state == .Present {
 			meta_segments[segment_index].mic = Cap_Audio_Meta {
 				path = media_path,
 				start_time = 0,

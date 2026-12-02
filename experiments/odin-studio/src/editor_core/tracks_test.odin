@@ -17,7 +17,7 @@ add_tracks :: proc(timeline: ^model.Timeline, media, audio: int) {
 test_project_load_skips_empty_media_tracks :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "clip.mp4", 2, 1920, 1080, 30, .Present)
 	empty := model.timeline_add_track(&timeline, .Media)
 	_ = model.timeline_add_track(&timeline, .Audio)
 	populated := model.timeline_add_track(&timeline, .Media)
@@ -37,7 +37,7 @@ test_project_load_skips_empty_media_tracks :: proc(t: ^testing.T) {
 	defer model.timeline_clear(&audio_first)
 	_ = model.timeline_add_track(&audio_first, .Audio)
 	media := model.timeline_add_track(&audio_first, .Media)
-	_ = model.timeline_add_source(&audio_first, "late.mp4", 2, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&audio_first, "late.mp4", 2, 1920, 1080, 30, .Present)
 	_ = model.track_add_clip(model.timeline_track(&audio_first, media), 0, 0, 2, 1)
 	load = project_load(&audio_first)
 	testing.expect_value(t, load.track, media)

@@ -13,7 +13,7 @@ source_timeline :: proc(source_count: int) -> model.Timeline {
 	_ = model.timeline_add_track(&timeline, .Media)
 	for index in 0 ..< source_count {
 		path := index == 0 ? "a.mp4" : "b.mp4"
-		_ = model.timeline_add_source(&timeline, path, 30, 1920, 1080, 30, false)
+		_ = model.timeline_add_source(&timeline, path, 30, 1920, 1080, 30, .Absent)
 	}
 	return timeline
 }

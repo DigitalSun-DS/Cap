@@ -326,7 +326,8 @@ user chooses:
       "width": 1920,
       "height": 1080,
       "fps": 30,
-      "hasAudio": true
+      "hasAudio": true,
+      "audioState": "present"
     }
   ],
   "tracks": [
@@ -357,7 +358,10 @@ user chooses:
 
 `kind` is `media` or `audio`; `name` and `gain` are always written, and
 `muted`/`hidden`/`locked` appear when set. Every track's `clips` use the same
-`recordingSegment`/`timescale`/`start`/`end`/`name` shape. `version` 1 files
+`recordingSegment`/`timescale`/`start`/`end`/`name` shape. `hasAudio` stays for
+older readers; `audioState` is `present` or `absent` and is omitted when the
+source has not been probed. A file without `audioState` reads `hasAudio: true`
+as present and `hasAudio: false` as unprobed. `version` 1 files
 with a flat top-level `clips` list still load: they migrate into one media track
 named `Video 1`, and the original file is never rewritten by the load. Version 2
 files load as v3 with no zoom regions. A project with no clips on any track, or

@@ -1,5 +1,6 @@
 package model
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -54,7 +55,7 @@ test_clip_duration_and_speed :: proc(t: ^testing.T) {
 	defer timeline_clear(&timeline)
 
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 1, 5, 1)
 
 	expect_near(t, clip_speed(track.clips[0]), 1, "default speed")
@@ -81,8 +82,8 @@ test_track_at_maps_output_to_source :: proc(t: ^testing.T) {
 	defer timeline_clear(&timeline)
 
 	track := new_media_track(&timeline)
-	first := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
-	second := timeline_add_source(&timeline, "b.mp4", 20, 1920, 1080, 30, true)
+	first := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	second := timeline_add_source(&timeline, "b.mp4", 20, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, first, 1, 3, 1)
 	_ = track_add_clip(track, second, 5, 9, 2)
 
@@ -134,7 +135,7 @@ test_tracks_are_independent :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	first := new_media_track(&timeline)
 	second := new_media_track(&timeline)
 	audio := timeline_track(&timeline, timeline_add_track(&timeline, .Audio))
@@ -161,7 +162,7 @@ test_split_trim_delete :: proc(t: ^testing.T) {
 	defer timeline_clear(&timeline)
 
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 1, 5, 1)
 
 	new_index, split := track_split(track, 1.5)
@@ -200,7 +201,7 @@ test_clamp_enforces_minimum_clip :: proc(t: ^testing.T) {
 	defer timeline_clear(&timeline)
 
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 4, 4.01, 1)
 
 	timeline_clamp(&timeline)
@@ -220,7 +221,7 @@ test_zoom_region_clamp :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 0, 4, 1)
 
 	append(
@@ -261,7 +262,7 @@ test_zoom_region_mutations :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 0, 10, 1)
 
 	late, added := timeline_zoom_add(&timeline, Zoom_Region{start = 6, end = 8, amount = 2})
@@ -304,7 +305,7 @@ test_zoom_span_edit_keeps_duplicate_identity :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 	track := new_media_track(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = track_add_clip(track, source, 0, 10, 1)
 	append(
 		&timeline.zoom_regions,
@@ -329,7 +330,7 @@ test_zoom_span_edit_keeps_duplicate_identity :: proc(t: ^testing.T) {
 test_copy_preserves_tracks :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	media := new_media_track(&timeline)
 	audio := timeline_track(&timeline, timeline_add_track(&timeline, .Audio, "Music"))
 	audio.gain = 0.5
@@ -383,8 +384,8 @@ test_project_round_trip :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, media, 10, 1920, 1080, 30, true)
-	second := timeline_add_source(&timeline, second_media, 8, 1280, 720, 60, true)
+	source := timeline_add_source(&timeline, media, 10, 1920, 1080, 30, .Present)
+	second := timeline_add_source(&timeline, second_media, 8, 1280, 720, 60, .Present)
 	media_track := new_media_track(&timeline)
 	top_track := timeline_track(&timeline, timeline_add_track(&timeline, .Media, "Overlay"))
 	audio := timeline_track(&timeline, timeline_add_track(&timeline, .Audio, "Music"))
@@ -563,7 +564,7 @@ test_project_save_writes_v3_and_omits_empty_regions :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, media, 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, media, 10, 1920, 1080, 30, .Present)
 	track := new_media_track(&timeline)
 	_ = track_add_clip(track, source, 0, 4, 1)
 
@@ -591,7 +592,7 @@ test_zoom_region_cap :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, .Present)
 	track := new_media_track(&timeline)
 	_ = track_add_clip(track, source, 0, 20, 1)
 	for index in 0 ..< MAX_ZOOM_REGIONS + 10 {
@@ -712,7 +713,7 @@ test_timeline_remove_track :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = timeline_add_track(&timeline, .Media)
 	_ = timeline_add_track(&timeline, .Media)
 	_ = timeline_add_track(&timeline, .Audio, "Music")
@@ -748,7 +749,7 @@ test_timeline_move_track :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = timeline_add_track(&timeline, .Media, "A")
 	_ = timeline_add_track(&timeline, .Media, "B")
 	_ = timeline_add_track(&timeline, .Audio, "C")
@@ -783,7 +784,7 @@ test_track_take_and_insert_clip :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
 	_ = track_add_clip(track, source, 0, 2, 1, "one")
 	_ = track_add_clip(track, source, 2, 5, 1, "two")
@@ -826,7 +827,7 @@ test_track_move_clip :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	track := timeline_track(&timeline, timeline_add_track(&timeline, .Media))
 	_ = track_add_clip(track, source, 0, 1, 1, "one")
 	_ = track_add_clip(track, source, 1, 3, 1, "two")
@@ -865,7 +866,7 @@ test_timeline_move_clip :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
 	_ = timeline_add_track(&timeline, .Media, "Top")
 	_ = timeline_add_track(&timeline, .Media, "Bottom")
 	top := timeline_track(&timeline, 0)
@@ -935,7 +936,7 @@ test_project_cursor_round_trip :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, media, 6, 1920, 1080, 30, false)
+	source := timeline_add_source(&timeline, media, 6, 1920, 1080, 30, .Absent)
 	_ = timeline_add_track(&timeline, .Media)
 	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 6, 1)
 	append(&timeline.sources[source].cursor.samples, cursor.Sample{time = 0.5, x = 0.25, y = 0.5})
@@ -985,7 +986,7 @@ test_project_round_trip_after_clip_move :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, media, 12, 1920, 1080, 30, true)
+	source := timeline_add_source(&timeline, media, 12, 1920, 1080, 30, .Present)
 	_ = timeline_add_track(&timeline, .Media, "Main")
 	_ = timeline_add_track(&timeline, .Media, "Overlay")
 	main := timeline_track(&timeline, 0)
@@ -1021,10 +1022,207 @@ test_project_round_trip_after_clip_move :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_timeline_add_source_defaults_to_unknown_audio :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30)
+	testing.expect(t, timeline.sources[source].audio_state == .Unknown, "an omitted audio state is unknown")
+}
+
+@(test)
+test_timeline_copy_preserves_the_audio_state :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	_ = timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Absent)
+	_ = timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
+
+	copied: Timeline
+	defer timeline_clear(&copied)
+	timeline_copy(&copied, &timeline)
+	testing.expect(t, copied.sources[0].audio_state == .Absent, "an absent state survives the copy")
+	testing.expect(t, copied.sources[1].audio_state == .Present, "a present state survives the copy")
+}
+
+@(test)
+test_project_round_trips_the_audio_state :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	present_media := test_temp_path(dir, "model-test-audio-present.mp4")
+	defer delete(present_media)
+	absent_media := test_temp_path(dir, "model-test-audio-absent.mp4")
+	defer delete(absent_media)
+	project := test_temp_path(dir, "model-test-audio-state.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(present_media, []u8{0}), "create present media") {
+		return
+	}
+	if !testing.expect(t, os.write_entire_file(absent_media, []u8{0}), "create absent media") {
+		return
+	}
+	defer os.remove(present_media)
+	defer os.remove(absent_media)
+	defer os.remove(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	present := timeline_add_source(&timeline, present_media, 4, 1920, 1080, 30, .Present)
+	absent := timeline_add_source(&timeline, absent_media, 4, 1920, 1080, 30, .Absent)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, present, 0, 2, 1)
+	_ = track_add_clip(track, absent, 0, 2, 1)
+
+	ok, err := project_save(project, &timeline, "audio-state")
+	if !testing.expectf(t, ok, "save project: %s", err) {
+		return
+	}
+	data, read_ok := os.read_entire_file(project, context.allocator)
+	defer delete(data)
+	if !testing.expect(t, read_ok, "read the saved project") {
+		return
+	}
+	text := string(data)
+	testing.expect(t, strings.contains(text, "\"hasAudio\": true"), "a present source writes hasAudio for old readers")
+	testing.expect(t, strings.contains(text, "\"hasAudio\": false"), "an absent source writes hasAudio false")
+	testing.expect(t, strings.contains(text, "\"audioState\": \"present\""), "a present source names its state")
+	testing.expect(t, strings.contains(text, "\"audioState\": \"absent\""), "an absent source names its state")
+
+	loaded, name, loaded_ok, load_err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, loaded_ok, "load project: %s", load_err) {
+		return
+	}
+	testing.expect(t, loaded.sources[0].audio_state == .Present, "the present state round trips")
+	testing.expect(t, loaded.sources[1].audio_state == .Absent, "the absent state round trips")
+}
+
+@(test)
+test_project_loads_legacy_has_audio :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	unknown_media := test_temp_path(dir, "model-test-legacy-unknown.mp4")
+	defer delete(unknown_media)
+	present_media := test_temp_path(dir, "model-test-legacy-present.mp4")
+	defer delete(present_media)
+	project := test_temp_path(dir, "model-test-legacy-audio.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(unknown_media, []u8{0}), "create unknown media") {
+		return
+	}
+	if !testing.expect(t, os.write_entire_file(present_media, []u8{0}), "create present media") {
+		return
+	}
+	defer os.remove(unknown_media)
+	defer os.remove(present_media)
+	defer os.remove(project)
+
+	file := Project_File {
+		version = 3,
+		name    = "legacy-audio",
+		sources = []Project_Source {
+			{path = unknown_media, duration = 4, width = 1920, height = 1080, fps = 30, hasAudio = false},
+			{path = present_media, duration = 4, width = 1920, height = 1080, fps = 30, hasAudio = true},
+		},
+		tracks = []Project_Track {
+			{
+				kind = "media",
+				name = "Video 1",
+				gain = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 2},
+					{recordingSegment = 1, timescale = 1, start = 0, end = 2},
+				},
+			},
+		},
+	}
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal the legacy project") {
+		return
+	}
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, data), "write legacy project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load legacy project: %s", err) {
+		return
+	}
+	testing.expect(t, loaded.sources[0].audio_state == .Unknown, "hasAudio false leaves the state unknown")
+	testing.expect(t, loaded.sources[1].audio_state == .Present, "hasAudio true loads as present")
+}
+
+@(test)
+test_project_save_omits_unknown_audio_state :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-audio-unknown.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-audio-unknown.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create unknown media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, media, 4, 1920, 1080, 30)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, source, 0, 2, 1)
+
+	ok, err := project_save(project, &timeline, "unknown-audio")
+	if !testing.expectf(t, ok, "save project: %s", err) {
+		return
+	}
+	data, read_ok := os.read_entire_file(project, context.allocator)
+	defer delete(data)
+	if !testing.expect(t, read_ok, "read the saved project") {
+		return
+	}
+	text := string(data)
+	testing.expect(t, strings.contains(text, "\"hasAudio\": false"), "an unknown state writes hasAudio false")
+	testing.expect(t, !strings.contains(text, "audioState"), "an unknown state omits audioState")
+
+	loaded, name, loaded_ok, load_err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, loaded_ok, "load project: %s", load_err) {
+		return
+	}
+	testing.expect(t, loaded.sources[0].audio_state == .Unknown, "an omitted audioState loads as unknown")
+}
+
+@(test)
+test_audio_state_from_project_falls_back_on_unrecognized_names :: proc(t: ^testing.T) {
+	testing.expect(t, audio_state_from_project(false, "bogus") == .Unknown, "an unrecognized name with no audio is unknown")
+	testing.expect(t, audio_state_from_project(true, "bogus") == .Present, "an unrecognized name with audio is present")
+	testing.expect(t, audio_state_from_project(false, "") == .Unknown, "an empty name with no audio is unknown")
+	testing.expect(t, audio_state_from_project(true, "") == .Present, "an empty name with audio is present")
+	testing.expect(t, audio_state_from_project(false, "present") == .Present, "a present name wins over hasAudio")
+	testing.expect(t, audio_state_from_project(true, "absent") == .Absent, "an absent name wins over hasAudio")
+}
+
+@(test)
 test_copying_a_timeline_into_itself_keeps_it :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, false)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Absent)
 	_ = timeline_add_track(&timeline, .Media, "Main")
 	_ = track_add_clip(timeline_track(&timeline, 0), source, 0, 4, 1, "alpha")
 

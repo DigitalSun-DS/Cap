@@ -28,6 +28,37 @@ Track_Kind :: enum u8 {
 	Audio,
 }
 
+Audio_State :: enum u8 {
+	Unknown,
+	Present,
+	Absent,
+}
+
+audio_state_name :: proc(state: Audio_State) -> string {
+	switch state {
+	case .Present:
+		return "present"
+	case .Absent:
+		return "absent"
+	case .Unknown:
+	}
+	return ""
+}
+
+audio_state_from_probe :: proc(has_audio: bool) -> Audio_State {
+	return has_audio ? .Present : .Absent
+}
+
+audio_state_from_project :: proc(has_audio: bool, state_name: string) -> Audio_State {
+	switch state_name {
+	case "present":
+		return .Present
+	case "absent":
+		return .Absent
+	}
+	return has_audio ? .Present : .Unknown
+}
+
 Timeline_Audio_Track :: struct {
 	path:     string,
 	duration: f64,
@@ -36,16 +67,16 @@ Timeline_Audio_Track :: struct {
 }
 
 Timeline_Source :: struct {
-	path:      string,
-	name:      string,
-	duration:  f64,
-	width:     int,
-	height:    int,
-	fps:       int,
-	has_audio: bool,
-	mic:       Timeline_Audio_Track,
-	system:    Timeline_Audio_Track,
-	cursor:    cursor.Track,
+	path:        string,
+	name:        string,
+	duration:    f64,
+	width:       int,
+	height:      int,
+	fps:         int,
+	audio_state: Audio_State,
+	mic:         Timeline_Audio_Track,
+	system:      Timeline_Audio_Track,
+	cursor:      cursor.Track,
 }
 
 Timeline_Clip :: struct {
@@ -171,7 +202,7 @@ timeline_add_source :: proc(
 	path: string,
 	duration, width, height: f64,
 	fps: int = 0,
-	has_audio: bool = false,
+	audio: Audio_State = .Unknown,
 ) -> int {
 	for source, i in timeline.sources {
 		if strings.equal_fold(source.path, path) {
@@ -187,7 +218,7 @@ timeline_add_source :: proc(
 			width = int(width),
 			height = int(height),
 			fps = fps,
-			has_audio = has_audio,
+			audio_state = audio,
 		},
 	)
 	return len(timeline.sources) - 1
@@ -750,7 +781,7 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 				width = item.width,
 				height = item.height,
 				fps = item.fps,
-				has_audio = item.has_audio,
+				audio_state = item.audio_state,
 				mic = {
 					path = strings.clone(item.mic.path),
 					duration = item.mic.duration,
@@ -783,6 +814,7 @@ Project_Source :: struct {
 	height:         int    `json:"height"`,
 	fps:            int    `json:"fps,omitempty"`,
 	hasAudio:       bool   `json:"hasAudio"`,
+	audioState:     string `json:"audioState,omitempty"`,
 	micPath:        string `json:"micPath,omitempty"`,
 	micStart:       f64    `json:"micStart,omitempty"`,
 	micDuration:    f64    `json:"micDuration,omitempty"`,
@@ -933,7 +965,8 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 			width          = source.width,
 			height         = source.height,
 			fps            = source.fps,
-			hasAudio       = source.has_audio,
+			hasAudio       = source.audio_state == .Present,
+			audioState     = audio_state_name(source.audio_state),
 			micPath        = project_absolute_source(source.mic.path, &owned_paths),
 			micStart       = source.mic.start,
 			micDuration    = source.mic.duration,
@@ -1018,7 +1051,7 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 			f64(source.width),
 			f64(source.height),
 			source.fps,
-			source.hasAudio,
+			audio_state_from_project(source.hasAudio, source.audioState),
 		)
 		timeline.sources[source_index].mic = project_load_audio(
 			path,
