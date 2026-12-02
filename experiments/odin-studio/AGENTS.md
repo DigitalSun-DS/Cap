@@ -1,3 +1,47 @@
+# Session start
+
+Read the current item in `plan.md`, then the owning rows in
+[`docs/architecture.md`](docs/architecture.md#where-decisions-live) and
+[`docs/testing.md`](docs/testing.md). Do not re-read the repository in the root.
+
+Before the first edit:
+
+1. `todowrite` the plan item and its validation ladder.
+2. Run `scripts/affected.ps1`; run exactly the commands it prints.
+3. For orientation, launch `odin-explore` and wait for its report. Root read
+   budget is two files or about 200 lines, then delegate. The root context keeps
+   the plan, subagent summaries, edits/diffs and measured numbers; it does not
+   keep source dumps, registry discovery or build/test logs.
+
+## Commands and agents
+
+- `/odin-explore <area>` — read-only map in `odin-explore`.
+- `/odin-review` — severity-ranked review in `odin-reviewer`.
+- `/odin-verify` — affected set, tier 0 and quick in `odin-verify`.
+- `/odin-bench` — serialized benchmark comparison in `odin-verify`.
+- `/odin-handoff` — update `plan.md`/docs and report the process check.
+
+Verification and benchmarks run in workers; the root implements and integrates.
+Delegate a package-scoped implementation slice to `odin-implementer` when it is
+genuinely divisible. Do not repeat a subagent's research; read only the sections
+needed to integrate its report.
+
+## Session budget
+
+Keep a slice under about 150 tool calls and 40M cache reads. When it exceeds
+that, stop, update `plan.md`, and start a fresh session for the next phase. Do
+not roll from one plan item into the next in the same session.
+
+## Finish
+
+Run the affected set, `check.ps1 -Tier 0` and `quick.ps1` as appropriate; report
+measured numbers, not just PASS. Update `plan.md` and the owning docs, then
+commit. Run `/odin-review` before committing a change set larger than three
+files. The handoff records whether orientation and verification ran in
+subagents and whether `affected.ps1` ran before the first edit.
+
+## Review requests
+
 When asked for a code review, you should do the following:
     - Check for technical debt. Look for code no longer relevant and needlessly duplicated code. Function names that no longer match what the function does.
     - Look for code that may have become overly complex for no clear reason and can be simplified with no loss of function.
