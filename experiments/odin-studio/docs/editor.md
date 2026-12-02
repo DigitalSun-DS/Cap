@@ -535,10 +535,11 @@ source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
-`src/export/` renders the primary media track with one FFmpeg
-`filter_complex`. It takes the clip ranges from `scene.segments` (the same
-projection preview samples with `frame_at`), opens one input per segment and
-builds:
+`src/export/` renders the program media track with one FFmpeg
+`filter_complex`. `plan_build` takes the segments from `scene.track_segments`
+over the first media track (the same projection preview samples with
+`frame_at`) and one entry per clip of every unmuted audio track, then opens one
+input per segment and builds:
 
 ```text
 [k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
@@ -550,7 +551,24 @@ builds:
 ```
 
 Sources without audio get an `anullsrc` segment of the clip's output duration,
-so the export always has an AAC track.
+so the export always has an AAC track. Audible audio tracks are added after the
+segments as their own inputs and mixed over the program audio at the track gain:
+
+```text
+[k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,aresample=48000,
+     aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=<chain>,
+     volume=<gain>,adelay=<output_start ms>:all=1[mk]
+[aout][m0][m1]...amix=inputs=N:duration=first:dropout_transition=0:normalize=0,
+     apad=whole_dur=T,atrim=0:T[aoutmix]
+```
+
+`normalize=0` keeps the absolute gains, and `duration=first` holds the mix to
+the program audio's length, so a late or short audio track is padded with
+silence rather than stretching the export. The start offset must be real
+silence samples: `amix` reads every input from its first sample and ignores a
+shifted start PTS. A project with no audible audio
+track maps `[aout]` directly and never emits `amix`, so the straight-cut graph
+is unchanged.
 
 - Output size comes from the first clip's source, rounded to even dimensions.
 - Output fps comes from the first source when known and is forced with
@@ -575,12 +593,12 @@ so the export always has an AAC track.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 and is a
-deliberate first export slice. It renders the primary media track; upper video
-tracks, audio-track gain/mute and zoom join the shared `scene` render plan in
-the export-polish milestone. Preview already consumes the zoom plan: the player
-resolves the region at the published output time and samples `zoom_source_rect`
-through the same `BUI_raster_image` call, one source-rect blit per layer. The
-shared `scene.segments` projection keeps the
+deliberate first export slice. It renders the program media track and mixes the
+audio tracks; upper video tracks and zoom still join the shared `scene` render
+plan in the export-polish milestone. Preview already consumes the zoom plan: the
+player resolves the region at the published output time and samples
+`zoom_source_rect` through the same `BUI_raster_image` call, one source-rect blit
+per layer. The shared `scene.track_segments` projection keeps the
 output→source mapping aligned with preview; preview composites the upper media
 tracks with `src/composite`, and export needs the same plan before transitions,
 camera and overlays match.
@@ -618,8 +636,10 @@ selection, draining and stage matching, and `odin test src/preview_audio_engine`
 pins the session pump, audio slot activation and position, with a fake reader
 and a fake sink. `preview-audio-engine` at tier 1 runs the same pump over the
 real FFmpeg reader.
-`odin test src/export` pins the filter graph for normal, speed and missing-audio
-clips plus the `atempo` chains and rate parsing, with no FFmpeg or GPU.
+`odin test src/export` pins the render plan (program segments, audio-track
+placement and the probe-decided mix), the filter graph for normal, speed and
+missing-audio clips plus the audio mix, the `atempo` chains and rate parsing,
+with no FFmpeg or GPU.
 `src/cap_project`,
 `src/settings` and `src/history` cover the format, persistence and undo/redo
 boundaries at tier 0. `--test <name>` runs one

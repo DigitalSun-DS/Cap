@@ -67,13 +67,11 @@ export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 	if entry == nil {
 		return false, fmt.aprintf("no export job")
 	}
-	clips := model.timeline_media_clips(&entry.timeline)
-	if len(clips) == 0 {
+	if len(model.timeline_media_clips(&entry.timeline)) == 0 {
 		return false, fmt.aprintf("nothing to export")
 	}
 	return export.render_controlled(
-		entry.timeline.sources[:],
-		clips,
+		&entry.timeline,
 		entry.engine.output,
 		cast(^export.Render_Control)control,
 		export_job_options,

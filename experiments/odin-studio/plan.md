@@ -114,14 +114,15 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 3, cursor-follow zoom.** Capture, auto regions, the anchor
-  resolver, the zoom lane editor surface and the preview draw are done. Every
+- **Next: item 4, export polish.** Item 3 is done: capture, auto regions, the
+  anchor resolver, the zoom lane editor surface and the preview draw. Every
   recording saves timestamped cursor samples and clicks beside the video,
   projects carry them per source, `scene` can generate Cap's click regions and
   resolves the cursor cluster into `{scale, centre, viewport}`. The timeline
   draws a zoom lane with create/drag/amount/instant controls, and preview draws
-  every layer through the resolved source crop. Export still ignores regions:
-  that is the item-4 render plan. Item 1.75 is done too: the pool has
+  every layer through the resolved source crop. Export now renders the program
+  media track through a pure render plan and mixes every unmuted audio track;
+  upper layers and zoom are the next slices. Item 1.75 is done too: the pool has
   per-slot generations, UI-thread texture retirement, one program selector,
   idle release and a bounded retry; `composite-pool` gates real decoders, the
   opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
@@ -156,15 +157,15 @@ rows, `render`, the `player-multi` two-media-track composite and
   the timeline draws every lane, clips move between media tracks, and preview
   composites the visible upper media tracks with a bounded two-reader pool;
   preview, trim/split/delete and playback still edit the active media track
-  only. Export renders the primary media track; audio tracks are mixed in
-  preview.
+  only. Export renders the program (first) media track and mixes every unmuted
+  audio track at its gain; upper media layers are not composited in export.
 - No zoom or transition rendering in export. Cursor samples and clicks are
   recorded beside a recording and stored per project source. Zoom regions
   persist in the project, `scene` resolves the cursor-followed
   `{scale, centre, viewport}`, the zoom lane creates and edits regions, and
   preview draws the resolved crop as one GPU source-rect blit. Export renders
-  the primary media track and does not consume the zoom plan yet; transitions
-  have no model at all.
+  the program media track and mixes the audio tracks, but does not consume the
+  zoom or layer plan yet; transitions have no model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -589,6 +590,55 @@ them on an active desktop.
 - Mix audio from the track plan (per-track gain/mute, gaps as silence).
 - Quality presets we own; progress and cancel stay.
 - A BUI-free export bench target and gates for wall time, CPU/RSS and quality.
+
+#### Slice A — done (render plan and audio mix)
+
+- Done: **`src/export/plan.odin`.** `plan_build` takes the segments from
+  `scene.track_segments` over the program (first) media track instead of
+  re-deriving them from a flat clip list, and collects one `Audio_Clip` per clip
+  of every unmuted audio track with gain > 0, in output time. `plan_audio_heard`
+  drops a source whose probe reports no audio, because `has_audio = false` is
+  also the zero value; that decision has to happen after the probe.
+- Done: **`render`/`render_controlled` take a `^model.Timeline`.** The package no
+  longer builds a throwaway one-track timeline, and `export_job`/`headless` pass
+  the timeline they already hold. Only sources referenced by a segment or an
+  audio track are probed and validated; the video-size check applies to segment
+  sources, so an audio-only source can feed a track.
+- Done: **audio tracks are mixed.** Each audio clip is its own input after the
+  segments, normalized to 48 kHz fltp stereo, retimed with the same `atempo`
+  chain, scaled by the track gain and offset to its output start with
+  `adelay=<ms>:all=1` (not a shifted PTS: `amix` reads each input from its first
+  sample and ignores timestamps, so a shifted `asetpts` mixed the clip at zero);
+  `amix=duration=first:normalize=0` holds the mix to the program audio and
+  `apad`/`atrim` pin it to the timeline duration. A timeline with no audible
+  audio track maps `[aout]` and never emits `amix`, so the straight-cut graph is
+  unchanged.
+- Done: **`export-multi` row.** It exports the two-media/two-audio fixture and
+  gates `audio_db>=-20`. Measured: program audio alone -24.101 dB, the 0.5/0.75
+  gain mix -17.072 dB (a +7.03 dB lift, matching 20·log10(1+0.5+0.75)); `export`
+  and `export-cut` are unchanged at -24.10 dB with the same `rmse_src=0.006`.
+- Done: tier-0 tests cover the plan's program track, an audio track's output
+  placement and gain, the mute/zero-gain/no-audio filtering, the full
+  straight-cut graph string, and both graph paths (straight cut vs mix).
+- Validation: `odin test src/export` 13/13; `odin test tools/test-all
+  -all-packages` 725/725; `odin check src -vet` clean; `check.ps1 -Only
+  "export,export-cut,export-multi,export-ui"` PASS. Placement was verified
+  against the bundled FFmpeg with `silencedetect`: a clip at output 1.0 s leaves
+  0–1 s silent with `adelay` and played at zero with a shifted `asetpts`.
+- Review follow-ups, not in this slice: `audio_graph` owns the preview mix
+  chain and export re-implements `aformat`/`atempo`/`volume`/delay — unify into
+  one `clip_chain` before the chain grows another option; reuse an already-open
+  input when a track shares a source (`export-multi` opens Music's source twice);
+  the fixture's audio tracks are single clips at zero, so the row cannot catch
+  misplaced clips (`audio_db` only proves the sum) — give it a leading silent
+  clip and a second clip at a non-zero start; the mix has no limiter, matching
+  preview.
+- Next in this item: upper media layers as `overlay` over the program concat
+  (offset inputs by output start, opaque-layer skip), then zoom. Zoom needs a
+  measured prototype: `crop`+`scale` with a per-frame rect table
+  (`sendcmd`) reproduces the preview source-rect blit exactly, while `zoompan`
+  cannot express the cluster interpolation. Land the layer plan first so both
+  share one output-time model.
 
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.

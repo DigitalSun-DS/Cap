@@ -1,6 +1,7 @@
 package export
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:os/os2"
 import "core:strconv"
@@ -13,7 +14,6 @@ import "../child"
 import "../ffmpeg"
 import "../model"
 import "../project_io"
-import "../scene"
 
 SUITE_PATH :: "src/export"
 
@@ -63,20 +63,18 @@ control_cancelled :: proc(control: ^Render_Control) -> bool {
 }
 
 render :: proc(
-	sources: []model.Timeline_Source,
-	clips: []model.Timeline_Clip,
+	timeline: ^model.Timeline,
 	output: string,
 	options := Export_Options{},
 ) -> (
 	ok: bool,
 	err: string,
 ) {
-	return render_controlled(sources, clips, output, nil, options)
+	return render_controlled(timeline, output, nil, options)
 }
 
 render_controlled :: proc(
-	sources: []model.Timeline_Source,
-	clips: []model.Timeline_Clip,
+	timeline: ^model.Timeline,
 	output: string,
 	control: ^Render_Control,
 	options := Export_Options{},
@@ -84,12 +82,15 @@ render_controlled :: proc(
 	ok: bool,
 	err: string,
 ) {
-	if len(sources) == 0 {
+	if timeline == nil || len(timeline.sources) == 0 {
 		return false, fmt.aprintf("no sources to export")
 	}
-	if len(clips) == 0 {
+	plan, plan_ok := plan_build(timeline)
+	defer plan_destroy(&plan)
+	if !plan_ok {
 		return false, fmt.aprintf("no clips to export")
 	}
+	sources := timeline.sources[:]
 	if output == "" {
 		return false, fmt.aprintf("output path is empty")
 	}
@@ -104,31 +105,51 @@ render_controlled :: proc(
 		}
 	}
 
-	for clip, index in clips {
-		if clip.source < 0 || clip.source >= len(sources) {
+	for segment, index in plan.segments {
+		if segment.source < 0 || segment.source >= len(sources) {
 			return false, fmt.aprintf(
 				"clip %d references source %d, but there are %d sources",
 				index,
-				clip.source,
+				segment.source,
 				len(sources),
 			)
 		}
-		if !ffmpeg.is_finite(clip.source_in) || !ffmpeg.is_finite(clip.source_out) {
+		if !ffmpeg.is_finite(segment.source_in) || !ffmpeg.is_finite(segment.source_out) {
 			return false, fmt.aprintf("clip %d has a non-finite trim range", index)
 		}
-		if clip.source_in < 0 {
+		if segment.source_in < 0 {
 			return false, fmt.aprintf("clip %d starts before zero", index)
 		}
-		span := clip.source_out - clip.source_in
+		span := segment.source_out - segment.source_in
 		if !ffmpeg.is_finite(span) || span <= 0 {
 			return false, fmt.aprintf("clip %d has a non-positive source span", index)
+		}
+	}
+	for audio, index in plan.audio {
+		if audio.source < 0 || audio.source >= len(sources) {
+			return false, fmt.aprintf(
+				"audio clip %d references source %d, but there are %d sources",
+				index,
+				audio.source,
+				len(sources),
+			)
+		}
+		span := audio.source_out - audio.source_in
+		if !ffmpeg.is_finite(audio.source_in) ||
+		   !ffmpeg.is_finite(audio.source_out) ||
+		   audio.source_in < 0 ||
+		   span <= 0 {
+			return false, fmt.aprintf("audio clip %d has an invalid trim range", index)
 		}
 	}
 
 	used := make([]bool, len(sources))
 	defer delete(used)
-	for clip in clips {
-		used[clip.source] = true
+	for segment in plan.segments {
+		used[segment.source] = true
+	}
+	for audio in plan.audio {
+		used[audio.source] = true
 	}
 
 	resolved := make([]model.Timeline_Source, len(sources))
@@ -176,58 +197,59 @@ render_controlled :: proc(
 			return false, fmt.aprintf("source %d has no usable video size", index)
 		}
 	}
+	if len(plan.audio) >= MAX_PLAN_AUDIO_CLIPS {
+		return false, fmt.aprintf("the timeline has too many audio clips to export")
+	}
+	plan.audio = plan_audio_heard(plan.audio, resolved[:])
 
-	for clip, index in clips {
-		source := resolved[clip.source]
-		if source.duration > 0 && clip.source_out > source.duration + duration_tolerance {
+	for segment, index in plan.segments {
+		source := resolved[segment.source]
+		if source.duration > 0 && segment.source_out > source.duration + duration_tolerance {
 			return false, fmt.aprintf(
 				"clip %d ends at %.3f s, beyond source %d's %.3f s",
 				index,
-				clip.source_out,
-				clip.source,
+				segment.source_out,
+				segment.source,
 				source.duration,
 			)
 		}
-		if source.duration > 0 && clip.source_in >= source.duration {
+		if source.duration > 0 && segment.source_in >= source.duration {
 			return false, fmt.aprintf(
 				"clip %d starts at %.3f s, at or beyond source %d's %.3f s",
 				index,
-				clip.source_in,
-				clip.source,
+				segment.source_in,
+				segment.source,
+				source.duration,
+			)
+		}
+	}
+	for audio, index in plan.audio {
+		source := resolved[audio.source]
+		if source.duration > 0 && audio.source_out > source.duration + duration_tolerance {
+			return false, fmt.aprintf(
+				"audio clip %d ends at %.3f s, beyond source %d's %.3f s",
+				index,
+				audio.source_out,
+				audio.source,
 				source.duration,
 			)
 		}
 	}
 
-	first := resolved[clips[0].source]
+	first := resolved[plan.segments[0].source]
 	out_width := first.width & ~int(1)
 	out_height := first.height & ~int(1)
 	if out_width < 2 || out_height < 2 {
 		return false, fmt.aprintf("the first clip's source is too small to export")
 	}
 
-	view_sources := make([dynamic]model.Timeline_Source, len(resolved), context.allocator)
-	defer delete(view_sources)
-	copy(view_sources[:], resolved)
-	view_clips := make([dynamic]model.Timeline_Clip, len(clips), context.allocator)
-	defer delete(view_clips)
-	copy(view_clips[:], clips)
-	view_tracks := make([dynamic]model.Timeline_Track, 1, context.allocator)
-	defer delete(view_tracks)
-	view_tracks[0] = {kind = .Media, clips = view_clips}
-
-	segments, segments_ok := scene.segments(&model.Timeline{sources = view_sources, tracks = view_tracks})
-	defer delete(segments)
-	if !segments_ok {
-		return false, fmt.aprintf("the timeline has no exportable segments")
-	}
-
+	segments := plan.segments
 	filter_builder := strings.builder_make()
 	defer strings.builder_destroy(&filter_builder)
-	write_filter_graph(&filter_builder, segments, resolved[:], out_width, out_height)
+	write_filter_graph(&filter_builder, &plan, resolved[:], out_width, out_height)
 	filter := strings.to_string(filter_builder)
 
-	total_duration := segments[len(segments) - 1].output_end
+	total_duration := plan.total_duration
 
 	args: [dynamic]string
 	defer delete(args)
@@ -244,8 +266,16 @@ render_controlled :: proc(
 	for segment in segments {
 		append(&args, "-i", resolved[segment.source].path)
 	}
+	for audio in plan.audio {
+		append(&args, "-i", resolved[audio.source].path)
+	}
 	append(&args, "-filter_complex", filter)
-	append(&args, "-map", "[vout]", "-map", "[aout]")
+	append(&args, "-map", "[vout]")
+	if plan_mixes_audio(&plan) {
+		append(&args, "-map", "[aoutmix]")
+	} else {
+		append(&args, "-map", "[aout]")
+	}
 	kind := ffmpeg.encoder_pick()
 	bitrate_args: ffmpeg.Encoder_Export_Args
 	defer ffmpeg.encoder_export_args_destroy(&bitrate_args)
@@ -415,10 +445,11 @@ render_controlled :: proc(
 @(private="package")
 write_filter_graph :: proc(
 	builder: ^strings.Builder,
-	segments: []scene.Segment,
+	plan: ^Render_Plan,
 	sources: []model.Timeline_Source,
 	width, height: int,
 ) {
+	segments := plan.segments
 	for segment, index in segments {
 		if index > 0 {
 			strings.write_byte(builder, ';')
@@ -477,6 +508,44 @@ write_filter_graph :: proc(
 		fmt.sbprintf(builder, "[a%d]", index)
 	}
 	fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(segments))
+
+	if !plan_mixes_audio(plan) {
+		return
+	}
+
+	for audio, index in plan.audio {
+		fmt.sbprintf(
+			builder,
+			";[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+			len(segments) + index,
+			audio.source_in,
+			audio.source_out,
+		)
+		write_atempo(builder, audio.speed)
+		if abs(f64(audio.gain) - 1) > 0.0001 {
+			fmt.sbprintf(builder, ",volume=%.6f", audio.gain)
+		}
+		// amix reads every input from its first sample, so the start offset has
+		// to be real samples of silence; a shifted PTS changes nothing.
+		if audio.output_start > 0.0005 {
+			delay_ms := max(int(math.round(audio.output_start * 1000)), 1)
+			fmt.sbprintf(builder, ",adelay=%d:all=1", delay_ms)
+		}
+		fmt.sbprintf(builder, "[m%d]", index)
+	}
+
+	strings.write_byte(builder, ';')
+	strings.write_string(builder, "[aout]")
+	for index in 0 ..< len(plan.audio) {
+		fmt.sbprintf(builder, "[m%d]", index)
+	}
+	fmt.sbprintf(
+		builder,
+		"amix=inputs=%d:duration=first:dropout_transition=0:normalize=0,apad=whole_dur=%.6f,atrim=0:%.6f[aoutmix]",
+		len(plan.audio) + 1,
+		plan.total_duration,
+		plan.total_duration,
+	)
 }
 
 @(private="package")

@@ -403,7 +403,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan, input mapping and the cut boundary/next-clip decision |
-| `export` | export graph, output naming and the export status text |
+| `export` | export render plan (program segments and the audio-track mix), graph, output naming and the export status text |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |

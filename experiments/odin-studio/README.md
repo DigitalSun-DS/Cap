@@ -54,7 +54,10 @@ change the Rust desktop app; it adds a parallel implementation under
   pool (`src/composite`), so an upper lane covers the one below;
   every track and its state survive save/open and undo.
 - **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
-  selection and AAC, filling missing source audio with silence. `CAP_ENCODER`
+  selection and AAC, filling missing source audio with silence and mixing every
+  unmuted audio track at its gain over the program audio. It renders the program
+  media track; upper video layers and zoom are not in the export graph yet.
+  `CAP_ENCODER`
   forces an encoder; export may use x264, while capture accepts only NVENC,
   Quick Sync or AMF and reports an error otherwise. `CAP_EXPORT_BPP` (for example
   `0.12`) targets a bits-per-pixel bitrate like Rust's quality presets instead of
@@ -186,7 +189,7 @@ odin test src/mf/format    # MF frame index, PAR output size and row packing
 odin test src/options      # CAP_* environment parsing and defaults
 odin test src/cli          # shared argument parsing and defaults
 odin test src/ffmpeg       # tool names and encoder arguments
-odin test src/export       # filter graph, atempo, output duration, rate parsing
+odin test src/export       # render plan, filter graph, audio mix, atempo, duration
 odin test src/cap_project  # Cap import/write, path remap, non-destructive write
 odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
 odin test src/history      # undo/redo snapshots

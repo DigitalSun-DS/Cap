@@ -12,13 +12,13 @@ expect_rate :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 }
 
 test_graph :: proc(t: ^testing.T, timeline: ^model.Timeline) -> string {
-	segments, ok := scene.segments(timeline)
-	testing.expect(t, ok, "the timeline projects segments")
-	defer delete(segments)
+	plan, ok := plan_build(timeline)
+	testing.expect(t, ok, "the timeline builds an export plan")
+	defer plan_destroy(&plan)
 
 	builder := strings.builder_make()
 	defer strings.builder_destroy(&builder)
-	write_filter_graph(&builder, segments, timeline.sources[:], 1920, 1080)
+	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080)
 	return strings.clone(strings.to_string(builder))
 }
 
@@ -117,4 +117,130 @@ test_segments_output_duration_sums_speed :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "the timeline projects segments")
 	defer delete(segments)
 	expect_rate(t, segments[len(segments) - 1].output_end, 6.0, "output duration")
+}
+
+add_audio_track :: proc(t: ^testing.T, timeline: ^model.Timeline, gain: f32, muted: bool) -> ^model.Timeline_Track {
+	track := model.timeline_track(timeline, model.timeline_add_track(timeline, .Audio))
+	testing.expect(t, track != nil, "the audio track is added")
+	track.gain = gain
+	track.muted = muted
+	return track
+}
+
+@(test)
+test_plan_takes_segments_from_the_program_track :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 4, 1)
+	add_audio_track(t, &timeline, 0.5, false)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, plan.program_track, 0)
+	testing.expect_value(t, len(plan.segments), 1)
+	expect_rate(t, plan.segments[0].source_out, 2.0, "program clip end")
+	expect_rate(t, plan.total_duration, 2.0, "plan duration")
+}
+
+@(test)
+test_plan_audio_places_tracks_in_output_time :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	_ = model.track_add_clip(base, 0, 2, 4, 1)
+	music := add_audio_track(t, &timeline, 0.5, false)
+	_ = model.track_add_clip(music, 0, 1, 3, 2)
+	_ = model.track_add_clip(music, 0, 4, 5, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.audio), 2)
+	expect_rate(t, plan.audio[0].output_start, 0.0, "first audio clip start")
+	expect_rate(t, plan.audio[0].output_end, 1.0, "first audio clip end")
+	expect_rate(t, plan.audio[0].source_in, 1.0, "first audio clip source in")
+	expect_rate(t, plan.audio[0].source_out, 3.0, "first audio clip source out")
+	expect_rate(t, f64(plan.audio[0].gain), 0.5, "first audio clip gain")
+	expect_rate(t, plan.audio[1].output_start, 1.0, "second audio clip start")
+	expect_rate(t, plan.audio[1].speed, 1.0, "second audio clip speed")
+}
+
+@(test)
+test_plan_audio_skips_unheard_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "silent.mp4", 10, 1920, 1080, 30, false)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+
+	muted := add_audio_track(t, &timeline, 1, true)
+	_ = model.track_add_clip(muted, 0, 0, 2, 1)
+	silent_gain := add_audio_track(t, &timeline, 0, false)
+	_ = model.track_add_clip(silent_gain, 0, 0, 2, 1)
+	no_audio_source := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(no_audio_source, 1, 0, 2, 1)
+	heard := add_audio_track(t, &timeline, 0.75, false)
+	_ = model.track_add_clip(heard, 0, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect_value(t, len(plan.audio), 2)
+	heard_only := plan_audio_heard(plan.audio, timeline.sources[:])
+	testing.expect_value(t, len(heard_only), 1)
+	expect_rate(t, f64(heard_only[0].gain), 0.75, "only the audible track is mixed")
+}
+
+@(test)
+test_filter_graph_straight_cut_is_unchanged :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	want := "[0:v]trim=start=0.000000:end=2.000000,setpts=PTS-STARTPTS," +
+		"scale=1920:1080:force_original_aspect_ratio=decrease," +
+		"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v0];" +
+		"[0:a]atrim=start=0.000000:end=2.000000,asetpts=PTS-STARTPTS,aresample=48000," +
+		"aformat=sample_fmts=fltp:channel_layouts=stereo[a0];" +
+		"[v0][a0]concat=n=1:v=1:a=1[vout][aout]"
+	testing.expect_value(t, graph, want)
+}
+
+@(test)
+test_filter_graph_mixes_audio_tracks :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, true)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	_ = model.track_add_clip(track, 1, 0, 2, 1)
+	music := add_audio_track(t, &timeline, 0.5, false)
+	_ = model.track_add_clip(music, 0, 0.5, 1.5, 1)
+	_ = model.track_add_clip(music, 1, 0, 1, 1)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "concat=n=2:v=1:a=1[vout][aout]"), "the program track still concats")
+	testing.expect(t, strings.contains(graph, ";[2:a]atrim=start=0.500000:end=1.500000"), "the audio clip reads its own input")
+	testing.expect(t, strings.contains(graph, ",volume=0.500000"), "the track gain is applied")
+	testing.expect(t, strings.contains(graph, ",adelay=1000:all=1[m1]"), "a later clip is delayed to its output time")
+	testing.expect(t, strings.contains(graph, "volume=0.500000[m0]"), "a clip at zero needs no delay")
+	testing.expect(t, strings.contains(graph, "[aout][m0][m1]amix=inputs=3"), "the program audio and both clips are mixed")
+	testing.expect(t, strings.contains(graph, ":normalize=0"), "the mix keeps absolute gains")
+	testing.expect(t, strings.contains(graph, "atrim=0:4.000000[aoutmix]"), "the mix is clamped to the output duration")
 }

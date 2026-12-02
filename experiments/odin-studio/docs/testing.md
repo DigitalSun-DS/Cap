@@ -80,7 +80,15 @@ run without BUI, MSVC, a GPU or a window.
   scene plan names at the same time: `rmse_src` is the worst difference,
   `ab_diff` compares the first and last sample so a cut between two sources
   cannot silently export one of them, `out_luma` catches a black render and
-  `audio_db` catches a silent mix. The `cap-project` row only runs with
+  `audio_db` catches a silent mix. `export-multi` exports the two-media/two-audio
+  project and gates `audio_db>=-20`: the program audio alone measures -24.1 dB
+  and the 0.5/0.75-gain track mix measures -17.1 dB, so a dropped audio track
+  fails instead of only turning quiet. Its tracks are single clips at zero, so
+  the row proves the sum, not the placement; placement was checked by hand
+  against the bundled FFmpeg with
+  `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus
+  `silencedetect`, which reported 0–1 s silent for a clip at output 1.0 s. The
+  `cap-project` row only runs with
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows

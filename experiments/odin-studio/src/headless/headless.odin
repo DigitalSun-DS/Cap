@@ -123,7 +123,7 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	defer delete(output)
 
 	started := time.now()
-	ok, err := export.render(timeline.sources[:], model.timeline_media_clips(timeline), output, headless_export_options)
+	ok, err := export.render(timeline, output, headless_export_options)
 	wall_s := time.duration_seconds(time.since(started))
 	if !harness.test_require(ok, "render: %s", err) {
 		delete(err)
