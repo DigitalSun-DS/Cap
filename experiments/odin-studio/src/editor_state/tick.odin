@@ -37,6 +37,10 @@ Tick_Plan :: struct {
 	start_audio: bool,
 	step:        Playhead_Step,
 	cut:         Cut_Action,
+	has_clip:    bool,
+	clip_index:  int,
+	clip_start:  f64,
+	clip_end:    f64,
 }
 
 tick_plan :: proc(
@@ -63,6 +67,11 @@ tick_plan :: proc(
 		return plan
 	}
 
+	plan.has_clip = true
+	plan.clip_index = input.active_clip
+	plan.clip_start = model.track_clip_start(track, input.active_clip)
+	plan.clip_end = plan.clip_start + model.clip_duration(track.clips[input.active_clip])
+
 	if !input.prepared.valid {
 		if candidate, ok := prepare_candidate(track, sources, input.playhead, input.active_clip); ok {
 			plan.prepare = candidate
@@ -81,8 +90,6 @@ tick_plan :: proc(
 		eof = input.audio_eof,
 	})
 
-	clip_start := model.track_clip_start(track, input.active_clip)
-	clip_end := clip_start + model.clip_duration(track.clips[input.active_clip])
 	audio_active := input.audio_active || plan.start_audio
 	plan.step = playhead_step({
 		audio_active = audio_active,
@@ -92,8 +99,8 @@ tick_plan :: proc(
 		audio_starved = input.audio_starved,
 		since_restart = transport_since_restart(&state, now),
 		pending_start = state.pending_audio_start && !plan.start_audio,
-		clip_start = clip_start,
-		clip_end = clip_end,
+		clip_start = plan.clip_start,
+		clip_end = plan.clip_end,
 		play_anchor = state.play_anchor_output,
 		elapsed = elapsed,
 		duration = model.track_duration(track),

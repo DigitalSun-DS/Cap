@@ -533,16 +533,23 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		media := editor.media[editor.active_source]
 		if media != nil && media.video != nil {
 			duration := bui.BK_video_duration(media.video)
-			if duration > 0 {
-				if project_io.adopt_source_duration(&editor.timeline, editor.active_source, duration) {
+			decision := editor_state.duration_decision({
+				waiting = true,
+				has_video = true,
+				video_error = duration <= 0 && bui.BK_video_state(media.video) == bui.BK_VIDEO_ERROR,
+				duration = duration,
+			})
+			if decision.clear_waiting {
+				editor.waiting_duration = false
+			}
+			if decision.adopt {
+				if project_io.adopt_source_duration(&editor.timeline, editor.active_source, decision.duration) {
 					editor_commit_edit()
 				}
-				editor.waiting_duration = false
 				editor_fit()
 				editor_start_thumbs(editor.active_source)
 				editor_show_time(editor.playhead, true)
-			} else if bui.BK_video_state(media.video) == bui.BK_VIDEO_ERROR {
-				editor.waiting_duration = false
+			} else if decision.error {
 				set_status("The preview could not open this video")
 			}
 		}
@@ -603,18 +610,14 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			return
 		}
 
-		clip := track.clips[editor.active_clip]
-		clip_start := model.track_clip_start(track, editor.active_clip)
-		clip_end := clip_start + model.clip_duration(clip)
-
 		if plan.has_prepare {
 			editor_prepare_candidate(plan.prepare)
 		}
 		if plan.start_audio {
 			editor_state.transport_audio_began(&editor.transport)
 			player_hold_clock(false)
-			if preview_audio_start_at(editor.playhead) {
-				editor.playhead = clamp(editor.playhead, clip_start, clip_end)
+			if plan.has_clip && preview_audio_start_at(editor.playhead) {
+				editor.playhead = clamp(editor.playhead, plan.clip_start, plan.clip_end)
 			}
 		}
 
