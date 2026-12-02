@@ -12,13 +12,17 @@ expect_rate :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 }
 
 test_graph :: proc(t: ^testing.T, timeline: ^model.Timeline) -> string {
+	return test_graph_at(t, timeline, 30)
+}
+
+test_graph_at :: proc(t: ^testing.T, timeline: ^model.Timeline, fps: int) -> string {
 	plan, ok := plan_build(timeline)
 	testing.expect(t, ok, "the timeline builds an export plan")
 	defer plan_destroy(&plan)
 
 	builder := strings.builder_make()
 	defer strings.builder_destroy(&builder)
-	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080, 30)
+	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080, fps)
 	return strings.clone(strings.to_string(builder))
 }
 
@@ -404,6 +408,23 @@ test_filter_graph_pads_for_a_long_upper_layer :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(graph, "fps=30,tpad=stop_mode=add:stop_duration=2.000000:color=black[vbase]"), "the program base is padded with black to the upper layer's end")
 	testing.expect(t, strings.contains(graph, ";[vbase][l0]overlay="), "the overlay chain starts from the padded base")
 	testing.expect(t, strings.contains(graph, ";[aout]apad=whole_dur=4.000000,atrim=0:4.000000[aoutmix]"), "the program audio is padded to the same duration")
+}
+
+@(test)
+test_filter_graph_pads_without_a_frame_rate :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, true)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 4, 1)
+
+	graph := test_graph_at(t, &timeline, 0)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, ";[vprog]tpad=stop_mode=add:stop_duration=2.000000:color=black[vbase]"), "an unknown frame rate keeps the fallback graph")
+	testing.expect(t, !strings.contains(graph, "fps=0,tpad="), "an unknown frame rate is not emitted")
 }
 
 @(test)

@@ -145,16 +145,23 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	harness.test_metric("fps", f64(out_fps))
 	harness.test_metric("audio", out_audio ? 1 : 0)
 	harness.test_metric("wall_s", wall_s)
+	media_tracks := 0
+	media_above := 0
 	if planned, planned_ok := export.plan_build(timeline); planned_ok {
 		defer export.plan_destroy(&planned)
-		harness.test_metric("layers", f64(len(planned.layers)))
-		harness.test_metric("pads_audio", export.plan_pads_audio(&planned) ? 1 : 0)
-	}
-	media_tracks := 0
-	for &track in timeline.tracks {
-		if track.kind == .Media {
+		for &track, index in timeline.tracks {
+			if track.kind != .Media || track.hidden {
+				continue
+			}
 			media_tracks += 1
+			if index > planned.program_track && len(track.clips) > 0 {
+				media_above += 1
+			}
 		}
+		harness.test_metric("layers", f64(len(planned.layers)))
+		harness.test_metric("dropped_layers", f64(media_above - len(planned.layers)))
+		harness.test_metric("pads_audio", export.plan_pads_audio(&planned) ? 1 : 0)
+		harness.test_metric("program_track", f64(planned.program_track))
 	}
 	harness.test_metric("media_tracks", f64(media_tracks))
 	if info, stat_err := os.stat(output, context.temp_allocator); stat_err == nil {
@@ -176,6 +183,7 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 		harness.test_metric("ab_diff", truth.boundary)
 		if truth.has_audio {
 			harness.test_metric("audio_db", truth.audio_db)
+			harness.test_metric("audio_s", truth.audio_s)
 		}
 	}
 	harness.test_end()

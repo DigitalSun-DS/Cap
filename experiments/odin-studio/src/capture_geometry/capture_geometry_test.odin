@@ -276,30 +276,30 @@ test_area_selection_from_drag_normalizes_directions :: proc(t: ^testing.T) {
 		{10, 80, 110, 20},
 	}
 	for d in drags {
-		got, ok := area_selection_from_drag(d[0], d[1], d[2], d[3], 400, 300)
-		testing.expectf(t, ok, "drag %v is a valid selection", d)
+		got := area_selection_from_drag(d[0], d[1], d[2], d[3], 400, 300)
+		testing.expectf(t, area_selection_valid(got), "drag %v is a valid selection", d)
 		testing.expectf(t, got == Edges{10, 20, 110, 80}, "drag %v normalizes, got %v", d, got)
 	}
 }
 
 @(test)
 test_area_selection_from_drag_clips_to_frame :: proc(t: ^testing.T) {
-	got, ok := area_selection_from_drag(-10, -20, 450, 350, 400, 300)
-	testing.expectf(t, ok, "a clipped selection that is still large enough is valid")
+	got := area_selection_from_drag(-10, -20, 450, 350, 400, 300)
+	testing.expectf(t, area_selection_valid(got), "a clipped selection that is still large enough is valid")
 	testing.expectf(t, got == Edges{0, 0, 400, 300}, "the drag is clipped to the frame, got %v", got)
 }
 
 @(test)
 test_area_selection_from_drag_enforces_min_size :: proc(t: ^testing.T) {
-	_, short_w := area_selection_from_drag(10, 10, 17, 18, 400, 300)
-	testing.expectf(t, !short_w, "a 7px wide drag is rejected")
-	_, short_h := area_selection_from_drag(10, 10, 18, 17, 400, 300)
-	testing.expectf(t, !short_h, "a 7px tall drag is rejected")
-	_, clipped_short := area_selection_from_drag(399, 10, 450, 20, 400, 300)
-	testing.expectf(t, !clipped_short, "a drag clipped below the minimum is rejected")
+	short_w := area_selection_from_drag(10, 10, 17, 18, 400, 300)
+	testing.expectf(t, !area_selection_valid(short_w), "a 7px wide drag is rejected")
+	short_h := area_selection_from_drag(10, 10, 18, 17, 400, 300)
+	testing.expectf(t, !area_selection_valid(short_h), "a 7px tall drag is rejected")
+	clipped_short := area_selection_from_drag(399, 10, 450, 20, 400, 300)
+	testing.expectf(t, !area_selection_valid(clipped_short), "a drag clipped below the minimum is rejected")
 
-	got, exact := area_selection_from_drag(10, 10, 18, 18, 400, 300)
-	testing.expectf(t, exact, "an 8px drag is accepted")
+	got := area_selection_from_drag(10, 10, 18, 18, 400, 300)
+	testing.expectf(t, area_selection_valid(got), "an 8px drag is accepted")
 	testing.expectf(t, got == Edges{10, 10, 18, 18}, "the accepted drag keeps its edges, got %v", got)
 }
 

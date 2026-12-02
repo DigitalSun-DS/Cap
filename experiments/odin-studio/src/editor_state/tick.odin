@@ -37,8 +37,6 @@ Tick_Plan :: struct {
 	start_audio: bool,
 	step:        Playhead_Step,
 	cut:         Cut_Action,
-	has_clip:    bool,
-	clip_index:  int,
 	clip_start:  f64,
 	clip_end:    f64,
 }
@@ -67,8 +65,6 @@ tick_plan :: proc(
 		return plan
 	}
 
-	plan.has_clip = true
-	plan.clip_index = input.active_clip
 	plan.clip_start = model.track_clip_start(track, input.active_clip)
 	plan.clip_end = plan.clip_start + model.clip_duration(track.clips[input.active_clip])
 

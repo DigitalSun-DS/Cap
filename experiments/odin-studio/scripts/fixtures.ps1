@@ -273,7 +273,7 @@ function Add-ProbeProblems {
 }
 
 function Add-ProjectProblems {
-    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems, [int]$Version = 1)
+    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems, [int]$Version = 1, [int]$ExpectedTracks = 0, [int]$ExpectedClips = 0)
     try {
         $project = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
         $sources = @($project.sources)
@@ -317,6 +317,12 @@ function Add-ProjectProblems {
         }
         if ($clips.Count -eq 0) {
             [void]$Problems.Add("$Name has no clips")
+        }
+        if ($ExpectedTracks -gt 0 -and $tracks.Count -ne $ExpectedTracks) {
+            [void]$Problems.Add("$Name has $($tracks.Count) tracks, expected $ExpectedTracks")
+        }
+        if ($ExpectedClips -gt 0 -and $clips.Count -ne $ExpectedClips) {
+            [void]$Problems.Add("$Name has $($clips.Count) clips, expected $ExpectedClips")
         }
         foreach ($clip in $clips) {
             $segment = [int]$clip.recordingSegment
@@ -616,21 +622,21 @@ if ($Verify) {
     if (-not (Test-Path -LiteralPath $multiTrackPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $multiTrackPath")
     } else {
-        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 3
+        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 3 -ExpectedTracks 4 -ExpectedClips 4
     }
 
     $padProjectPath = Join-Path $fixtureDir $padProjectFixture
     if (-not (Test-Path -LiteralPath $padProjectPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $padProjectPath")
     } else {
-        Add-ProjectProblems $padProjectFixture $padProjectPath $problems -Version 3
+        Add-ProjectProblems $padProjectFixture $padProjectPath $problems -Version 3 -ExpectedTracks 2 -ExpectedClips 2
     }
 
     $coverProjectPath = Join-Path $fixtureDir $coverProjectFixture
     if (-not (Test-Path -LiteralPath $coverProjectPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $coverProjectPath")
     } else {
-        Add-ProjectProblems $coverProjectFixture $coverProjectPath $problems -Version 3
+        Add-ProjectProblems $coverProjectFixture $coverProjectPath $problems -Version 3 -ExpectedTracks 3 -ExpectedClips 3
     }
 
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems

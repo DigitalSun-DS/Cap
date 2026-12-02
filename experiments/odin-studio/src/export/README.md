@@ -92,9 +92,10 @@ ends early.
 
 Export runs to the longest visible media track, not only to the program's end.
 When an upper track outlasts the program, the base is padded with black
-(`tpad=stop_mode=add:color=black`) and, with no audible audio track, the program
-audio is padded with silence (`apad`) to the same end; the audio mix already
-pads to the total duration. The graph is written beside the staging file and
+(`fps=<program fps>,tpad=stop_mode=add:color=black`; the fps pin is required
+because trim/setpts leaves the frame rate unset and tpad then adds no frames)
+and, with no audible audio track, the program audio is padded with silence
+(`apad`) to the same end; the audio mix already pads to the total duration. The graph is written beside the staging file and
 passed with `-filter_complex_script`, so its length is not limited by the
 Windows command line (the one-input-per-segment `-i` list still is).
 

@@ -21,6 +21,7 @@ Export_Truth :: struct {
 	rmse:      f64,
 	boundary:  f64,
 	audio_db:  f64,
+	audio_s:   f64,
 	has_audio: bool,
 }
 
@@ -44,7 +45,7 @@ read_frame_at :: proc(path: string, at: f64, width: int, pixels: []u32) -> (w, h
 	return info.out_w, info.out_h, read_ok
 }
 
-audio_rms_db :: proc(path: string) -> (db: f64, ok: bool) {
+audio_rms_db :: proc(path: string) -> (db: f64, seconds: f64, ok: bool) {
 	args := []string{
 		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
@@ -60,7 +61,7 @@ audio_rms_db :: proc(path: string) -> (db: f64, ok: bool) {
 	if !started {
 		fmt.eprintfln("export truth: audio pipe: %s", spawn_err)
 		delete(spawn_err)
-		return 0, false
+		return 0, 0, false
 	}
 	defer child.close(&process)
 
@@ -93,10 +94,10 @@ audio_rms_db :: proc(path: string) -> (db: f64, ok: bool) {
 		}
 	}
 	if count == 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	rms := math.sqrt(sum / f64(count)) / 32768.0
-	return 20 * math.log10(max(rms, 1e-9)), true
+	return 20 * math.log10(max(rms, 1e-9)), f64(count) / 8000, true
 }
 
 export_truth :: proc(
@@ -168,6 +169,6 @@ export_truth :: proc(
 
 	truth.boundary = ppm.argb_rmse(first, last)
 
-	truth.audio_db, truth.has_audio = audio_rms_db(output)
+	truth.audio_db, truth.audio_s, truth.has_audio = audio_rms_db(output)
 	return truth, true
 }

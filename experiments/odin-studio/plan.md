@@ -455,22 +455,26 @@ showed a windowed row passing over a frozen layer.
 
 #### Slice B — done (tick application and area geometry)
 
-- Done: `editor_state.Tick_Plan` carries `has_clip`, `clip_index`, `clip_start`
-  and `clip_end`; `tick_plan` resolves them once and the app's audio-start clamp
-  uses them instead of re-deriving `track_clip_start`/`clip_duration` in
+- Done: `editor_state.Tick_Plan` carries `clip_start` and `clip_end`;
+  `tick_plan` resolves them once and the app's audio-start clamp uses them
+  instead of re-deriving `track_clip_start`/`clip_duration` in
   `editor_transport.odin`.
-- Done: `editor_state.duration_decision` owns the adopt/wait/error branches for
-  a source duration; `timeline_frame` keeps the BUI query,
+- Done: `editor_state.duration_decision` owns the adopt/error/wait rule for a
+  source duration; `timeline_frame` keeps the BUI query,
   `project_io.adopt_source_duration`, commit/fit/thumbs and status wiring.
 - Done: the area-selection overlay rect policy (corner-handle hit, label
   placement/clamp, drag normalize/clip, 8x8 cancel, screen translation, dirty
   union) lives in `src/capture_geometry`; `area_select.odin` keeps the window,
   DIB paint, GDI label and message loop. Tier-0 tests cover each branch.
-- Validation: `odin test src/editor_state` 110/110, `odin test
-  src/capture_geometry` 34/34, `odin test tools/test-all -all-packages` 769/769,
+- Validation: `odin test src/editor_state` 108/108, `odin test
+  src/capture_geometry` 34/34, `odin test tools/test-all -all-packages` 768/768,
   `check.ps1 -Tier 0` PASS (both vet lanes), `check.ps1 -Only "commands,render"`
   PASS (metrics unchanged). The windowed `player*` and `shot` rows were not run
   because the desktop was locked.
+- Process: `affected.ps1` ran before the first edit; orientation and the two
+  Slice B halves ran in parallel subagents in throwaway worktrees, and the
+  export follow-up plus the review fixes were integrated and verified in the
+  root (`quick.ps1` PASS, export bench PASS).
 
 #### Slice C — the editor composition
 
@@ -785,14 +789,16 @@ them on an active desktop.
   +1.9%/-10.5%).
 - Done: **real-media rows for the padded base and the covered layer.**
   `export-pad` runs a 2 s program against a 3 s upper layer and gates
-  `duration_s>=2.9`, `pads_audio=1`, `layers=1` and the `scene.top_layer`
-  content check; it exposed a real defect (the `tpad` path added zero frames
+  `duration_s>=2.9`, `pads_audio>=1`, `audio_s>=2.9`, `layers>=1` and the
+  `scene.top_layer` content check; it exposed a real defect (the `tpad` path added zero frames
   because `trim,setpts` leaves the frame rate unset), fixed by pinning
   `fps=<program fps>` before `tpad` in the pad path only. `export-cover` exports
-  three media tracks whose middle layer is fully covered and gates `layers=1`
-  (the plan layer count, not draws) plus `media_tracks=3`, so the skip is proven
-  on real decoders. The headless export path now reports `layers`,
-  `pads_audio` and `media_tracks`. Fixtures: `tiny-pad` (3 s), `tiny-c` and the
+  three media tracks whose middle layer is fully covered and gates `layers=1`,
+  `dropped_layers=1`, `media_tracks>=3` and `program_track=0` (plan counts, not
+  draws), so the skip is proven on real decoders. The headless export path now
+  reports `layers`, `dropped_layers`, `pads_audio`, `media_tracks`,
+  `program_track` and `audio_s`; the min-direction gates keep a missing pad or a
+  changed program track from passing on a maximum-only bound. Fixtures: `tiny-pad` (3 s), `tiny-c` and the
   `pad-project`/`cover-project` v3 projects. Measured: `export-pad`
   `duration_s=3`, `layers=1`, `pads_audio=1`, `rmse_src=0.003`,
   `audio_db=-25.862`, wall 0.78 s; `export-cover` `layers=1`,
@@ -808,7 +814,7 @@ them on an active desktop.
   constant-viewport graph. Keep the straight-cut fast path when there is no
   effect. The program base is decoded even when a fully opaque top layer covers
   it; skipping it is a later decode-input optimization.
-- Validation: `odin test src/export` 27/27, `src/harness` 33/33, `src/runplan`
+- Validation: `odin test src/export` 28/28, `src/harness` 33/33, `src/runplan`
   7/7, `src/suite` 22/22; `check.ps1 -Tier 1 -Headless` 15/15 PASS;
   `check.ps1 -Only "export,export-cut,export-multi,export-pad,export-cover,export-ui"`
   PASS; `bench.ps1 -Case "export,export-cut" -Repeat 3` PASS (`wall_s` −5.5% /

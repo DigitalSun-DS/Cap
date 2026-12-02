@@ -219,7 +219,7 @@ area_measure_label :: proc() {
 }
 
 area_update_selection :: proc(local_x, local_y: int) {
-	next, _ := capture_geometry.area_selection_from_drag(
+	next := capture_geometry.area_selection_from_drag(
 		area_picker.drag_start_x,
 		area_picker.drag_start_y,
 		local_x,

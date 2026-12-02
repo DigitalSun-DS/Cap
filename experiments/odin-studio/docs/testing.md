@@ -88,11 +88,12 @@ run without BUI, MSVC, a GPU or a window.
   for the whole timeline, so the row proves the full-length top overlay, not a
   partial span or the coverage skip; the tier-0 graph tests cover the offsets,
   spans and speed retime. `export-pad` runs a 2 s program against a 3 s upper
-layer and gates `pads_audio=1`/`duration_s>=2.9`, so the real `tpad`/`apad` path
-cannot silently regress; `export-cover` exports three media tracks whose middle
-layer is fully covered and gates `layers=1` (plan layers, not draws), so the skip
-is proven with real decoders. The fixture's audio
-  tracks are single clips at zero, so the row proves the sum, not the placement;
+  layer and gates `pads_audio>=1`, `duration_s>=2.9` and `audio_s>=2.9`, so the
+  real `tpad`/`apad` path cannot silently regress; `export-cover` exports three
+  media tracks whose middle layer is fully covered and gates `layers=1` and
+  `dropped_layers=1` (plan layers, not draws), so the skip is proven with real
+  decoders. The `export-multi` fixture's audio tracks are single clips at zero,
+  so that row proves the sum, not the placement;
   placement was checked by hand against the bundled FFmpeg with
   `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus
   `silencedetect`, which reported 0–1 s silent for a clip at output 1.0 s. The

@@ -43,7 +43,7 @@ test_tick_plan_is_inert_while_paused :: proc(t: ^testing.T) {
 	testing.expect(t, !plan.has_prepare, "a paused transport does not prepare")
 	testing.expect(t, !plan.start_audio, "a paused transport does not start audio")
 	testing.expect(t, plan.step.action == .Hold, "a paused transport holds")
-	testing.expect(t, !plan.has_clip, "a paused transport resolves no clip")
+	testing.expect(t, plan.clip_start == 0 && plan.clip_end == 0, "a paused transport resolves no clip span")
 }
 
 @(test)
@@ -55,11 +55,9 @@ test_tick_plan_pauses_without_video_or_clip :: proc(t: ^testing.T) {
 
 	plan := tick_plan(track, timeline.sources[:], transport, {has_video = false, active_clip = 0}, transport_time(0.1))
 	testing.expect(t, plan.pause == .No_Video, "a missing video pauses")
-	testing.expect(t, !plan.has_clip, "a missing video resolves no clip")
 
 	plan = tick_plan(track, timeline.sources[:], transport, {has_video = true, active_clip = -1}, transport_time(0.1))
 	testing.expect(t, plan.pause == .No_Clip, "a missing clip pauses")
-	testing.expect(t, !plan.has_clip, "a missing clip is not resolved")
 
 	plan = tick_plan(
 		track,
@@ -69,7 +67,6 @@ test_tick_plan_pauses_without_video_or_clip :: proc(t: ^testing.T) {
 		transport_time(0.1),
 	)
 	testing.expect(t, plan.pause == .Player_Error, "a player error pauses")
-	testing.expect(t, !plan.has_clip, "a player error resolves no clip")
 }
 
 @(test)
@@ -412,8 +409,6 @@ test_tick_plan_reports_the_active_clip_span :: proc(t: ^testing.T) {
 		{has_video = true, active_clip = 1, playhead = 5},
 		transport_time(0.1),
 	)
-	testing.expect(t, plan.has_clip, "a playing tick resolves its clip")
-	testing.expect(t, plan.clip_index == 1, "the plan names the active clip")
 	testing.expect(t, abs(plan.clip_start - 4) < 1e-9, "the plan carries the clip start")
 	testing.expect(t, abs(plan.clip_end - 8) < 1e-9, "the plan carries the clip end")
 
@@ -433,7 +428,6 @@ test_tick_plan_reports_the_active_clip_span :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, plan.step.action == .Advance, "the audio end advances the clip")
 	testing.expect(t, plan.cut == .Continue_Run, "a contiguous run keeps its cut")
-	testing.expect(t, plan.clip_index == 0, "an advancing tick keeps the leaving clip")
 	testing.expect(t, abs(plan.clip_start) < 1e-9, "the advancing clip starts at zero")
 	testing.expect(t, abs(plan.clip_end - 4) < 1e-9, "the advancing clip ends at the boundary")
 }

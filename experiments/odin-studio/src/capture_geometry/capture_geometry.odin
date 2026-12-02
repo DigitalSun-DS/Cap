@@ -116,12 +116,11 @@ area_selection_valid :: proc(e: Edges) -> bool {
 
 area_selection_from_drag :: proc(
 	start_x, start_y, current_x, current_y, frame_w, frame_h: int,
-) -> (Edges, bool) {
-	e := edges_clip(
+) -> Edges {
+	return edges_clip(
 		edges_from_points(start_x, start_y, current_x, current_y),
 		{0, 0, frame_w, frame_h},
 	)
-	return e, area_selection_valid(e)
 }
 
 area_label_rect :: proc(s: Edges, label_w, label_h, frame_w, frame_h: int) -> Edges {

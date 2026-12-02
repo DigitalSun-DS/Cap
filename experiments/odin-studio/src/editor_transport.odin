@@ -533,13 +533,11 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		media := editor.media[editor.active_source]
 		if media != nil && media.video != nil {
 			duration := bui.BK_video_duration(media.video)
-			decision := editor_state.duration_decision({
-				waiting = true,
-				has_video = true,
-				video_error = duration <= 0 && bui.BK_video_state(media.video) == bui.BK_VIDEO_ERROR,
-				duration = duration,
-			})
-			if decision.clear_waiting {
+			decision := editor_state.duration_decision(
+				duration,
+				duration <= 0 && bui.BK_video_state(media.video) == bui.BK_VIDEO_ERROR,
+			)
+			if decision.adopt || decision.error {
 				editor.waiting_duration = false
 			}
 			if decision.adopt {
@@ -616,7 +614,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		if plan.start_audio {
 			editor_state.transport_audio_began(&editor.transport)
 			player_hold_clock(false)
-			if plan.has_clip && preview_audio_start_at(editor.playhead) {
+			if preview_audio_start_at(editor.playhead) {
 				editor.playhead = clamp(editor.playhead, plan.clip_start, plan.clip_end)
 			}
 		}
