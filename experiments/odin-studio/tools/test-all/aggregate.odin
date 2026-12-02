@@ -14,6 +14,7 @@ import "../../src/cli"
 import "../../src/composite"
 import "../../src/cursor"
 import "../../src/editor_core"
+import "../../src/editor_document"
 import "../../src/editor_state"
 import "../../src/export"
 import "../../src/ffmpeg"
@@ -62,6 +63,7 @@ SUITE_PATHS := [?]string {
 	composite.SUITE_PATH,
 	cursor.SUITE_PATH,
 	editor_core.SUITE_PATH,
+	editor_document.SUITE_PATH,
 	editor_state.SUITE_PATH,
 	export.SUITE_PATH,
 	ffmpeg.SUITE_PATH,

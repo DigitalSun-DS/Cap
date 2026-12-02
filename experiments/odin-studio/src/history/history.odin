@@ -72,15 +72,6 @@ clear_redo :: proc(redo: ^Stack) {
 	stack_clear(redo)
 }
 
-commit :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) {
-	push_undo(undo, timeline)
-	clear_redo(redo)
-}
-
-record :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) {
-	commit(undo, redo, timeline)
-}
-
 undo :: proc(undo, redo: ^Stack, timeline: ^model.Timeline) -> bool {
 	if len(undo.items) == 0 {
 		return false

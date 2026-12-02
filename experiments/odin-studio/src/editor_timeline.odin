@@ -9,8 +9,8 @@ import "base:runtime"
 
 import "bui"
 import "editor_core"
+import "editor_document"
 import "editor_state"
-import "history"
 import "model"
 import "thumbs"
 
@@ -112,25 +112,15 @@ editor_set_speed :: proc(preset: int) {
 	editor_cancel_drag()
 	index := clamp(preset, 0, len(editor_state.PRESETS) - 1)
 	speed := editor_state.PRESETS[index]
-	status := editor_core.speed_change(editor_track(), editor.selected, speed)
-	switch status {
-	case .No_Selection:
-		editor_refresh_speed()
-		set_status(editor_core.speed_message(status))
+	res := editor_document.set_speed(&editor.document, speed, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			editor_refresh_speed()
+			set_status(res.message)
+		}
 		return
-	case .Unchanged:
-		return
-	case .Apply:
 	}
-	track := editor_track()
-	clip := &track.clips[editor.selected]
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	clip.speed = speed
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_show_time(editor.playhead, true)
 	editor_refresh_speed()
 	editor_update_labels()
@@ -204,53 +194,18 @@ editor_zoom_center :: proc(factor: f64) {
 	editor_zoom(header + (width - header) * 0.5, factor)
 }
 
-editor_history_clamp :: proc() {
-	editor.track = editor_core.clamp_media_track(&editor.timeline, editor.track)
-	editor.selected_track = editor_core.clamp_track_index(&editor.timeline, editor.selected_track)
-	clamped := editor_core.history_clamp(
-		editor_track(),
-		editor.selected,
-		editor.active_clip,
-		editor.playhead,
-		editor_duration(),
-	)
-	editor.selected = clamped.selected
-	editor.active_clip = clamped.active_clip
-	editor.playhead = clamped.playhead
-	editor_clamp_zoom()
-	editor_refresh_zoom_controls()
-}
-
 editor_push_undo :: proc() {
-	history.push_undo(&editor.undo, &editor.timeline)
+	editor_document.push_undo(&editor.document)
 }
 
 editor_commit_edit :: proc() {
-	model.timeline_clamp(&editor.timeline)
-	commit := editor_core.commit_edit(
-		editor_track(),
-		editor.selected,
-		editor.active_clip,
-		editor.playhead,
-		editor_duration(),
-	)
-	editor.selected = commit.clamp.selected
-	editor.active_clip = commit.clamp.active_clip
-	editor.playhead = commit.clamp.playhead
-	editor_clamp_zoom()
+	res := editor_document.commit_edit(&editor.document)
 	editor_refresh_zoom_controls()
-	if model.timeline_clip_count(&editor.timeline) == 0 {
-		editor_state.transport_stop(&editor.transport)
-		player_hold_clock(false)
-		preview_audio_stop()
-		player_pause()
-		editor_update_play_button()
-		editor_update_labels()
-		editor_invalidate_timeline()
+	if res.empty {
+		editor_stop_empty_timeline()
 		return
 	}
-	editor.dirty = true
-	editor.last_edit = time.now()
+	editor_record_edit()
 	if editor.did_fit {
 		editor_invalidate_timeline()
 	}
@@ -261,33 +216,17 @@ editor_split_at_playhead :: proc() {
 		return
 	}
 	editor_cancel_drag()
-	guard := editor_core.split_guard(editor_track(), editor.playhead)
-	if guard == .Empty {
+	res := editor_document.split(&editor.document, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	if guard == .Outside {
-		history.stack_drop(&editor.undo)
-		set_status(editor_core.split_message(guard))
-		return
-	}
-	new_index, ok := model.track_split(editor_track(), editor.playhead)
-	if !ok {
-		history.stack_drop(&editor.undo)
-		set_status(editor_core.split_message(.Outside))
-		return
-	}
-	editor.selected = new_index
-	editor.active_clip = new_index
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_show_time(editor.playhead, true)
 	split_buf: [32]u8
 	set_status("Split at %s", time_short(editor.playhead, split_buf[:]))
-	editor_invalidate_timeline()
 }
 
 editor_delete_selected :: proc() {
@@ -295,79 +234,44 @@ editor_delete_selected :: proc() {
 		return
 	}
 	editor_cancel_drag()
-	guard := editor_core.delete_guard(
-		editor_clip_count(),
-		model.timeline_clip_count(&editor.timeline),
-		editor.selected,
-	)
-	if guard != .Deleted {
-		set_status(editor_core.delete_message(guard))
+	res := editor_document.delete_selected(&editor.document, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	if !model.track_delete(editor_track(), editor.selected) {
-		history.stack_drop(&editor.undo)
-		return
-	}
-	clamped := editor_core.delete_clamp(
-		editor_clip_count(),
-		editor.selected,
-		editor.playhead,
-		editor_duration(),
-	)
-	editor.active_clip = clamped.active_clip
-	editor.selected = clamped.selected
-	editor.playhead = clamped.playhead
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_show_time(editor.playhead, true)
-	set_status(editor_core.delete_message(.Deleted))
-	editor_invalidate_timeline()
+	set_status(res.message)
 }
 
 editor_undo :: proc() {
 	editor_cancel_drag()
-	if editor_core.history_empty(len(editor.undo.items)) {
-		set_status(editor_core.history_message(.Undo))
+	res := editor_document.undo(&editor.document, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	if !history.undo(&editor.undo, &editor.redo, &editor.timeline) {
-		set_status(editor_core.history_message(.Undo))
-		return
-	}
-	editor_history_clamp()
-	editor.dirty = true
-	editor.last_edit = time.now()
+	editor_record_edit()
 	editor_show_time(editor.playhead, true)
-	set_status("Undo")
-	editor_invalidate_timeline()
+	set_status(res.message)
 }
 
 editor_redo :: proc() {
 	editor_cancel_drag()
-	if editor_core.history_empty(len(editor.redo.items)) {
-		set_status(editor_core.history_message(.Redo))
+	res := editor_document.redo(&editor.document, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	if !history.redo(&editor.undo, &editor.redo, &editor.timeline) {
-		set_status(editor_core.history_message(.Redo))
-		return
-	}
-	editor_history_clamp()
-	editor.dirty = true
-	editor.last_edit = time.now()
+	editor_record_edit()
 	editor_show_time(editor.playhead, true)
-	set_status("Redo")
-	editor_invalidate_timeline()
+	set_status(res.message)
 }
 
 editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
@@ -432,11 +336,10 @@ editor_end_trim :: proc() {
 	case .None:
 		return
 	case .Cancel:
-		history.stack_drop(&editor.undo)
+		editor_document.drop_undo(&editor.document)
 		editor_show_video()
 	case .Commit:
 		editor_show_video()
-		history.clear_redo(&editor.redo)
 		editor_commit_edit()
 		editor_show_time(editor.playhead, true)
 		set_status(editor_core.TRIMMED_MESSAGE)

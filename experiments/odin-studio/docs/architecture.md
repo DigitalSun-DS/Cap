@@ -49,7 +49,12 @@ The short version:
 
 ## Editor architecture
 
-`src/model/timeline.odin` owns the editable model; `src/editor_core` owns the
+`src/model/timeline.odin` owns the editable model; `src/editor_document` owns
+the document state (timeline, selection, playhead, zoom selection, dirty flag)
+and the whole-document history stack, and orchestrates split/delete/speed/undo/
+redo, zoom and track/clip edits over a two-port table (pause, invalidate); the
+package is the one place an edit takes a snapshot, mutates, drops a rejected
+snapshot and commits; `src/editor_core` owns the
 commit/history and selection/playhead clamps, the load-path track and active
 source, the waiting-duration rule, the split/delete/speed/history guards, and
 the track add/remove/reorder and clip-move guards with their active-track
@@ -404,6 +409,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool, composite order above the program track and the resolved draw list |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
+| `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
 | `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, output naming and the export status text |
@@ -501,7 +507,9 @@ PowerShell process, and a helper process would add a second failure mode.
   `src/preview_audio.odin` still contain UI or hardware effects, but the policy
   decisions are in the packages routed in
   [Where decisions live](#where-decisions-live); `main` applies them and keeps
-  the BUI wiring. The player's reader, clock, threads and both adapters are
+  the BUI wiring. The document state and every document edit live in
+  `src/editor_document`, so the app keeps nodes/media/sessions and supplies the
+  pause/invalidate adapters. The player's reader, clock, threads and both adapters are
   behind `media`/`playback_engine` and exercised at tier 0/1 with fakes and a
   real FFmpeg source. The prepared cut
   is a `Handoff` port, so the audio-then-reader ordering and its partial-failure

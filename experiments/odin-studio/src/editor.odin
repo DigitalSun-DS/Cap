@@ -4,8 +4,8 @@ import "core:time"
 
 import "bui"
 import "editor_core"
+import "editor_document"
 import "editor_state"
-import "history"
 import "model"
 import "scene"
 import "thumbs"
@@ -28,15 +28,9 @@ Media :: struct {
 }
 
 Editor :: struct {
-	timeline:       model.Timeline,
-	track:          int,
-	selected_track: int,
+	using document: editor_document.Document,
 	media:          [dynamic]^Media,
-	selected:       int,
-	active_clip:    int,
-	active_source:  int,
 	preview_media:  int,
-	playhead:       f64,
 	transport:      editor_state.Transport,
 	audio_run_end:  f64,
 	prepared:       editor_state.Prepared_Run,
@@ -44,7 +38,6 @@ Editor :: struct {
 	did_fit:        bool,
 	project_path:   string,
 	project_name:   string,
-	dirty:          bool,
 	last_edit:      time.Time,
 	autosave_failed: bool,
 
@@ -94,7 +87,6 @@ Editor :: struct {
 	move:           editor_state.Move_Session,
 	track_move:     editor_state.Track_Drag_Session,
 	zoom_drag:      editor_state.Zoom_Session,
-	zoom_selected:  int,
 	zoom_label_valid: bool,
 	zoom_label_selected: int,
 	zoom_label_amount: f64,
@@ -104,8 +96,6 @@ Editor :: struct {
 	last_label:     time.Time,
 	last_seek:      time.Time,
 	last_thumb:     int,
-	undo:           history.Stack,
-	redo:           history.Stack,
 }
 
 editor: Editor
@@ -119,6 +109,34 @@ TIMELINE_DEFAULT_HEIGHT :: 120
 TIMELINE_TRACK_TOP :: 55
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
+
+editor_document_pause :: proc(_: rawptr) {
+	if editor.transport.playing {
+		editor_pause()
+	}
+}
+
+editor_document_invalidate :: proc(_: rawptr) {
+	editor_invalidate_timeline()
+}
+
+editor_document_ports :: proc() -> editor_document.Ports {
+	return {pause = editor_document_pause, invalidate = editor_document_invalidate}
+}
+
+editor_record_edit :: proc() {
+	editor.last_edit = time.now()
+}
+
+editor_stop_empty_timeline :: proc() {
+	editor_state.transport_stop(&editor.transport)
+	player_hold_clock(false)
+	preview_audio_stop()
+	player_pause()
+	editor_update_play_button()
+	editor_update_labels()
+	editor_invalidate_timeline()
+}
 
 editor_track :: proc() -> ^model.Timeline_Track {
 	return model.timeline_track(&editor.timeline, editor.track)
@@ -164,10 +182,8 @@ editor_display_time :: proc() -> f64 {
 }
 
 editor_reset :: proc() {
-	model.timeline_clear(&editor.timeline)
+	editor_document.clear(&editor.document)
 	player_drop_zoom()
-	history.stack_clear(&editor.undo)
-	history.stack_clear(&editor.redo)
 	if editor.project_path != "" {
 		delete(editor.project_path)
 		editor.project_path = ""
@@ -176,17 +192,10 @@ editor_reset :: proc() {
 		delete(editor.project_name)
 		editor.project_name = ""
 	}
-	editor.dirty = false
 	editor.last_edit = {}
 	editor.autosave_failed = false
-	editor.track = 0
-	editor.selected_track = 0
-	editor.selected = -1
-	editor.active_clip = -1
-	editor.active_source = -1
 	editor.preview_media = -1
 	editor.video = nil
-	editor.playhead = 0
 	editor.transport = {}
 	editor.audio_run_end = 0
 	editor.prepared = {}
@@ -200,7 +209,6 @@ editor_reset :: proc() {
 	editor.move = {}
 	editor.track_move = {}
 	editor.zoom_drag = {}
-	editor.zoom_selected = -1
 	editor.zoom_label_valid = false
 	editor.scrub = {}
 	editor.scrub_texture = nil
@@ -260,8 +268,7 @@ editor_unload :: proc() {
 }
 
 editor_init :: proc() {
-	editor.undo = history.stack_init()
-	editor.redo = history.stack_init()
+	editor_document.init(&editor.document)
 	editor.timeline_height = TIMELINE_DEFAULT_HEIGHT
 	timeline_class = bui.BKCustomClass {
 		event     = timeline_event,

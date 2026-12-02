@@ -2,12 +2,11 @@ package main
 
 import "core:c"
 import "core:fmt"
-import "core:time"
 
 import "bui"
 import "editor_core"
+import "editor_document"
 import "editor_state"
-import "history"
 import "model"
 
 editor_layout_for_height :: proc(height: f32) -> editor_state.Layout {
@@ -28,14 +27,6 @@ editor_layout :: proc() -> editor_state.Layout {
 	return editor_layout_for_height(height)
 }
 
-editor_commit_track_change :: proc() {
-	editor.dirty = true
-	editor.last_edit = time.now()
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
-	editor_invalidate_timeline()
-}
-
 editor_cancel_drag :: proc() {
 	if editor.trim.mode != .None {
 		track := editor_track()
@@ -43,7 +34,7 @@ editor_cancel_drag :: proc() {
 		   editor.trim.clip >= 0 && editor.trim.clip < len(track.clips) {
 			track.clips[editor.trim.clip] = editor.trim.origin
 		}
-		history.stack_drop(&editor.undo)
+		editor_document.drop_undo(&editor.document)
 	}
 	if editor.zoom_drag.active {
 		if editor.zoom_drag.moved &&
@@ -59,7 +50,7 @@ editor_cancel_drag :: proc() {
 				editor_zoom_changed()
 			}
 		}
-		history.stack_drop(&editor.undo)
+		editor_document.drop_undo(&editor.document)
 	}
 	editor.trim = {}
 	editor.move = {}
@@ -124,166 +115,125 @@ editor_select_track :: proc(index: int) {
 }
 
 editor_toggle_track_mute :: proc(index: int) {
-	track := model.timeline_track(&editor.timeline, index)
-	if track == nil || track.kind != .Audio {
+	res := editor_document.set_track_muted(&editor.document, index, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	track.muted = !track.muted
-	editor_commit_track_change()
-	set_status(track.muted ? "Track muted" : "Track unmuted")
+	editor_record_edit()
+	set_status(res.message)
 }
 
 editor_toggle_track_hidden :: proc(index: int) {
-	track := model.timeline_track(&editor.timeline, index)
-	if track == nil || track.kind != .Media {
+	res := editor_document.set_track_hidden(&editor.document, index, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	track.hidden = !track.hidden
-	editor_commit_track_change()
-	if track.hidden && index == editor.track {
+	editor_record_edit()
+	track := model.timeline_track(&editor.timeline, index)
+	if track != nil && track.hidden && index == editor.track {
 		if next := editor_core.first_visible_media_track(&editor.timeline, index); next >= 0 {
 			editor_select_track(next)
 		}
 	} else {
 		_, _ = editor_show_time(editor.playhead, true)
 	}
-	set_status(track.hidden ? "Track hidden" : "Track shown")
+	set_status(res.message)
 }
 
 editor_toggle_track_locked :: proc(index: int) {
-	track := model.timeline_track(&editor.timeline, index)
-	if track == nil {
+	res := editor_document.set_track_locked(&editor.document, index, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	editor_push_undo()
-	track.locked = !track.locked
-	editor_commit_track_change()
-	set_status(track.locked ? "Track locked" : "Track unlocked")
+	editor_record_edit()
+	set_status(res.message)
 }
 
 editor_cycle_track_gain :: proc(index: int) {
-	track := model.timeline_track(&editor.timeline, index)
-	if track == nil || track.kind != .Audio {
+	res := editor_document.cycle_track_gain(&editor.document, index, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	track.gain = editor_core.next_gain(track.gain)
-	editor_commit_track_change()
-	set_status("Track gain %.2fx", track.gain)
+	editor_record_edit()
+	set_status(res.message)
 }
 
 editor_add_track :: proc(kind: model.Track_Kind) {
-	status := editor_core.track_add_guard(&editor.timeline, kind)
-	if status != .Ok {
-		set_status(editor_core.track_add_message(status))
+	editor_cancel_drag()
+	res := editor_document.add_track(&editor.document, kind, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
+		}
 		return
 	}
-	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	_ = model.timeline_add_track(&editor.timeline, kind)
-	editor.selected_track = len(editor.timeline.tracks) - 1
-	editor_commit_track_change()
-	set_status("%s track added", model.track_kind_name(kind))
+	editor_record_edit()
+	set_status(res.message)
 }
 
 editor_remove_track :: proc(index: int) {
-	status := editor_core.track_remove_guard(&editor.timeline, index)
-	if status != .Ok {
-		if message := editor_core.track_remove_message(status); message != "" {
-			set_status(message)
+	editor_cancel_drag()
+	res := editor_document.remove_track(&editor.document, index, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
 		}
 		return
 	}
-	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
+	if res.empty {
+		editor_stop_empty_timeline()
+	} else {
+		_, _ = editor_show_time(editor.playhead, true)
 	}
-	editor_push_undo()
-	if !model.timeline_remove_track(&editor.timeline, index) {
-		history.stack_drop(&editor.undo)
-		return
-	}
-	editor.selected_track = editor_core.track_index_after_remove(
-		&editor.timeline,
-		index,
-		editor.selected_track,
-	)
-	editor.track = editor_core.track_after_remove(&editor.timeline, index, editor.track)
-	editor.selected = -1
-	editor.active_clip = -1
-	editor_commit_track_change()
-	_, _ = editor_show_time(editor.playhead, true)
-	set_status("Track removed")
+	editor_record_edit()
+	set_status(res.message)
 }
 
 editor_move_track :: proc(from, to: int) {
-	status := editor_core.track_move_guard(&editor.timeline, from, to)
-	if status != .Ok {
-		if message := editor_core.track_move_message(status); message != "" {
-			set_status(message)
+	editor_cancel_drag()
+	res := editor_document.move_track(&editor.document, from, to, editor_document_ports())
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
 		}
 		return
 	}
-	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	if !model.timeline_move_track(&editor.timeline, from, to) {
-		history.stack_drop(&editor.undo)
-		return
-	}
-	editor.track = editor_core.track_after_move(from, to, editor.track)
-	editor.selected_track = editor_core.track_after_move(from, to, editor.selected_track)
-	editor_commit_track_change()
+	editor_record_edit()
 	_, _ = editor_show_time(editor.playhead, true)
-	set_status("Track moved")
+	set_status(res.message)
 }
 
 editor_move_clip :: proc(from_track, from_clip, to_track, to_clip: int) -> bool {
-	status := editor_core.clip_move_guard(&editor.timeline, from_track, from_clip, to_track, to_clip)
-	if status != .Ok {
-		if status != .Unchanged {
-			if message := editor_core.clip_move_message(status); message != "" {
-				set_status(message)
-			}
+	editor_cancel_drag()
+	res := editor_document.move_clip(
+		&editor.document,
+		from_track,
+		from_clip,
+		to_track,
+		to_clip,
+		editor_document_ports(),
+	)
+	if !res.changed {
+		if res.message != "" {
+			set_status(res.message)
 		}
 		return false
 	}
-	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
-	}
-	editor_push_undo()
-	if !model.timeline_move_clip(&editor.timeline, from_track, from_clip, to_track, to_clip) {
-		history.stack_drop(&editor.undo)
-		return false
-	}
-	editor.track = to_track
-	editor.selected_track = to_track
-	editor.selected = to_clip
-	editor.active_clip = to_clip
-	clips := editor_track_clips()
-	if to_clip >= 0 && to_clip < len(clips) {
-		editor_set_active_source(clips[to_clip].source)
-	}
-	editor_commit_track_change()
+	editor_record_edit()
 	_, _ = editor_show_time(model.track_clip_start(editor_track(), to_clip), true)
-	set_status("Clip moved")
+	set_status(res.message)
 	return true
 }
 

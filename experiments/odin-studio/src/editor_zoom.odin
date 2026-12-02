@@ -3,19 +3,9 @@ package main
 import "core:fmt"
 
 import "bui"
-import "editor_core"
+import "editor_document"
 import "editor_state"
-import "history"
 import "model"
-
-editor_clamp_zoom :: proc() {
-	count := len(editor.timeline.zoom_regions)
-	if count == 0 {
-		editor.zoom_selected = -1
-		return
-	}
-	editor.zoom_selected = clamp(editor.zoom_selected, -1, count - 1)
-}
 
 editor_zoom_selected_region :: proc() -> (model.Zoom_Region, bool) {
 	index := editor.zoom_selected
@@ -65,95 +55,59 @@ editor_refresh_zoom_controls :: proc() {
 }
 
 editor_add_zoom :: proc() {
-	start, end, ok := editor_core.zoom_add_span(editor.playhead, editor_duration())
-	if !ok {
-		set_status("The timeline is too short for a zoom region")
-		return
-	}
 	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
+	res := editor_document.add_zoom(&editor.document, editor_document_ports())
+	if res.message != "" {
+		set_status(res.message)
 	}
-	editor_push_undo()
-	index, added := model.timeline_zoom_add(
-		&editor.timeline,
-		{start = start, end = end, amount = model.DEFAULT_ZOOM_AMOUNT},
-	)
-	if !added {
-		history.stack_drop(&editor.undo)
-		set_status("Zoom regions are full")
+	if !res.changed {
 		return
 	}
-	editor.zoom_selected = index
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_zoom_changed()
 	editor_refresh_zoom_controls()
-	set_status("Zoom region added")
 }
 
 editor_remove_zoom :: proc() {
-	index := editor.zoom_selected
-	if index < 0 || index >= len(editor.timeline.zoom_regions) {
-		set_status("Select a zoom region first")
-		return
-	}
 	editor_cancel_drag()
-	if editor.transport.playing {
-		editor_pause()
+	res := editor_document.remove_zoom(&editor.document, editor_document_ports())
+	if res.message != "" {
+		set_status(res.message)
 	}
-	editor_push_undo()
-	if !model.timeline_zoom_remove(&editor.timeline, index) {
-		history.stack_drop(&editor.undo)
+	if !res.changed {
 		return
 	}
-	editor.zoom_selected = min(index, len(editor.timeline.zoom_regions) - 1)
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_zoom_changed()
 	editor_refresh_zoom_controls()
-	set_status("Zoom region removed")
 }
 
 editor_cycle_zoom_amount :: proc() {
-	region, ok := editor_zoom_selected_region()
-	if !ok {
-		set_status("Select a zoom region first")
+	editor_cancel_drag()
+	res := editor_document.cycle_zoom_amount(&editor.document, editor_document_ports())
+	if res.message != "" {
+		set_status(res.message)
+	}
+	if !res.changed {
 		return
 	}
-	editor_push_undo()
-	next := editor_core.zoom_amount_next(region.amount)
-	if !model.timeline_zoom_set_amount(
-		&editor.timeline,
-		editor.zoom_selected,
-		next,
-	) {
-		history.stack_drop(&editor.undo)
-		return
-	}
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_zoom_changed()
 	editor_refresh_zoom_controls()
-	set_status("Zoom amount %.1f×", next)
 }
 
 editor_toggle_zoom_instant :: proc() {
-	region, ok := editor_zoom_selected_region()
-	if !ok {
-		set_status("Select a zoom region first")
+	editor_cancel_drag()
+	res := editor_document.toggle_zoom_instant(&editor.document, editor_document_ports())
+	if res.message != "" {
+		set_status(res.message)
+	}
+	if !res.changed {
 		return
 	}
-	editor_push_undo()
-	if !model.timeline_zoom_set_instant(&editor.timeline, editor.zoom_selected, !region.instant) {
-		history.stack_drop(&editor.undo)
-		return
-	}
-	history.clear_redo(&editor.redo)
-	editor_commit_edit()
+	editor_record_edit()
 	editor_zoom_changed()
 	editor_refresh_zoom_controls()
-	set_status(region.instant ? "Zoom glides" : "Zoom is instant")
 }
 
 editor_begin_zoom :: proc(index, edge: int, time: f64) {
@@ -212,13 +166,12 @@ editor_end_zoom :: proc() {
 	editor.drag_mode = .None
 	switch outcome {
 	case .Commit:
-		history.clear_redo(&editor.redo)
 		editor_commit_edit()
 		editor_zoom_changed()
 		editor_refresh_zoom_controls()
 		set_status("Zoom region %.1f–%.1f s", result.start, result.end)
 	case .Click:
-		history.stack_drop(&editor.undo)
+		editor_document.drop_undo(&editor.document)
 		editor.zoom_selected = result.index
 		editor_refresh_zoom_controls()
 	case .None:

@@ -114,10 +114,11 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 1.6 Slice C (the editor document package), then item 4 zoom
-  export.** Slice B is done: the tick plan carries the resolved clip span and the
-  duration decision, and the area-selection geometry is pure. Slice D now covers
-  the whole-document snapshot, the embedded-audio tri-state and structural
+- **Next: item 4 zoom export.** Item 1.6 is done: Slice C moved the document
+  state and every document edit into `src/editor_document`, so the tier-0
+  sequence and the BUI-linked rows share one orchestration. Slice B added the
+  tick plan's resolved clip span and the pure area-selection geometry; Slice D
+  added the whole-document snapshot, the embedded-audio tri-state and structural
   validation. Item
   3 is done: capture, auto regions, the
   anchor resolver, the zoom lane editor surface and the preview draw. Every
@@ -478,14 +479,54 @@ showed a windowed row passing over a frozen layer.
   export follow-up plus the review fixes were integrated and verified in the
   root (`quick.ps1` PASS, export bench PASS).
 
-#### Slice C — the editor composition
+#### Slice C — done (the editor composition)
 
-- `editor_document` package: document + sessions + history + commit/undo/split/
-  delete/move/zoom orchestration over a port table (status, invalidate, thumbs,
-  autosave, probe). `Editor` keeps nodes/media/textures and embeds it. Then a
-  tier-0 test runs `build -> add zoom -> split -> undo -> seek -> tick -> export
-  plan` with fakes, and `commands_test`/`composite_check`/headless call the same
-  API instead of re-wiring production.
+- Done: **`src/editor_document`.** `Document` owns the timeline, track/selection/
+  active-clip/active-source/playhead/zoom selection, dirty and both history
+  stacks. One `Ports` table carries `pause` and `invalidate`; a `Result` carries
+  `changed`, `empty` and a borrowed message, so status text does not need a live
+  UI. Guards, snapshot at edit start, drop on reject, redo clear only on commit,
+  timeline/zoom clamping and the empty-timeline verdict all run in the package
+  for split/delete/speed/undo/redo, the four zoom edits, track add/remove/move,
+  mute/hidden/lock/gain and clip move. Every commit clears redo, so the
+  duration-adoption commit cannot leave a stale redo entry. `adopt_timeline`
+  takes a `^model.Timeline`, moves it in, zeroes the caller's value (safe to
+  `defer clear`), clears history and returns the `project_load` result.
+- Done: **`Editor` embeds it.** `using document: editor_document.Document` keeps
+  the existing field references, and `editor.odin` supplies the pause/invalidate
+  adapters. `editor_init`/`editor_reset` delegate to `init`/`clear`; the edit
+  files (`editor_timeline`, `editor_tracks`, `editor_zoom`) are now adapters that
+  apply `Result.message` and the time/label-formatted success text. The app
+  keeps nodes, media, textures, sessions, project paths and autosave timing;
+  `editor_record_edit` stamps `last_edit` on a changed edit so autosave does not
+  depend on the removed `editor_commit_edit` side effect.
+- Done: **tier-0 sequence.** `src/editor_document/editor_document_test.odin` runs
+  build -> add zoom -> split -> undo (zoom survives) -> redo -> seek clamp ->
+  `editor_state.tick_plan` -> `export.plan_build` with fake ports, plus rejected
+  split/redo preservation, a committing edit clearing redo, locked tracks,
+  delete/undo, clip move, `adopt_timeline` ownership and double `clear`.
+- Done: **headless `edit` row** builds the document and drives split/delete/
+  undo/redo through the package instead of hand-wiring `history.Stack`
+  (`clips=2`, `duration_s=2.4`, `undo_depth=2`, `redo_depth=1`). The
+  `commands` row still drives the same production adapters, including zoom and
+  multi-track edits.
+- Deliberate scope: the status/thumbs/autosave/probe ports from the original
+  sketch are not needed by document edits. Status is a borrowed result string;
+  thumbs and probing belong to the media/load adapters; autosave timing stays in
+  `src/job` with `last_edit` stamped by the app.
+- Validation: `odin test src/editor_document` 9/9; `odin test src/history` 12/12;
+  `odin test tools/test-all -all-packages` 805/805; `check.ps1 -Tier 0` PASS
+  (both vet lanes); `odin check src -vet` and `-define:SUITE=true` PASS;
+  `check.ps1 -Only "render,commands,ui,export-ui,lifecycle,shot,cap-write,player-zoom"`
+  PASS (`render` deltas all 0, so the layout goldens are unchanged; `player-zoom`
+  skipped because the desktop was occluded, and the draw path is unchanged);
+  `check.ps1 -Tier 1 -Headless` PASS (15 rows). `commands` metrics are unchanged:
+  `clips=1, split_clips=2, delete_clips=1, undo_clips=2, undo_depth=1,
+  zoom_regions=1, zoom_amount=3, zoom_instant=1, track_count=3, clip_move=1,
+  save_direct=1`; `edit` reports `clips=2, undo_depth=2, redo_depth=1`. The `shot`
+  default bench compares green (`cpu_s=3.406`, drag median 47.4 ms, p95 78.7 ms,
+  60/60 accepted); two earlier runs hit machine-load flutter on
+  `drag_latency_median_ms` only, and the scrub path is untouched.
 
 #### Slice D — document safety
 

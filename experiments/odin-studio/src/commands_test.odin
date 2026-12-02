@@ -269,7 +269,7 @@ commands_multi_track :: proc() {
 	clip_end := min(max(_source.duration * 0.4, model.MIN_CLIP_SECONDS), 1.5)
 	_ = model.track_add_clip(editor_track(), 0, 0, clip_end, 1, "Lane A")
 	_ = model.track_add_clip(editor_track(), 0, 0, clip_end, 1, "Lane B")
-	editor_commit_track_change()
+	editor_commit_edit()
 	harness.test_metric("new_track_clips", f64(editor_clip_count()))
 	_ = harness.test_require(editor_clip_count() == 2, "the new lane takes two clips")
 

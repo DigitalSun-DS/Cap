@@ -6,6 +6,7 @@ import "core:time"
 
 import "cap_project"
 import "editor_core"
+import "editor_document"
 import "ffmpeg"
 import "job"
 import "model"
@@ -80,17 +81,10 @@ editor_open_cap_project :: proc(path: string) {
 	}
 
 	editor_unload()
-	editor.timeline = timeline
-	load := editor_core.project_load(&editor.timeline)
-	editor.track = load.track
-	editor.selected_track = load.track
+	load := editor_document.adopt_timeline(&editor.document, &timeline)
 	editor.project_name = name
 	editor.project_path = ""
 	editor.dirty = false
-	editor.selected = load.selected
-	editor.active_clip = load.active_clip
-	editor.active_source = load.active_source
-	editor.playhead = load.playhead
 	editor.preview_media = -1
 	editor.waiting_duration = load.waiting_duration
 
@@ -127,20 +121,13 @@ editor_open_capodin_project :: proc(path: string) {
 		return
 	}
 	editor_unload()
-	editor.timeline = timeline
-	_ = project_io.fill_missing_source_info(&editor.timeline, editor_probe_info)
-	model.timeline_clamp(&editor.timeline)
-	_ = project_io.attach_missing_cursors(&editor.timeline)
-	load := editor_core.project_load(&editor.timeline)
-	editor.track = load.track
-	editor.selected_track = load.track
+	_ = project_io.fill_missing_source_info(&timeline, editor_probe_info)
+	model.timeline_clamp(&timeline)
+	_ = project_io.attach_missing_cursors(&timeline)
+	load := editor_document.adopt_timeline(&editor.document, &timeline)
 	editor.project_name = name
 	editor.project_path = strings.clone(path)
 	editor.dirty = false
-	editor.selected = load.selected
-	editor.active_clip = load.active_clip
-	editor.active_source = load.active_source
-	editor.playhead = load.playhead
 	editor.preview_media = -1
 	editor.waiting_duration = load.waiting_duration
 

@@ -10,10 +10,10 @@ import "core:time"
 
 import "../audio_sink"
 import "../cap_project"
+import "../editor_document"
 import "../export"
 import "../ffmpeg"
 import "../harness"
-import "../history"
 import "../media"
 import "../media_ffmpeg"
 import "../model"
@@ -487,72 +487,72 @@ run_edit :: proc(path: string) {
 	}
 
 	timeline: model.Timeline
-	defer model.timeline_clear(&timeline)
-	undo := history.stack_init()
-	redo := history.stack_init()
-	defer history.stack_clear(&undo)
-	defer history.stack_clear(&redo)
-
 	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
 	track := model.timeline_add_track(&timeline, .Media)
 	full := min(duration, 3.0)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, full, 1)
 
-	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.track_trim_end(model.timeline_track(&timeline, track), timeline.sources[:], 0, full * 0.8), "trim the clip") {
+	document: editor_document.Document
+	editor_document.init(&document)
+	defer editor_document.clear(&document)
+	_ = editor_document.adopt_timeline(&document, &timeline)
+
+	editor_document.push_undo(&document)
+	if !harness.test_require(model.track_trim_end(editor_document.track(&document), document.timeline.sources[:], 0, full * 0.8), "trim the clip") {
 		harness.test_end()
 		return
 	}
-	trimmed := model.timeline_duration(&timeline)
+	_ = editor_document.commit_edit(&document)
+	trimmed := editor_document.duration(&document)
 	if !harness.test_require(abs(trimmed - full * 0.8) < 1e-6, "the trim shortens the timeline") {
 		harness.test_end()
 		return
 	}
 
-	history.record(&undo, &redo, &timeline)
 	split_at := trimmed * 0.5
-	new_index, split_ok := model.track_split(model.timeline_track(&timeline, track), split_at)
-	if !harness.test_require(split_ok && new_index == 1, "split at the playhead") {
+	_ = editor_document.seek(&document, split_at)
+	split := editor_document.split(&document, {})
+	if !harness.test_require(split.changed && document.selected == 1, "split at the playhead") {
 		harness.test_end()
 		return
 	}
-	if !harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "the split adds a clip") {
+	if !harness.test_require(editor_document.clip_count(&document) == 2, "the split adds a clip") {
 		harness.test_end()
 		return
 	}
 	_ = harness.test_require(
-		abs(model.timeline_duration(&timeline) - trimmed) < 1e-6,
+		abs(editor_document.duration(&document) - trimmed) < 1e-6,
 		"the split preserves the duration",
 	)
 
-	history.record(&undo, &redo, &timeline)
-	if !harness.test_require(model.track_delete(model.timeline_track(&timeline, track), 1), "delete the selected clip") {
+	deleted := editor_document.delete_selected(&document, {})
+	if !harness.test_require(deleted.changed, "delete the selected clip") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 1, "the delete removes the clip")
+	_ = harness.test_require(editor_document.clip_count(&document) == 1, "the delete removes the clip")
 
-	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the delete") {
+	if !harness.test_require(editor_document.undo(&document, {}).changed, "undo the delete") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "undo restores the deleted clip")
+	_ = harness.test_require(editor_document.clip_count(&document) == 2, "undo restores the deleted clip")
 
-	if !harness.test_require(history.undo(&undo, &redo, &timeline), "undo the split") {
+	if !harness.test_require(editor_document.undo(&document, {}).changed, "undo the split") {
 		harness.test_end()
 		return
 	}
-	_ = harness.test_require(len(model.timeline_media_clips(&timeline)) == 1, "undo merges the split")
+	_ = harness.test_require(editor_document.clip_count(&document) == 1, "undo merges the split")
 	_ = harness.test_require(
-		abs(model.timeline_duration(&timeline) - trimmed) < 1e-6,
+		abs(editor_document.duration(&document) - trimmed) < 1e-6,
 		"undo restores the trimmed duration",
 	)
 
-	if !harness.test_require(history.redo(&undo, &redo, &timeline), "redo the split") {
+	if !harness.test_require(editor_document.redo(&document, {}).changed, "redo the split") {
 		harness.test_end()
 		return
 	}
-	if !harness.test_require(len(model.timeline_media_clips(&timeline)) == 2, "redo splits again") {
+	if !harness.test_require(editor_document.clip_count(&document) == 2, "redo splits again") {
 		harness.test_end()
 		return
 	}
@@ -560,7 +560,7 @@ run_edit :: proc(path: string) {
 	project_path := harness.test_path("edit-test.capodin.json")
 	defer delete(project_path)
 	defer os.remove(project_path)
-	ok, save_err := model.project_save(project_path, &timeline, "edit-test")
+	ok, save_err := model.project_save(project_path, &document.timeline, "edit-test")
 	if !harness.test_require(ok, "save: %s", save_err) {
 		harness.test_end()
 		return
@@ -582,10 +582,10 @@ run_edit :: proc(path: string) {
 		"the saved ranges survive the round trip",
 	)
 
-	harness.test_metric("clips", f64(len(model.timeline_media_clips(&timeline))))
-	harness.test_metric("duration_s", model.timeline_duration(&timeline))
-	harness.test_metric("undo_depth", f64(len(undo.items)))
-	harness.test_metric("redo_depth", f64(len(redo.items)))
+	harness.test_metric("clips", f64(editor_document.clip_count(&document)))
+	harness.test_metric("duration_s", editor_document.duration(&document))
+	harness.test_metric("undo_depth", f64(len(document.undo.items)))
+	harness.test_metric("redo_depth", f64(len(document.redo.items)))
 	harness.test_end()
 }
 

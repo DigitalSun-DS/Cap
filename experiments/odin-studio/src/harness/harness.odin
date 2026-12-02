@@ -333,6 +333,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"cursor", "", .Pure, .Package, "src/cursor", "odin", "cursor samples, clicks and the capture sampler policy", false, .None},
 	{"editor-state", "", .Pure, .Package, "src/editor_state", "odin", "timeline layout, drag/tick/transport policy and edit decisions", false, .None},
 	{"editor-core", "", .Pure, .Package, "src/editor_core", "odin", "editor commit/history clamps, load state and edit guards", false, .None},
+	{"editor-document", "", .Pure, .Package, "src/editor_document", "odin", "document selection, history, zoom and track edit policy", false, .None},
 	{"scene", "", .Pure, .Package, "src/scene", "odin", "output-time frame plan, audio track mapping and segments", false, .None},
 	{"player-state", "", .Pure, .Package, "src/player_state", "odin", "player queue selection, draining and stage matching", false, .None},
 	{"playback-engine", "", .Pure, .Package, "src/playback_engine", "odin", "player pump, staged cut, clock and audio-start decisions", false, .None},

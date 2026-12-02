@@ -122,7 +122,8 @@ test_undo_and_redo_round_trip :: proc(t: ^testing.T) {
 	defer stack_clear(&undo_s)
 	defer stack_clear(&redo_s)
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, len(timeline.tracks[0].clips) == 1, "the edit removes a clip")
 
@@ -138,7 +139,7 @@ test_undo_and_redo_round_trip :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_record_clears_the_redo_stack :: proc(t: ^testing.T) {
+test_commit_pair_clears_the_redo_stack :: proc(t: ^testing.T) {
 	timeline := make_timeline()
 	defer model.timeline_clear(&timeline)
 	undo_s := stack_init(8)
@@ -146,12 +147,14 @@ test_record_clears_the_redo_stack :: proc(t: ^testing.T) {
 	defer stack_clear(&undo_s)
 	defer stack_clear(&redo_s)
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	testing.expect(t, len(redo_s.items) == 0, "a new edit clears the redo history")
 }
 
@@ -178,7 +181,8 @@ test_stack_drop_discards_the_newest_snapshot :: proc(t: ^testing.T) {
 	defer stack_clear(&undo_s)
 	defer stack_clear(&redo_s)
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	testing.expect(t, len(undo_s.items) == 1, "the snapshot is recorded")
 	stack_drop(&undo_s)
 	testing.expect(t, len(undo_s.items) == 0, "the snapshot is dropped")
@@ -195,7 +199,8 @@ test_push_undo_defers_the_redo_clear_to_commit :: proc(t: ^testing.T) {
 	defer stack_clear(&undo_s)
 	defer stack_clear(&redo_s)
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
@@ -210,25 +215,6 @@ test_push_undo_defers_the_redo_clear_to_commit :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_commit_pushes_the_snapshot_and_clears_redo :: proc(t: ^testing.T) {
-	timeline := make_timeline()
-	defer model.timeline_clear(&timeline)
-	undo_s := stack_init(8)
-	redo_s := stack_init(8)
-	defer stack_clear(&undo_s)
-	defer stack_clear(&redo_s)
-
-	record(&undo_s, &redo_s, &timeline)
-	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
-	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
-	testing.expect(t, len(redo_s.items) == 1, "redo holds the undone edit")
-
-	commit(&undo_s, &redo_s, &timeline)
-	testing.expect(t, len(undo_s.items) == 1, "the commit pushes the snapshot")
-	testing.expect(t, len(redo_s.items) == 0, "the commit clears redo")
-}
-
-@(test)
 test_abandoned_snapshot_keeps_redo :: proc(t: ^testing.T) {
 	timeline := make_timeline()
 	defer model.timeline_clear(&timeline)
@@ -237,7 +223,8 @@ test_abandoned_snapshot_keeps_redo :: proc(t: ^testing.T) {
 	defer stack_clear(&undo_s)
 	defer stack_clear(&redo_s)
 
-	record(&undo_s, &redo_s, &timeline)
+	push_undo(&undo_s, &timeline)
+	clear_redo(&redo_s)
 	_ = model.track_delete(model.timeline_track(&timeline, 0), 1)
 	testing.expect(t, undo(&undo_s, &redo_s, &timeline), "undo succeeds")
 

@@ -37,6 +37,7 @@ $packageRows = [ordered]@{
     "model" = @("commands", "edit", "multi-track")
     "cursor" = @("multi-track", "composite-pool", "player-zoom")
     "editor_core" = @("commands", "edit")
+    "editor_document" = @()
     "editor_state" = @("commands", "shot", "render", "player-zoom")
     "thumbs" = @("thumbs")
     "render_check" = @("render")
@@ -133,7 +134,13 @@ $benchCaseMap = [ordered]@{
     "src/playback_engine/" = @("player", "player-cut")
     "src/composite/" = @("player", "player-cut")
     "src/editor_state/" = @("shot", "player")
-    "src/editor" = @("shot")
+    "src/editor.odin" = @("shot")
+    "src/editor_timeline.odin" = @("shot")
+    "src/editor_tracks.odin" = @("shot")
+    "src/editor_zoom.odin" = @("shot")
+    "src/editor_transport.odin" = @("shot")
+    "src/editor_media.odin" = @("shot")
+    "src/editor_project.odin" = @("shot")
     "src/export" = @("export", "export-cut")
     "src/scene/" = @("export")
     "src/recorder/" = @("record-engine")
@@ -435,6 +442,14 @@ function Invoke-SelfTest {
     $editor = Get-AffectedCommands @("experiments/odin-studio/src/editor.odin")
     Expect-Contains "an editor edit selects the render row" $editor.Rows "render"
     Expect-Contains "an editor edit selects the commands row" $editor.Rows "commands"
+    $editorCommands = @(Get-CommandList $editor)
+    $shotBench = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench.ps1 -Case "shot" -Repeat 3 -Scale default'
+    Expect-Contains "an editor edit prints the shot bench command" $editorCommands $shotBench
+
+    $document = Get-AffectedCommands @("experiments/odin-studio/src/editor_document/editor_document.odin")
+    Expect-Contains "a document edit runs the document package" $document.Packages "src/editor_document"
+    $documentCommands = @(Get-CommandList $document)
+    Expect-NotContains "a document edit needs no window bench" $documentCommands $shotBench
 
     $model = Get-AffectedCommands @("experiments/odin-studio/src/model/timeline.odin")
     Expect-Contains "a model edit runs the model package" $model.Packages "src/model"
