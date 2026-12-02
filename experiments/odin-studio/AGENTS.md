@@ -1,8 +1,11 @@
 # Session start
 
-Read the current item in `plan.md`, then the owning rows in
+Read only the current item in `plan.md`, then the owning rows in
 [`docs/architecture.md`](docs/architecture.md#where-decisions-live) and
-[`docs/testing.md`](docs/testing.md). Do not re-read the repository in the root.
+[`docs/testing.md`](docs/testing.md). Use `grep` to find the anchor and read with
+`offset`/`limit`; do not load the whole plan or design file. The direction,
+rendering-stack and historical milestone sections are background, not session
+reading. Do not re-read the repository in the root.
 
 Before the first edit:
 
@@ -28,9 +31,11 @@ needed to integrate its report.
 
 ## Session budget
 
-Keep a slice under about 150 tool calls and 40M cache reads. When it exceeds
-that, stop, update `plan.md`, and start a fresh session for the next phase. Do
-not roll from one plan item into the next in the same session.
+Keep a slice under about 150 tool calls, 40M cache reads and one full read of the
+current plan item. If it needs more than the plan item plus its owning doc
+sections, the slice is too broad. When it exceeds that, stop, update `plan.md`,
+and start a fresh session for the next phase. Do not roll from one plan item
+into the next in the same session.
 
 ## Finish
 
