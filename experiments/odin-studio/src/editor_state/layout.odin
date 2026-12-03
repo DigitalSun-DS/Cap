@@ -4,14 +4,15 @@ import "core:math"
 
 import "../model"
 
-HEADER_WIDTH :: f32(132)
+HEADER_WIDTH :: f32(144)
+RULER_HEIGHT :: f32(24)
 TRACK_ROW_MIN :: f32(16)
 TRACK_ROW_MAX :: f32(38)
 SNAP_PIXELS :: f32(8)
 MOVE_SLOP :: f32(3)
 HEADER_BUTTON_HEIGHT :: f32(14)
-ZOOM_LANE_HEIGHT :: f32(18)
-ZOOM_LANE_GAP :: f32(4)
+ZOOM_GAP :: f32(4)
+LAYOUT_PADDING :: f32(8)
 
 header_button :: f32(18)
 header_gain :: f32(36)
@@ -22,21 +23,20 @@ Layout :: struct {
 	row_top:      f32,
 	row_height:   f32,
 	header_width: f32,
+	zoom_top:     f32,
+	zoom_height:  f32,
 }
 
-make_layout :: proc(row_top, row_height: f32) -> Layout {
-	return {row_top = row_top, row_height = row_height, header_width = HEADER_WIDTH}
-}
-
-zoom_lane_top :: proc(layout: Layout) -> f32 {
-	return max(layout.row_top - ZOOM_LANE_HEIGHT - ZOOM_LANE_GAP, 0)
-}
-
-fit_layout :: proc(row_top, height: f32, count: int) -> Layout {
-	rows := max(count, 1)
-	available := max(height - row_top - 8, 1)
-	row := clamp(available / f32(rows), TRACK_ROW_MIN, TRACK_ROW_MAX)
-	return make_layout(row_top, row)
+fit_layout :: proc(height: f32, count: int) -> Layout {
+	available := max(height - RULER_HEIGHT - ZOOM_GAP - LAYOUT_PADDING, 1)
+	row := clamp(available / f32(max(count, 0) + 1), TRACK_ROW_MIN, TRACK_ROW_MAX)
+	return {
+		row_top = RULER_HEIGHT + row + ZOOM_GAP,
+		row_height = row,
+		header_width = HEADER_WIDTH,
+		zoom_top = RULER_HEIGHT,
+		zoom_height = row,
+	}
 }
 
 track_row_at :: proc(layout: Layout, y: f32, count: int) -> int {
@@ -143,7 +143,7 @@ surface_hit :: proc(
 	if timeline == nil || len(timeline.tracks) == 0 || width <= 0 || x < 0 || x > width {
 		return miss
 	}
-	if y < zoom_lane_top(layout) {
+	if y < layout.zoom_top {
 		return {surface = .Ruler, track = -1, clip = -1, region = -1}
 	}
 	if y < layout.row_top {

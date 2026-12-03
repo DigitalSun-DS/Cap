@@ -16,11 +16,9 @@ editor_update_play_button :: proc() {
 	if editor.play_button == nil {
 		return
 	}
-	text: cstring = "Play"
-	if editor.transport.playing {
-		text = "Pause"
-	}
-	bui.set_str(editor.play_button, "text", text)
+	icon: Icon = editor.transport.playing ? .Pause : .Play
+	icon_set(editor.play_button, icon)
+	bui.set_str(editor.play_button, "description", editor.transport.playing ? "Pause" : "Play")
 }
 
 editor_sync_playhead :: proc() {

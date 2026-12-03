@@ -26,7 +26,7 @@ test_zoom_hit_finds_region_edges_and_body :: proc(t: ^testing.T) {
 	testing.expect(t, miss.index == -1, "a gap between regions hits nothing")
 
 	layout := make_layout(30, 30)
-	hit := surface_hit(&timeline, layout, view, layout_x(view, 2, region), 10, width)
+	hit := surface_hit(&timeline, layout, view, layout_x(view, 2, region), 27, width)
 	testing.expect(t, hit.surface == .Zoom && hit.region == 0, "the surface reports the zoom lane region")
 }
 

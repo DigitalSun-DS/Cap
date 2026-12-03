@@ -108,6 +108,25 @@ panel :: proc(title: cstring) -> (p: ^bui.BKNode, body: ^bui.BKNode) {
 	return
 }
 
+toolbar_separator :: proc() -> ^bui.BKNode {
+	sep := bui.node("separator")
+	bui.set_num(sep, "weight", 0)
+	bui.set_num(sep, "vertical", 1)
+	bui.set_num(sep, "line", 1)
+	factor := 0.5
+	if unit := bui.BK_unit(); unit > 0 {
+		factor = f64(TOOLBAR_GROUP_SPACING) / f64(unit)
+	}
+	bui.set_num(sep, "factor", factor)
+	return sep
+}
+
+toolbar_spacer :: proc() -> ^bui.BKNode {
+	spacer := label("")
+	bui.set_num(spacer, "weight", 1)
+	return spacer
+}
+
 set_status :: proc(format: string, args: ..any) {
 	if app.status == nil {
 		return
@@ -134,14 +153,17 @@ update_clock :: proc() {
 }
 
 build_capture :: proc() -> ^bui.BKNode {
-	left := bui.node("column")
-	bui.set_num(left, "spacing", 8)
+	left := bui.node("frame")
+	bui.set_str(left, "text", "Capture")
+	bui.set_num(left, "padding", 8)
+	bui.set_num(left, "fill", 1)
 
-	p, body := panel("Capture")
-	bui.add(left, p)
-	if body == nil {
-		return left
-	}
+	body := bui.node("column")
+	bui.set_num(body, "spacing", 6)
+	bui.add(left, body)
+	bui.BK_geom_set_manager(body, bui.BK_GEOM_PACK)
+	bui.BK_geom_set(body, "fill", 3)
+	bui.BK_geom_set(body, "expand", 1)
 
 	targets := bui.node("row")
 	bui.set_num(targets, "spacing", 6)
@@ -173,6 +195,8 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(area_row, app.area_label)
 	bui.add(body, area_row)
 
+	bui.add(body, bui.node("separator"))
+
 	devices := bui.node("row")
 	bui.set_num(devices, "spacing", 6)
 	app.mic_toggle = toggle("Microphone", true)
@@ -201,6 +225,10 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(body, app.quality)
 
 	bui.add(body, bui.node("separator"))
+
+	spacer := label("")
+	bui.set_num(spacer, "fill", 1)
+	bui.add(body, spacer)
 
 	app.record_button = button("Record")
 	bui.set_num(app.record_button, "emboss", 1)
@@ -268,8 +296,7 @@ build_preview :: proc() -> ^bui.BKNode {
 	transport := bui.node("row")
 	bui.set_num(transport, "spacing", 8)
 
-	editor.play_button = button("Play")
-	bui.set_num(editor.play_button, "weight", 0)
+	editor.play_button = icon_button(.Play, "Play")
 	bui.add(transport, editor.play_button)
 
 	editor.time_label = label("00:00")
@@ -280,17 +307,13 @@ build_preview :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.length_label, "weight", 0)
 	bui.add(transport, editor.length_label)
 
-	spacer := label("")
-	bui.set_num(spacer, "weight", 1)
-	bui.add(transport, spacer)
+	bui.add(transport, toolbar_spacer())
 
-	app.open_button = button("Open…")
-	bui.set_num(app.open_button, "weight", 0)
-	bui.add(transport, app.open_button)
-
-	editor.fit_button = button("Fit")
-	bui.set_num(editor.fit_button, "weight", 0)
+	editor.fit_button = icon_button(.Maximize_2, "Fit timeline")
 	bui.add(transport, editor.fit_button)
+
+	app.open_button = icon_button(.Folder_Open, "Open recording")
+	bui.add(transport, app.open_button)
 	bui.add(body, transport)
 	return area
 }
@@ -302,14 +325,29 @@ build_editor :: proc() -> ^bui.BKNode {
 	}
 
 	controls := bui.node("row")
-	bui.set_num(controls, "spacing", 6)
+	bui.set_num(controls, "spacing", f64(TOOLBAR_SPACING))
+	bui.BK_geom_set(controls, "reqheight", 28)
 
-	editor.zoom_out = button("-")
-	bui.set_num(editor.zoom_out, "weight", 0)
+	editor.undo_button = icon_button(.Undo_2, "Undo")
+	bui.add(controls, editor.undo_button)
+
+	editor.redo_button = icon_button(.Redo_2, "Redo")
+	bui.add(controls, editor.redo_button)
+
+	bui.add(controls, toolbar_separator())
+
+	editor.split_button = icon_button(.Scissors, "Split at playhead")
+	bui.add(controls, editor.split_button)
+
+	editor.delete_button = icon_button(.Trash_2, "Delete selected clip")
+	bui.add(controls, editor.delete_button)
+
+	bui.add(controls, toolbar_separator())
+
+	editor.zoom_out = icon_button(.Zoom_Out, "Zoom out")
 	bui.add(controls, editor.zoom_out)
 
-	editor.zoom_in = button("+")
-	bui.set_num(editor.zoom_in, "weight", 0)
+	editor.zoom_in = icon_button(.Zoom_In, "Zoom in")
 	bui.add(controls, editor.zoom_in)
 
 	editor.speed_dropdown = bui.node("dropdown")
@@ -319,94 +357,38 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.speed_dropdown, "weight", 0)
 	bui.add(controls, editor.speed_dropdown)
 
-	editor.split_button = button("Split")
-	bui.set_num(editor.split_button, "weight", 0)
-	bui.add(controls, editor.split_button)
+	bui.add(controls, toolbar_separator())
 
-	editor.delete_button = button("Delete")
-	bui.set_num(editor.delete_button, "weight", 0)
-	bui.add(controls, editor.delete_button)
+	editor.zoom_add_button = icon_button(.Plus, "Add zoom at playhead")
+	bui.add(controls, editor.zoom_add_button)
 
-	editor.undo_button = button("Undo")
-	bui.set_num(editor.undo_button, "weight", 0)
-	bui.add(controls, editor.undo_button)
-
-	editor.redo_button = button("Redo")
-	bui.set_num(editor.redo_button, "weight", 0)
-	bui.add(controls, editor.redo_button)
-
-	spacer := label("")
-	bui.set_num(spacer, "weight", 1)
-	bui.add(controls, spacer)
-	bui.add(body, controls)
-
-	project_row := bui.node("row")
-	bui.set_num(project_row, "spacing", 6)
-
-	editor.open_project_button = button("Open project")
-	bui.set_num(editor.open_project_button, "weight", 0)
-	bui.add(project_row, editor.open_project_button)
-
-	editor.save_button = button("Save")
-	bui.set_num(editor.save_button, "weight", 0)
-	bui.add(project_row, editor.save_button)
-
-	editor.save_cap_button = button("Save Cap…")
-	bui.set_num(editor.save_cap_button, "weight", 0)
-	bui.add(project_row, editor.save_cap_button)
-
-	editor.export_button = button("Export…")
-	bui.set_num(editor.export_button, "weight", 0)
-	bui.add(project_row, editor.export_button)
-
-	editor.add_video_button = button("+ Video")
-	bui.set_num(editor.add_video_button, "weight", 0)
-	bui.add(project_row, editor.add_video_button)
-
-	editor.add_audio_button = button("+ Audio")
-	bui.set_num(editor.add_audio_button, "weight", 0)
-	bui.add(project_row, editor.add_audio_button)
-
-	editor.remove_track_button = button("Remove track")
-	bui.set_num(editor.remove_track_button, "weight", 0)
-	bui.add(project_row, editor.remove_track_button)
-
-	project_spacer := label("")
-	bui.set_num(project_spacer, "weight", 1)
-	bui.add(project_row, project_spacer)
-	bui.add(body, project_row)
-
-	zoom_row := bui.node("row")
-	bui.set_num(zoom_row, "spacing", 6)
-	bui.add(zoom_row, label("Zoom"))
-
-	editor.zoom_add_button = button("+ Zoom")
-	bui.set_num(editor.zoom_add_button, "weight", 0)
-	bui.add(zoom_row, editor.zoom_add_button)
-
-	editor.zoom_amount_button = button("Zoom amount")
+	editor.zoom_amount_button = button("Zoom —")
+	bui.set_str(editor.zoom_amount_button, "description", "Cycle zoom amount")
 	bui.set_num(editor.zoom_amount_button, "weight", 0)
-	bui.add(zoom_row, editor.zoom_amount_button)
+	bui.BK_geom_set(editor.zoom_amount_button, "reqwidth", f64(ZOOM_AMOUNT_WIDTH))
+	bui.add(controls, editor.zoom_amount_button)
 
 	editor.zoom_instant_button = button("Glide")
 	bui.set_num(editor.zoom_instant_button, "weight", 0)
-	bui.add(zoom_row, editor.zoom_instant_button)
+	bui.BK_geom_set(editor.zoom_instant_button, "reqwidth", f64(ZOOM_INSTANT_WIDTH))
+	bui.add(controls, editor.zoom_instant_button)
 
-	editor.zoom_remove_button = button("Remove zoom")
-	bui.set_num(editor.zoom_remove_button, "weight", 0)
-	bui.add(zoom_row, editor.zoom_remove_button)
+	editor.zoom_remove_button = icon_button(.X, "Remove selected zoom")
+	bui.add(controls, editor.zoom_remove_button)
 
-	zoom_spacer := label("")
-	bui.set_num(zoom_spacer, "weight", 1)
-	bui.add(zoom_row, zoom_spacer)
-	bui.add(body, zoom_row)
+	bui.add(controls, toolbar_spacer())
+
+	bui.add(body, controls)
 
 	timeline := bui.node("custom")
 	bui.set_num(timeline, "height", 5)
 	bui.add(body, timeline)
 	editor.timeline_node = timeline
 
-	bui.add(body, label("Drag clips to move/reorder · edges trim · headers reorder · + Zoom adds · S split · Del · Ctrl+Z"))
+	hint := label("Drag clips to move/reorder · edges trim · headers reorder · + Zoom adds · S split · Del · Ctrl+Z")
+	bui.set_num(hint, "font_scale", 0.8)
+	bui.set_num(hint, "text_color", 0xFF888888)
+	bui.add(body, hint)
 	return p
 }
 
@@ -418,13 +400,41 @@ build_ui :: proc() -> ^bui.BKNode {
 	header := bui.node("row")
 	bui.set_num(header, "spacing", 8)
 	title := label(APP_TITLE)
-	bui.set_num(title, "weight", 1)
+	bui.set_num(title, "weight", 0)
 	bui.add(header, title)
+
+	editor.open_project_button = icon_button(.Folder_Open, "Open project")
+	bui.add(header, editor.open_project_button)
+
+	editor.save_button = icon_button(.Save, "Save project")
+	bui.add(header, editor.save_button)
+
+	editor.save_cap_button = icon_button(.Copy, "Save Cap project")
+	bui.add(header, editor.save_cap_button)
+
+	editor.export_button = icon_button(.Upload, "Export")
+	bui.add(header, editor.export_button)
+
+	bui.add(header, toolbar_separator())
+
+	editor.add_video_button = icon_button(.Film, "Add video track")
+	bui.add(header, editor.add_video_button)
+
+	editor.add_audio_button = icon_button(.Audio_Lines, "Add audio track")
+	bui.add(header, editor.add_audio_button)
+
+	editor.remove_track_button = icon_button(.Square_X, "Remove selected track")
+	bui.add(header, editor.remove_track_button)
+
+	bui.add(header, toolbar_spacer())
+
 	app.output_dropdown = audio_dropdown("Output", .Playback, settings.app_settings.output_device)
 	bui.set_num(app.output_dropdown, "weight", 0)
 	bui.add(header, app.output_dropdown)
-	app.theme_button = button("Light theme")
-	bui.set_num(app.theme_button, "weight", 0)
+	app.theme_button = icon_button(
+		app.dark ? .Sun : .Moon,
+		app.dark ? "Light theme" : "Dark theme",
+	)
 	bui.add(header, app.theme_button)
 	bui.add(root, header)
 
@@ -433,12 +443,13 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.set_num(body, "fill", 1)
 
 	left := build_capture()
-	bui.set_num(left, "weight", 34)
+	bui.BK_geom_set(left, "reqwidth", 320)
+	bui.set_num(left, "weight", 0)
 	bui.add(body, left)
 
 	right := bui.node("column")
 	bui.set_num(right, "spacing", 0)
-	bui.set_num(right, "weight", 66)
+	bui.set_num(right, "weight", 1)
 	bui.add(right, build_preview())
 	bui.add(right, editor_build_grip())
 	bui.add(right, build_editor())
@@ -915,11 +926,12 @@ toggle_theme :: proc() {
 	app.dark = !app.dark
 	if app.dark {
 		bui.BK_set_theme("dark")
-		bui.set_str(app.theme_button, "text", "Light theme")
 	} else {
 		bui.BK_set_theme("light")
-		bui.set_str(app.theme_button, "text", "Dark theme")
 	}
+	icon_cache_rebuild()
+	icon_set(app.theme_button, app.dark ? .Sun : .Moon)
+	bui.set_str(app.theme_button, "description", app.dark ? "Light theme" : "Dark theme")
 }
 
 quality_name :: proc(index: int) -> cstring {
@@ -1236,6 +1248,7 @@ shutdown_app_window :: proc() {
 	}
 	bui.BK_context_free(app.ctx)
 	bui.BK_node_free(app.root)
+	icon_shutdown()
 	app.ctx = nil
 	app.root = nil
 	mf.shutdown_device()

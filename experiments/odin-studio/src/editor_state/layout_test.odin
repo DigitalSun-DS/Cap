@@ -8,6 +8,17 @@ layout_x :: proc(view: View, seconds: f64, region: f32) -> f32 {
 	return x_at(view, seconds, region - TIMELINE_INSET * 2) + TIMELINE_INSET + HEADER_WIDTH
 }
 
+make_layout :: proc(row_top, row_height: f32) -> Layout {
+	zoom_top := min(RULER_HEIGHT, row_top)
+	return {
+		row_top = row_top,
+		row_height = row_height,
+		header_width = HEADER_WIDTH,
+		zoom_top = zoom_top,
+		zoom_height = max(row_top - zoom_top - ZOOM_GAP, 0),
+	}
+}
+
 move_timeline :: proc() -> model.Timeline {
 	timeline := three_clips()
 	source := model.timeline_add_source(&timeline, "b.mp4", 20, 1920, 1080, 30, .Present)
@@ -20,22 +31,56 @@ move_timeline :: proc() -> model.Timeline {
 
 @(test)
 test_fit_layout_scales_rows_into_the_height :: proc(t: ^testing.T) {
-	one := fit_layout(55, 120, 1)
-	testing.expect(t, one.row_top == 55 && one.header_width == HEADER_WIDTH, "fit keeps the top and header")
+	one := fit_layout(120, 1)
+	testing.expect(t, one.header_width == HEADER_WIDTH, "fit keeps the header width")
+	testing.expect(t, one.zoom_top == RULER_HEIGHT, "the zoom lane starts under the ruler")
+	testing.expect(t, one.row_top == RULER_HEIGHT + one.row_height + ZOOM_GAP, "the rows start under the zoom lane")
 	testing.expect(t, one.row_height == TRACK_ROW_MAX, "a single lane takes the maximum row")
+	testing.expect(t, one.zoom_height == one.row_height, "the zoom lane matches a track row")
 
-	three := fit_layout(55, 120, 3)
+	three := fit_layout(120, 3)
 	testing.expect(t, three.row_height > TRACK_ROW_MIN && three.row_height < TRACK_ROW_MAX, "three lanes fit between the bounds")
+	testing.expect(t, three.zoom_height == three.row_height, "three rows keep the lane equal")
 	testing.expect(t, three.row_top + three.row_height * 3 <= 120, "three lanes stay inside the height")
 
-	four := fit_layout(55, 120, 4)
+	four := fit_layout(100, 4)
 	testing.expect(t, four.row_height == TRACK_ROW_MIN, "four lanes use the minimum row")
 
-	tiny := fit_layout(55, 40, 4)
+	tiny := fit_layout(40, 4)
 	testing.expect(t, tiny.row_height == TRACK_ROW_MIN, "a short timeline still uses the minimum row")
 
-	empty := fit_layout(55, 120, 0)
+	empty := fit_layout(120, 0)
 	testing.expect(t, empty.row_height == TRACK_ROW_MAX, "no tracks still produce a usable row")
+}
+
+@(test)
+test_fit_layout_keeps_lane_equal_and_clamps :: proc(t: ^testing.T) {
+	layout := fit_layout(160, 20)
+	testing.expect(t, layout.zoom_height == layout.row_height, "many tracks keep the lane equal to a row")
+	testing.expect(t, layout.row_height == TRACK_ROW_MIN, "many tracks clamp to the minimum row")
+}
+
+@(test)
+test_surface_hit_uses_fit_layout :: proc(t: ^testing.T) {
+	timeline := three_clips()
+	defer model.timeline_clear(&timeline)
+	layout := fit_layout(160, 3)
+	view := make_view(0, 20)
+	width := f32(800)
+	region := width - HEADER_WIDTH
+
+	ruler := surface_hit(&timeline, layout, view, 400, layout.zoom_top * 0.5, width)
+	testing.expect(t, ruler.surface == .Ruler, "the fitted ruler is above the zoom lane")
+
+	lane := surface_hit(&timeline, layout, view, 400, layout.zoom_top + layout.zoom_height * 0.5, width)
+	testing.expect(t, lane.surface == .Zoom, "the fitted zoom lane sits under the ruler")
+
+	row_y := layout.row_top + layout.row_height * 0.5
+	header := surface_hit(&timeline, layout, view, 20, row_y, width)
+	testing.expect(t, header.surface == .Header && header.track == 0, "the fitted first row is a header")
+
+	clip := surface_hit(&timeline, layout, view, layout_x(view, 1, region), row_y, width)
+	testing.expect(t, clip.surface == .Track && clip.track == 0, "the fitted first row is a clip area")
 }
 
 @(test)
@@ -114,8 +159,8 @@ test_surface_hit_classifies_ruler_header_and_tracks :: proc(t: ^testing.T) {
 	ruler := surface_hit(&timeline, layout, view, 400, 4, width)
 	testing.expect(t, ruler.surface == .Ruler, "above the zoom lane is the ruler")
 
-	lane := surface_hit(&timeline, layout, view, 400, 10, width)
-	testing.expect(t, lane.surface == .Zoom, "the band above the rows is the zoom lane")
+	lane := surface_hit(&timeline, layout, view, 400, 27, width)
+	testing.expect(t, lane.surface == .Zoom, "the band below the ruler is the zoom lane")
 
 	label := surface_hit(&timeline, layout, view, 20, 45, width)
 	testing.expect(t, label.surface == .Header && label.track == 0, "the header names its track")

@@ -10,11 +10,7 @@ import "editor_state"
 import "model"
 
 editor_layout_for_height :: proc(height: f32) -> editor_state.Layout {
-	return editor_state.fit_layout(
-		f32(TIMELINE_TRACK_TOP),
-		height,
-		len(editor.timeline.tracks),
-	)
+	return editor_state.fit_layout(height, len(editor.timeline.tracks))
 }
 
 editor_layout :: proc() -> editor_state.Layout {
@@ -336,7 +332,7 @@ editor_track_clip_name :: proc(track: ^model.Timeline_Track, index: int) -> stri
 
 editor_text_to_width :: proc(text: string, width, size: f32) -> string {
 	if width <= 0 || text == "" {
-		return text
+		return ""
 	}
 	max_chars := int(width / max(size * 0.6, 1))
 	if len(text) <= max_chars {
@@ -349,7 +345,41 @@ editor_text_to_width :: proc(text: string, width, size: f32) -> string {
 	return text[:cut]
 }
 
-editor_draw_header_button :: proc(
+editor_draw_header_background :: proc(
+	r: ^bui.BuiRaster,
+	zone: editor_state.Header_Zone,
+	x, y, h: f32,
+	on: bool,
+) -> f32 {
+	box_y := y + (h - editor_state.HEADER_BUTTON_HEIGHT) * 0.5
+	background := theme_rgba("text", on ? 0.28 : 0.08)
+	bui.BUI_raster_round_rect(r, x + zone.x, box_y, zone.width, editor_state.HEADER_BUTTON_HEIGHT, RADIUS_SMALL, &background[0])
+	return box_y
+}
+
+editor_draw_header_icon :: proc(
+	r: ^bui.BuiRaster,
+	zone: editor_state.Header_Zone,
+	x, y, h: f32,
+	icon: Icon,
+	on: bool,
+) {
+	if zone.width <= 0 {
+		return
+	}
+	box_y := editor_draw_header_background(r, zone, x, y, h, on)
+	size := f32(12)
+	icon_draw(
+		r,
+		icon,
+		x + zone.x + (zone.width - size) * 0.5,
+		box_y + (editor_state.HEADER_BUTTON_HEIGHT - size) * 0.5,
+		size,
+		on ? 0.95 : 0.5,
+	)
+}
+
+editor_draw_header_text :: proc(
 	r: ^bui.BuiRaster,
 	zone: editor_state.Header_Zone,
 	x, y, h: f32,
@@ -359,9 +389,7 @@ editor_draw_header_button :: proc(
 	if zone.width <= 0 || label == "" {
 		return
 	}
-	box_y := y + (h - editor_state.HEADER_BUTTON_HEIGHT) * 0.5
-	background := theme_rgba("text", on ? 0.28 : 0.08)
-	bui.BUI_raster_round_rect(r, x + zone.x, box_y, zone.width, editor_state.HEADER_BUTTON_HEIGHT, 3, &background[0])
+	box_y := editor_draw_header_background(r, zone, x, y, h, on)
 	text := theme_rgba("text", on ? 0.95 : 0.5)
 	draw_text(r, x + zone.x + 4, box_y + 11, label, 9, text)
 }
@@ -391,22 +419,33 @@ editor_draw_track_header :: proc(
 	}
 	name_color := theme_rgba("text", track.hidden || track.muted ? 0.45 : 0.85)
 	label_zone := editor_state.header_zone(.Label, track.kind, layout)
-	draw_text(r, x + 8, y + h * 0.68, editor_text_to_width(track.name, label_zone.width - 12, 10), 10, name_color)
+	type_icon: Icon = track.kind == .Media ? .Film : .Audio_Lines
+	type_size := f32(12)
+	icon_draw(r, type_icon, x + 7, y + (h - type_size) * 0.5, type_size, 0.55)
+	name_x := x + 7 + type_size + 4
+	draw_text(
+		r,
+		name_x,
+		y + h * 0.68,
+		editor_text_to_width(track.name, label_zone.width - (name_x - x) - 4, FONT_SMALL),
+		FONT_SMALL,
+		name_color,
+	)
 	switch track.kind {
 	case .Media:
-		editor_draw_header_button(
+		editor_draw_header_icon(
 			r,
 			editor_state.header_zone(.Hidden, track.kind, layout),
 			x,
 			y,
 			h,
-			"H",
+			track.hidden ? .Eye_Off : .Eye,
 			track.hidden,
 		)
 	case .Audio:
 		gain_buf: [16]u8
 		gain_label := fmt.bprintf(gain_buf[:], "%d%%", int(track.gain * 100 + 0.5))
-		editor_draw_header_button(
+		editor_draw_header_text(
 			r,
 			editor_state.header_zone(.Gain, track.kind, layout),
 			x,
@@ -415,23 +454,23 @@ editor_draw_track_header :: proc(
 			gain_label,
 			track.gain != 1,
 		)
-		editor_draw_header_button(
+		editor_draw_header_icon(
 			r,
 			editor_state.header_zone(.Mute, track.kind, layout),
 			x,
 			y,
 			h,
-			"M",
+			track.muted ? .Volume_X : .Volume_2,
 			track.muted,
 		)
 	}
-	editor_draw_header_button(
+	editor_draw_header_icon(
 		r,
 		editor_state.header_zone(.Locked, track.kind, layout),
 		x,
 		y,
 		h,
-		"L",
+		track.locked ? .Lock : .Lock_Open,
 		track.locked,
 	)
 }

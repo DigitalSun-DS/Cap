@@ -4,6 +4,16 @@ The editor is a local, single-source-of-truth timeline in `src/model/timeline.od
 with the UI, preview and playback in `src/editor*.odin`. Export consumes the
 shared output→source projection in `src/scene/` (`scene.segments`).
 
+The shell is an app bar with file and track actions (open project, save, save
+Cap, export, add/remove track) and the output/theme controls, a full-height
+capture sidebar, a preview pane with its transport row, and the editor card. The
+card holds one grouped icon toolbar (undo/redo, split/delete, timeline zoom+speed,
+zoom-region actions) above a custom-raster timeline: a ruler band with alignment
+guides and the playhead handle, a zoom lane, then one row per track, all the
+same height. Icons come from the Lucide set in `assets/icons` (embedded with
+`#load`, decoded and tinted once per theme in `src/ui_icons.odin`); every icon
+button has a tooltip, and layout constants live in `src/ui_style.odin`.
+
 ## Model
 
 A project has one or more **sources** (MP4 files) and an ordered list of
@@ -89,7 +99,8 @@ a plain running sum.
   holds the paused player frame, then shows exact decoded frames at the drawn
   preview size; release commits one exact `player_show` seek after the player
   presents the final position. The scrub resolves the layer for the active track
-  at that time.
+  at that time, and the overlay applies the same cursor-followed zoom crop as
+  playback.
 - **Clip move / reorder**: drag a clip body. A click without movement seeks to the
   clip; a drag moves the clip to the drop slot on the target lane. Drops snap to
   zero, the playhead and any other clip edge within 8 px. Only same-kind lanes
@@ -97,28 +108,31 @@ a plain running sum.
   drag. Moving within one track reorders it; moving to another track inserts at
   the drop slot. A real press/motion/release is covered by the `commands` row.
 - **Track headers**: click a header to select the lane; a media label also makes
-  it the edit lane. Drag the label to reorder tracks, and use the right-hand
-  buttons to hide a media
-  lane, mute an audio lane, lock a lane or cycle an audio gain preset. **Remove
+  it the edit lane. Drag the label to reorder tracks. The type icon and the
+  right-hand icon buttons show hide (`eye`), mute (`volume`) and lock state and
+  cycle an audio gain preset. **Remove
   track** removes the selected lane (not only the active edit lane). The
   active lane is highlighted; the playhead spans every lane. The header lock
   blocks trim, split, delete, speed, clip moves, removing the lane and
   reordering it; mute, hide and gain stay available.
-- **Add / remove tracks**: **+ Video**, **+ Audio** and **Remove track** in the
-  project row. The last media lane cannot be removed, adding is capped at 8 media
+- **Add / remove tracks**: the add-video, add-audio and remove-track icon buttons
+  in the app bar. The last media lane cannot be removed, adding is capped
+  at 8 media
   and 12 audio lanes, and undo/redo restores the track list and zoom regions, and
   clamps the active lane to a real media track.
-- **Zoom lane**: the band above the tracks shows output-time zoom regions.
-  **+ Zoom** adds a 2 s region around the playhead (clamped to the timeline),
-  **Zoom amount** cycles 1.5, 2, 3, 4 and 5×, **Glide/Instant** switches the
-  spring entry for an instant cut, and **Remove zoom** deletes the selected
+- **Zoom lane**: the band above the tracks, the same height as a track row,
+  shows output-time zoom regions. The add-zoom icon adds a 2 s region around the
+  playhead (clamped to the timeline),
+  the amount button cycles 1.5, 2, 3, 4 and 5× and shows the selected region's
+  amount, the glide/instant button switches the
+  spring entry for an instant cut, and the x button deletes the selected
   region. Dragging a region's left or right handle retimes that edge; dragging
   the body moves the whole span. The minimum span is 0.1 s and the span stays
   inside the timeline. Regions are sorted by start and capped at 256 by the
   model. The anchor is never picked by hand: `src/scene` derives it from the
   recorded cursor samples of the program layer. A glide keeps the region active
   for up to 0.75 s after its end while the spring decays; an instant region
-  stops at its end.
+  stops at its end. The scrub overlay resolves the same crop at the scrub time.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range of the active track's clip; there is no gap and later
   clips move because output offsets are derived. The minimum source span is
@@ -157,11 +171,12 @@ a plain running sum.
 
 The player fills the space between the header and the timeline card. Drag the
 grip pill above the timeline to change the split: the timeline keeps an explicit
-height (100 px floor) and the preview takes the rest, down to a 160 px video
-floor. Track rows scale between 16 and 38 px to fit the lanes inside the
-timeline; a long track list is clipped by the timeline height rather than
-stretching the clip bars. The split survives window resizes; the
-preview grows or shrinks with the window while the timeline keeps its height.
+height (120 px floor) and the preview takes the rest, down to a 160 px video
+floor. The timeline starts at 160 px. Track rows scale between 16 and 38 px, and
+the zoom lane takes the same height as a track row; a long track list is clipped
+by the timeline height rather than stretching the clip bars. The split survives
+window resizes; the preview grows or shrinks with the window while the timeline
+keeps its height.
 
 Each source keeps a `BKVideo` handle for metadata (duration and size), but the
 preview is drawn by one custom BUI node (`player.odin`), not by BUI's video
@@ -464,7 +479,7 @@ count and duration.
 
 ### Writing Cap projects
 
-**Save Cap…** in the editor project row opens a directory picker and writes:
+**Save Cap…** in the app bar opens a directory picker and writes:
 
 ```text
 <chosen>/<sanitized project name>.cap/

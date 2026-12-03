@@ -109,9 +109,8 @@ timeline_class: bui.BKCustomClass
 timeline_grip_class: bui.BKCustomClass
 scrub_class: bui.BKCustomClass
 
-TIMELINE_MIN_HEIGHT :: 100
-TIMELINE_DEFAULT_HEIGHT :: 120
-TIMELINE_TRACK_TOP :: 55
+TIMELINE_MIN_HEIGHT :: 120
+TIMELINE_DEFAULT_HEIGHT :: 160
 TIMELINE_GRIP_HEIGHT :: 12
 PREVIEW_MIN_HEIGHT :: 160
 

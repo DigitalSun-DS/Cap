@@ -136,6 +136,12 @@ Consequences:
   opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
   reader release, and `player-multi` gates `composite_reads_per_frame`.
   `player-zoom` is the windowed draw-path gate; run it on an active desktop.
+  The UI polish pass landed on 2026-12-02: the timeline has a ruler band with
+  alignment guides and a playhead handle, one lane model (the zoom lane is the
+  same height as a track row), track headers with type/visibility/lock/volume
+  icons, one grouped icon toolbar and file actions in the app bar, a full-height
+  capture sidebar, and a Lucide icon set (`assets/icons`, embedded and
+  theme-tinted through `src/ui_icons.odin`).
 
 ### Performance
 
@@ -155,8 +161,8 @@ The GPU copy (`VideoProcessorBlt` X8→BGRA8) measures 0.29/0.69 ms p50/p95 at
 `--project-test`, `--cap-project-test`, `--cap-write-test`, `--thumbs-test`,
 `--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
 `--rate-test`, `--record-test`, `--ui-test`, `--lifecycle-test`, the tier-1
-rows, `render`, the `player-multi` two-media-track composite and
-`--export-test` pass as recorded in
+rows, `render`, the `player-multi` two-media-track composite, `shot-zoom` (the
+scrub overlay zoom crop) and `--export-test` pass as recorded in
 [`README.md`](README.md) and [`docs/performance.md`](docs/performance.md).
 
 ### Known limits
@@ -901,10 +907,18 @@ playable file, and the record row has a committed gate.
 
 ### 6. UI polish
 
-- Timeline: ruler, track headers, zoom lane, scroll/zoom, selection and drag
-  affordances, empty states.
-- Editor chrome: toolbar, shortcuts, focus/hit-test consistency, theming.
-- Render goldens for the new layout.
+- Done (2026-12-02): ruler band with vertical alignment guides and a playhead
+  handle; one lane model in `editor_state.fit_layout` (zoom lane height == track
+  row, ruler band, 16–38 px rows); track headers with type, eye/lock/volume icons
+  and gain; a single grouped icon toolbar; file and track actions in the app bar;
+  a full-height capture sidebar; Lucide icons under `assets/icons` embedded with
+  `#load` and tinted per theme in `src/ui_icons.odin`; shared constants in
+  `src/ui_style.odin`; render goldens regenerated. Validation: tier 0 (812
+  tests), `render` 0 % delta on all five scenes, `shot` cpu 3.328 s (−20.5 %) and
+  p95 78.6 ms (−17.0 %), `player` cpu 1.016 s (−38.7 %), 59.43 fps, 0 drops.
+- Remaining: horizontal scroll/zoom affordances for long timelines, a committed
+  light-theme golden (the icon re-tint was verified with a throwaway offscreen
+  render), and focus/hit-test polish.
 
 ### 7. Performance and regression loop (standing)
 

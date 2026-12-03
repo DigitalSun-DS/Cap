@@ -42,7 +42,7 @@ editor_refresh_zoom_controls :: proc() {
 			buf[len(label)] = 0
 			bui.set_str(editor.zoom_amount_button, "text", cstring(&buf[0]))
 		} else {
-			bui.set_str(editor.zoom_amount_button, "text", "Zoom amount")
+			bui.set_str(editor.zoom_amount_button, "text", "Zoom —")
 		}
 	}
 	if editor.zoom_instant_button != nil {
@@ -181,11 +181,15 @@ editor_end_zoom :: proc() {
 
 editor_draw_zoom_lane :: proc(r: ^bui.BuiRaster, x, y, w: f32, layout: editor_state.Layout) {
 	inset := editor_state.TIMELINE_INSET
-	top := y + editor_state.zoom_lane_top(layout)
-	height := editor_state.ZOOM_LANE_HEIGHT
-	background := theme_rgba("text", 0.025)
-	bui.BUI_raster_round_rect(r, x + 1, top, layout.header_width - 2, height, 3, &background[0])
-	draw_text(r, x + 8, top + height * 0.70, "Zoom", 9, theme_rgba("text", 0.55))
+	top := y + layout.zoom_top
+	height := layout.zoom_height
+	background := theme_rgba("text", 0.05)
+	bui.BUI_raster_round_rect(r, x + 1, top, w - 2, height, RADIUS_MEDIUM, &background[0])
+	hairline := theme_rgba("text", 0.10)
+	bui.BUI_raster_line(r, x + 1, top + height, x + w - 1, top + height, 1, &hairline[0])
+	icon_size := f32(12)
+	icon_draw(r, .Scan, x + 7, top + (height - icon_size) * 0.5, icon_size, 0.7)
+	draw_text(r, x + 7 + icon_size + 5, top + height * 0.68, "Zoom", FONT_TINY, theme_rgba("text", 0.75))
 
 	track_w := w - layout.header_width - inset * 2
 	if track_w <= 0 || len(editor.timeline.zoom_regions) == 0 {

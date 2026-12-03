@@ -38,16 +38,21 @@ change the Rust desktop app; it adds a parallel implementation under
   `.capodin.json`. Source-changing cuts stage the next reader and prebuffer the
   next audio session ahead of the boundary, so a prepared cut reopens neither
   side; preview follows the audio clock through play, pause and those cuts.
-  The timeline draws every media and audio lane with a track header; drag a clip
-  to reorder it or drop it on another media lane, drag header labels to reorder
-  tracks, and use the header buttons for hide/mute, lock and audio gain. Click a
-  header to select it (a media label also becomes the edit lane); **Remove
-  track** removes the selected lane. Add and remove track buttons sit in the
-  project row. A zoom lane above the tracks shows the output-time zoom regions;
-  **+ Zoom** adds one around the playhead, dragging an edge or the body retimes
-  it, **Zoom amount** cycles 1.5–5×, **Glide/Instant** switches the entry, and
-  **Remove zoom** deletes it. Preview draws every layer through the region's
-  cursor-followed source crop as one GPU source-rect blit. Editing targets one
+  The timeline has a ruler band with alignment guides and a playhead handle,
+  then the zoom lane and one row per track, all the same height. Each track
+  header carries a type icon and icon buttons for hide/mute, lock and audio
+  gain; drag a clip to reorder it or drop it on another media lane, and drag
+  header labels to reorder tracks. Click a header to select it (a media label
+  also becomes the edit lane); the remove-track icon removes the selected lane.
+  File and track actions (open, save, export, add/remove track) sit in the app
+  bar and the editing actions are grouped in one icon toolbar; every icon button
+  has a tooltip. A zoom lane
+  above the tracks shows the output-time zoom regions; the add-zoom icon adds
+  one around the playhead, dragging an edge or the body retimes it, the amount
+  button cycles 1.5–5× and shows the selected region's amount, the glide/instant
+  button switches the entry, and the x button deletes it. Preview and the scrub
+  overlay both draw through the region's cursor-followed source crop. Editing
+  targets one
   active media track (the first media track on
   open, or the lane you click); preview draws the active track as the program
   layer and composites the visible layers above it with a bounded two-reader
@@ -96,7 +101,8 @@ the initial output size with DXGI cursors composited before the scale. The
 cursor is burned in; timestamped samples and clicks are also saved beside the
 recording for the zoom milestone. The click-derived region rule and the
 cursor-following anchor live in `src/scene`; the editor's zoom lane creates and
-edits regions manually (+ Zoom) and preview draws the resolved crop.
+edits regions manually (the add-zoom icon) and preview and the scrub overlay draw
+the resolved crop.
 Auto-generation from clicks is not wired to a button yet. Export still ignores
 zoom regions. The timeline
 draws every media and audio track and edits the active media lane; a clip can

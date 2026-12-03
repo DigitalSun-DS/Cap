@@ -201,7 +201,7 @@ commands_zoom :: proc() {
 	view := editor_view()
 	track_w := width - layout.header_width - editor_state.TIMELINE_INSET * 2
 	left := layout.header_width + editor_state.TIMELINE_INSET
-	lane_y := editor_state.zoom_lane_top(layout) + editor_state.ZOOM_LANE_HEIGHT * 0.5
+	lane_y := layout.zoom_top + layout.zoom_height * 0.5
 	end_before := editor.timeline.zoom_regions[editor.zoom_selected].end
 	from_x := left + editor_state.x_at(view, end_before, track_w)
 	to_x := left + editor_state.x_at(view, end_before - 0.25, track_w)
