@@ -534,7 +534,62 @@ the part FFmpeg actually supports.
   with FFmpeg, so a per-pixel comparison would report the resampler, not the
   framing; a shifted crop still moves edges across whole blocks.
 
-### Zoom export prototype (2026-12-01)
+### GPU encode spike (2026-12-03)
+
+The first Slice A measurement of the planned export path: MF/DXVA decode into a
+BGRA texture, a GPU video-processor crop/scale and BGRA→NV12 conversion, then
+MF SinkWriter with a hardware H.264 MFT and an AAC track. No video pixel is
+read back to system memory; the only CPU work is the silent AAC source for this
+spike and the container.
+
+The spike lives in `tools/encode-spike` and pins the RTX 2060 (`CAP_MF_ADAPTER`
+equivalent `--adapter`), then filters `MFTEnum2` by that adapter's LUID. It
+requires at least one hardware encoder, applies a 1.0→1.25 zoom crop on every
+frame, writes MP4, reopens the output through the same DXVA reader and checks
+the frame count.
+
+| Run | Frames | Wall | FPS | CPU | Peak VRAM | Peak RSS | Size | Bitrate |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1080p60, 10 s | 600 | 1.029 s | 583.0 | 1.047 s | 380 MB | 385 MB | 1.44 MB | 11.19 Mbps |
+| 1080p60, 30 s | 1800 | 2.602 s | 691.8 | 2.266 s | 380 MB | 388 MB | 4.67 MB | 14.37 Mbps |
+| 4K60 (1080p source upscale), 5 s | 300 | 0.612 s | 490.4 | 0.422 s | 862 MB | 342 MB | 2.13 MB | 27.89 Mbps |
+
+Per frame on the 30 s run: decode 0.45 ms, GPU crop/convert 0.86 ms, SinkWriter
+submit 0.13 ms; the submit is asynchronous, so wall is lower than the sum. The
+4K run measured 0.52 / 0.97 / 0.54 ms. Round-trip decode matched every frame
+(600/1800/300), and `ffprobe` reports H.264 High + AAC LC 48 kHz for each file.
+The 32.4 s FFmpeg NVENC export in the table above took 6.96 s; this path scales
+to roughly 4.7 s for the same footage, and the CPU is about 0.07 core.
+
+Encoder findings on the floor:
+
+- **The NVIDIA H.264 Encoder MFT cannot be activated on this Optimus laptop.**
+  `MFTEnum2` returns it (hardware URL and LUID match the RTX 2060), but
+  `ActivateObject` fails with `E_UNEXPECTED` (0x8000FFFF). This is the known
+  NVIDIA MFT failure when the display is not driven by the NVIDIA adapter.
+- **The Microsoft AVC DX12 Encoder HMFT works** and is the hardware encoder
+  SinkWriter uses here. It accepts D3D11 NV12 textures created with
+  `D3D11_BIND_VIDEO_ENCODER` and a DXGI surface buffer, so no D3D12 render core
+  is needed for this path.
+- The floor registers **two hardware H.264 encoder MFTs and zero software
+  encoder MFTs**, so SinkWriter has no software choice. `software_encoders`
+  stays part of the spike output for machines where that is not true.
+- Driving the MFT directly (`IMFTransform` + `MFTEnum2`) is not used yet: the
+  DX12 HMFT rejects `ProcessOutput` until its rate-control parameters are set
+  through `ICodecAPI`, which SinkWriter does. The direct path needs
+  `CODECAPI_AVEncCommonRateControlMode`/`CommonMeanBitRate` before it can be
+  used to assert the exact MFT.
+- **HEVC import is a hard error**: an NVENC-encoded HEVC file fails `mf.open`
+  with `0xC00D5212` (output type rejected) and the spike exits nonzero; there
+  is no software fallback.
+
+Caveats: the audio track is silence (the fixture source has audio, but this
+slice only proves the AAC mux); the 4K number is a 1080p source upscaled by the
+GPU video processor; and SinkWriter does not expose which MFT it selected, so
+the spike asserts a hardware encoder through enumeration plus the absence of a
+software MFT on the floor, not by reading the selected MFT back.
+
+
 
 Measured with the vendored FFmpeg 7.1 at
 `target/ffmpeg/bin/ffmpeg.exe` (the `ffmpeg` on `PATH` is ImageMagick's 4.x and
@@ -591,6 +646,14 @@ Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
 $env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
 $env:CAP_ENCODER="nvenc"
 .\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
+
+# GPU encode spike (Slice A): hardware H.264 + AAC, no video readback
+odin build tools/encode-spike -out:.build/encode-spike.exe
+.\.build\encode-spike.exe --open .build/fixtures/sync-a-1080p60.mp4 --out .build/bench/encode-spike-1080.mp4 --seconds 30
+.\.build\encode-spike.exe --open .build/fixtures/sync-a-1080p60.mp4 --out .build/bench/encode-spike-4k.mp4 --width 3840 --height 2160 --seconds 5
+# HEVC import negative: the floor has no HEVC decoder extension, so open fails
+& "C:\development\projects\cap\target\ffmpeg\bin\ffmpeg.exe" -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=1" -c:v hevc_nvenc .build/bench/hevc-negative.mp4
+.\.build\encode-spike.exe --open .build/bench/hevc-negative.mp4 --out .build/bench/hevc-out.mp4
 
 # one-command serial harness (builds once, writes .build/checks/<timestamp>/)
 # thresholds: src/harness/thresholds.odin; --list-tests --json --all-tiers

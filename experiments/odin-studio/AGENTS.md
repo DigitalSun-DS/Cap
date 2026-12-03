@@ -244,12 +244,14 @@ machine that cannot run it gets a clear error, not a slower mode.
   must not latch into a permanent software mode.
 - **Explicit requests are contracts.** A requested adapter, encoder or backend
   that cannot be satisfied is an error; never substitute another one silently.
-- **Offline work is different.** Export, thumbnails, probes and diagnostics may
-  use any correct implementation, software encoders included. They are not
-  interactive, and their wall-clock gates still apply.
+- **Offline work is different.** Thumbnails, probes and diagnostics may use any
+  correct implementation, software included. The product export path does not:
+  item 4.5 makes export a GPU decode/compose/encode pipeline, and its wall-clock
+  gates still apply.
 - **Software modes are diagnostics.** WARP, the BUI CPU raster and x264 are
-  reachable only through an explicit test/diagnostic switch, never by automatic
-  fallback. Capture never selects x264; export may.
+  reachable only through an explicit test/diagnostic switch or a developer
+  benchmark, never by automatic fallback. Neither capture nor export selects
+  x264 in the product path.
 
 ## Design Invariants
 
@@ -269,8 +271,8 @@ machine that cannot run it gets a clear error, not a slower mode.
   full resolution.
 - Capture requires a hardware H.264 encoder. The capture picker excludes x264
   (and does not silently accept a software Media Foundation encoder); if none is
-  available, start fails with a clear error. x264 remains available to export
-  and diagnostics.
+  available, start fails with a clear error. x264 remains available to
+  diagnostics and developer benchmarks.
 - Audio is the master clock. The video clock corrects toward the audio device
   position and snaps only on large jumps. These are tuned defaults; measure
   before changing them. A seek discards frames by advancing the ring read only;

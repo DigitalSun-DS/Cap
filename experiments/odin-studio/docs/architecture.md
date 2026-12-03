@@ -370,7 +370,10 @@ compile-time sentinels: a missing import or a
 missing registry row fails the suite instead of silently skipping tests. Odin has
 no incremental compilation, so at this size a package boundary does not save
 build time; its value is that the package can host `@(test)`, cannot reach BUI
-or win32, and that the headless lane links no `src/lib`.
+or win32, and that the headless lane links no `src/lib`. `tools/encode-spike`
+is a separate GPU spike over `mf`: it proves the decode → BGRA → NV12 →
+hardware-encoder → MP4 path and prints one JSON result line; it is not part of
+the product build.
 
 The visual seam is the `render` row: it rasterizes the app offscreen without a
 window, sets a fixed source/device list and a synthetic timeline, and compares
@@ -429,7 +432,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target and DXGI encoder samples |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `model` | track timeline model, track/clip mutations, project JSON v3 (v1/v2 migrate) with timeline zoom regions, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |

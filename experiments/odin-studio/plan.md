@@ -114,7 +114,15 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 GPU render core.** Item 4 zoom export is done; the FFmpeg
+- **Next: item 4.5 Slice B (`src/render`).** Slice A is done: MF/DXVA decode →
+  GPU BGRA → GPU NV12 → MF SinkWriter hardware H.264 + AAC measured 1800 frames
+  of 1080p60 in 2.60 s (692 fps, 2.27 s CPU, 380 MB VRAM) and 4K60 in 0.61 s
+  (490 fps, 862 MB VRAM), with a frame-count round trip. The NVIDIA H.264 MFT
+  returns `E_UNEXPECTED` on this Optimus floor; the Microsoft AVC DX12 HMFT is
+  the usable hardware encoder, and the floor registers no software H.264 MFT.
+  Numbers and the direct-MFT note are in
+  [`docs/performance.md`](docs/performance.md#gpu-encode-spike-2026-12-03).
+  Item 4 zoom export is done; the FFmpeg
   video graph is now transitional and item 4.5 replaces it with one GPU renderer
   for preview and export. Item 1.6 is done: Slice C moved the document
   state and every document edit into `src/editor_document`, so the tier-0
@@ -155,7 +163,10 @@ The 60 s preview run measures decode p50/p95/p99 1.0/1.9/2.8 ms at 1280×720
 with 59.97 fps and zero drops; the old 6.9 ms p95 staging readback is gone.
 The GPU copy (`VideoProcessorBlt` X8→BGRA8) measures 0.29/0.69 ms p50/p95 at
 720p and 0.43/1.01 ms at 1080p on the Intel UHD 630. The scrub bench measures
-5.00/6.68 ms p50/p95 with a 36.7 ms first seek.
+5.00/6.68 ms p50/p95 with a 36.7 ms first seek. The Slice A GPU encode path
+measured 692 fps at 1080p60 and 490 fps at 4K60 with zero video readback; the
+path and caveats are in
+[`docs/performance.md`](docs/performance.md#gpu-encode-spike-2026-12-03).
 
 ### Verified
 
@@ -1070,17 +1081,32 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice A**; do not build Slice B until the encode/mux
-path and wall times are measured.
+Next session starts at **Slice B**; do not build Slice C until the render core
+has tier-0 graph tests and offscreen goldens.
 
 Slices:
 
-- **A — encode spike (risk first).** Export helper on the RTX 2060: MF/DXVA
+- **A — encode spike (done).** Export helper on the RTX 2060: MF/DXVA
   decode → D3D11 render → GPU NV12 → MF SinkWriter + NVENC → MP4/fMP4 + AAC.
   Compare FFmpeg libav D3D11 frames. Measure 1080p60 and 4K with effects, zero
   CPU video readback, the selected hardware MFT, wall/CPU/GPU time and VRAM.
   Include an H.264 encode/decode round trip and a negative test for HEVC import
   without the extension. Record the measured path in `docs/performance.md`.
+  Result: `tools/encode-spike` (hardware-only, `mf` + NV12 target + DXGI
+  samples) measured 1080p60 1800 frames in 2.60 s (692 fps, 2.27 s CPU, 380 MB
+  VRAM), 4K60 300 frames in 0.61 s (490 fps, 862 MB VRAM), 11-28 Mbps H.264
+  High + AAC, and a matching round-trip decode. The NVIDIA H.264 MFT fails
+  `ActivateObject` with `E_UNEXPECTED` on this Optimus laptop; the Microsoft
+  AVC DX12 HMFT is the working hardware encoder and accepts D3D11 NV12
+  textures. The floor registers no software H.264 MFT, so SinkWriter has no
+  CPU choice. An NVENC-encoded HEVC file fails `mf.open` with `0xC00D5212`, so
+  HEVC import is a hard error, not a fallback. Driving the MFT directly still
+  needs `ICodecAPI` rate control; SinkWriter is the measured path.
+  Validation: `odin check src/mf`/`src`/`tools/encode-spike` clean, tier 0 PASS
+  (826 tests), `check.ps1 -Only "decode,decode-compare,scrub"` PASS, scrub bench
+  PASS (`drag_p95_ms` 6.92 vs 7.51 baseline). Process: orientation ran in two
+  parallel `odin-explore` subagents, the spike was implemented in the root, and
+  `affected.ps1` ran before the first edit.
 - **B — `src/render` core.** Device/adapter selection (per-adapter shader
   compile), shader compilation and cache, pass graph, texture pool, color
   pipeline, `render_frame(plan, time, width, height)`. Tier-0 graph tests plus
@@ -1125,8 +1151,11 @@ Open decisions for the next session:
   present; whether to expose the setting immediately or after Slice F.
 - Whether changing the preview GPU can be live or only on project open/restart
   (current plan: open/restart).
-- MF SinkWriter vs FFmpeg libav confirmation after the Slice A measurements;
-  MF is the default while MP4/AAC is the only required container.
+- MF SinkWriter is confirmed for the floor: it muxes MP4 + AAC and drives the
+  hardware H.264 MFT. The NVIDIA MFT cannot activate on this Optimus laptop, so
+  the Microsoft AVC DX12 HMFT is the usable encoder; no software MFT is
+  registered. FFmpeg libav D3D11 stays a fallback only for a container MF
+  cannot write.
 - Whether HEVC import is worth requiring the Windows extension, or stays out of
   the contract until the extension is universal.
 - 4K guarantee after the spike; 1080p60 is the floor gate until measured.
