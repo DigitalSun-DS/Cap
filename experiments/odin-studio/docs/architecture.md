@@ -377,11 +377,22 @@ the product build.
 
 The visual seam is the `render` row: it rasterizes the app offscreen without a
 window, sets a fixed source/device list and a synthetic timeline, and compares
-four scenes with committed goldens. `render_check` owns the pixel diff, the
+five scenes with committed goldens. `render_check` owns the pixel diff, the
 golden tolerance and the pass rule; `src/render.odin` owns the raster capture,
 PNG I/O and the report text; `render_test.odin` owns
 the scenes. A layout change therefore fails in about a second with an actual and
 diff PNG, instead of waiting for a human to open the app.
+
+The GPU render core is split at the purity boundary. `render` owns the pure
+per-frame plan: ordered layer draws, the topmost-opaque start, the zoom crop
+pass, adapter preference ranking, pool admission and the BT.709 matrix/range
+math. `render_gpu` owns the D3D11 executor over `mf`'s device: the HLSL library and
+per-device compile cache, blend/raster/sampler state objects, the BGRA8 target
+pool, pass execution and a staging readback for offscreen checks. Passes are
+recorded on a deferred context and executed as one command list with state
+restore, so the shared immediate context that BUI and the MF workers use keeps
+its state. The `render-core` row drives both without a window and
+compares 320×180 goldens; a missing adapter fails the row instead of skipping.
 
 The result contract, the `--gate` assertions and the registry fields are
 specified in [`testing.md`](testing.md) and enforced by
@@ -432,7 +443,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target and DXGI encoder samples |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target and DXGI encoder samples |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `model` | track timeline model, track/clip mutations, project JSON v3 (v1/v2 migrate) with timeline zoom regions, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
@@ -451,6 +462,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/session_engine` | capture start/stop sequence, cleanup and paths over a port table |
 | `recorder/session_state` | capture start/stop planning, output size and note precedence |
 | `recorder/wav` | WAV header and sample count |
+| `render` | pure per-frame render plan: layer draws, the topmost-opaque start, the zoom crop pass, adapter preference and pool admission, and BT.709 matrix/range math |
+| `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, deferred-context pass execution and offscreen RGBA readback |
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |

@@ -152,6 +152,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"decode", decode_runner},
 	{"decode-compare", decode_compare_runner},
 	{"composite-pool", composite_runner},
+	{"render-core", render_core_runner},
 	{"scrub", scrub_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},

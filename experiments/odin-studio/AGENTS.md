@@ -290,6 +290,10 @@ machine that cannot run it gets a clear error, not a slower mode.
   thread is running.
 - The player, staging and scrub readers share one D3D11 immediate context. Do
   not add a reader path that bypasses the serialized copy/map section.
+- The render core records its passes on a deferred context and executes one
+  command list with state restore. Do not draw render-core passes directly on
+  the shared immediate context; BUI's quad batch relies on its sampler, shader
+  and constant-buffer state surviving the frame.
 - Each player slot carries its own draw size. Do not draw a frame with the
   previous source's dimensions after a cut between differently sized sources.
 - Output-time layer selection goes through `scene.frame_at`. It returns the

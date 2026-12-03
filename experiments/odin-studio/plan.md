@@ -114,7 +114,10 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice B (`src/render`).** Slice A is done: MF/DXVA decode →
+- **Next: item 4.5 Slice C (preview host).** Slice B is done: the pure
+  `render` plan and the `render_gpu` D3D11 executor render layers and a zoom
+  crop offscreen, and `render-core` compares three 320×180 goldens with no
+  window. Slice A is done: MF/DXVA decode →
   GPU BGRA → GPU NV12 → MF SinkWriter hardware H.264 + AAC measured 1800 frames
   of 1080p60 in 2.60 s (692 fps, 2.27 s CPU, 380 MB VRAM) and 4K60 in 0.61 s
   (490 fps, 862 MB VRAM), with a frame-count round trip. The NVIDIA H.264 MFT
@@ -941,7 +944,7 @@ them on an active desktop.
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.
 
-### 4.5 GPU render core and one video pipeline (next)
+### 4.5 GPU render core and one video pipeline (in progress)
 
 Decision (2026-12-03): **GPU is a requirement.** Preview, scrub, the UI raster,
 export and capture run on hardware; there is no CPU/software fallback. A missing
@@ -1081,8 +1084,8 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice B**; do not build Slice C until the render core
-has tier-0 graph tests and offscreen goldens.
+Next session starts at **Slice C**. Slice B has the tier-0 graph tests and the
+offscreen goldens that gate the preview migration.
 
 Slices:
 
@@ -1107,10 +1110,32 @@ Slices:
   PASS (`drag_p95_ms` 6.92 vs 7.51 baseline). Process: orientation ran in two
   parallel `odin-explore` subagents, the spike was implemented in the root, and
   `affected.ps1` ran before the first edit.
-- **B — `src/render` core.** Device/adapter selection (per-adapter shader
-  compile), shader compilation and cache, pass graph, texture pool, color
-  pipeline, `render_frame(plan, time, width, height)`. Tier-0 graph tests plus
-  offscreen 320×180 golden frames. No window required.
+- **B — render core (done).** The purity boundary splits the core in two:
+  `src/render` is the pure plan (`render-plan`, tier 0) and `src/render_gpu` is
+  the D3D11 executor. `render.build` turns a `scene.Frame` plus a
+  `scene.Zoom_View` into an ordered pass graph: background fill only when needed,
+  the topmost drawable opaque layer starts the stack, translucent layers blend,
+  and a zoom resolves to one crop pass over the composed RGBA target. It also
+  owns the adapter preference ranking, the pool budget and the BT.709
+  matrix/range reference with chroma siting. `render_gpu` opens the shared `mf`
+  device (or `mf.thread_init` with a configured adapter when none is live),
+  rejects software adapters and feature levels below 11.0, compiles VS/PS 5.0
+  with `d3dcompiler` per device, caches blend/raster/sampler state, pools BGRA8
+  targets under the `render` budget, executes the passes on the shared immediate
+  context under one mutex, and reads back RGBA through a staging texture. The
+  windowless `render-core` row fails (not skips) without an adapter, renders
+  three 320×180 scenes (opaque+translucent layers, a zoom crop that excludes a
+  source stripe outside the viewport, and a translucent layer over the fill)
+  and compares `core-layers`, `core-zoom` and `core-fill` goldens: measured
+  `passes=6`, `draws=4`, `fills=1`, `crops=1`, `pool_reuses=2`,
+  `shader_compiles=2`, `state_swaps=5`, golden `pct=0`/`max_delta=0` on the
+  Intel UHD 630 at 11_0; `mf_users` returns to its pre-open count after close.
+  Validation: `odin test src/render` 29/29, `check.ps1 -Tier 0` PASS (855
+  tests), `-Only "decode,decode-compare,scrub,ui,commands,composite-pool,
+  lifecycle-multi,render-core"` PASS in Release, and the scrub bench green
+  (`drag_p95_ms` 6.72 vs 7.51 baseline).
+  Process: the pure core was written in the root, the executor and row in one
+  `odin-implementer`, and `affected.ps1` ran before the first edit.
 - **C — preview host and preview GPU setting.** Render the composed texture,
   present one quad through BUI, retire the per-layer draw/zoom duplication in
   `player.odin`/`composite`; keep playback, scrub and audio-mastered timing.

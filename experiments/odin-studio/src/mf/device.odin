@@ -7,8 +7,25 @@ import d3d11 "vendor:directx/d3d11"
 app_owned: bool
 
 gpu_ready :: proc() -> bool {
-	return d3d_device != nil && d3d_context != nil &&
-		d3d_video_device != nil && d3d_video_context != nil
+	return d3d_ready() && d3d_video_device != nil && d3d_video_context != nil
+}
+
+d3d_ready :: proc() -> bool {
+	return d3d_device != nil && d3d_context != nil
+}
+
+context_lock :: proc() {
+	sync.lock(&d3d_context_mutex)
+}
+
+context_unlock :: proc() {
+	sync.unlock(&d3d_context_mutex)
+}
+
+user_count :: proc() -> int {
+	sync.lock(&mf_mutex)
+	defer sync.unlock(&mf_mutex)
+	return mf_users
 }
 
 // Pins the shared D3D11 device for the process so the host renderer draws on

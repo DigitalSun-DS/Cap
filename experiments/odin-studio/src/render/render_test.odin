@@ -1,0 +1,253 @@
+package render
+
+import "core:testing"
+
+import "../scene"
+
+valid_source :: proc(opaque := true) -> Source {
+	return {width = 320, height = 180, valid = true, opaque = opaque}
+}
+
+@(test)
+test_build_draws_layers_bottom_to_top :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0].opacity = 1
+	frame.layers[1].opacity = 0.5
+	sources := []Source{valid_source(), valid_source()}
+
+	graph, ok := build({frame = frame, sources = sources, width = 320, height = 180})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 2, "both layers draw")
+	testing.expect(t, graph.targets == 1 && graph.output == 0, "the composite is the output")
+	testing.expect(t, graph.passes[0].kind == .Draw && graph.passes[0].layer == 0, "the bottom layer draws first")
+	testing.expect(t, graph.passes[0].blend == .Replace, "the opaque bottom replaces the background")
+	testing.expect(t, graph.passes[1].layer == 1 && graph.passes[1].blend == .Alpha, "the translucent layer blends")
+}
+
+@(test)
+test_build_starts_at_the_topmost_opaque_layer :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 3
+	frame.layers[0].opacity = 1
+	frame.layers[1].opacity = 1
+	frame.layers[2].opacity = 0.25
+	sources := []Source{valid_source(), valid_source(), valid_source()}
+
+	graph, ok := build({frame = frame, sources = sources, width = 320, height = 180})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 2, "the covered layer is skipped")
+	testing.expect(t, graph.passes[0].layer == 1, "the top opaque layer replaces the stack")
+	testing.expect(t, graph.passes[1].layer == 2, "the layer above it still blends")
+}
+
+@(test)
+test_build_fills_behind_a_translucent_stack :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 0.5
+	sources := []Source{valid_source()}
+
+	graph, ok := build({
+		frame = frame,
+		sources = sources,
+		width = 320,
+		height = 180,
+		background = {0, 0, 0, 1},
+	})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 2, "the background and the layer draw")
+	testing.expect(t, graph.passes[0].kind == .Fill, "the background fills first")
+	testing.expect(t, graph.passes[0].color == [4]f32{0, 0, 0, 1}, "the background is the requested color")
+	testing.expect(t, graph.passes[1].blend == .Alpha, "a translucent layer blends")
+}
+
+@(test)
+test_build_defaults_to_an_opaque_background :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 0.5
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 320, height = 180})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.passes[0].kind == .Fill, "the background fills first")
+	testing.expect(t, graph.passes[0].color[3] == 1, "an unset background is opaque black")
+}
+
+@(test)
+test_build_does_not_start_at_a_non_opaque_source :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source(false)},
+		width = 320,
+		height = 180,
+	})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 2, "the background and the layer draw")
+	testing.expect(t, graph.passes[0].kind == .Fill, "a non-opaque source still needs a base")
+	testing.expect(t, graph.passes[1].blend == .Alpha, "the layer blends over the base")
+}
+
+@(test)
+test_build_counts_a_missing_visible_source :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0].opacity = 1
+	frame.layers[1].opacity = 1
+	missing := valid_source()
+	missing.valid = false
+	graph, ok := build({frame = frame, sources = []Source{valid_source(), missing}, width = 320, height = 180})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.invalid_layers == 1, "the missing visible layer is counted")
+}
+
+@(test)
+test_build_skips_a_layer_without_a_source :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0].opacity = 1
+	frame.layers[1].opacity = 0.5
+	missing := valid_source()
+	missing.valid = false
+	sources := []Source{valid_source(), missing}
+
+	graph, ok := build({frame = frame, sources = sources, width = 320, height = 180})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 1, "the missing layer is not drawn")
+	testing.expect(t, graph.passes[0].layer == 0, "the present layer draws")
+}
+
+@(test)
+test_build_adds_a_zoom_crop_after_the_composite :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	sources := []Source{valid_source()}
+	zoom := scene.Zoom_View {
+		scale   = 2,
+		centre  = {0.5, 0.5},
+		viewport = {x = 0.25, y = 0.25, width = 0.5, height = 0.5},
+	}
+
+	graph, ok := build({
+		frame = frame,
+		sources = sources,
+		zoom = zoom,
+		width = 320,
+		height = 180,
+	})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 2, "the composite and the crop draw")
+	testing.expect(t, graph.targets == 2 && graph.output == 1, "the crop is the output")
+	crop := graph.passes[1]
+	testing.expect(t, crop.kind == .Crop && crop.input == 0 && crop.target == 1, "the crop reads the composite")
+	testing.expect(t, crop.src == Rect{0.25, 0.25, 0.5, 0.5}, "the crop samples the zoom viewport")
+	testing.expect(t, crop.dst == FULL_RECT, "the crop fills the target")
+}
+
+@(test)
+test_build_skips_an_identity_zoom :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source()},
+		zoom = scene.zoom_identity(),
+		width = 320,
+		height = 180,
+	})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.count == 1 && graph.targets == 1, "an identity zoom adds no pass")
+}
+
+@(test)
+test_build_rejects_an_empty_target :: proc(t: ^testing.T) {
+	_, ok := build({width = 0, height = 180})
+	testing.expect(t, !ok, "a zero-width target is rejected")
+}
+
+@(test)
+test_validate_rejects_a_bad_target_count :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the fixture builds")
+	graph.targets = MAX_TARGETS + 1
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "an out-of-range target count fails")
+}
+
+@(test)
+test_validate_rejects_a_crop_that_is_not_last :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0].opacity = 0.5
+	frame.layers[1].opacity = 0.5
+	zoom := scene.Zoom_View {
+		scale = 2,
+		viewport = {x = 0.25, y = 0.25, width = 0.5, height = 0.5},
+	}
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source(), valid_source()},
+		zoom = zoom,
+		width = 8,
+		height = 8,
+	})
+	testing.expect(t, ok, "the fixture builds")
+	graph.passes[2] = graph.passes[1]
+	graph.passes[1] = graph.passes[0]
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "a crop before a draw fails")
+}
+
+@(test)
+test_validate_rejects_a_crop_without_a_composite :: proc(t: ^testing.T) {
+	graph := Graph {
+		count = 1,
+		targets = 2,
+		output = 1,
+		width = 8,
+		height = 8,
+	}
+	graph.passes[0] = {
+		kind = .Crop,
+		target = 1,
+		input = 0,
+		layer = -1,
+		src = FULL_RECT,
+		dst = FULL_RECT,
+		opacity = 1,
+		blend = .Replace,
+	}
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "a crop with no composite fails")
+}
+
+@(test)
+test_validate_rejects_an_out_of_range_rect :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the fixture builds")
+	graph.passes[0].src = Rect{0.5, 0.5, 0.75, 0.75}
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "a rect outside the source fails")
+}
+
+@(test)
+test_validate_rejects_an_out_of_range_opacity :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the fixture builds")
+	graph.passes[0].opacity = 2
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "an opacity above one fails")
+}

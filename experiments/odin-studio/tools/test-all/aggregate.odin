@@ -40,6 +40,7 @@ import "../../src/recorder/queue"
 import "../../src/recorder/session_engine"
 import "../../src/recorder/session_state"
 import "../../src/recorder/wav"
+import "../../src/render"
 import "../../src/render_check"
 import "../../src/runplan"
 import "../../src/scene"
@@ -89,6 +90,7 @@ SUITE_PATHS := [?]string {
 	session_engine.SUITE_PATH,
 	session_state.SUITE_PATH,
 	wav.SUITE_PATH,
+	render.SUITE_PATH,
 	render_check.SUITE_PATH,
 	runplan.SUITE_PATH,
 	scene.SUITE_PATH,

@@ -105,7 +105,7 @@ run without BUI, MSVC, a GPU or a window.
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -126,7 +126,13 @@ run without BUI, MSVC, a GPU or a window.
   translucent top layer draws both, so the opaque-layer skip is covered without
   a window. It also resolves the project's zoom region through the real loader
   and the cursor samples (`zoom_scale>=1.5`, `zoom_travel>=0.1`), so the fixture
-  and anchor resolver are gated even with a locked desktop. The `multi-track`
+  and anchor resolver are gated even with a locked desktop. `render-core` is the
+  windowless D3D11 render-core row: it opens the shared `mf` device, builds the
+  pure `render` graph for an opaque+translucent pair, a zoom crop and a
+  translucent layer over the fill, renders each offscreen at 320×180, checks
+  their pixel content and compares committed goldens. It fails, rather than skipping, when the floor GPU or D3D11 device is
+  absent; `render-plan` is the tier-0 pure suite for the same graph, adapter and
+  color decisions. The `multi-track`
   tier-1 row checks the same fixture's inline cursor samples/clicks and zoom
   region survive load and save/reload. `ui` dispatches real
   clicks and
@@ -550,6 +556,18 @@ audio lane to check the multi-lane headers and drop layout. Each scene reports
 `evaluate` fails the row itself, which absorbs font and rounding noise but fails
 a layout or colour change. The row carries no gate numbers, so a deliberate
 limit change edits one package and its tests.
+
+`render-core` uses the same `render_check` comparison and 320×180 goldens for
+the D3D11 render core (`core-layers`, `core-zoom`, `core-fill`), but the
+offscreen frame comes from `render_gpu` rather than the BUI raster. All three
+scenes resolve to flat colors, so the goldens are adapter-independent; the row
+also asserts the composed pixel values and the graph shape, so a crop or blend
+regression is named even when a tolerant golden would pass. The zoom source
+carries a green stripe outside the crop viewport, so the row fails if the crop
+pass is dropped even when the composed colors are plausible. The goldens are recorded on the display
+adapter (`Auto`: the Intel UHD 630 here); the export host drives the discrete
+adapter in Slice D and owns its own parity row. Regenerate these with
+`check.ps1 -Only render-core -UpdateGoldens`.
 
 A failure writes `render-<scene>.png` and `render-<scene>-diff.png` under the
 case directory and names both paths in the result detail. A missing baseline

@@ -310,6 +310,10 @@ configure_adapter :: proc(index: int) {
 	adapter_override = index
 }
 
+adapter_override_get :: proc() -> int {
+	return adapter_override
+}
+
 init_d3d :: proc() -> bool {
 	if d3d_attempted {
 		return d3d_manager != nil

@@ -215,6 +215,7 @@ odin test src/preview_audio_engine  # audio pump, prepare/activate, position and
 odin test src/audio_ring            # ring wrap, zero-fill and starvation accounting
 odin test src/audio_sink            # playback device open/start/stop, latency and position
 odin test src/recorder/loop         # capture/encoder pacing, eviction and frame repeat
+odin test src/render                # render pass graph, adapter choice, pool and BT.709 color
 odin test src/render_check          # RGBA image comparison and diff images
 odin test src/child                 # child spawn, blocking read, kill and reap
 odin test src/harness              # registry config and metric gates
