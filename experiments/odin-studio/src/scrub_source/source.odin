@@ -1,7 +1,5 @@
 package scrub_source
 
-import "core:fmt"
-
 import d3d11 "vendor:directx/d3d11"
 
 import "../media"
@@ -9,17 +7,6 @@ import "../mf"
 
 Cell :: struct {
 	mf: mf.Reader,
-}
-
-// CAP_SCRUB_DECODER is a diagnostic switch from when scrub could pick FFmpeg.
-// Exact frames are Media Foundation only now; naming ffmpeg is reported, not
-// obeyed, so the environment can never turn a software decoder into preview.
-configure :: proc(scrub_decoder: string) {
-	if scrub_decoder == "ffmpeg" {
-		fmt.eprintln(
-			"scrub: CAP_SCRUB_DECODER=ffmpeg is diagnostic-only; exact frames use Media Foundation",
-		)
-	}
 }
 
 mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {

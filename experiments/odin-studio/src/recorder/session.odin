@@ -11,7 +11,6 @@ import "core:time"
 
 import "base:runtime"
 
-import "audio_align"
 import "loop"
 import "session_engine"
 import "wav"
@@ -36,8 +35,6 @@ Session_Stats :: struct {
 	captured_frames: int,
 	encoded_frames:  int,
 	queue_drops:     u64,
-	mic_start_ms:    f64,
-	system_start_ms: f64,
 }
 
 Session :: struct {
@@ -653,24 +650,11 @@ session_seconds :: proc() -> int {
 	return int(time.duration_seconds(time.since(session.started)))
 }
 
-session_frames :: proc() -> int {
-	return sync.atomic_load(&session.loop.encoded)
-}
-
 session_stats :: proc() -> Session_Stats {
-	pre_roll := time.tick_diff(session.device_tick, session.start_tick)
 	return {
 		captured_frames = sync.atomic_load(&session.loop.captured),
 		encoded_frames  = sync.atomic_load(&session.loop.encoded),
 		queue_drops     = sync.atomic_load(&session.loop.drops),
-		mic_start_ms    = audio_align.audio_start_ms(
-			sync.atomic_load(&session.mic.first_offset_ns),
-			time.duration_nanoseconds(pre_roll),
-		),
-		system_start_ms = audio_align.audio_start_ms(
-			sync.atomic_load(&session.system_audio.first_offset_ns),
-			time.duration_nanoseconds(pre_roll),
-		),
 	}
 }
 

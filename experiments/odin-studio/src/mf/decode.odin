@@ -261,7 +261,6 @@ Reader :: struct {
 	error:          bool,
 	seeks:          int,
 	unsupported:    bool,
-	argb_out:       bool,
 	staging:        Staging,
 	gpu:            Gpu_Output,
 }
@@ -519,10 +518,6 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	return open_subtype(r, path, out_w, MFVideoFormat_RGB32)
 }
 
-open_nv12 :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
-	return open_subtype(r, path, out_w, MFVideoFormat_NV12)
-}
-
 open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok: bool, err: string) {
 	r^ = {}
 	if d3d_manager == nil {
@@ -593,7 +588,7 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	   !format.rotation_supported(rotation) {
 		native->Release()
 		close(r)
-		return false, fmt.aprintf("rotated video is left to the FFmpeg decoder")
+		return false, fmt.aprintf("rotated video is not supported by the hardware decoder")
 	}
 	native->Release()
 
@@ -609,7 +604,6 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 		close(r)
 		return false, fmt.aprintf("MFCreateMediaType: 0x%x", u32(hr))
 	}
-	r.argb_out = subtype == MFVideoFormat_RGB32
 	st: GUID = subtype
 	mt->SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
 	mt->SetGUID(&MF_MT_SUBTYPE, &st)
@@ -720,9 +714,6 @@ readback_dxgi :: proc(
 	if d3d_device == nil || d3d_context == nil {
 		return .Failed
 	}
-	if !r.argb_out {
-		return .Failed
-	}
 	tex, sub, result := dxgi_texture(sample)
 	if result != .Ok {
 		return result
@@ -744,6 +735,9 @@ texture_argb :: proc(
 ) -> Readback_Result {
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
+	if desc.Format != .B8G8R8A8_UNORM && desc.Format != .B8G8R8X8_UNORM {
+		return .Failed
+	}
 
 	if r.staging.tex == nil || r.staging.width != desc.Width ||
 	   r.staging.height != desc.Height || r.staging.format != desc.Format {
@@ -920,7 +914,7 @@ read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, du
 		r.error = true
 		if !r.unsupported {
 			r.unsupported = true
-			fmt.eprintln("scrub decoder: Media Foundation decoder is not DXGI hardware, using FFmpeg")
+			fmt.eprintln("scrub decoder: no hardware decoder for this source")
 		}
 	case .Failed:
 		r.error = true

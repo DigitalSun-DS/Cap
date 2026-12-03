@@ -115,10 +115,6 @@ nv12_target_init :: proc(
 	return true, ""
 }
 
-nv12_target_texture :: proc(t: ^Nv12_Target) -> ^d3d11.ITexture2D {
-	return t.textures[t.ring]
-}
-
 nv12_target_convert :: proc(
 	t: ^Nv12_Target,
 	source: ^d3d11.ITexture2D,

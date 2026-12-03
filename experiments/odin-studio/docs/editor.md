@@ -258,7 +258,7 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    caches those textures and the overlay draws the pinned one through
    `BUI_PIXMAP_TEXTURE`. There is no ARGB readback and no FFmpeg scrub fallback:
    if MF or DXVA is unavailable, or a sample is not DXGI-backed, the source is
-   reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg` is diagnostic-only;
+   reported as unsupported. Exact frames always use Media Foundation;
 3. requests are latest-wins. The MF reader keeps a one-sample look-ahead and
    writes only the requested frame; `src/scrub` caches textures by source and
    frame number, and a request

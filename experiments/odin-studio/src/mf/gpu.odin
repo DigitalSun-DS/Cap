@@ -2,7 +2,6 @@ package mf
 
 import "core:fmt"
 import "core:sync"
-import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
@@ -11,36 +10,10 @@ Frame_Gpu :: struct {
 	texture: ^d3d11.ITexture2D,
 	width:   u32,
 	height:  u32,
-	serial:  u64,
-}
-
-Gpu_Path :: enum {
-	None,
-	Blt,
-	Copy,
 }
 
 Gpu_Debug :: struct {
-	sampled:           bool,
-	bind_flags:        u32,
-	array_size:        u32,
-	format:            u32,
-	usage:             u32,
-	misc_flags:        u32,
-	input_flags:       u32,
-	output_flags:      u32,
-	shader_resource:   bool,
-	plane_srv_0:       bool,
-	plane_srv_1:       bool,
-	srgb_ok:           bool,
-	output_bind_flags: u32,
-	output_srv_ok:     bool,
-	blt_hr:            u32,
-	blt_ns:            i64,
-	output_view_ns:    i64,
-	input_views:       u32,
-	output_views:      u32,
-	path:              Gpu_Path,
+	blt_hr: u32,
 }
 
 Gpu_Output :: struct {
@@ -58,7 +31,6 @@ Gpu_Output :: struct {
 	input_height:   u32,
 	input_mips:     u32,
 	input_format:   dxgi.FORMAT,
-	serial:         u64,
 	debug:          Gpu_Debug,
 	probed:         bool,
 	failed:         bool,
@@ -88,15 +60,6 @@ destroy_output_texture :: proc(texture: ^d3d11.ITexture2D) {
 	if texture != nil {
 		_ = texture->Release()
 	}
-}
-
-gpu_texture_bind_flags :: proc(texture: ^d3d11.ITexture2D) -> u32 {
-	if texture == nil {
-		return 0
-	}
-	desc: d3d11.TEXTURE2D_DESC
-	texture->GetDesc(&desc)
-	return transmute(u32)desc.BindFlags
 }
 
 gpu_views_release :: proc(g: ^Gpu_Output) {
@@ -152,10 +115,6 @@ gpu_available :: proc(r: ^Reader) -> bool {
 	return d3d_device != nil && d3d_context != nil && d3d_video_device != nil && !r.gpu.failed
 }
 
-gpu_debug_info :: proc(r: ^Reader) -> Gpu_Debug {
-	return r.gpu.debug
-}
-
 plane_srv_ok :: proc(tex: ^d3d11.ITexture2D, desc: d3d11.TEXTURE2D_DESC, sub: u32, format: dxgi.FORMAT, plane: u32) -> bool {
 	slice := sub / max(desc.MipLevels, 1)
 	srv := SHADER_RESOURCE_VIEW_DESC1 {
@@ -177,28 +136,6 @@ plane_srv_ok :: proc(tex: ^d3d11.ITexture2D, desc: d3d11.TEXTURE2D_DESC, sub: u3
 	return true
 }
 
-srgb_srv_ok :: proc(tex: ^d3d11.ITexture2D) -> bool {
-	return view1_ok(tex, .B8G8R8A8_UNORM_SRGB)
-}
-
-tex_srv_ok :: proc(tex: ^d3d11.ITexture2D) -> bool {
-	return view1_ok(tex, .B8G8R8A8_UNORM)
-}
-
-view1_ok :: proc(tex: ^d3d11.ITexture2D, format: dxgi.FORMAT) -> bool {
-	srv := SHADER_RESOURCE_VIEW_DESC1 {
-		Format        = format,
-		ViewDimension = .TEXTURE2D,
-	}
-	srv.Texture2D = {MostDetailedMip = 0, MipLevels = 1}
-	view, hr := create_view1(cast(^d3d11.IResource)tex, &srv)
-	if !succeeded(hr) {
-		return false
-	}
-	_ = view->Release()
-	return true
-}
-
 probe_hardware_desc :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) {
 	if r.gpu.probed {
 		return
@@ -206,18 +143,13 @@ probe_hardware_desc :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) {
 	r.gpu.probed = true
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
-	debug := &r.gpu.debug
-	debug.sampled = true
-	debug.bind_flags = transmute(u32)desc.BindFlags
-	debug.array_size = desc.ArraySize
-	debug.format = u32(desc.Format)
-	debug.usage = u32(desc.Usage)
-	debug.misc_flags = transmute(u32)desc.MiscFlags
-	debug.shader_resource = .SHADER_RESOURCE in desc.BindFlags
+	shader_resource := .SHADER_RESOURCE in desc.BindFlags
+	plane_srv_0: bool
+	plane_srv_1: bool
 	planar := desc.Format == .NV12 || desc.Format == .P010
 	if planar {
-		debug.plane_srv_0 = plane_srv_ok(tex, desc, sub, .R8_UNORM, 0)
-		debug.plane_srv_1 = plane_srv_ok(tex, desc, sub, .R8G8_UNORM, 1)
+		plane_srv_0 = plane_srv_ok(tex, desc, sub, .R8_UNORM, 0)
+		plane_srv_1 = plane_srv_ok(tex, desc, sub, .R8G8_UNORM, 1)
 	}
 	fmt.printf(
 		"mf: decoder texture %dx%d format=%d array=%d bind=0x%X usage=%d misc=0x%X srv=%v plane0=%v plane1=%v\n",
@@ -228,9 +160,9 @@ probe_hardware_desc :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) {
 		transmute(u32)desc.BindFlags,
 		u32(desc.Usage),
 		transmute(u32)desc.MiscFlags,
-		debug.shader_resource,
-		debug.plane_srv_0,
-		debug.plane_srv_1,
+		shader_resource,
+		plane_srv_0,
+		plane_srv_1,
 	)
 }
 
@@ -257,8 +189,6 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		gpu_fail(r, "CreateVideoProcessorEnumerator", hr)
 		return false
 	}
-	_ = g.enumerator->CheckVideoProcessorFormat(desc.Format, &g.debug.input_flags)
-	_ = g.enumerator->CheckVideoProcessorFormat(.B8G8R8A8_UNORM, &g.debug.output_flags)
 
 	hr = d3d_video_device->CreateVideoProcessor(g.enumerator, 0, &g.processor)
 	if !succeeded(hr) {
@@ -296,24 +226,18 @@ gpu_output_view :: proc(r: ^Reader, texture: ^d3d11.ITexture2D) -> bool {
 	}
 	ov := d3d11.VIDEO_PROCESSOR_OUTPUT_VIEW_DESC{ViewDimension = .TEXTURE2D}
 	ov.Texture2D = {MipSlice = 0}
-	started := time.now()
 	hr := d3d_video_device->CreateVideoProcessorOutputView(
 		cast(^d3d11.IResource)texture,
 		g.enumerator,
 		&ov,
 		&g.output_view,
 	)
-	g.debug.output_view_ns = i64(time.duration_nanoseconds(time.since(started)))
 	if !succeeded(hr) {
 		gpu_fail(r, "CreateVideoProcessorOutputView", hr)
 		return false
 	}
 	_ = texture->AddRef()
 	g.output_texture = texture
-	g.debug.output_views += 1
-	g.debug.output_bind_flags = gpu_texture_bind_flags(texture)
-	g.debug.output_srv_ok = tex_srv_ok(texture)
-	g.debug.srgb_ok = srgb_srv_ok(texture)
 	return true
 }
 
@@ -345,7 +269,6 @@ gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
 	_ = tex->AddRef()
 	g.input_texture = tex
 	g.input_slice = slice
-	g.debug.input_views += 1
 	return true
 }
 
@@ -357,11 +280,9 @@ gpu_blit :: proc(r: ^Reader) -> HRESULT {
 		InputFrameOrField = 0,
 		pInputSurface     = g.input_view,
 	}
-	started := time.now()
 	sync.lock(&d3d_context_mutex)
 	hr := d3d_video_context->VideoProcessorBlt(g.processor, g.output_view, 0, 1, &stream)
 	sync.unlock(&d3d_context_mutex)
-	g.debug.blt_ns = i64(time.duration_nanoseconds(time.since(started)))
 	return hr
 }
 
@@ -405,8 +326,6 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 	if gpu_input_view(r, tex, sub) {
 		hr := gpu_blit(r)
 		if succeeded(hr) {
-			g.debug.path = .Blt
-			g.serial += 1
 			return true
 		}
 		if g.debug.blt_hr == 0 {
@@ -415,8 +334,6 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 		}
 	}
 	if gpu_copy(r, tex, sub, desc, target) {
-		g.debug.path = .Copy
-		g.serial += 1
 		return true
 	}
 	gpu_fail(r, "GPU frame copy", HRESULT(g.debug.blt_hr))
@@ -438,19 +355,7 @@ gpu_frame :: proc(r: ^Reader, sample: ^IMFSample) -> (frame: Frame_Gpu, ok: bool
 	if !gpu_sample_into(r, sample, g.texture) {
 		return {}, false
 	}
-	return Frame_Gpu{texture = g.texture, width = g.width, height = g.height, serial = g.serial}, true
-}
-
-read_frame_gpu :: proc(r: ^Reader, target_seconds: f64) -> (frame: Frame_Gpu, pts, dur: i64, ok: bool) {
-	sample, frame_ts, duration, found := read_frame_sample(r, target_seconds)
-	if !found {
-		return {}, 0, 0, false
-	}
-	built_frame, built := gpu_frame(r, sample)
-	if !built {
-		return {}, 0, 0, false
-	}
-	return built_frame, frame_ts, duration, true
+	return Frame_Gpu{texture = g.texture, width = g.width, height = g.height}, true
 }
 
 read_next_gpu :: proc(r: ^Reader) -> (frame: Frame_Gpu, pts, dur: i64, ok: bool) {
@@ -508,14 +413,6 @@ read_next_into :: proc(
 		return 0, 0, false
 	}
 	return sample_ts, duration, true
-}
-
-gpu_frame_argb :: proc(r: ^Reader, dst: []u32) -> bool {
-	g := &r.gpu
-	if g.texture == nil || len(dst) < int(g.width) * int(g.height) {
-		return false
-	}
-	return output_texture_argb(r, g.texture, g.width, g.height, dst)
 }
 
 output_texture_argb :: proc(r: ^Reader, texture: ^d3d11.ITexture2D, width, height: u32, dst: []u32) -> bool {

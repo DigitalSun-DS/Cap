@@ -91,9 +91,8 @@ The Odin editor therefore:
    1280x720), a one-sample look-ahead and cached per-frame BGRA8 textures. Only
    the requested frame is decoded, into a texture the overlay samples directly;
    there is no ARGB readback. If MF or DXVA is unavailable, or a sample is not
-   DXGI-backed, the file is reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg`
-   is diagnostic-only. Requests are latest-wins; an MF decode superseded while in
-   flight is still delivered;
+   DXGI-backed, the file is reported as unsupported. Requests are latest-wins; an
+   MF decode superseded while in flight is still delivered;
 4. draws each exact frame as soon as it lands with a streaming-texture custom
    node (no shared atlas entry and no whole-window relayout per frame), showing
    the newest frame even when the pointer has moved past it. The filmstrip is

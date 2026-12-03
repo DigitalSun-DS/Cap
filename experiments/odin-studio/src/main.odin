@@ -1282,7 +1282,6 @@ main :: proc() {
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
 	settings.configure(opts.settings_path)
 	diag_configure(opts.diag)
-	decode_configure(opts.scrub_decoder)
 	mf.configure_adapter(opts.mf_adapter)
 	player_configure(opts.playback, opts.preview_width, opts.player_stage, opts.cut_timing)
 	export_job_configure({bits_per_pixel = opts.export_bpp})

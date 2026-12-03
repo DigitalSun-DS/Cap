@@ -33,10 +33,8 @@ Stats :: struct {
 	crops:           int,
 	pool_acquires:   int,
 	pool_reuses:     int,
-	pool_peak:       int,
 	shader_compiles: int,
 	state_swaps:     int,
-	srv_creates:     int,
 }
 
 Blend_State :: enum {
@@ -342,20 +340,6 @@ stats :: proc(device: ^Device) -> Stats {
 	return result
 }
 
-reset_stats :: proc(device: ^Device) {
-	if !device_retain(device) {
-		return
-	}
-	defer device_release_ref(device)
-	sync.lock(&device.mutex)
-	device.stats = {}
-	sync.unlock(&device.mutex)
-}
-
-texture_handle :: proc(target: Target) -> rawptr {
-	return target.texture
-}
-
 create_source :: proc(device: ^Device, width, height: int, rgba: []u8) -> (Source, bool) {
 	if !device_retain(device) {
 		return {}, false
@@ -412,16 +396,6 @@ destroy_source :: proc(device: ^Device, source: Source) {
 			return
 		}
 	}
-}
-
-invalidate_source :: proc(device: ^Device, texture: rawptr) {
-	if !device_retain(device) {
-		return
-	}
-	defer device_release_ref(device)
-	sync.lock(&device.mutex)
-	defer sync.unlock(&device.mutex)
-	invalidate_source_locked(device, texture)
 }
 
 invalidate_source_locked :: proc(device: ^Device, texture: rawptr) {
@@ -677,13 +651,6 @@ device_acquire :: proc(device: ^Device, width, height: int) -> (Target, bool) {
 		height  = height,
 	}
 	device.stats.pool_acquires += 1
-	live := 0
-	for slot in device.pool {
-		if slot.texture != nil && !slot.free {
-			live += 1
-		}
-	}
-	device.stats.pool_peak = max(device.stats.pool_peak, live)
 	return Target{texture = rawptr(texture), width = width, height = height, slot = index}, true
 }
 
@@ -723,7 +690,8 @@ destroy_slot :: proc(slot: ^Pool_Slot) {
 }
 
 // The cache is keyed by the raw resource pointer, which an allocator can reuse;
-// an owner of a texture must call invalidate_source before destroying it.
+// an owner of a texture must drop the cached view via destroy_source (or
+// invalidate_source_locked under the device lock) before destroying it.
 source_view :: proc(device: ^Device, texture: rawptr) -> (^d3d11.IShaderResourceView, bool) {
 	for view in device.source_views {
 		if view.texture == texture {
@@ -736,7 +704,6 @@ source_view :: proc(device: ^Device, texture: rawptr) -> (^d3d11.IShaderResource
 		return nil, false
 	}
 	append(&device.source_views, Source_View{texture = texture, srv = srv})
-	device.stats.srv_creates += 1
 	return srv, true
 }
 

@@ -21,10 +21,6 @@ decode_running: b32
 scrub_rate :: preview_policy.rate
 scrub_frame_index :: preview_policy.frame_index
 
-decode_configure :: proc(scrub_decoder: string) {
-	scrub_source.configure(scrub_decoder)
-}
-
 decode_start :: proc() {
 	if bool(sync.atomic_load(&decode_running)) {
 		return

@@ -368,7 +368,7 @@ child_environment :: proc(base: []string, row: Row, out_dir: string, export_bpp:
 	for entry in base {
 		if key, _, has := split_assignment(entry); has {
 			switch key {
-			case "CAP_TEST_DIR", "CAP_SETTINGS_PATH", "CAP_SCRUB_DECODER", "CAP_EXPORT_BPP":
+			case "CAP_TEST_DIR", "CAP_SETTINGS_PATH", "CAP_EXPORT_BPP":
 				continue
 			}
 		}

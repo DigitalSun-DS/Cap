@@ -23,7 +23,6 @@ main :: proc() {
 	opts := options.from_env()
 	defer options.destroy(&opts)
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
-	scrub_source.configure(opts.scrub_decoder)
 	mf.configure_adapter(opts.mf_adapter)
 
 	parsed := cli.parse(os.args)

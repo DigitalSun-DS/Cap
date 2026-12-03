@@ -14,7 +14,6 @@ Options :: struct {
 	encoder:         string,
 	export_bpp:      f64,
 	settings_path:   string,
-	scrub_decoder:   string,
 	mf_adapter:      int,
 	preview_width:   int,
 	player_stage:    bool,
@@ -30,7 +29,6 @@ ENV_NAMES := [?]string {
 	"CAP_ENCODER",
 	"CAP_EXPORT_BPP",
 	"CAP_SETTINGS_PATH",
-	"CAP_SCRUB_DECODER",
 	"CAP_MF_ADAPTER",
 	"CAP_PREVIEW_WIDTH",
 	"CAP_PLAYER_STAGE",
@@ -76,7 +74,6 @@ from_strings :: proc(values: map[string]string) -> Options {
 	out.ffprobe = clone_value(values, "CAP_FFPROBE")
 	out.encoder = clone_value(values, "CAP_ENCODER")
 	out.settings_path = clone_value(values, "CAP_SETTINGS_PATH")
-	out.scrub_decoder = clone_value(values, "CAP_SCRUB_DECODER")
 	out.export_bpp = number(values, "CAP_EXPORT_BPP", 0)
 	out.mf_adapter = int_number(values, "CAP_MF_ADAPTER", -1)
 	out.preview_width = int_number(values, "CAP_PREVIEW_WIDTH", 0)
@@ -99,7 +96,6 @@ destroy :: proc(opts: ^Options) {
 	delete(opts.ffprobe)
 	delete(opts.encoder)
 	delete(opts.settings_path)
-	delete(opts.scrub_decoder)
 	opts^ = {}
 }
 

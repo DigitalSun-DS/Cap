@@ -28,13 +28,6 @@ audio_align :: proc(samples: []i16, lead_frames: int, channels: int) -> (aligned
 	return samples, false
 }
 
-audio_start_ms :: proc(first_offset_ns: i64, pre_roll_ns: i64) -> f64 {
-	if first_offset_ns == 0 {
-		return 0
-	}
-	return f64(first_offset_ns - pre_roll_ns) / 1e6
-}
-
 mix_mic_system :: proc(
 	mic: []i16,
 	system_audio: []i16,

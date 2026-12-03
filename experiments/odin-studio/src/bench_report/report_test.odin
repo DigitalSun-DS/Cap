@@ -370,7 +370,7 @@ test_baseline_round_trip :: proc(t: ^testing.T) {
 	baseline := empty_baseline()
 	baseline.updated = "2026-11-30T00:00:00Z"
 	record := make_record("scrub", "bench")
-	record.env["CAP_SCRUB_DECODER"] = "mf"
+	record.env["CAP_FFMPEG"] = "ffmpeg"
 	add_metric(&record, "drag_p50_ms", 5.26, 5.1, 5.4, 3)
 	baseline.cases["scrub/bench"] = record
 
@@ -382,21 +382,21 @@ test_baseline_round_trip :: proc(t: ^testing.T) {
 	loaded_case, found := loaded.cases["scrub/bench"]
 	testing.expect(t, found, "the case survives the round trip")
 	testing.expect_value(t, loaded_case.runner, "bench")
-	testing.expect_value(t, loaded_case.env["CAP_SCRUB_DECODER"], "mf")
+	testing.expect_value(t, loaded_case.env["CAP_FFMPEG"], "ffmpeg")
 	testing.expect_value(t, loaded_case.metrics["drag_p50_ms"].median, 5.26)
 	testing.expect_value(t, loaded_case.metrics["drag_p50_ms"].count, 3)
 }
 
 @(test)
 test_v1_baseline_migrates :: proc(t: ^testing.T) {
-	data := `{"machine":"SAGER","updated":"2026-11-30T00:00:00Z","fixture":"C:\\x.mp4","fixture_sha256":"abc","build":"Release (bench target)","env":"CAP_SCRUB_DECODER=mf","tolerance_pct":30,"tail_tolerance_pct":60,"cases":{"scrub":{"drag_p50_ms":5.26,"requests":306}}}`
+	data := `{"machine":"SAGER","updated":"2026-11-30T00:00:00Z","fixture":"C:\\x.mp4","fixture_sha256":"abc","build":"Release (bench target)","env":"CAP_FFMPEG=ffmpeg","tolerance_pct":30,"tail_tolerance_pct":60,"cases":{"scrub":{"drag_p50_ms":5.26,"requests":306}}}`
 	baseline, err := load_baseline(transmute([]u8)data)
 	testing.expect_value(t, err, "")
 	record, found := baseline.cases["scrub/bench"]
 	testing.expect(t, found, "a v1 scrub case migrates to the bench runner")
 	testing.expect_value(t, record.runner, "bench")
 	testing.expect_value(t, record.machine, "SAGER")
-	testing.expect_value(t, record.env["CAP_SCRUB_DECODER"], "mf")
+	testing.expect_value(t, record.env["CAP_FFMPEG"], "ffmpeg")
 	testing.expect_value(t, record.metrics["drag_p50_ms"].median, 5.26)
 	testing.expect_value(t, record.metrics["drag_p50_ms"].min, 5.26)
 	testing.expect_value(t, record.metrics["drag_p50_ms"].count, 1)

@@ -346,7 +346,7 @@ test_write_json_records_the_row_identity :: proc(t: ^testing.T) {
 			base   = "scrub",
 			status = .Pass,
 			args   = "--bench-steps 40 --bench-step-frames 30 --open C:/media/sync.mp4",
-			env    = []string{"CAP_SCRUB_DECODER=ffmpeg", "CAP_TAG=left=right"},
+			env    = []string{"CAP_FFMPEG=ffmpeg", "CAP_TAG=left=right"},
 		},
 		{name = "decode", base = "decode", status = .Pass},
 	}
@@ -361,7 +361,7 @@ test_write_json_records_the_row_identity :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		strings.contains(text, "\"env\":{\"CAP_SCRUB_DECODER\":\"ffmpeg\",\"CAP_TAG\":\"left=right\"}"),
+		strings.contains(text, "\"env\":{\"CAP_FFMPEG\":\"ffmpeg\",\"CAP_TAG\":\"left=right\"}"),
 		"the env is a sorted object split at the first =",
 	)
 	testing.expect(t, strings.contains(text, "\"env\":{}"), "an empty env writes an empty object")

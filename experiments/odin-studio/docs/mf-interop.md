@@ -10,8 +10,8 @@
 >
 > Measured on the Intel UHD 630 and RTX 2060 (2026-12-01): the RGB32 sample is a
 > single-slice `B8G8R8X8_UNORM` texture with `RENDER_TARGET | SHADER_RESOURCE`,
-> not the NV12 DPB array the first evaluation assumed. An `open_nv12` reader was
-> probed too: its sample is a single-slice NV12 texture with
+> not the NV12 DPB array the first evaluation assumed. An NV12-output reader
+> variant was probed too: its sample is a single-slice NV12 texture with
 > `RENDER_TARGET` only, so `CreateShaderResourceView1` (plane or full) fails and
 > one GPU copy is the floor. MF recycles the RGB32 texture between samples, so
 > the player copies it into its own slot texture rather than queueing the

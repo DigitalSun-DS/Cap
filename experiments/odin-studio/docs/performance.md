@@ -134,9 +134,9 @@ The default backend is one warm `IMFSourceReader` per source:
 - output is `MFVideoFormat_RGB32` at the requested preview width, up to
   1280x720, scaled and converted by the video processor. The sample is a
   **single-slice** `B8G8R8X8_UNORM` texture with
-  `RENDER_TARGET | SHADER_RESOURCE`, not an NV12 DPB array; an `open_nv12`
-  reader was also measured and its NV12 texture has no `SHADER_RESOURCE`, so it
-  cannot be sampled directly;
+  `RENDER_TARGET | SHADER_RESOURCE`, not an NV12 DPB array; an NV12-output
+  reader variant was also measured and its NV12 texture has no `SHADER_RESOURCE`,
+  so it cannot be sampled directly;
 - the player (`read_next_into` / `read_frame_into`) runs `VideoProcessorBlt`
   from that sample into a caller-owned BGRA8 slot texture on the same device and
   samples it through BUI. No staging texture, `Map` or ARGB pack runs on the
@@ -180,7 +180,7 @@ before comparing numbers across the fixture change.
 | H.264 4:4:4 (`scrub-444`, `matrix/h264-444`) | reported unsupported; no preview/scrub decode (FFmpeg is a diagnostic only) |
 | H.264 4:2:2 (`matrix/h264-422`) | reported unsupported; no preview/scrub decode |
 | HEVC `hvc1`, 8-bit and 10-bit (`matrix/hevc8/10-hvc1`) | `RGB32 output type rejected: 0xc00d5212`; reported unsupported |
-| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is left to the FFmpeg decoder`; reported unsupported |
+| Rotated phone video (`matrix/rot90`, 90° display matrix) | `rotated video is not supported by the hardware decoder`; reported unsupported |
 | Anamorphic (`matrix/anamorphic`, SAR 4:3) | MF plays at 1080x540 |
 | Intel UHD 630 (`CAP_MF_ADAPTER=0`) | worst RMSE 2.24 %, PSNR 33.1 dB at 1280x720 |
 | NVIDIA RTX 2060 (`CAP_MF_ADAPTER=1`) | worst RMSE 1.39 %, PSNR 37.1 dB at 1280x720 |

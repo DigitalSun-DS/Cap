@@ -300,8 +300,8 @@ describes behaviour, caps and the design trade-offs behind them.
 
 `src/options` parses the `CAP_*` environment once at startup into one `Options`
 struct. `main` then configures each service once (`ffmpeg.configure`,
-`settings.configure`, `player_configure`, `decode_configure`,
-`mf.configure_adapter`, `diag_configure` and `export_job_configure`) instead of
+`settings.configure`, `player_configure`, `mf.configure_adapter`,
+`diag_configure` and `export_job_configure`) instead of
 reading environment variables at call sites. A value therefore has one parse
 site, one default and one test surface (`odin test src/options`); changing a
 `CAP_*` variable takes effect on the next start. `src/cli` holds the shared
@@ -469,7 +469,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
-| `scrub_source` | the MF/FFmpeg scrub cell and its `media.Source` adapters |
+| `scrub_source` | the MF scrub cell and its `media.Source` adapters |
 | `settings` | settings persistence and `CAP_SETTINGS_PATH` |
 | `suite` | `--run-suite`: row selection, child spawn, timeout, report and `--check-bench` planning |
 | `testargs` | test argument defaults and the gate list |

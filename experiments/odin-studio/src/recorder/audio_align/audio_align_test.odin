@@ -73,17 +73,6 @@ test_audio_lead_frames_zero_offset_is_zero :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_audio_start_ms_subtracts_pre_roll :: proc(t: ^testing.T) {
-	testing.expect_value(t, audio_start_ms(250_000_000, 50_000_000), 200.0)
-}
-
-@(test)
-test_audio_start_ms_zero_offset_is_zero :: proc(t: ^testing.T) {
-	testing.expect_value(t, audio_start_ms(0, 0), 0.0)
-	testing.expect_value(t, audio_start_ms(0, 50_000_000), 0.0)
-}
-
-@(test)
 test_mix_mic_system_averages_overlapping_frames :: proc(t: ^testing.T) {
 	mic := []i16{100}
 	system := []i16{1000, 2000, 3000, 4000}

@@ -151,9 +151,9 @@ decoding the requested frame into a BGRA8 texture on the shared D3D11 device.
 `src/scrub` caches those textures, and the overlay draws the pinned one through
 `BUI_PIXMAP_TEXTURE`; region seeks are bounded by GOP preroll and DXVA setup.
 There is no ARGB readback and no FFmpeg scrub fallback: a non-DXGI sample or a
-missing DXVA device is reported as unsupported. `CAP_SCRUB_DECODER=ffmpeg` is
-diagnostic-only and is reported, not obeyed. Frozen scrub, player and
-export measurements live in [`docs/performance.md`](docs/performance.md).
+missing DXVA device is reported as unsupported. Exact frames always use Media
+Foundation; no environment switch selects another decoder. Frozen scrub, player
+and export measurements live in [`docs/performance.md`](docs/performance.md).
 `--render-test` is the visual regression: it needs the app binary and a working
 D3D11 raster but no window, and its committed goldens are per machine and raster
 adapter; they cover layout, not playback. Export
@@ -299,7 +299,6 @@ Remove-Item Env:CAP_MF_ADAPTER
 .\.build\cap-studio.exe --audio-output "Speakers" --mic-device "Microphone"
 .\.build\cap-studio.exe --rate-test --open "C:\path\to\clip.mp4" --rate-speed 2
 .\.build\cap-studio.exe --scrub-benchmark --open "C:\path\to\clip.mp4" --bench-steps 30 --bench-step-frames 4
-$env:CAP_SCRUB_DECODER="ffmpeg"  # diagnostic only; exact frames stay on MF
 .\.build\cap-studio.exe --record-test --record-seconds 3 --system-audio
 .\.build\cap-studio.exe --system-audio-test
 $env:CAP_RECORD_ENCODER_STALL_MS="1000"  # one induced encoder stall
@@ -425,8 +424,7 @@ scrub checks always use `-Fixture`; `-CapProject` feeds the player/seek/A/V
 checks and the Cap import check, while export uses `-OpenProject` or
 `-Fixture`. `-SkipBuild` verifies the recorded build mode and that no `src`
 file is newer than the binary; it fails instead of silently testing a stale
-exe. The harness clears `CAP_SCRUB_DECODER` and `CAP_EXPORT_BPP` around the
-checks; the FFmpeg scrub run sets the former and `-ExportBpp` sets the latter.
+exe. The harness clears `CAP_EXPORT_BPP` around the checks; `-ExportBpp` sets it.
 Set `CAP_BUILD_DIR` to build into a per-agent directory instead of `.build`.
 
 BUI is a submodule pinned to tag `v0.6.0` and kept unmodified. The build copies
@@ -477,7 +475,7 @@ src/bui/bui.odin       hand-written Odin binding over BUI_kit.h (subset)
 src/thumbs/            background JPEG filmstrip for trim previews
 src/mf/                Media Foundation/DXVA reader; mf/format is the pure part
 src/scrub_bench/       benchmark regions, percentiles and the request-to-frame loop
-src/scrub_source/      MF/FFmpeg scrub cell and its media.Source adapters
+src/scrub_source/      MF scrub cell and its media.Source adapters
 src/recorder/          capture adapters and session; loop/, queue/, session_engine/,
                        session_state/, wav/, audio_align/ and pacing/ are the pure parts
 src/render.odin        offscreen raster capture and PNG I/O

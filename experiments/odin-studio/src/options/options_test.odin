@@ -81,7 +81,6 @@ test_destroy_releases_owned_strings :: proc(t: ^testing.T) {
 		"CAP_FFPROBE"       = "b",
 		"CAP_ENCODER"       = "c",
 		"CAP_SETTINGS_PATH" = "d",
-		"CAP_SCRUB_DECODER" = "e",
 	}
 	defer delete(values)
 
@@ -89,5 +88,7 @@ test_destroy_releases_owned_strings :: proc(t: ^testing.T) {
 	destroy(&opts)
 
 	testing.expect(t, opts.ffmpeg == "", "destroy clears the struct")
-	testing.expect(t, opts.scrub_decoder == "", "destroy clears every owned string")
+	testing.expect(t, opts.ffprobe == "", "destroy clears every owned string")
+	testing.expect(t, opts.encoder == "", "destroy clears every owned string")
+	testing.expect(t, opts.settings_path == "", "destroy clears every owned string")
 }
