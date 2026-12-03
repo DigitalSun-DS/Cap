@@ -935,9 +935,40 @@ with the same framing, layer order and audio as preview, inside the wall gate.
 Decision (2026-12-03): **GPU is a requirement.** Preview, scrub, the UI raster,
 export and capture run on hardware; there is no CPU/software fallback. A missing
 device, decoder or encoder is an actionable error. Export is performance-first:
-no software video renderer and no automatic software decode. Confirm whether
-"no software" also removes x264 from the product export path or leaves it as an
-explicit non-default diagnostic; the default is hardware encode.
+no software video renderer, no automatic software decode and no x264 in the
+product path. Audio decode/mix/encode and container muxing are the only CPU
+work; video pixels never leave the GPU. This supersedes the earlier "export may
+use software encoders" allowance in `AGENTS.md` for the product export path
+(thumbnails, probes and diagnostics may still use software); update that wording
+when Slice A starts.
+
+#### Floor (measured 2026-12-03)
+
+This development laptop is the minimum spec. Do not add fallbacks for anything
+with less capability.
+
+| Component | Floor |
+| --- | --- |
+| CPU | Intel Core i7-9750H, 6 C / 12 T, 2.6 GHz |
+| RAM | 32 GB |
+| iGPU | Intel UHD Graphics 630, driver 31.0.101.2115 |
+| dGPU | NVIDIA GeForce RTX 2060 6 GB (Turing), driver 591.74 |
+| OS | Windows 11, build 26300 |
+| Decode extensions | VP9 and AV1 extensions installed; **no HEVC extension** |
+
+Capability contract:
+
+- **Guaranteed source:** H.264 8-bit 4:2:0, hardware decoded.
+- **Guaranteed output:** MP4/MOV H.264 8-bit 4:2:0 + AAC at 1080p60, with a
+  fragmented-MP4/staging path for crash safety.
+- **Optional on the floor:** HEVC 8/10-bit encode through NVENC/QSV for smaller
+  files. HEVC **import** needs the Windows HEVC extension, which this floor
+  lacks, so HEVC import is not part of the contract.
+- **Unsupported at the floor:** AV1 decode/encode (Turing has neither; the
+  installed AV1 extension is a software decoder and is disallowed), VP9 encode,
+  ProRes, DNxHR, FFV1, alpha, true lossless, 4:4:4 and HDR.
+- A newer dGPU (Ada/RDNA3/Arc+) is above the floor and may add AV1; a machine
+  with only the UHD 630 is below the floor and gets an error, not a slower path.
 
 Goal: **one GPU renderer used by preview and export**, so an effect is
 implemented once and both contexts execute the same plan and shader. This is the
@@ -959,20 +990,80 @@ differences and keeps draft 3D as a separate lower-quality path. The common
 rule: one effect graph/engine, preview differs in resolution/sampling/proxy, and
 a split executor is temporary and labelled.
 
-Architecture:
+#### Pipeline and adapters
+
+```text
+Preview: decode -> render core (RGBA) -> BUI presents one textured quad
+Export : decode -> render core (RGBA) -> GPU RGB->NV12/P010
+         -> hardware encoder -> MF SinkWriter MP4/fMP4 + AAC
+         (audio decode/mix/encode and mux run on the CPU)
+```
+
+- **Export pins one adapter end to end.** Decode, composition, color conversion
+  and encode all run on the discrete GPU (the RTX 2060 here). There is no
+  cross-adapter texture sharing and no copy back to the iGPU. The export helper
+  selects the adapter with the required hardware encoder/decoder and fails if
+  there is none.
+- **Preview defaults to the adapter that owns the display swapchain** (the UHD
+  630 on this Optimus laptop), so presentation stays zero-copy. It renders the
+  same plan with the same HLSL compiled for that adapter.
+- **Preview/editor GPU is user-selectable (future).** Add a setting with `Auto`
+  (display adapter), integrated and discrete choices. Heavy effect-layered
+  projects may be faster on the dGPU; when the display is on the iGPU that
+  choice costs a cross-adapter presentation copy, and on a laptop with a MUX
+  switch both can run on the dGPU with no copy. Changing the adapter recreates
+  the D3D11 device, BUI host device, texture/PSO caches, decoders and pool, so
+  do it at project open or restart, never mid-playback. This choice affects
+  preview only; export still uses the best encoder adapter.
+- **Effects composite in RGBA in both contexts.** The RGB→NV12/P010 conversion
+  is an export-only output stage with one color module (BT.709 matrix/range,
+  chroma siting) and its own tests. This is what keeps preview and export
+  effects identical while the encoder wants YUV.
+- The render core is the only place that draws a frame; hosts choose adapter,
+  resolution and destination. No effect math in `player.odin`,
+  `src/composite` or `src/export`.
+
+#### Encoder, mux and audio
+
+- **MF SinkWriter is the default** for the floor: MP4/fMP4 + AAC, a DXGI device
+  manager and D3D11 surface buffers, feeding a verified vendor hardware encoder
+  MFT (NVENC here). The spike must assert the MFT is the hardware encoder, not
+  the Microsoft software H.264 MFT.
+- **FFmpeg libav with D3D11 frames** is the fallback only if MKV/WebM/Opus
+  becomes a requirement. The FFmpeg CLI cannot take our textures zero-copy and
+  is not the export video path.
+- **x264 is removed from the product.** Keep it, if at all, as a developer
+  benchmark/reference outside the product.
+- **Audio is the only CPU exception:** decode, resample, speed (`atempo`), gain,
+  delay, mix, AAC encode and container mux. The existing FFmpeg audio chain can
+  produce mixed PCM; MF encodes AAC and muxes it. Audio is small, so the CPU
+  cost is irrelevant.
+
+#### Formats at the floor
+
+| Output | Status |
+| --- | --- |
+| MP4/MOV H.264 8-bit + AAC | Guaranteed |
+| Fragmented MP4 H.264 + AAC | Guaranteed (crash-safe staging) |
+| MP4 HEVC 8/10-bit encode | Optional preset; NVENC/QSV support it |
+| MKV H.264/HEVC | Video hardware; mux via FFmpeg if needed |
+| AV1 | Not on the floor (Turing); optional on newer dGPUs |
+| VP9 / WebM | No hardware VP9 encode |
+| ProRes / DNxHR / FFV1 / alpha / lossless | No |
+| HDR (HEVC/AV1 10-bit) | Not a floor guarantee; separate slice |
+
+#### Architecture
 
 - `scene` stays pure and returns the semantic plan for an output time: layer
   order, output→source mapping, zoom/camera/transition parameters.
 - `src/effect` owns effect ids/versions and normalized parameter schemas.
-- `src/render` is the D3D11 render core: device, HLSL shader library, render
-  graph, pass vocabulary (draw, crop/scale, opacity, blend), texture pool, PSO
-  cache, color management, and a single-frame `render_frame`.
+- `src/render` is the D3D11 render core: device/adapter selection, HLSL shader
+  library (SM5.0, no vendor intrinsics), render graph, pass vocabulary (draw,
+  crop/scale, opacity, blend), texture pool sized for the 6 GB floor, PSO cache,
+  color management, and a single-frame `render_frame`.
 - Preview host renders the composed texture at viewport size and presents it as
   one BUI quad. Export host renders at project size offscreen, steps time
   deterministically, feeds a hardware encoder, and muxes audio.
-- The render core is the only place that draws a frame; hosts choose resolution
-  and destination. No effect math in `player.odin`, `src/composite` or
-  `src/export`.
 
 Transitional: the FFmpeg video filter graph and `src/export/zoom.odin` chunker
 stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
@@ -984,20 +1075,24 @@ path and wall times are measured.
 
 Slices:
 
-- **A — encode spike (risk first).** Offscreen D3D11 render → hardware encoder →
-  mux; measure 1080p and 4K with a zero-copy texture handoff. Choose Media
-  Foundation SinkWriter vs FFmpeg D3D11 frames vs a vendor encoder. Fail without
-  a hardware encoder. Record the measured path in `docs/performance.md`.
-- **B — `src/render` core.** Device/adapter selection, shader compilation and
-  cache, pass graph, texture pool, color pipeline,
-  `render_frame(plan, time, width, height)`. Tier-0 graph tests plus offscreen
-  320×180 golden frames. No window required.
-- **C — preview host.** Render the composed texture, present one quad through
-  BUI, retire the per-layer draw/zoom duplication in `player.odin`/`composite`;
-  keep playback, scrub and audio-mastered timing. `player*` rows stay green.
-- **D — export host.** Deterministic frame stepping, offscreen target, hardware
-  encode, audio mux, staging/cancel/progress; one small full-export row and a
-  preview/export parity row.
+- **A — encode spike (risk first).** Export helper on the RTX 2060: MF/DXVA
+  decode → D3D11 render → GPU NV12 → MF SinkWriter + NVENC → MP4/fMP4 + AAC.
+  Compare FFmpeg libav D3D11 frames. Measure 1080p60 and 4K with effects, zero
+  CPU video readback, the selected hardware MFT, wall/CPU/GPU time and VRAM.
+  Include an H.264 encode/decode round trip and a negative test for HEVC import
+  without the extension. Record the measured path in `docs/performance.md`.
+- **B — `src/render` core.** Device/adapter selection (per-adapter shader
+  compile), shader compilation and cache, pass graph, texture pool, color
+  pipeline, `render_frame(plan, time, width, height)`. Tier-0 graph tests plus
+  offscreen 320×180 golden frames. No window required.
+- **C — preview host and preview GPU setting.** Render the composed texture,
+  present one quad through BUI, retire the per-layer draw/zoom duplication in
+  `player.odin`/`composite`; keep playback, scrub and audio-mastered timing.
+  Add the `Auto`/integrated/discrete preview-GPU setting with a device rebuild
+  on open/restart; default `Auto`. `player*` rows stay green.
+- **D — export host.** Separate process, dGPU pinned, deterministic frame
+  stepping, offscreen target, hardware encode, audio mux, staging/cancel/
+  progress; one small full-export row and a preview/export parity row.
 - **E — migrate zoom.** `scene` zoom becomes a render-core crop/scale effect;
   delete the FFmpeg chunker and video filter graph; keep the `export-zoom`
   content truth. Add a **Render frame at output quality** action that runs the
@@ -1012,29 +1107,34 @@ Testing for fast iterations:
 - New GPU offscreen tier (no window): tiny frames, golden images, fail if no
   adapter, serialized like the benchmarks. `--render-frame` renders one frame
   from a project without a full export.
-- Parity: render the same plan/time/resolution/sample count through the preview
-  and export hosts and compare; that is the anti-drift gate.
-- Acceptance: a few short full exports on a GPU runner for wall time, audio and
-  container; not the inner loop.
+- Run the effect/parity rows on both floor adapters (UHD 630 and RTX 2060) with
+  per-adapter/driver goldens and tolerance; the preview-GPU setting row verifies
+  the device rebuild and, where applicable, the presentation copy.
+- Codec matrix: H.264 required; HEVC encode optional; HEVC import without the
+  extension and AV1 at the floor are negative tests that must error, not fall
+  back. No software decode, no x264.
 - Record adapter/driver with the goldens; no skips on GPU rows
-  (`--deny-skips`). GPU tests run on a machine with an adapter; a CPU-only
-  machine fails the row with a clear error rather than skipping.
+  (`--deny-skips`). A machine below the floor fails the row with a clear error
+  rather than skipping.
+- Acceptance: a few short full exports on the floor machine for wall time,
+  audio and container; not the inner loop.
 
 Open decisions for the next session:
 
-- Encoder/mux: Media Foundation SinkWriter vs FFmpeg hardware frames vs a vendor
-  encoder; how much FFmpeg remains for probe, thumbnails, audio and diagnostics.
-- Whether x264 remains an explicit export option or is removed with the software
-  path.
-- Export as a separate process (isolation, own device/decoders, MRQ-style) vs an
-  in-process worker sharing the preview device.
-- Audio/mux ownership if video leaves the FFmpeg filter graph (MF SinkWriter for
-  both, or FFmpeg for audio/mux only).
+- Default preview-adapter policy: `Auto` vs prefer the dGPU when effects are
+  present; whether to expose the setting immediately or after Slice F.
+- Whether changing the preview GPU can be live or only on project open/restart
+  (current plan: open/restart).
+- MF SinkWriter vs FFmpeg libav confirmation after the Slice A measurements;
+  MF is the default while MP4/AAC is the only required container.
+- Whether HEVC import is worth requiring the Windows extension, or stays out of
+  the contract until the extension is universal.
+- 4K guarantee after the spike; 1080p60 is the floor gate until measured.
 
 Done when a shader effect is implemented once and appears identically in preview
-and export at the same resolution/sample count, the inner loop renders one frame
-in well under a second, and no CPU/software video path remains in preview or
-export.
+and export at the same resolution/sample count, the preview GPU can be chosen
+and rebuilt safely, the inner loop renders one frame in well under a second, and
+no CPU/software video path remains in preview or export.
 
 ### 5. Capture polish
 
