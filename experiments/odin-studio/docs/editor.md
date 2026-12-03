@@ -12,7 +12,10 @@ zoom-region actions) above a custom-raster timeline: a ruler band with alignment
 guides and the playhead handle, a zoom lane, then one row per track, all the
 same height. Icons come from the Lucide set in `assets/icons` (embedded with
 `#load`, decoded and tinted once per theme in `src/ui_icons.odin`); every icon
-button has a tooltip, and layout constants live in `src/ui_style.odin`.
+button has a tooltip, and layout constants live in `src/ui_style.odin`. Each
+icon imbuf asks BUI for a texture of its own (`BK_imbuf_set_stream`, the
+`patches/bui` delta) instead of sharing the image atlas with preview and scrub
+frames, so an atlas reset cannot leave the UI showing another image's pixels.
 
 ## Model
 

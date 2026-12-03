@@ -462,7 +462,11 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 The BUI host-device and external-texture delta is not a package: it is the
 tracked patch set in `patches/bui`, applied by `build.ps1` to a throwaway
 worktree. `vendor/bui` stays a clean submodule, and the lib key includes the
-patch hash.
+patch hash. A second patch adds `BK_imbuf_set_stream`: a small UI image (the
+Lucide icons) asks for a texture of its own instead of BUI's shared image atlas,
+which large preview/scrub images can reset. This keeps toolbar, track-header and
+zoom-lane icons stable across theme rebuilds and atlas churn; the custom draws
+set `BuiPixmap.stream` directly.
 
 `src/build_config.odin` defines `SUITE_ENABLED :: #config(SUITE, false)` and the
 suite code is gated on it: a plain `build.ps1 -NoRun` build has no

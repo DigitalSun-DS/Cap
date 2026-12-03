@@ -23,6 +23,13 @@ draws nothing); a GL host would need the same wrap path in `gpu_gl.c`. A future
 Direct3D 12 implementation can fill the two new `BuiGpuOps` entries
 (`tex_wrap`, `native_device`).
 
+`0002-imbuf-stream.patch` adds `BK_imbuf_set_stream(ib, stream)`: a small image
+keeps a GPU texture of its own instead of sharing BUI's RGBA image atlas, which
+large preview/scrub images can reset. It also raises `BUI_GPU_BIG_MAX` from 32
+to 128 so a screen of icon textures plus the player and scrub streams fit. The
+app uses it for every Lucide icon (see `src/ui_icons.odin`), which keeps icons
+stable across theme rebuilds and atlas churn.
+
 The app uses it from `src/player.odin`: MF/DXVA decodes into an array slice,
 `VideoProcessorBlt` converts that slice into a BGRA8 slot texture on the shared
 device, and the player's BUI node samples the slot texture. The

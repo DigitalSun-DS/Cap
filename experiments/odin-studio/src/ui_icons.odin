@@ -13,6 +13,7 @@ Icon_Binding :: struct {
 }
 
 icon_imbufs: [Icon]^bui.BKImBuf
+icon_retired: [Icon]^bui.BKImBuf
 icon_pixmaps: [Icon]bui.BuiPixmap
 icon_bindings: [dynamic]Icon_Binding
 icon_key_generation: u64
@@ -24,6 +25,10 @@ icon_cache_free :: proc() {
 		if icon_imbufs[icon] != nil {
 			bui.BK_imbuf_free(icon_imbufs[icon])
 			icon_imbufs[icon] = nil
+		}
+		if icon_retired[icon] != nil {
+			bui.BK_imbuf_free(icon_retired[icon])
+			icon_retired[icon] = nil
 		}
 		icon_pixmaps[icon] = {}
 	}
@@ -71,6 +76,7 @@ icon_build_into :: proc(imbufs: ^[Icon]^bui.BKImBuf, pixmaps: ^[Icon]bui.BuiPixm
 			continue
 		}
 		key := ICON_KEY_BASE + (icon_key_generation << 16) + u64(icon)
+		bui.BK_imbuf_set_stream(tinted, key)
 		imbufs[icon] = tinted
 		width, height: c.int
 		bui.BK_imbuf_size(tinted, &width, &height)
@@ -80,6 +86,7 @@ icon_build_into :: proc(imbufs: ^[Icon]^bui.BKImBuf, pixmaps: ^[Icon]bui.BuiPixm
 			h      = height,
 			key    = key,
 			format = bui.BUI_PIXMAP_ARGB,
+			stream = key,
 		}
 	}
 }
@@ -106,12 +113,15 @@ icon_cache_rebuild :: proc() {
 	icon_pixmaps = new_pixmaps
 	icon_cache_ready = true
 	icon_reapply_all()
+	// Keep the previous generation one rebuild longer: BUI can still read it in
+	// the frame that processed the theme change.
 	for index in 0 ..< len(ICON_SVGS) {
 		icon := Icon(index)
-		if old_imbufs[icon] != nil {
-			bui.BK_imbuf_free(old_imbufs[icon])
+		if icon_retired[icon] != nil {
+			bui.BK_imbuf_free(icon_retired[icon])
 		}
 	}
+	icon_retired = old_imbufs
 }
 
 icon_imbuf :: proc(icon: Icon) -> ^bui.BKImBuf {

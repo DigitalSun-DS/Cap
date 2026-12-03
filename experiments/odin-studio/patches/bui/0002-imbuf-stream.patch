@@ -1,0 +1,47 @@
+diff --git a/gpu/intern/gpu_device.h b/gpu/intern/gpu_device.h
+index 04b27943..ecf92a14 100644
+--- a/gpu/intern/gpu_device.h
++++ b/gpu/intern/gpu_device.h
+@@ -134,7 +134,7 @@ typedef struct BuiGpuBatch {
+ } BuiGpuBatch;
+ 
+ /* An image too big for the atlas, or a video frame, in a texture of its own. */
+-#define BUI_GPU_BIG_MAX 32
++#define BUI_GPU_BIG_MAX 128
+ typedef struct BuiGpuBig {
+   uint64_t key, base; /* 0 = empty */
+   int w, h;
+diff --git a/kit/include/BUI_kit.h b/kit/include/BUI_kit.h
+index ce65ae1f..330564d8 100644
+--- a/kit/include/BUI_kit.h
++++ b/kit/include/BUI_kit.h
+@@ -497,6 +497,11 @@ BKImBuf *BK_imbuf_load(const char *path, int max_w, int max_h);
+ BKImBuf *BK_imbuf_from_rgba(const unsigned char *rgba, int w, int h, int stride); /* straight RGBA */
+ BKImBuf *BK_imbuf_from_argb(const uint32_t *argb, int w, int h); /* premultiplied */
+ void BK_imbuf_free(BKImBuf *ib);
++/* Marks `ib` as one stream: GPU renderers keep a texture of its own instead of
++ * the shared atlas, updated in place when the pixels change. `stream` names it
++ * and must be nonzero (BUI_image_forget(stream) frees it); 0 returns to the
++ * atlas. */
++void BK_imbuf_set_stream(BKImBuf *ib, uint64_t stream);
+ int BK_imbuf_size(const BKImBuf *ib, int *r_w, int *r_h); /* returns the frame count */
+ int BK_imbuf_format(const BKImBuf *ib);
+ const uint32_t *BK_imbuf_pixels(const BKImBuf *ib, int frame); /* premultiplied 0xAARRGGBB */
+diff --git a/kit/intern/image/imbuf.c b/kit/intern/image/imbuf.c
+index c4344ae6..b7516bb9 100644
+--- a/kit/intern/image/imbuf.c
++++ b/kit/intern/image/imbuf.c
+@@ -111,6 +111,13 @@ void BK_imbuf_free(BKImBuf *ib)
+   MEM_freeN(ib); /* one block (MEM_freeN(NULL) is a no-op) */
+ }
+ 
++void BK_imbuf_set_stream(BKImBuf *ib, uint64_t stream)
++{
++  if (ib) {
++    ib->stream = stream;
++  }
++}
++
+ /** \} */
+ 
+ /* -------------------------------------------------------------------- */

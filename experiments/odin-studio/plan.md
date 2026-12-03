@@ -912,7 +912,9 @@ playable file, and the record row has a committed gate.
   row, ruler band, 16–38 px rows); track headers with type, eye/lock/volume icons
   and gain; a single grouped icon toolbar; file and track actions in the app bar;
   a full-height capture sidebar; Lucide icons under `assets/icons` embedded with
-  `#load` and tinted per theme in `src/ui_icons.odin`; shared constants in
+  `#load` and tinted per theme in `src/ui_icons.odin`; each icon imbuf keeps its
+  own GPU texture (`BK_imbuf_set_stream`, patch 0002) so a preview/scrub atlas
+  reset cannot corrupt the UI; shared constants in
   `src/ui_style.odin`; render goldens regenerated. Validation: tier 0 (812
   tests), `render` 0 % delta on all five scenes, `shot` cpu 3.328 s (−20.5 %) and
   p95 78.6 ms (−17.0 %), `player` cpu 1.016 s (−38.7 %), 59.43 fps, 0 drops.
