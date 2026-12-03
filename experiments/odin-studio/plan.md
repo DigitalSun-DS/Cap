@@ -114,7 +114,9 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4 zoom export.** Item 1.6 is done: Slice C moved the document
+- **Next: item 4.5 GPU render core.** Item 4 zoom export is done; the FFmpeg
+  video graph is now transitional and item 4.5 replaces it with one GPU renderer
+  for preview and export. Item 1.6 is done: Slice C moved the document
   state and every document edit into `src/editor_document`, so the tier-0
   sequence and the BUI-linked rows share one orchestration. Slice B added the
   tick plan's resolved clip span and the pure area-selection geometry; Slice D
@@ -928,6 +930,112 @@ them on an active desktop.
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.
 
+### 4.5 GPU render core and one video pipeline (next)
+
+Decision (2026-12-03): **GPU is a requirement.** Preview, scrub, the UI raster,
+export and capture run on hardware; there is no CPU/software fallback. A missing
+device, decoder or encoder is an actionable error. Export is performance-first:
+no software video renderer and no automatic software decode. Confirm whether
+"no software" also removes x264 from the product export path or leaves it as an
+explicit non-default diagnostic; the default is hardware encode.
+
+Goal: **one GPU renderer used by preview and export**, so an effect is
+implemented once and both contexts execute the same plan and shader. This is the
+OBS/Resolve/Nuke model: preview and output differ in resolution, sample count
+and destination, never in effect identity. The lesson from the 2026-12 research
+is that a permanent pair of effect implementations always drifts, and the tools
+that avoid it run one graph/engine in two contexts.
+
+Evidence (2026-12-03): OBS renders one output texture and both the preview and
+the encoder consume it; Resolve/Fusion processes one GPU node graph and uses
+proxies/optimized media/cache only to speed up preview; Nuke's viewer proxy and
+downrez are display-only over the same graph; Unreal renders the same sequence
+through the viewport and Movie Render Queue with more samples offline (and a
+different path tracer only as an explicit engine choice); Blender's EEVEE is
+GPU-only with no CPU engine, and its GPU compositor started viewport-only before
+becoming a selectable final-render device, with unsupported nodes labelled
+during the transition; After Effects documents small GPU/CPU precision
+differences and keeps draft 3D as a separate lower-quality path. The common
+rule: one effect graph/engine, preview differs in resolution/sampling/proxy, and
+a split executor is temporary and labelled.
+
+Architecture:
+
+- `scene` stays pure and returns the semantic plan for an output time: layer
+  order, output→source mapping, zoom/camera/transition parameters.
+- `src/effect` owns effect ids/versions and normalized parameter schemas.
+- `src/render` is the D3D11 render core: device, HLSL shader library, render
+  graph, pass vocabulary (draw, crop/scale, opacity, blend), texture pool, PSO
+  cache, color management, and a single-frame `render_frame`.
+- Preview host renders the composed texture at viewport size and presents it as
+  one BUI quad. Export host renders at project size offscreen, steps time
+  deterministically, feeds a hardware encoder, and muxes audio.
+- The render core is the only place that draws a frame; hosts choose resolution
+  and destination. No effect math in `player.odin`, `src/composite` or
+  `src/export`.
+
+Transitional: the FFmpeg video filter graph and `src/export/zoom.odin` chunker
+stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
+mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
+survive.
+
+Next session starts at **Slice A**; do not build Slice B until the encode/mux
+path and wall times are measured.
+
+Slices:
+
+- **A — encode spike (risk first).** Offscreen D3D11 render → hardware encoder →
+  mux; measure 1080p and 4K with a zero-copy texture handoff. Choose Media
+  Foundation SinkWriter vs FFmpeg D3D11 frames vs a vendor encoder. Fail without
+  a hardware encoder. Record the measured path in `docs/performance.md`.
+- **B — `src/render` core.** Device/adapter selection, shader compilation and
+  cache, pass graph, texture pool, color pipeline,
+  `render_frame(plan, time, width, height)`. Tier-0 graph tests plus offscreen
+  320×180 golden frames. No window required.
+- **C — preview host.** Render the composed texture, present one quad through
+  BUI, retire the per-layer draw/zoom duplication in `player.odin`/`composite`;
+  keep playback, scrub and audio-mastered timing. `player*` rows stay green.
+- **D — export host.** Deterministic frame stepping, offscreen target, hardware
+  encode, audio mux, staging/cancel/progress; one small full-export row and a
+  preview/export parity row.
+- **E — migrate zoom.** `scene` zoom becomes a render-core crop/scale effect;
+  delete the FFmpeg chunker and video filter graph; keep the `export-zoom`
+  content truth. Add a **Render frame at output quality** action that runs the
+  export host on the current frame.
+- **F — shader effects.** Versioned effect library, capability matrix,
+  transitions and camera on the same primitives. An effect unsupported by the
+  core is a plan error, never a silent CPU path.
+
+Testing for fast iterations:
+
+- Tier 0: pure `scene`/`effect` plan, parameter packing, graph shape, audio.
+- New GPU offscreen tier (no window): tiny frames, golden images, fail if no
+  adapter, serialized like the benchmarks. `--render-frame` renders one frame
+  from a project without a full export.
+- Parity: render the same plan/time/resolution/sample count through the preview
+  and export hosts and compare; that is the anti-drift gate.
+- Acceptance: a few short full exports on a GPU runner for wall time, audio and
+  container; not the inner loop.
+- Record adapter/driver with the goldens; no skips on GPU rows
+  (`--deny-skips`). GPU tests run on a machine with an adapter; a CPU-only
+  machine fails the row with a clear error rather than skipping.
+
+Open decisions for the next session:
+
+- Encoder/mux: Media Foundation SinkWriter vs FFmpeg hardware frames vs a vendor
+  encoder; how much FFmpeg remains for probe, thumbnails, audio and diagnostics.
+- Whether x264 remains an explicit export option or is removed with the software
+  path.
+- Export as a separate process (isolation, own device/decoders, MRQ-style) vs an
+  in-process worker sharing the preview device.
+- Audio/mux ownership if video leaves the FFmpeg filter graph (MF SinkWriter for
+  both, or FFmpeg for audio/mux only).
+
+Done when a shader effect is implemented once and appears identically in preview
+and export at the same resolution/sample count, the inner loop renders one frame
+in well under a second, and no CPU/software video path remains in preview or
+export.
+
 ### 5. Capture polish
 
 - Done: capture is hardware-only. `encoder_pick_capture` accepts NVENC, Quick
@@ -1018,8 +1126,11 @@ projects have a migration path into the v2 `.capodin.json` schema.
   pool and a compositor without regressing the single-track scrub path.
 - **Cursor data.** Capture burns the cursor in; zoom needs timestamped cursor
   events carried through edits. That capture slice is a prerequisite.
-- **Export architecture.** Keep the FFmpeg fast path; decide effects with a
-  measured prototype, not by assumption.
+- **Export architecture (superseded 2026-12-03).** Item 4.5 moves video
+  compositing and effects to one GPU render core; the FFmpeg video filter graph
+  is transitional and keeps its fast path until Slice E. The risks are the
+  zero-copy texture→hardware-encoder handoff and GPU CI availability; spike
+  Slice A before committing. There is no CPU/software fallback.
 
 ## Commands
 
