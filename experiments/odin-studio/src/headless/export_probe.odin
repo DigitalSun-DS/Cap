@@ -103,7 +103,7 @@ audio_rms_db :: proc(path: string) -> (db: f64, seconds: f64, ok: bool) {
 export_truth :: proc(
 	timeline: ^model.Timeline,
 	output: string,
-	width, height: int,
+	width, height, fps: int,
 ) -> (truth: Export_Truth, ok: bool) {
 	if width < 2 || height < 2 {
 		return {}, false
@@ -113,11 +113,34 @@ export_truth :: proc(
 		return {}, false
 	}
 
+	plan: export.Render_Plan
+	has_plan := false
+	if len(timeline.zoom_regions) > 0 {
+		plan, has_plan = export.plan_build(timeline)
+	}
+	defer if has_plan {
+		export.plan_destroy(&plan)
+	}
+	zoom_chunks: [dynamic]export.Zoom_Chunk
+	if has_plan && fps > 0 {
+		zoom_chunks, _ = export.build_zoom_chunks(
+			timeline,
+			plan.program_track,
+			plan.total_duration,
+			width,
+			height,
+			fps,
+		)
+	}
+	defer delete(zoom_chunks)
+
 	pixels := width * height
 	output_frame := make([]u32, pixels)
 	defer delete(output_frame)
 	source_frame := make([]u32, pixels)
 	defer delete(source_frame)
+	truth_frame := make([]u32, pixels)
+	defer delete(truth_frame)
 	first := make([]u32, pixels)
 	defer delete(first)
 	last := make([]u32, pixels)
@@ -164,7 +187,32 @@ export_truth :: proc(
 			)
 			return {}, false
 		}
-		truth.rmse = max(truth.rmse, ppm.argb_rmse(output_frame, source_frame))
+		crop: [4]int
+		if len(zoom_chunks) > 0 && fps > 0 {
+			// Match the chunk the export actually rendered: it holds one crop
+			// for the whole span, so sample at that span rather than the exact
+			// spring time (which the 15 Hz chunk has not reached yet).
+			frame_index := clamp(int(math.floor(at * f64(fps))), 0, int(math.round(total * f64(fps))) - 1)
+			for chunk in zoom_chunks {
+				end := chunk.end_frame
+				if end < 0 {
+					end = frame_index + 1
+				}
+				if frame_index >= chunk.start_frame && frame_index < end {
+					crop = chunk.crop
+					break
+				}
+			}
+		}
+		if crop[2] > 0 &&
+		   ppm.argb_resample_crop(truth_frame, source_frame, width, height, crop) {
+			truth.rmse = max(
+				truth.rmse,
+				ppm.argb_rmse_blocks(output_frame, truth_frame, width, height, 8),
+			)
+		} else {
+			truth.rmse = max(truth.rmse, ppm.argb_rmse(output_frame, source_frame))
+		}
 	}
 
 	truth.boundary = ppm.argb_rmse(first, last)

@@ -143,6 +143,81 @@ argb_mean :: proc(pixels: []u32) -> Argb_Mean {
 	return mean
 }
 
+// Nearest-neighbour crop and scale, used by the export truth to reproduce a
+// zoomed frame from its source. The export itself scales with FFmpeg; only
+// framing is compared.
+argb_resample_crop :: proc(
+	dst, src: []u32,
+	width, height: int,
+	crop: [4]int,
+) -> bool {
+	if width <= 0 || height <= 0 || crop[2] <= 0 || crop[3] <= 0 {
+		return false
+	}
+	pixels := width * height
+	if len(dst) < pixels || len(src) < pixels {
+		return false
+	}
+	x0 := clamp(crop[0], 0, width - 1)
+	y0 := clamp(crop[1], 0, height - 1)
+	cw := min(crop[2], width - x0)
+	ch := min(crop[3], height - y0)
+	if cw <= 0 || ch <= 0 {
+		return false
+	}
+	for y in 0 ..< height {
+		sy := y0 + y * ch / height
+		for x in 0 ..< width {
+			sx := x0 + x * cw / width
+			dst[y * width + x] = src[sy * width + sx]
+		}
+	}
+	return true
+}
+
+// Block means absorb a resampling difference while still catching a shifted
+// crop: a wrong framing moves edges across whole blocks.
+argb_rmse_blocks :: proc(a, b: []u32, width, height, block: int) -> f64 {
+	count := min(len(a), len(b))
+	if count == 0 || width <= 0 || height <= 0 || count < width * height {
+		return 1
+	}
+	size := max(block, 1)
+	sum: f64
+	blocks := 0
+	for by := 0; by < height; by += size {
+		rows := min(size, height - by)
+		for bx := 0; bx < width; bx += size {
+			cols := min(size, width - bx)
+			ar, ag, ab: f64
+			br, bg, bb: f64
+			for y in by ..< by + rows {
+				for x in bx ..< bx + cols {
+					index := y * width + x
+					left := a[index]
+					right := b[index]
+					ar += f64((left >> 16) & 0xFF)
+					ag += f64((left >> 8) & 0xFF)
+					ab += f64(left & 0xFF)
+					br += f64((right >> 16) & 0xFF)
+					bg += f64((right >> 8) & 0xFF)
+					bb += f64(right & 0xFF)
+				}
+			}
+			pixels := f64(rows * cols)
+			dr := (ar - br) / pixels
+			dg := (ag - bg) / pixels
+			db := (ab - bb) / pixels
+			sum += dr * dr + dg * dg + db * db
+			blocks += 1
+		}
+	}
+	if blocks == 0 {
+		return 1
+	}
+	return math.sqrt(sum / (f64(blocks) * 3.0)) / 255.0
+}
+
 argb_rmse :: proc(a, b: []u32) -> f64 {
 	count := min(len(a), len(b))
 	if count == 0 {

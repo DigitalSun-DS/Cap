@@ -341,6 +341,14 @@ test_export_fixture_rows_register_their_sources_and_gates :: proc(t: ^testing.T)
 	testing.expect(t, strings.contains(cover_config.gates, "dropped_layers>=1"), "export-cover requires a dropped layer")
 	testing.expect(t, strings.contains(cover_config.gates, "media_tracks>=3"), "export-cover gates the three visible media tracks")
 	testing.expect(t, strings.contains(cover_config.gates, "program_track=0"), "export-cover keeps the first media track as program")
+
+	zoom, zoom_known := test_spec_by_name("export-zoom")
+	testing.expect(t, zoom_known, "export-zoom has a registry row")
+	testing.expect_value(t, zoom.source, Test_Source.Multi_Track_Project)
+	zoom_config, zoom_config_known := config_for("export-zoom")
+	testing.expect(t, zoom_config_known, "export-zoom has a config row")
+	testing.expect(t, strings.contains(zoom_config.gates, "zoom_chunks>=1"), "export-zoom requires a crop span")
+	testing.expect(t, strings.contains(zoom_config.gates, "zoom_src_min=0.3"), "export-zoom gates the zoomed crop area")
 }
 
 @(test)

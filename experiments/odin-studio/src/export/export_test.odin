@@ -4,6 +4,7 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 
+import "../cursor"
 import "../model"
 import "../scene"
 
@@ -20,9 +21,12 @@ test_graph_at :: proc(t: ^testing.T, timeline: ^model.Timeline, fps: int) -> str
 	testing.expect(t, ok, "the timeline builds an export plan")
 	defer plan_destroy(&plan)
 
+	zoom, _ := build_zoom_chunks(timeline, plan.program_track, plan.total_duration, 1920, 1080, fps)
+	defer delete(zoom)
+
 	builder := strings.builder_make()
 	defer strings.builder_destroy(&builder)
-	write_filter_graph(&builder, &plan, timeline.sources[:], 1920, 1080, fps)
+	write_filter_graph(&builder, &plan, timeline.sources[:], zoom[:], 1920, 1080, fps)
 	return strings.clone(strings.to_string(builder))
 }
 
@@ -580,4 +584,323 @@ test_filter_graph_mixes_audio_tracks :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(graph, "[aout][m0][m1]amix=inputs=3"), "the program audio and both clips are mixed")
 	testing.expect(t, strings.contains(graph, ":normalize=0"), "the mix keeps absolute gains")
 	testing.expect(t, strings.contains(graph, "atrim=0:4.000000[aoutmix]"), "the mix is clamped to the output duration")
+}
+
+@(test)
+test_zoom_crop_rect_is_even_and_inside_the_frame :: proc(t: ^testing.T) {
+	identity := zoom_crop_rect(scene.Zoom_View{scale = 1, viewport = {width = 1, height = 1}}, 1920, 1080)
+	testing.expect_value(t, identity, [4]int{})
+
+	centred := zoom_crop_rect(
+		scene.Zoom_View{scale = 2, viewport = {x = 0.1, y = 0.2, width = 0.5, height = 0.5}},
+		1920,
+		1080,
+	)
+	testing.expect_value(t, centred, [4]int{192, 216, 960, 540})
+
+	odd := zoom_crop_rect(
+		scene.Zoom_View{scale = 3, viewport = {x = 0.11, y = 0.13, width = 0.333, height = 0.333}},
+		1920,
+		1080,
+	)
+	testing.expect(t, odd[2] % 2 == 0, "the crop width is even")
+	testing.expect(t, odd[3] % 2 == 0, "the crop height is even")
+	testing.expect(t, odd[0] >= 0 && odd[0] + odd[2] <= 1920, "the crop stays inside the width")
+	testing.expect(t, odd[1] >= 0 && odd[1] + odd[3] <= 1080, "the crop stays inside the height")
+}
+
+@(test)
+test_zoom_chunks_require_a_picture_change :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 1.5, amount = 1})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, !has_zoom, "a one-times region changes no pixels")
+	testing.expect_value(t, len(chunks), 0)
+
+	no_rate, has_rate := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 0)
+	defer delete(no_rate)
+	testing.expect(t, !has_rate, "an unknown frame rate keeps the fast path")
+}
+
+@(test)
+test_zoom_chunks_cover_the_timeline_with_effect_spans :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.4, x = 0.1, y = 0.1})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 1.4, x = 0.9, y = 0.9})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 1.5, amount = 2})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "the region is an effect")
+	testing.expect(t, len(chunks) >= 2, "there is a passthrough span and at least one crop span")
+
+	total_frames := 60
+	frame := 0
+	effect := 0
+	for chunk, index in chunks {
+		testing.expect_value(t, chunk.start_frame, frame)
+		end := chunk.end_frame
+		if index == len(chunks) - 1 {
+			testing.expect_value(t, end, -1)
+			end = total_frames
+		}
+		testing.expect(t, end > chunk.start_frame, "a chunk covers at least one frame")
+		testing.expect(t, end - chunk.start_frame >= 2, "a chunk is never one frame")
+		if zoom_chunk_is_effect(chunk) {
+			effect += 1
+			testing.expect(t, chunk.crop[2] <= 1920 && chunk.crop[3] <= 1080, "the crop fits the frame")
+			testing.expect(t, chunk.crop[0] + chunk.crop[2] <= 1920, "the crop x fits the frame")
+			testing.expect(t, chunk.crop[1] + chunk.crop[3] <= 1080, "the crop y fits the frame")
+		}
+		frame = end
+	}
+	testing.expect_value(t, frame, total_frames)
+	testing.expect(t, effect > 0, "a region produces crop spans")
+
+	first := chunks[0]
+	testing.expect(t, !zoom_chunk_is_effect(first), "the span before the region is a passthrough")
+}
+
+@(test)
+test_zoom_chunks_scan_only_the_region_on_a_long_timeline :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 70, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 10.4, x = 0.2, y = 0.3})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 11.6, x = 0.8, y = 0.7})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 60, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 10, end = 12, amount = 2})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "the region is an effect")
+	testing.expect(t, len(chunks) < 120, "a short zoom does not chunk the whole timeline")
+
+	first := chunks[0]
+	testing.expect_value(t, first.start_frame, 0)
+	testing.expect_value(t, first.end_frame, 300)
+	testing.expect(t, !zoom_chunk_is_effect(first), "the lead-in is one passthrough chunk")
+	testing.expect_value(t, chunks[len(chunks) - 1].end_frame, -1)
+}
+
+@(test)
+test_zoom_chunks_merge_a_one_frame_span :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.2, end = 0.2333, amount = 2, instant = true})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "a one-frame zoom keeps its frame")
+	crop_count := 0
+	for chunk, index in chunks {
+		end := chunk.end_frame
+		if index == len(chunks) - 1 {
+			end = 60
+		}
+		testing.expect(t, end - chunk.start_frame >= 2, "a single-frame span is absorbed")
+		if !zoom_chunk_is_effect(chunk) {
+			continue
+		}
+		crop_count += 1
+		testing.expect_value(t, end - chunk.start_frame, 2)
+	}
+	testing.expect_value(t, crop_count, 1)
+}
+
+@(test)
+test_zoom_chunk_crop_matches_scene_at_the_midpoint :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.6, x = 0.2, y = 0.25})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 1.4, x = 0.8, y = 0.75})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 1.5, amount = 2})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "the region is an effect")
+
+	chunk, index := chunks[0], 0
+	for candidate, candidate_index in chunks {
+		if zoom_chunk_is_effect(candidate) {
+			chunk = candidate
+			index = candidate_index
+			break
+		}
+	}
+	testing.expect(t, index != 0 || zoom_chunk_is_effect(chunk), "an effect chunk exists")
+
+	frame, frame_ok := scene.frame_at(&timeline, (f64(chunk.start_frame) + 0.5) / 30.0)
+	testing.expect(t, frame_ok, "the program frame resolves")
+	layer, has_layer := scene.layer_for_track(frame, plan.program_track)
+	testing.expect(t, has_layer, "the program layer resolves")
+	built := scene.zoom_timeline_build(&timeline, layer, timeline.zoom_regions[0])
+	defer scene.zoom_timeline_destroy(&built)
+
+	end := chunk.end_frame
+	if end < 0 {
+		end = 60
+	}
+	mid := (chunk.start_frame + end - 1) / 2
+	view := scene.zoom_at(built, (f64(mid) + 0.5) / 30.0)
+	testing.expect_value(t, chunk.crop, zoom_crop_rect(view, 1920, 1080))
+}
+
+@(test)
+test_zoom_crop_rect_odd_frame_stays_identity :: proc(t: ^testing.T) {
+	identity := zoom_crop_rect(
+		scene.Zoom_View{scale = 1, viewport = {width = 1, height = 1}},
+		1919,
+		1079,
+	)
+	testing.expect_value(t, identity, [4]int{})
+
+	zoomed := zoom_crop_rect(
+		scene.Zoom_View{scale = 2, viewport = {x = 0.1, y = 0.1, width = 0.5, height = 0.5}},
+		1919,
+		1079,
+	)
+	testing.expect(t, zoomed[2] % 2 == 0 && zoomed[3] % 2 == 0, "odd frames still crop on even pixels")
+	testing.expect(t, zoomed[0] >= 0 && zoomed[0] + zoomed[2] <= 1919, "the odd crop stays inside the width")
+	testing.expect(t, zoomed[1] >= 0 && zoomed[1] + zoomed[3] <= 1079, "the odd crop stays inside the height")
+}
+
+@(test)
+test_zoom_chunks_bound_the_total_split :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 70, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.2, y = 0.2})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 59, x = 0.8, y = 0.8})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 60, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 59, amount = 2})
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "the region is an effect")
+	testing.expect(t, len(chunks) <= MAX_ZOOM_CHUNKS, "the split stays inside the cap")
+}
+
+@(test)
+test_zoom_chunks_bound_many_regions :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 300, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.2, y = 0.2})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 254, x = 0.8, y = 0.8})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 256, 1)
+	for index in 0 ..< 128 {
+		start := f64(index) * 2
+		append(
+			&timeline.zoom_regions,
+			model.Zoom_Region{start = start, end = start + 1, amount = 2, instant = true},
+		)
+	}
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	chunks, has_zoom := build_zoom_chunks(&timeline, plan.program_track, plan.total_duration, 1920, 1080, 30)
+	defer delete(chunks)
+	testing.expect(t, has_zoom, "the regions are an effect")
+	testing.expect(t, len(chunks) <= MAX_ZOOM_CHUNKS, "many regions still fit the split cap")
+}
+
+@(test)
+test_filter_graph_adds_the_zoom_stage :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.2, y = 0.3})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 1.5, x = 0.8, y = 0.7})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 1.5, amount = 2})
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "concat=n=1:v=1:a=1[vcomp][aout]"), "the program feeds the zoom stage")
+	testing.expect(t, strings.contains(graph, ";[vcomp]split="), "the composed picture is split into chunks")
+	testing.expect(t, strings.contains(graph, ",crop="), "a chunk crops the zoom rect")
+	testing.expect(t, strings.contains(graph, ",scale=1920:1080,setsar=1"), "the crop is scaled back to the output")
+	testing.expect(t, strings.contains(graph, "concat=n=") && strings.contains(graph, ":v=1:a=0[vout]"), "the chunks rejoin at vout")
+	testing.expect(t, !strings.contains(graph, "[aout][m"), "zoom adds no audio stage")
+}
+
+@(test)
+test_filter_graph_single_zoom_chunk_skips_split :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 1, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.5, y = 0.5})
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0, end = 2, amount = 2, instant = true})
+
+	graph := test_graph_at(t, &timeline, 1)
+	defer delete(graph)
+	testing.expect(t, strings.contains(graph, ";[vcomp]trim=start_frame=0"), "one chunk trims the composed stream")
+	testing.expect(t, !strings.contains(graph, "[vcomp]split="), "one chunk needs no split")
+	testing.expect(t, strings.contains(graph, ",crop="), "the single chunk still crops")
+	testing.expect(t, strings.contains(graph, "[vout]"), "the single chunk emits vout")
+}
+
+@(test)
+test_filter_graph_zoom_consumes_the_composed_layers :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.2, y = 0.3})
+	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 1.5, x = 0.8, y = 0.7})
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 1, 0, 2, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0.5, end = 1.5, amount = 2})
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "concat=n=1:v=1:a=1[vprog][aout]"), "the overlay chain starts at vprog")
+	testing.expect(t, strings.contains(graph, "[l0]overlay=eof_action=pass:enable='between(t,0.000000,2.000000)'[vcomp]"), "the last overlay emits the composed picture")
+	testing.expect(t, strings.contains(graph, ";[vcomp]split="), "zoom runs after the layers are composed")
 }

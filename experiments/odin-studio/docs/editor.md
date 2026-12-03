@@ -650,12 +650,14 @@ is unchanged.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 plus opaque upper
-layers and is a deliberate export slice. It renders the program media track,
-overlays the visible upper media layers and mixes the audio tracks; zoom still
-joins the shared `scene` render plan in the export-polish milestone. Preview
-already consumes the zoom plan: the player resolves the region at the published
-output time and samples `zoom_source_rect` through the same `BUI_raster_image`
-call, one source-rect blit per layer. The shared `scene.track_segments`
+layers, applies the cursor-follow zoom and mixes the audio tracks. It renders
+the program media track, overlays the visible upper media layers and crops the
+composed picture per zoom region. Preview consumes the same plan: the player
+resolves the region at the published output time and samples
+`zoom_source_rect` through the same `BUI_raster_image` call, one source-rect
+blit per layer; export splits the composed stream into constant-viewport chunks
+because FFmpeg cannot resize a crop mid-stream. The shared
+`scene.track_segments`
 projection keeps the output→source mapping aligned with preview; preview
 composites the upper media tracks with `src/composite`, and export overlays the
 same layer plan through FFmpeg.
@@ -696,7 +698,8 @@ real FFmpeg reader.
 `odin test src/export` pins the render plan (program segments, audio-track
 placement and the probe-decided mix), the filter graph for normal, speed and
 missing-audio clips plus the audio mix, the `atempo` chains and rate parsing,
-with no FFmpeg or GPU.
+and the zoom scan (active spans, even in-frame crops, the two-frame minimum and
+the passthrough fast path) with its `[vcomp]` stage, with no FFmpeg or GPU.
 `src/cap_project`,
 `src/settings` and `src/history` cover the format, persistence and undo/redo
 boundaries at tier 0. `--test <name>` runs one

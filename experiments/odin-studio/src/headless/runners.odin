@@ -76,6 +76,7 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"export-multi", export_runner},
 	{"export-pad", export_runner},
 	{"export-cover", export_runner},
+	{"export-zoom", export_runner},
 	{"thumbs", thumbs_runner},
 	{"edit", edit_runner},
 	{"decode-ffmpeg", decode_ffmpeg_runner},

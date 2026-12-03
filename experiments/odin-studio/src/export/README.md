@@ -91,6 +91,28 @@ exact. The program track stays as the base even when an upper layer covers it:
 its embedded audio feeds the concat and it fills the gaps where an upper track
 ends early.
 
+Zoom is a video-only stage on the composed picture, the same crop preview
+applies to every layer. FFmpeg accepts a `crop` width/height change mid-stream
+but silently truncates the output, so the stage splits `[vcomp]` into
+constant-viewport chunks and concatenates them. Each chunk is a frame range
+(candidates every 1/15 s, at least two frames, at most 1024 chunks); a crop is
+evaluated at the chunk's midpoint from `scene.zoom_cache_resolve`, quantized to
+even pixels inside the frame. Passthrough chunks outside a region emit no crop,
+so with no zoom the graph above is byte-identical. The trailing chunk has no
+`end_frame` so frame rounding never clips the tail:
+
+```text
+[vcomp]split=N[zs0][zs1]...;
+[zs0]trim=start_frame=<f>:end_frame=<f>,setpts=PTS-STARTPTS[z0];
+[zs1]trim=start_frame=<f>:end_frame=<f>,setpts=PTS-STARTPTS,
+     crop=<w>:<h>:<x>:<y>,scale=W:H,setsar=1[z1];
+...
+[z0][z1]...concat=n=N:v=1:a=0[vout]
+```
+
+`build_zoom_chunks` returns nothing when no region changes the picture, which
+keeps the effect-free graph unchanged. Audio is untouched by the zoom stage.
+
 Export runs to the longest visible media track, not only to the program's end.
 When an upper track outlasts the program, the base is padded with black
 (`fps=<program fps>,tpad=stop_mode=add:color=black`; the fps pin is required

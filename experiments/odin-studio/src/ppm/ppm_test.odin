@@ -93,3 +93,43 @@ test_argb_rmse_uses_the_common_pixels :: proc(t: ^testing.T) {
 	testing.expect(t, abs(argb_rmse(black[:], white[:]) - 1) < 1e-9, "only the common pixels count")
 	testing.expect(t, argb_rmse(nil, nil) == 1, "an empty comparison reports the maximum error")
 }
+
+@(test)
+test_argb_resample_crop_maps_a_corner_crop :: proc(t: ^testing.T) {
+	src := [16]u32{
+		0xFF000000, 0xFF000001, 0xFF000002, 0xFF000003,
+		0xFF000010, 0xFF000011, 0xFF000012, 0xFF000013,
+		0xFF000020, 0xFF000021, 0xFF000022, 0xFF000023,
+		0xFF000030, 0xFF000031, 0xFF000032, 0xFF000033,
+	}
+	dst: [16]u32
+	testing.expect(t, argb_resample_crop(dst[:], src[:], 4, 4, {2, 2, 2, 2}), "a corner crop resamples")
+	testing.expect_value(t, dst[0], u32(0xFF000022))
+	testing.expect_value(t, dst[3], u32(0xFF000023))
+	testing.expect_value(t, dst[12], u32(0xFF000032))
+	testing.expect_value(t, dst[15], u32(0xFF000033))
+	testing.expect(t, !argb_resample_crop(dst[:], src[:], 4, 4, {0, 0, 0, 2}), "an empty crop is rejected")
+	testing.expect(t, !argb_resample_crop(dst[:2], src[:4], 4, 4, {0, 0, 2, 2}), "a small buffer is rejected")
+
+	wide: [16]u32
+	testing.expect(t, argb_resample_crop(wide[:], src[:], 4, 4, {0, 0, 2, 1}), "a non-square crop resamples")
+	testing.expect_value(t, wide[0], u32(0xFF000000))
+	testing.expect_value(t, wide[2], u32(0xFF000001))
+	testing.expect_value(t, wide[4], u32(0xFF000000))
+	testing.expect_value(t, wide[7], u32(0xFF000001))
+}
+
+@(test)
+test_argb_rmse_blocks_absorbs_a_boundary_shift :: proc(t: ^testing.T) {
+	width, height := 4, 2
+	left := [8]u32{0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF}
+	shifted := [8]u32{0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}
+	testing.expect(t, argb_rmse_blocks(left[:], left[:], width, height, 4) == 0, "identical frames have no block error")
+	testing.expect(
+		t,
+		argb_rmse_blocks(left[:], shifted[:], width, height, 4) < argb_rmse(left[:], shifted[:]),
+		"a block mean is less sensitive to an edge shift than a per-pixel comparison",
+	)
+	testing.expect(t, argb_rmse_blocks(nil, nil, width, height, 4) == 1, "no pixels report the maximum error")
+	testing.expect(t, argb_rmse_blocks(left[:], shifted[:], width, height, 0) >= 0, "a zero block clamps to one pixel")
+}

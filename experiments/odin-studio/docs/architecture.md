@@ -540,9 +540,12 @@ PowerShell process, and a helper process would add a second failure mode.
   so the old mirrored types cannot drift. Preview composites the upper media
   tracks with `src/composite` (bounded pool, `player-multi` row); export
   projects the same visible upper tracks and overlays their segments in track
-  order, dropping a layer a higher opaque layer fully covers. Pixel parity for
-  transitions, camera and zoom still needs the export effect plan and a
-  real-media check. The `render` goldens cover the window layout and timeline,
+  order, dropping a layer a higher opaque layer fully covers. Zoom is one crop
+  of the composed picture in both: preview samples the resolved source rect and
+  export splits the composed stream into constant-viewport chunks (FFmpeg
+  cannot resize a crop mid-stream) after the layers are composed, so the same
+  `scene` spring rect drives `export-zoom`. Transitions and camera still need
+  the export effect plan and a real-media check. The `render` goldens cover the window layout and timeline,
   not playback: a windowed row still needs an unlocked desktop, and the goldens
   are per machine and raster adapter.
 - GPL/AGPL applies to the whole linked app.

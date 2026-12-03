@@ -62,8 +62,8 @@ change the Rust desktop app; it adds a parallel implementation under
   selection and AAC, filling missing source audio with silence and mixing every
   unmuted audio track at its gain over the program audio. It renders the program
   media track and overlays the visible upper media layers in track order; a layer
-  fully covered by a higher one is left out. Zoom regions are not in the export
-  graph yet.
+  fully covered by a higher one is left out. Zoom regions crop the composed
+  picture with the same cursor-follow rect preview draws.
   `CAP_ENCODER`
   forces an encoder; export may use x264, while capture accepts only NVENC,
   Quick Sync or AMF and reports an error otherwise. `CAP_EXPORT_BPP` (for example
@@ -102,9 +102,8 @@ cursor is burned in; timestamped samples and clicks are also saved beside the
 recording for the zoom milestone. The click-derived region rule and the
 cursor-following anchor live in `src/scene`; the editor's zoom lane creates and
 edits regions manually (the add-zoom icon) and preview and the scrub overlay draw
-the resolved crop.
-Auto-generation from clicks is not wired to a button yet. Export still ignores
-zoom regions. The timeline
+the resolved crop; export applies the same crop to the composed picture.
+Auto-generation from clicks is not wired to a button yet. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
 top with a bounded pool of two extra decoders, so an upper lane draws over the

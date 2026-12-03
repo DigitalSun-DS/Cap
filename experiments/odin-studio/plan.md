@@ -128,9 +128,9 @@ Consequences:
   draws a zoom lane with create/drag/amount/instant controls, and preview draws
   every layer through the resolved source crop. Export now renders the program
   media track through a pure render plan, overlays the visible upper media
-  layers in track order and mixes every unmuted audio track; the padded base and
-  the covered middle layer now have real-media rows, and export zoom is the next
-  export slice. Item 1.75 is done too: the pool has
+  layers in track order, mixes every unmuted audio track and applies the
+  cursor-follow zoom to the composed picture; the padded base, the covered
+  middle layer and the zoom now have real-media rows. Item 1.75 is done too: the pool has
   per-slot generations, UI-thread texture retirement, one program selector,
   idle release and a bounded retry; `composite-pool` gates real decoders, the
   opaque draw plan and the fixture's zoom anchor, `lifecycle-multi` gates
@@ -175,15 +175,14 @@ scrub overlay zoom crop) and `--export-test` pass as recorded in
   the visible upper media layers in track order and mixes every unmuted audio
   track at its gain; a layer fully covered by a higher opaque layer is dropped,
   and the export runs to the longest visible media track with black/silence
-  underneath an upper layer that outlasts the program. Zoom is not composited
-  in export.
-- No zoom or transition rendering in export. Cursor samples and clicks are
+  underneath an upper layer that outlasts the program.
+- No transition or camera rendering in export. Cursor samples and clicks are
   recorded beside a recording and stored per project source. Zoom regions
   persist in the project, `scene` resolves the cursor-followed
   `{scale, centre, viewport}`, the zoom lane creates and edits regions, and
-  preview draws the resolved crop as one GPU source-rect blit. Export renders
-  the program media track and the upper layers and mixes the audio tracks, but
-  does not consume the zoom plan yet; transitions have no model at all.
+  preview draws the resolved crop as one GPU source-rect blit. Export applies
+  the same crop to the composed picture as constant-viewport chunks
+  (15 Hz, at least two frames); transitions have no model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -700,7 +699,7 @@ rerun both on an active desktop.
   `auto_zoom_regions_for_track` remain a library capability; auto-generation is
   not wired to a button yet. Preview consumes the same `scene` result; export
   does not yet.
-- Remaining: **Export zoom.** The item-4 render plan builds the export graph
+- Done: **Export zoom** in item 4 Slice C. The render plan builds the graph
   from `scene`; the straight-cut FFmpeg fast path stays when there is no
   effect.
 
@@ -871,22 +870,60 @@ them on an active desktop.
   `audio_db=-25.862`, wall 0.78 s; `export-cover` `layers=1`,
   `media_tracks=3`, `rmse_src=0.003`, `audio_db=-24.101`, wall 0.71 s; the
   existing `export`/`export-cut`/`export-multi` rows are unchanged.
-- Remaining: **zoom export (next slice).** `docs/performance.md` records the
-  measured prototype: per-frame `crop@z` `x`/`y` via `sendcmd` (or `t`
-  expressions) reproduces the preview rect, but `crop` `w`/`h` silently
-  truncates the output when changed mid-stream, so the animated amount cannot be
-  a crop table. `zoompan` is the cheapest animated path but cannot read the
-  `zoom_at` spring; `scale=eval=frame` plus a constant-size crop matches the
-  geometry and needs a 1080p cost measurement before it is chosen over a chunked
-  constant-viewport graph. Keep the straight-cut fast path when there is no
-  effect. The program base is decoded even when a fully opaque top layer covers
-  it; skipping it is a later decode-input optimization.
-- Validation: `odin test src/export` 28/28, `src/harness` 33/33, `src/runplan`
+- Validation (Slice B): `odin test src/export` 28/28, `src/harness` 33/33, `src/runplan`
   7/7, `src/suite` 22/22; `check.ps1 -Tier 1 -Headless` 15/15 PASS;
   `check.ps1 -Only "export,export-cut,export-multi,export-pad,export-cover,export-ui"`
   PASS; `bench.ps1 -Case "export,export-cut" -Repeat 3` PASS (`wall_s` −5.5% /
   −5.7%, new `layers`/`pads_audio`/`media_tracks` metrics recorded with no
   baseline yet).
+
+#### Slice C — done (zoom on the composed picture)
+
+- Done: **one crop on the composed picture.** `src/export/zoom.odin` scans the
+  program layer per output frame with `scene.zoom_cache_resolve`, groups the
+  active frames, and emits constant-viewport chunks. Composing first matches
+  preview, which shares one crop across the program and upper layers; the
+  program base is still decoded under an opaque top layer (a later input
+  optimization).
+- Done: **chunking, not a resized crop.** FFmpeg `crop` `w`/`h` cannot change
+  mid-stream (it silently truncates), and the per-frame `scale=eval=frame` path
+  crashed the 7.1 probe with an invalid size. Chunks are candidates every
+  1/15 s, at least two frames and at most 1024, with the crop evaluated at the
+  chunk midpoint and quantized to even pixels inside the frame. A one-frame
+  plain run next to a zoom is folded into the zoom edge, and the trailing chunk
+  omits `end_frame` so frame rounding never clips the tail.
+- Done: **the graph stage.** `write_filter_graph` composes program and layers
+  into `[vcomp]` and `write_zoom_stage` splits/trims/crops/scales/concats back
+  to `[vout]`; audio is untouched. With no effect `build_zoom_chunks` returns
+  nothing, so the straight-cut, overlay and pad graphs are byte-identical
+  (pinned by the existing exact-string tests).
+- Done: **`export-zoom`.** The new headless row reuses the multi-track project
+  (a 2x glide over 0.2–1.8 s) and reports `zoom_chunks`/`zoom_src_min`.
+  `export_truth` now samples the planned chunk crop and compares 8x8 block
+  means, because FFmpeg rescales the crop; a wrong framing still moves edges
+  across whole blocks. `ppm.argb_rmse_blocks` is tier-0 tested.
+- Measured: `export-zoom` 27 crop chunks plus one passthrough lead-in,
+  `zoom_src_min=0.25`, `rmse_src=0.006`, `out_luma=0.54` (0.412 unzoomed),
+  `ab_diff=0.445`, wall 0.78 s. `export-multi` carries the same zoom and moved
+  from `rmse_src=0.003` to 0.006; `export`/`export-cut`/`export-pad`/`export-cover`
+  are unchanged.
+- Review fix: activity comes from the emitted crop (`crop[2] > 0`), not a raw
+  scale threshold, so only the region is chunked; the scan walks the region
+  spans plus the glide tail instead of every output frame; one-frame runs that
+  carry a crop take a frame from the next run rather than being dropped; the
+  layer-selection helper `scene.zoom_view_for` and preview's
+  `scene.zoom_is_active` threshold are shared with the scrub overlay. Export
+  treats a frame as active when its crop is smaller than the frame, which is
+  pixel-quantized rather than exactly `zoom_is_active`.
+- Validation: `odin test src/export` 42/42, `src/ppm` 12/12, `src/scene` 42/42,
+  aggregate 826/826; `check.ps1 -Tier 0` PASS; `check.ps1 -Only
+  "export,export-cut,export-multi,export-pad,export-cover,export-zoom"` PASS;
+  `bench.ps1 -Case "export,export-cut" -Repeat 3 -Scale default` PASS across
+  repeated runs (the no-zoom graph is byte-identical and its content metrics are
+  unchanged; `wall_s` varied with machine load, −5% to +17%);
+  `scripts/quick.ps1` PASS (render deltas all 0, `commands` and `export-ui`
+  unchanged); the windowed `player*` rows PASS with `player-zoom`
+  `zoom_scale_max=2`, `zoom_src_min=0.25`.
 
 Done when a project with two video tracks, an audio track and a zoom exports
 with the same framing, layer order and audio as preview, inside the wall gate.

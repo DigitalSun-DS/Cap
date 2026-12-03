@@ -164,18 +164,21 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	}
 	layer: scene.Layer
 	has_layer := false
-	if frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
+	frame: scene.Frame
+	if resolved, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
+		frame = resolved
 		layer, has_layer = editor_preview_layer(frame)
 	}
-	view := scene.zoom_cache_resolve(
-		&editor.scrub_zoom,
+	view := scene.zoom_view_for(
 		&editor.timeline,
-		editor.scrub_time,
+		frame,
 		layer,
 		has_layer,
+		editor.scrub_time,
+		&editor.scrub_zoom,
 	)
 	src := scene.zoom_source_rect(view, int(width), int(height))
-	if view.scale > 1.0005 {
+	if scene.zoom_is_active(view) {
 		pixels := f64(width) * f64(height)
 		editor.scrub_zoom_src_min = min(
 			editor.scrub_zoom_src_min,

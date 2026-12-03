@@ -501,6 +501,39 @@ have the same size. `export-multi` (two media and two audio tracks) measured
 `audio_db` -17.1 dB in 0.62 s; the overlay over the program track costs one
 extra input and filter chain per upper layer segment.
 
+### Zoom export (2026-12-02)
+
+Shipped as constant-viewport chunks on the composed picture: candidates every
+1/15 s, at least two frames, at most 1024 chunks. At 60 fps that is four-frame
+chunks, so the composed stream is split/trimmed/cropped/scaled and concatenated
+once per chunk. The crop width/height stays constant inside a chunk, which is
+the part FFmpeg actually supports.
+
+- The 2 s 1080p60 bars prototype with the chunk graph: no zoom 0.53 s, 4-frame
+  chunks 1.35 s, 2-frame chunks 1.83 s (libx264 veryfast). 15 Hz picks the
+  four-frame step; a per-frame table is not worth the extra 0.5 s offline.
+- `export-zoom` on the 320x180 multi-track fixture (a 0.2–1.8 s 2x glide on the
+  program track): 27 crop chunks plus one passthrough lead-in,
+  `zoom_src_min=0.25`, `rmse_src=0.006` against the same chunk crop,
+  `out_luma=0.54` (0.412 before zoom), `ab_diff=0.445`, wall 0.78 s.
+  `export-multi` now carries the same active zoom and measured `rmse_src=0.006`
+  instead of 0.003; the no-zoom rows are unchanged (`export`/`export-cut`
+  `rmse_src=0.006`).
+- Only frames whose emitted crop is smaller than the frame are chunked, and the
+  scan walks the region spans plus the 0.75 s glide tail, so a short zoom on a
+  long timeline does not scan or split the whole project. Past 1024 total
+  chunks the step widens; a multi-minute continuous zoom trades smoothness for
+  a bounded graph.
+- The bench (`export,export-cut`, 3 repeats, default scale) compares green
+  across repeated runs: `export`/`export-cut` content is identical and the
+  no-zoom graph is byte-identical. `wall_s` moved between −5% and +17% across
+  runs on the same tree, so machine load dominates that metric here; the
+  `export-zoom` row is the zoom cost signal.
+- The truth comparison for a zoomed frame samples the planned chunk rect with
+  nearest resampling and compares 8x8 block means. The export scales the crop
+  with FFmpeg, so a per-pixel comparison would report the resampler, not the
+  framing; a shifted crop still moves edges across whole blocks.
+
 ### Zoom export prototype (2026-12-01)
 
 Measured with the vendored FFmpeg 7.1 at

@@ -229,9 +229,26 @@ render_controlled :: proc(
 	}
 
 	segments := plan.segments
+	zoom_chunks, _ := build_zoom_chunks(
+		timeline,
+		plan.program_track,
+		plan.total_duration,
+		out_width,
+		out_height,
+		first.fps,
+	)
+	defer delete(zoom_chunks)
 	filter_builder := strings.builder_make()
 	defer strings.builder_destroy(&filter_builder)
-	write_filter_graph(&filter_builder, &plan, resolved[:], out_width, out_height, first.fps)
+	write_filter_graph(
+		&filter_builder,
+		&plan,
+		resolved[:],
+		zoom_chunks[:],
+		out_width,
+		out_height,
+		first.fps,
+	)
 	filter := strings.to_string(filter_builder)
 
 	total_duration := plan.total_duration
@@ -578,6 +595,7 @@ write_filter_graph :: proc(
 	builder: ^strings.Builder,
 	plan: ^Render_Plan,
 	sources: []model.Timeline_Source,
+	zoom: []Zoom_Chunk,
 	width, height, fps: int,
 ) {
 	segments := plan.segments
@@ -622,8 +640,12 @@ write_filter_graph :: proc(
 	overlay_count := plan_layer_segment_count(plan)
 	program_end := segments[len(segments) - 1].output_end
 	pad_duration := max(plan.total_duration - program_end, 0)
+	composed_label := "vout"
+	if len(zoom) > 0 {
+		composed_label = "vcomp"
+	}
 	if overlay_count == 0 {
-		fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vout][aout]", len(segments))
+		fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[%s][aout]", len(segments), composed_label)
 	} else {
 		fmt.sbprintf(builder, "concat=n=%d:v=1:a=1[vprog][aout]", len(segments))
 	}
@@ -678,12 +700,15 @@ write_filter_graph :: proc(
 				segment.output_end,
 			)
 			if overlay_index == overlay_count - 1 {
-				strings.write_string(builder, "[vout]")
+				fmt.sbprintf(builder, "[%s]", composed_label)
 			} else {
 				fmt.sbprintf(builder, "[vlay%d]", overlay_index)
 			}
 			overlay_index += 1
 		}
+	}
+	if len(zoom) > 0 {
+		write_zoom_stage(builder, zoom, width, height)
 	}
 
 	if !plan_mixes_audio(plan) {

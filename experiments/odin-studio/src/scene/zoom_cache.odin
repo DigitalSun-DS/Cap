@@ -74,6 +74,32 @@ zoom_cache_resolve :: proc(
 	return zoom_at(cache.built, output)
 }
 
+// Preview, scrub and export must agree on when a crop is visible and which
+// layer anchors it; `scale` only leaves identity after the spring has moved.
+ZOOM_ACTIVE_SCALE :: 1.0005
+
+zoom_is_active :: proc(view: Zoom_View) -> bool {
+	return view.scale > ZOOM_ACTIVE_SCALE
+}
+
+// The program layer anchors the cursor follow; a frame without one falls back
+// to the top layer, exactly like the preview resolver.
+zoom_view_for :: proc(
+	timeline: ^model.Timeline,
+	frame: Frame,
+	program: Layer,
+	has_program: bool,
+	output: f64,
+	cache: ^Zoom_Cache,
+) -> Zoom_View {
+	layer := program
+	has_layer := has_program
+	if !has_layer {
+		layer, has_layer = top_layer(frame)
+	}
+	return zoom_cache_resolve(cache, timeline, output, layer, has_layer)
+}
+
 zoom_cache_drop :: proc(cache: ^Zoom_Cache) {
 	if cache == nil {
 		return

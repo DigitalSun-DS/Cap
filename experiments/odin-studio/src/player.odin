@@ -655,24 +655,17 @@ player_publish_composite :: proc(playing: bool) {
 // is the program layer plus the region, so the per-frame resolver is
 // allocation-free after the first build.
 player_resolve_zoom :: proc(frame: scene.Frame, output: f64, program_track: int) {
-	layer: scene.Layer
-	has_layer := false
-	if program, has_program := scene.layer_for_track(frame, program_track); has_program {
-		layer = program
-		has_layer = true
-	} else if top, has_top := scene.top_layer(frame); has_top {
-		layer = top
-		has_layer = true
-	}
-	view := scene.zoom_cache_resolve(
-		&player.zoom_cache,
+	program, has_program := scene.layer_for_track(frame, program_track)
+	view := scene.zoom_view_for(
 		&editor.timeline,
+		frame,
+		program,
+		has_program,
 		output,
-		layer,
-		has_layer,
+		&player.zoom_cache,
 	)
 	player.zoom_view = view
-	player.zoom_active = view.scale > 1.0005
+	player.zoom_active = scene.zoom_is_active(view)
 	if player.zoom_active {
 		player.zoom_scale_max = max(player.zoom_scale_max, view.scale)
 		player.zoom_centre_min = min(player.zoom_centre_min, view.centre.x)

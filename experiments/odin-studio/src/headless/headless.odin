@@ -162,6 +162,31 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 		harness.test_metric("dropped_layers", f64(media_above - len(planned.layers)))
 		harness.test_metric("pads_audio", export.plan_pads_audio(&planned) ? 1 : 0)
 		harness.test_metric("program_track", f64(planned.program_track))
+
+		zoom_chunks, _ := export.build_zoom_chunks(
+			timeline,
+			planned.program_track,
+			planned.total_duration,
+			out_width,
+			out_height,
+			out_fps,
+		)
+		defer delete(zoom_chunks)
+		zoom_count := 0
+		zoom_src_min := 1.0
+		for chunk in zoom_chunks {
+			if !export.zoom_chunk_is_effect(chunk) {
+				continue
+			}
+			zoom_count += 1
+			area := f64(chunk.crop[2]) * f64(chunk.crop[3]) /
+				(f64(out_width) * f64(out_height))
+			zoom_src_min = min(zoom_src_min, area)
+		}
+		harness.test_metric("zoom_chunks", f64(zoom_count))
+		if zoom_count > 0 {
+			harness.test_metric("zoom_src_min", zoom_src_min)
+		}
 	}
 	harness.test_metric("media_tracks", f64(media_tracks))
 	if info, stat_err := os.stat(output, context.temp_allocator); stat_err == nil {
@@ -176,7 +201,7 @@ export_timeline :: proc(timeline: ^model.Timeline) {
 	_ = harness.test_require(out_duration > 0, "the export has no duration")
 	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
 
-	truth, truth_ok := export_truth(timeline, output, out_width, out_height)
+	truth, truth_ok := export_truth(timeline, output, out_width, out_height, out_fps)
 	if harness.test_require(truth_ok, "the export content could not be sampled") {
 		harness.test_metric("out_luma", truth.luma)
 		harness.test_metric("rmse_src", truth.rmse)
