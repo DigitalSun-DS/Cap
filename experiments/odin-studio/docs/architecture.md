@@ -141,14 +141,16 @@ source is reported as unsupported. There is no FFmpeg preview fallback:
 tests. `src/composite` is the sibling service for the upper media tracks: it owns
 a bounded pool of two extra MF readers, each with a double-buffered BGRA8
 texture, and decodes the frame at the output time the program player presents
-(`scene.layer_output_time` inverts a clip). `composite.draw_plan` resolves the
-draw list once per frame with one pool probe per layer, so the player and the
-`composite-pool` row share one tested rule: it draws bottom-to-top from the
-topmost fully opaque drawable layer, so a stack of opacity-1 layers is one
-full-frame blit, after one black fill. A layer under an opaque one is never
+(`scene.layer_output_time` inverts a clip). `render.build` owns the draw list
+once per frame, so preview and export share one tested rule: it draws
+bottom-to-top from the topmost fully opaque drawable layer, so a stack of
+opacity-1 layers is one full-frame blit. A layer under an opaque one is never
 decoded either: the pool covers the layers above the program layer, and a taller
 stack keeps its top layers. Every texture
-stays on the one shared device and the Blt path is serialized.
+stays on the one shared device and the Blt path is serialized. `player.odin`
+adopts the program and pooled textures as `render_gpu` sources, runs the plan,
+and presents the composed target as one BUI quad; there is no per-layer BUI
+draw path.
 
 The engine and the compositor agree on one program selector: the active media
 lane's layer at the playhead. When it has no clip, there is no program layer and
@@ -173,12 +175,13 @@ the region-to-timeline cache: `zoom_cache_resolve` finds the region that owns an
 output time, keeps one `zoom_timeline_build` per draw layer and region, and
 returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
 returns identity when no region or layer owns the time. Both draws use it.
-`player.odin` resolves at the published output time before its draw; the scrub
-overlay (`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time` over
-the same preview layer its decode request used. Each draw passes
-`scene.zoom_source_rect(view, w, h)` as the `src` argument of the existing
-`BUI_raster_image` call, so the program, every composite layer and the scrub
-overlay sample the same crop with no CPU resample and no extra texture. The
+`player.odin` resolves at the published output time before its draw and passes
+the view to `render.build`, whose single Crop pass crops the composed picture;
+the scrub overlay (`editor_media.scrub_frame_draw`) resolves at
+`editor.scrub_time` over the same preview layer its decode request used and
+passes `scene.zoom_source_rect(view, w, h)` as the `src` argument of its
+`BUI_raster_image` call. Preview and scrub therefore sample the same crop with
+no CPU resample and no extra texture. The
 cache key is the draw layer (track/clip/source), the clip's output start,
 source range and speed, plus the region value; a rebuild re-anchors the clusters
 after any edit that moves them. `editor_reset` destroys both caches (`player_clear`
@@ -429,7 +432,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn, read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
-| `composite` | bounded layer decoder pool, composite order above the program track and the resolved draw list |
+| `composite` | bounded layer decoder pool and composite order above the program track |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
@@ -463,7 +466,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/session_state` | capture start/stop planning, output size and note precedence |
 | `recorder/wav` | WAV header and sample count |
 | `render` | pure per-frame render plan: layer draws, the topmost-opaque start, the zoom crop pass, adapter preference and pool admission, and BT.709 matrix/range math |
-| `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, deferred-context pass execution and offscreen RGBA readback |
+| `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, adopted host/decoder texture sources, deferred-context pass execution and offscreen RGBA readback |
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |

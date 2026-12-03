@@ -1,5 +1,7 @@
 package render
 
+import "core:strings"
+
 Adapter :: struct {
 	index:     int,
 	vendor_id: u32,
@@ -11,6 +13,26 @@ Preference :: enum {
 	Auto,
 	Integrated,
 	Discrete,
+}
+
+preference_from_name :: proc(name: string) -> Preference {
+	switch {
+	case strings.equal_fold(name, "integrated"):
+		return .Integrated
+	case strings.equal_fold(name, "discrete"):
+		return .Discrete
+	}
+	return .Auto
+}
+
+preference_name :: proc(preference: Preference) -> string {
+	#partial switch preference {
+	case .Integrated:
+		return "integrated"
+	case .Discrete:
+		return "discrete"
+	}
+	return "auto"
 }
 
 DISCRETE_VRAM_MB :: u64(1024)

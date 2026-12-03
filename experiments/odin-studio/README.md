@@ -142,9 +142,14 @@ pinned one through `BUI_PIXMAP_TEXTURE`. Sources that MF rejects at open or on a
 read error are reported as unsupported: there is no FFmpeg preview fallback. The tier-1 `decode-ffmpeg` / `scrub-engine`
 rows are diagnostics of the offline PPM source, not an app path.
 `CAP_MF_ADAPTER=<index>` selects the DXGI adapter for the shared MF/D3D
-device; an unavailable index is a startup error. `CAP_PLAYER_STAGE=0` disables
-the second staged reader for diagnosis. Output/mic/system devices are enumerated
-and persisted in `%APPDATA%\CapOdin\settings.json`.
+device; an unavailable index is a startup error. When it is unset, the persisted
+Preview GPU setting (Auto/Integrated/Discrete) resolves the adapter at startup:
+Auto keeps the display adapter default, and an explicit class that is
+unavailable is a startup error. The choice applies at process start.
+`CAP_PLAYER_STAGE=0` disables
+the second staged reader for diagnosis. Output/mic/system devices and the
+Preview GPU choice are enumerated and persisted in
+`%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
 reader per source with DXVA decode at the drawn preview size (up to 1280x720),
 decoding the requested frame into a BGRA8 texture on the shared D3D11 device.

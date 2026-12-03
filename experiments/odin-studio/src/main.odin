@@ -22,6 +22,7 @@ import "mf"
 import "options"
 import "project_io"
 import "recorder"
+import "render"
 import "settings"
 
 APP_TITLE :: "Cap Studio — Odin spike"
@@ -49,6 +50,7 @@ App :: struct {
 	output_dropdown: ^bui.BKNode,
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
+	preview_gpu:    ^bui.BKNode,
 	source_dropdown: ^bui.BKNode,
 	source_refresh: ^bui.BKNode,
 	area_button:    ^bui.BKNode,
@@ -69,6 +71,27 @@ headless_playback: bool
 
 quality_items := capture_options.QUALITY_LABELS
 fps_items := capture_options.FPS_LABELS
+preview_gpu_items := [?]cstring{"Auto", "Integrated", "Discrete"}
+
+preview_gpu_index :: proc(preference: render.Preference) -> int {
+	#partial switch preference {
+	case .Integrated:
+		return 1
+	case .Discrete:
+		return 2
+	}
+	return 0
+}
+
+preview_gpu_preference :: proc(index: int) -> render.Preference {
+	if index == 1 {
+		return .Integrated
+	}
+	if index == 2 {
+		return .Discrete
+	}
+	return .Auto
+}
 
 label :: proc(text: cstring) -> ^bui.BKNode {
 	n := bui.node("label")
@@ -223,6 +246,12 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(body, app.fps)
 	app.quality = dropdown("Quality", quality_items[:], 0)
 	bui.add(body, app.quality)
+	app.preview_gpu = dropdown(
+		"Preview GPU",
+		preview_gpu_items[:],
+		preview_gpu_index(render.preference_from_name(settings.app_settings.preview_gpu)),
+	)
+	bui.add(body, app.preview_gpu)
 
 	bui.add(body, bui.node("separator"))
 
@@ -987,6 +1016,11 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		set_status("Quality set to %s", string(quality_name(int(value))))
 	} else if node == app.fps {
 		set_status("Frame rate set to %s", string(fps_name(int(value))))
+	} else if node == app.preview_gpu {
+		index := clamp(int(value), 0, len(preview_gpu_items) - 1)
+		preference := preview_gpu_preference(index)
+		_ = settings.settings_set_preview_gpu(render.preference_name(preference))
+		set_status("Preview GPU: %s — applies on restart", string(preview_gpu_items[index]))
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.system_audio_toggle {
@@ -1272,6 +1306,57 @@ display_scale :: proc() -> f32 {
 	return f32(dpi) / 96.0
 }
 
+apply_preview_gpu_preference :: proc(explicit_adapter: int) -> bool {
+	if explicit_adapter >= 0 {
+		return true
+	}
+	preference := render.preference_from_name(settings.app_settings.preview_gpu)
+	if preference == .Auto {
+		return true
+	}
+	infos, list_err := mf.adapter_list()
+	defer mf.adapter_list_destroy(&infos)
+	adapters := make([]render.Adapter, len(infos))
+	defer delete(adapters)
+	for info, i in infos {
+		adapters[i] = render.Adapter{
+			index = info.index,
+			vendor_id = info.vendor_id,
+			vram_mb = info.vram_mb,
+			software = info.software,
+		}
+	}
+	index, ok := render.choose_adapter(adapters, preference)
+	if ok {
+		mf.configure_adapter(index)
+		return true
+	}
+	available := strings.builder_make()
+	defer strings.builder_destroy(&available)
+	for info, i in infos {
+		if i > 0 {
+			fmt.sbprint(&available, ", ")
+		}
+		fmt.sbprintf(&available, "#%d %s (%d MB%s)", info.index, info.name, info.vram_mb, info.software ? ", software" : "")
+	}
+	if list_err != "" {
+		if len(infos) > 0 {
+			fmt.sbprint(&available, "; ")
+		}
+		fmt.sbprint(&available, list_err)
+	} else if len(infos) == 0 {
+		fmt.sbprint(&available, "none")
+	}
+	message := fmt.aprintf(
+		"Cap Studio could not use the %s preview GPU: no matching adapter. Available adapters: %s. Change Preview GPU in settings.",
+		render.preference_name(preference),
+		strings.to_string(available),
+	)
+	defer delete(message)
+	startup_fatal(message)
+	return false
+}
+
 main :: proc() {
 	_ = win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 	when SUITE_ENABLED {
@@ -1423,6 +1508,9 @@ main :: proc() {
 		return
 	}
 
+	if !apply_preview_gpu_preference(opts.mf_adapter) {
+		return
+	}
 	bui.BUI_gpu_set_default(1)
 	if !mf.init_device() {
 		startup_fatal(

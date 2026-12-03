@@ -403,13 +403,14 @@ source). `player-multi` is not a benchmark row: the player bench cases cover the
 single-layer path, and a 1080p two-layer fixture is the remaining measurement
 item.
 
-Zoom adds no pass. The resolved `{scale, centre, viewport}` becomes the `src`
-pixel rect of the same filtered `BUI_raster_image` call, so the draw count,
-texture set and fill are unchanged; the only extra work is one allocation-free
-`zoom_at` per presented frame and a cached cluster build per region/layer.
+Zoom adds one pass. The resolved `{scale, centre, viewport}` becomes the render
+graph's Crop pass over the composed target, so the texture set and fill are
+unchanged; the only extra work is one allocation-free `zoom_at` per presented
+frame, a cached cluster build per region/layer and one full-frame quad sample.
 `player-zoom` reports `zoom_scale_max`, `zoom_travel`, `zoom_draws` and
-`zoom_src_min` (the smallest crop area actually passed to the raster); its
-windowed cadence needs one unlocked-desktop run before it is frozen here.
+`zoom_src_min` (the smallest crop area in the graph). Measured on the
+multi-track fixture: 29.4 fps, 0 drops, `zoom_draws=27`, `zoom_src_min=0.25`,
+`zoom_scale_max=2`, `zoom_travel=0.349`.
 
 ## Capture queue
 

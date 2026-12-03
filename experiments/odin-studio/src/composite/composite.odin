@@ -52,7 +52,6 @@ Cover :: struct {
 	source:      int,
 	source_time: f64,
 	fps:         f64,
-	opacity:     f32,
 	src_w:       int,
 	src_h:       int,
 	path:        string,
@@ -65,7 +64,6 @@ Layer :: struct {
 	key:     u64,
 	width:   int,
 	height:  int,
-	opacity: f32,
 }
 
 Stats :: struct {
@@ -341,7 +339,6 @@ layer :: proc(service: ^Service, track: int) -> (layer: Layer, ok: bool) {
 			key     = slot.keys[slot.front],
 			width   = slot.width,
 			height  = slot.height,
-			opacity = slot.cover.opacity,
 		}, true
 	}
 	return {}, false
@@ -414,7 +411,6 @@ plan :: proc(
 			source      = layer.source,
 			source_time = layer.source_time,
 			fps         = source.fps > 0 ? f64(source.fps) : 30,
-			opacity     = layer.opacity,
 			src_w       = source.width,
 			src_h       = source.height,
 			path        = source.path,
@@ -422,58 +418,6 @@ plan :: proc(
 		count += 1
 	}
 	return count
-}
-
-// One resolved draw, bottom-to-top. The program layer is drawn by the player's
-// own source; every other drawable layer carries the pooled frame.
-Draw :: struct {
-	layer:   scene.Layer,
-	decoded: Layer,
-	program: bool,
-}
-
-// The draw list for one published frame, resolved bottom to top with one pool
-// probe per layer. A fully opaque drawable layer hides everything under it, so
-// the list starts there; with every opacity at 1 that is a single full-frame
-// blit. A layer with no program picture and no pooled frame is skipped.
-draw_plan :: proc(
-	service: ^Service,
-	frame: scene.Frame,
-	program_track: int,
-	draws: ^[scene.MAX_LAYERS]Draw,
-) -> (count: int, ok: bool) {
-	for index in 0 ..< frame.count {
-		frame_layer := frame.layers[index]
-		draw := Draw {
-			layer = frame_layer,
-		}
-		if frame_layer.track == program_track {
-			draw.program = true
-		} else if decoded, has_layer := layer(service, frame_layer.track); has_layer {
-			draw.decoded = decoded
-		} else {
-			continue
-		}
-		draws[count] = draw
-		count += 1
-	}
-	if count == 0 {
-		return 0, false
-	}
-	start := 0
-	for index := count - 1; index >= 0; index -= 1 {
-		if draws[index].layer.opacity >= 1 {
-			start = index
-			break
-		}
-	}
-	if start > 0 {
-		for index := start; index < count; index += 1 {
-			draws[index - start] = draws[index]
-		}
-		count -= start
-	}
-	return count, true
 }
 
 // ---------------------------------------------------------------------------

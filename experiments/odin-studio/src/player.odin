@@ -12,9 +12,11 @@ import "media"
 import "mf"
 import "model"
 import "playback_engine"
+import "render"
+import "render_gpu"
 import "scene"
 
-PLAYER_STREAM :: u64(0x9E37_79B9_7F4A_7C15)
+
 
 playback_config := model.DEFAULT_PLAYBACK_CONFIG
 preview_width_cap: int
@@ -82,6 +84,9 @@ Player :: struct {
 	gpu_draws: u64,
 	layer_draws: u64,
 	layer_draws_max: int,
+	composite_draws: u64,
+	composed_frames: u64,
+	composed_fallbacks: u64,
 	layer_plan_max: int,
 	reader_cells: [2]^Player_Cell,
 	compositor: composite.Service,
@@ -100,6 +105,12 @@ Player :: struct {
 	zoom_draws: u64,
 	zoom_src_min: f64,
 	composite_error_shown: bool,
+	render_device: ^render_gpu.Device,
+	render_target: render_gpu.Target,
+	render_target_valid: bool,
+	render_key: u64,
+	render_error_shown: bool,
+	render_error_pending: bool,
 	initialized: bool,
 	hold_clock: bool,
 }
@@ -182,6 +193,7 @@ mf_texture_create :: proc(width, height: int) -> rawptr {
 }
 
 mf_texture_destroy :: proc(texture: rawptr, key: u64) {
+	render_gpu.forget_texture(player.render_device, texture)
 	bui.BUI_image_forget(key)
 	mf.frame_texture_destroy(texture)
 }
@@ -190,8 +202,8 @@ composite_texture_create :: proc(_: rawptr, width, height: int) -> rawptr {
 	return mf.frame_texture_create(width, height)
 }
 
-composite_texture_destroy :: proc(_: rawptr, texture: rawptr, key: u64) {
-	bui.BUI_image_forget(key)
+composite_texture_destroy :: proc(_: rawptr, texture: rawptr, _: u64) {
+	render_gpu.forget_texture(player.render_device, texture)
 	mf.frame_texture_destroy(texture)
 }
 
@@ -308,6 +320,7 @@ player_shutdown :: proc() {
 		playback_engine.shutdown(&player.engine)
 		composite.shutdown(&player.compositor)
 	}
+	player_shutdown_render()
 	for index in 0 ..< 2 {
 		if cell := player.reader_cells[index]; cell != nil {
 			free(cell)
@@ -331,6 +344,23 @@ player_shutdown :: proc() {
 	player.program_valid = false
 	player_error_shown = false
 	player.composite_error_shown = false
+}
+
+player_shutdown_render :: proc() {
+	if player.render_key != 0 {
+		bui.BUI_image_forget(player.render_key)
+		player.render_key = 0
+	}
+	if player.render_device != nil {
+		if player.render_target_valid {
+			render_gpu.release(player.render_device, player.render_target)
+		}
+		player.render_target = {}
+		player.render_target_valid = false
+		render_gpu.close(player.render_device)
+		player.render_device = nil
+	}
+	player.render_error_shown = false
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +506,9 @@ player_stats_reset :: proc() {
 	composite.reset_stats(&player.compositor)
 	player.layer_draws = 0
 	player.layer_draws_max = 0
+	player.composite_draws = 0
+	player.composed_frames = 0
+	player.composed_fallbacks = 0
 	player.layer_plan_max = 0
 	player.zoom_scale_max = 0
 	player.zoom_centre_min = 1
@@ -538,6 +571,10 @@ player_hold_clock :: proc(hold: bool) {
 player_update :: proc() {
 	if !player.initialized {
 		return
+	}
+	if player.render_error_pending {
+		player.render_error_pending = false
+		set_status("Preview compositing needs a hardware GPU render core")
 	}
 	if player.frame_calls % 120 == 0 {
 		diag_log(
@@ -718,108 +755,194 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if rect[2] <= 0 || rect[3] <= 0 {
 		return
 	}
-	zoom: ^scene.Zoom_View
-	if player.zoom_active {
-		zoom = &player.zoom_view
-	}
-	if !player.frame_valid {
-		if !player_direct_picture() {
-			return
-		}
-		black := [4]f32{0, 0, 0, 1}
-		bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
-		player_draw_program(r, rect, 1, zoom)
+	if player_draw_composed(r, rect) {
 		return
 	}
-	draws: [scene.MAX_LAYERS]composite.Draw
-	count, has_picture := composite.draw_plan(&player.compositor, player.frame, player.frame_program, &draws)
-	if !has_picture {
-		return
+	if player.frame_valid {
+		player.composed_fallbacks += 1
 	}
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
-	drawn := 0
-	for index in 0 ..< count {
-		draw := draws[index]
-		if draw.program {
-			player_draw_program(r, rect, draw.layer.opacity, zoom)
-			continue
+}
+
+// The composed path keeps one pool target between frames: the previous target
+// is released only after the new frame rendered into a different slot, so a pool
+// reuse can never overwrite a texture BUI is still sampling.
+player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
+	frame := player.frame
+	program_track := player.frame_program
+	if !player.frame_valid {
+		if _, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); !gpu_ok || w <= 0 || h <= 0 {
+			return false
 		}
-		player_draw_texture(
-			r,
-			rect,
-			draw.decoded.texture,
-			draw.decoded.key,
-			draw.decoded.width,
-			draw.decoded.height,
-			draw.layer.opacity,
-			zoom,
-		)
-		drawn += 1
+		frame = scene.Frame{count = 1}
+		frame.layers[0] = scene.Layer{track = 0, opacity = 1}
+		program_track = 0
 	}
-	player.layer_draws += u64(drawn)
-	player.layer_draws_max = max(player.layer_draws_max, drawn)
-}
-
-player_direct_picture :: proc() -> bool {
-	if texture, _, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok &&
-	   texture != nil && tex_w > 0 && tex_h > 0 {
-		return true
+	if frame.count <= 0 {
+		return false
 	}
-	argb, width, height, _, has_argb := playback_engine.presented(&player.engine)
-	return has_argb && len(argb) > 0 && width > 0 && height > 0
-}
-
-player_draw_program :: proc(r: ^bui.BuiRaster, rect: [4]c.int, opacity: f32, zoom: ^scene.Zoom_View) {
-	if texture, key, tex_w, tex_h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
-		player.gpu_draws += 1
-		player_draw_texture(r, rect, texture, key, tex_w, tex_h, opacity, zoom)
-		return
+	device := player_ensure_render_device()
+	if device == nil {
+		return false
 	}
-	argb, width, height, seq, ok := playback_engine.presented(&player.engine)
-	if !ok || len(argb) == 0 {
-		return
+	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
+	plan_sources: [scene.MAX_LAYERS]render.Source
+	width, height, has_source := player_composed_sources(
+		device,
+		frame,
+		program_track,
+		gpu_sources[:],
+		plan_sources[:],
+	)
+	if !has_source {
+		return false
 	}
+	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	view := scene.zoom_identity()
+	if player.zoom_active {
+		view = player.zoom_view
+	}
+	graph, built := render.build(
+		{
+			frame = frame,
+			sources = plan_sources[:count],
+			zoom = view,
+			width = width,
+			height = height,
+			background = {0, 0, 0, 1},
+		},
+	)
+	if !built {
+		return false
+	}
+	target, composed := render_gpu.render_frame(device, graph, gpu_sources[:count])
+	if !composed {
+		return false
+	}
+	if player.render_key != 0 {
+		bui.BUI_image_forget(player.render_key)
+		player.render_key = 0
+	}
+	if player.render_target_valid {
+		render_gpu.release(device, player.render_target)
+		player.render_target_valid = false
+	}
+	player.render_target = target
+	player.render_target_valid = true
+	player.render_key = target.key
+	player_record_composed(graph, frame, program_track)
+	black := [4]f32{0, 0, 0, 1}
+	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
 	pixmap := bui.BuiPixmap {
-		px = raw_data(argb),
-		w = c.int(width),
-		h = c.int(height),
-		key = seq,
-		format = bui.BUI_PIXMAP_ARGB,
-		stream = PLAYER_STREAM,
-	}
-	player_draw_pixmap(r, rect, &pixmap, opacity, zoom)
-}
-
-player_draw_texture :: proc(
-	r: ^bui.BuiRaster,
-	rect: [4]c.int,
-	texture: rawptr,
-	key: u64,
-	width, height: int,
-	opacity: f32,
-	zoom: ^scene.Zoom_View,
-) {
-	if texture == nil || width <= 0 || height <= 0 {
-		return
-	}
-	pixmap := bui.BuiPixmap {
-		px = cast([^]u32)texture,
-		w = c.int(width),
-		h = c.int(height),
-		key = key,
+		px = cast([^]u32)target.texture,
+		w = c.int(target.width),
+		h = c.int(target.height),
+		key = target.key,
 		format = bui.BUI_PIXMAP_TEXTURE,
 	}
-	player_draw_pixmap(r, rect, &pixmap, opacity, zoom)
+	player_draw_pixmap(r, rect, &pixmap, 1)
+	return true
 }
 
-player_draw_pixmap :: proc(
-	r: ^bui.BuiRaster,
-	rect: [4]c.int,
-	pixmap: ^bui.BuiPixmap,
-	opacity: f32,
-	zoom: ^scene.Zoom_View,
-) {
+// Builds the per-layer source list for the graph. Adoption is per frame: a
+// cached SRV is keyed by the decoder texture pointer, so no source outlives the
+// draw that adopted it.
+player_composed_sources :: proc(
+	device: ^render_gpu.Device,
+	frame: scene.Frame,
+	program_track: int,
+	gpu_sources: []render_gpu.Source,
+	plan_sources: []render.Source,
+) -> (width, height: int, ok: bool) {
+	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	program := -1
+	for index in 0 ..< count {
+		layer := frame.layers[index]
+		texture: rawptr
+		tex_w, tex_h: int
+		if layer.track == program_track {
+			program = index
+			if presented, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
+				texture = presented
+				tex_w = w
+				tex_h = h
+			}
+		} else if decoded, has_layer := composite.layer(&player.compositor, layer.track); has_layer {
+			texture = decoded.texture
+			tex_w = decoded.width
+			tex_h = decoded.height
+		}
+		plan_sources[index] = {width = tex_w, height = tex_h, valid = false, opaque = true}
+		gpu_sources[index] = {}
+		if texture == nil || tex_w <= 0 || tex_h <= 0 {
+			continue
+		}
+		if source, adopted := render_gpu.adopt_texture(device, texture, tex_w, tex_h); adopted {
+			gpu_sources[index] = source
+			plan_sources[index].valid = true
+		}
+	}
+	pick := -1
+	if program >= 0 && plan_sources[program].valid {
+		pick = program
+	} else {
+		for index in 0 ..< count {
+			if plan_sources[index].valid {
+				pick = index
+				break
+			}
+		}
+	}
+	if pick < 0 {
+		return 0, 0, false
+	}
+	return plan_sources[pick].width, plan_sources[pick].height, true
+}
+
+player_ensure_render_device :: proc() -> ^render_gpu.Device {
+	if player.render_device != nil {
+		return player.render_device
+	}
+	if player.render_error_shown {
+		return nil
+	}
+	device, err := render_gpu.open(.Auto)
+	if device == nil {
+		player.render_error_shown = true
+		player.render_error_pending = true
+		fmt.eprintln("preview: composed rendering unavailable:", err)
+		return nil
+	}
+	player.render_device = device
+	return device
+}
+
+player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_track: int) {
+	draws := 0
+	composite_draws := 0
+	for index in 0 ..< graph.count {
+		pass := graph.passes[index]
+		switch pass.kind {
+		case .Draw:
+			draws += 1
+			if pass.layer >= 0 && pass.layer < frame.count && frame.layers[pass.layer].track != program_track {
+				composite_draws += 1
+			}
+		case .Crop:
+			player.zoom_src_min = min(player.zoom_src_min, f64(pass.src.w) * f64(pass.src.h))
+			player.zoom_draws += 1
+		case .Fill:
+		}
+	}
+	player.gpu_draws += 1
+	player.composed_frames += 1
+	player.composite_draws += u64(composite_draws)
+	player.layer_draws += u64(draws)
+	player.layer_draws_max = max(player.layer_draws_max, draws)
+}
+
+player_draw_pixmap :: proc(r: ^bui.BuiRaster, rect: [4]c.int, pixmap: ^bui.BuiPixmap, opacity: f32) {
 	w := f32(rect[2])
 	h := f32(rect[3])
 	if w <= 0 || h <= 0 || pixmap.w <= 0 || pixmap.h <= 0 {
@@ -834,13 +957,5 @@ player_draw_pixmap :: proc(
 	}
 	x := f32(rect[0]) + (w - draw_w) * 0.5
 	y := f32(rect[1]) + (h - draw_h) * 0.5
-	if zoom == nil {
-		bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
-		return
-	}
-	src := scene.zoom_source_rect(zoom^, int(pixmap.w), int(pixmap.h))
-	pixels := f64(max(int(pixmap.w), 1)) * f64(max(int(pixmap.h), 1))
-	player.zoom_src_min = min(player.zoom_src_min, f64(src[2]) * f64(src[3]) / pixels)
-	player.zoom_draws += 1
-	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, &src[0], opacity, 0)
+	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
 }

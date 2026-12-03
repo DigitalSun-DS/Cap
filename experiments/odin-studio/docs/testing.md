@@ -158,18 +158,18 @@ run without BUI, MSVC, a GPU or a window.
   right handle through a real press/motion/release, undo the span and remove the
   region. `player-multi` plays the
   two-media-track project and gates on `layers`, `layer_draws`,
-  `layer_draws_max`, `composite_reads_per_frame` and `playhead_moves>=10`: the
-  upper lane must present a decoded frame from its own decoder while the program
-  layer runs, the pool must read about once per presented frame, and the
-  timeline must repaint as the playhead moves, so one frozen decode cannot
-  pass on redraws alone. `player-zoom` plays the same project and gates
+  `layer_draws_max`, `composite_draws>=10`, `composed_fallbacks=0`,
+  `composite_reads_per_frame` and `playhead_moves>=10`: the upper lane must be
+  drawn by the composed render plan from its own decoder while the program
+  layer runs, every presented frame must come from the composed path, the pool
+  must read about once per presented frame, and the timeline must repaint as the
+  playhead moves, so one frozen or missing layer cannot pass on program redraws
+  alone. `player-zoom` plays the same project and gates
   `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10`,
-  `zoom_src_min=0.9` (a maximum) and `playhead_moves>=10`: the resolved view
-  must leave identity, the
-  anchor must
-  follow the recorded cursor, the preview must draw through the source crop, and
-  the crop actually passed to `BUI_raster_image` must be smaller than the frame,
-  not `nil`.
+  `zoom_src_min=0.9` (a maximum), `composed_fallbacks=0` and
+  `playhead_moves>=10`: the resolved view must leave identity, the anchor must
+  follow the recorded cursor, the preview must apply the render-core Crop pass,
+  and the crop actually passed to the graph must be smaller than the frame.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the

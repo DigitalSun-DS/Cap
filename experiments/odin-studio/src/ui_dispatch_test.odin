@@ -44,7 +44,7 @@ ui_clear_sources :: proc() {
 
 run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	harness.test_begin("ui", .Software)
-	if app.display_toggle == nil || app.record_button == nil || app.status == nil {
+	if app.display_toggle == nil || app.record_button == nil || app.status == nil || app.preview_gpu == nil {
 		harness.test_abort("the UI was not built")
 		return
 	}
@@ -52,13 +52,16 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	saved_output := strings.clone(settings.app_settings.output_device)
 	saved_mic := strings.clone(settings.app_settings.mic_device)
 	saved_system := strings.clone(settings.app_settings.system_device)
+	saved_preview_gpu := strings.clone(settings.app_settings.preview_gpu)
 	defer {
 		_ = settings.settings_set_output(saved_output)
 		_ = settings.settings_set_mic(saved_mic)
 		_ = settings.settings_set_system(saved_system)
+		_ = settings.settings_set_preview_gpu(saved_preview_gpu)
 		delete(saved_output)
 		delete(saved_mic)
 		delete(saved_system)
+		delete(saved_preview_gpu)
 	}
 
 	ui_clear_sources()
@@ -93,6 +96,13 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	_ = harness.test_require(ui_status() == "Quality set to 4K", "the quality dropdown maps to its label")
 	ui_change(app.fps, 2)
 	_ = harness.test_require(ui_status() == "Frame rate set to 120 fps", "the fps dropdown maps to its label")
+
+	_ = settings.settings_set_preview_gpu("auto")
+	ui_change(app.preview_gpu, 2)
+	_ = harness.test_require(settings.app_settings.preview_gpu == "discrete", "the preview GPU dropdown persists the discrete preference")
+	_ = harness.test_require(ui_status() == "Preview GPU: Discrete — applies on restart", "the preview GPU status explains the restart")
+	ui_change(app.preview_gpu, 0)
+	_ = harness.test_require(settings.app_settings.preview_gpu == "auto", "the preview GPU dropdown persists auto")
 
 	_ = settings.settings_set_output("Speakers")
 	_ = settings.settings_set_mic("Microphone")

@@ -131,23 +131,6 @@ run_composite_test :: proc(project_path: string) {
 	}
 	reads_after := composite.stats(&service).reads
 
-	draws: [scene.MAX_LAYERS]composite.Draw
-	opaque_draws := 0
-	translucent_draws := 0
-	opaque_top := false
-	both_drawn := false
-	if next_count == 2 {
-		opaque_ok: bool
-		opaque_draws, opaque_ok = composite.draw_plan(&service, next_frame, 0, &draws)
-		opaque_top = opaque_ok && opaque_draws == 1 && !draws[0].program &&
-			draws[0].layer.track == next_frame.layers[next_frame.count - 1].track
-		translucent := next_frame
-		translucent.layers[translucent.count - 1].opacity = 0.5
-		translucent_ok: bool
-		translucent_draws, translucent_ok = composite.draw_plan(&service, translucent, 0, &draws)
-		both_drawn = translucent_ok && translucent_draws == 2
-	}
-
 	composite.shutdown(&service)
 	readers_after := composite.stats(&service).readers
 
@@ -164,8 +147,6 @@ run_composite_test :: proc(project_path: string) {
 	}
 	harness.test_metric("key_swaps", f64(swaps))
 	harness.test_metric("distinct", f64(distinct_textures))
-	harness.test_metric("opaque_draws", f64(opaque_draws))
-	harness.test_metric("translucent_draws", f64(translucent_draws))
 	harness.test_metric("zoom_scale", zoom_scale)
 	harness.test_metric("zoom_travel", zoom_travel)
 	harness.test_metric("readers", f64(readers_after))
@@ -182,8 +163,6 @@ run_composite_test :: proc(project_path: string) {
 	_ = harness.test_require(reads_before == count && reads_after == count * 2, "the pool read each target once")
 	_ = harness.test_require(swaps == count, "every layer swapped to its other texture")
 	_ = harness.test_require(distinct_textures == count, "the two layers use distinct textures")
-	_ = harness.test_require(opaque_top, "an opaque top layer is the only draw")
-	_ = harness.test_require(both_drawn, "a translucent top layer draws the pair")
 	_ = harness.test_require(zoom_scale >= 1.5, "the project resolves a zoomed source view")
 	_ = harness.test_require(zoom_travel >= 0.1, "the zoom anchor follows the recorded cursor")
 	_ = harness.test_require(readers_after == 0, "shutdown released both readers")

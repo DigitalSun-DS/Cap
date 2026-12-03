@@ -17,6 +17,7 @@ Source :: struct {
 	width:   int,
 	height:  int,
 	valid:   bool,
+	owned:   bool,
 }
 
 Target :: struct {
@@ -378,7 +379,48 @@ create_source :: proc(device: ^Device, width, height: int, rgba: []u8) -> (Sourc
 	)
 	mf.context_unlock()
 	append(&device.sources, texture)
-	return Source{texture = rawptr(texture), width = width, height = height, valid = true}, true
+	return Source {
+		texture = rawptr(texture),
+		width   = width,
+		height  = height,
+		valid   = true,
+		owned   = true,
+	}, true
+}
+
+adopt_texture :: proc(device: ^Device, texture: rawptr, width, height: int) -> (Source, bool) {
+	if !device_retain(device) {
+		return {}, false
+	}
+	defer device_release_ref(device)
+	if texture == nil || width <= 0 || height <= 0 || device.device == nil {
+		return {}, false
+	}
+	sync.lock(&device.mutex)
+	defer sync.unlock(&device.mutex)
+	if _, ok := source_view(device, texture); !ok {
+		return {}, false
+	}
+	return Source {
+		texture = texture,
+		width   = width,
+		height  = height,
+		valid   = true,
+		owned   = false,
+	}, true
+}
+
+forget_texture :: proc(device: ^Device, texture: rawptr) {
+	if !device_retain(device) {
+		return
+	}
+	defer device_release_ref(device)
+	if texture == nil {
+		return
+	}
+	sync.lock(&device.mutex)
+	defer sync.unlock(&device.mutex)
+	invalidate_source_locked(device, texture)
 }
 
 destroy_source :: proc(device: ^Device, source: Source) {
@@ -389,6 +431,9 @@ destroy_source :: proc(device: ^Device, source: Source) {
 	sync.lock(&device.mutex)
 	defer sync.unlock(&device.mutex)
 	invalidate_source_locked(device, source.texture)
+	if !source.owned {
+		return
+	}
 	for texture, index in device.sources {
 		if rawptr(texture) == source.texture {
 			_ = texture->Release()
@@ -690,8 +735,8 @@ destroy_slot :: proc(slot: ^Pool_Slot) {
 }
 
 // The cache is keyed by the raw resource pointer, which an allocator can reuse;
-// an owner of a texture must drop the cached view via destroy_source (or
-// invalidate_source_locked under the device lock) before destroying it.
+// an owner of a texture must drop the cached view via forget_texture (or
+// destroy_source for an owned source) before destroying it.
 source_view :: proc(device: ^Device, texture: rawptr) -> (^d3d11.IShaderResourceView, bool) {
 	for view in device.source_views {
 		if view.texture == texture {

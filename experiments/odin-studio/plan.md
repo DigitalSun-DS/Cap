@@ -114,7 +114,11 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice C (preview host).** Slice B is done: the pure
+- **Next: item 4.5 Slice D (export host).** Slice C is done: preview renders
+  the composed picture through `render.build`/`render_gpu` and presents one
+  BUI quad, the per-layer draw/zoom path and `composite.draw_plan` are gone,
+  and the persisted Preview GPU setting resolves the adapter at startup. Slice
+  B is done: the pure
   `render` plan and the `render_gpu` D3D11 executor render layers and a zoom
   crop offscreen, and `render-core` compares three 320×180 goldens with no
   window. Slice A is done: MF/DXVA decode →
@@ -1084,8 +1088,9 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice C**. Slice B has the tier-0 graph tests and the
-offscreen goldens that gate the preview migration.
+Next session starts at **Slice D**. Slice C kept the `player*` rows green
+through the preview migration; Slice B's tier-0 graph tests and offscreen
+goldens gate the same plan the export host will run.
 
 Slices:
 
@@ -1136,11 +1141,44 @@ Slices:
   (`drag_p95_ms` 6.72 vs 7.51 baseline).
   Process: the pure core was written in the root, the executor and row in one
   `odin-implementer`, and `affected.ps1` ran before the first edit.
-- **C — preview host and preview GPU setting.** Render the composed texture,
-  present one quad through BUI, retire the per-layer draw/zoom duplication in
-  `player.odin`/`composite`; keep playback, scrub and audio-mastered timing.
-  Add the `Auto`/integrated/discrete preview-GPU setting with a device rebuild
-  on open/restart; default `Auto`. `player*` rows stay green.
+- **C — preview host and preview GPU setting (done).** `render_gpu` gains
+  `adopt_texture`/`forget_texture`: a decoder texture becomes a non-owned
+  `Source`, and the SRV cache entry is dropped before its owner destroys it
+  (`player.odin`'s MF/composite destroy hooks). `player.odin` builds one
+  `render.Source` per scene layer (program from `presented_texture`, upper
+  layers from the pool), runs `render.build` with the resolved zoom view at the
+  program texture size, renders once, and presents the composed target as one
+  `BUI_PIXMAP_TEXTURE` quad; the previous key is forgotten and its target
+  released only after the new frame rendered into another slot. The per-layer
+  BUI draw/zoom helpers, the ARGB program fallback and `composite.Draw`/
+  `draw_plan` are removed, so the program-only draw path can no longer mask a
+  missing composite layer: a composition failure draws black. Metrics keep
+  their names plus `composite_draws`, `composed_frames` and
+  `composed_fallbacks`; `player-multi` gates `composite_draws>=10` and
+  `composed_fallbacks=0`, `player-zoom` gates `composed_fallbacks=0`. The
+  Preview GPU setting persists (`settings.preview_gpu`,
+  `render.preference_from_name`) and resolves before `mf.init_device`: Auto
+  leaves the display adapter default, integrated/discrete configure the chosen
+  DXGI index and fail startup with a diagnostic when unavailable,
+  `CAP_MF_ADAPTER` still wins. The setting applies at process start (the
+  device is created once), and the UI says so.
+  Validation: `odin test src/composite` 16/16, `src/settings` 1/1,
+  `src/render` 32/32; `check.ps1 -Tier 0` PASS (853 tests, both vet lanes);
+  `quick.ps1` PASS after re-recording the `render` goldens for the new
+  dropdown; `render-core` PASS (passes=6, draws=4, crops=1, pool_reuses=2);
+  `player` 59.18 fps/0 drops, `player-cut` 29.39 fps/0 drops, `player-multi`
+  `layers=2`, `layer_draws=27`, `composite_draws=27`, `composed_fallbacks=0`,
+  `composite_reads_per_frame=0.667`, `player-zoom` `zoom_draws=27`,
+  `zoom_src_min=0.25`, `zoom_scale_max=2`, `zoom_travel=0.349`, `player-seek`
+  `delta_ms=0`, `lifecycle-multi` PASS; `smoke`, `decode`, `decode-compare`,
+  `scrub` and `thumbs` PASS; the `player,player-cut,player-seek,shot` bench
+  compares green (`player` +0.0% fps, 0 drops; `shot` p95 −15.8%).
+  Follow-ups from the review, not in this slice: move the source-selection/
+  sizing policy out of `package main` into a tested pure helper and share the
+  adapter resolution between `main.odin` and `render_gpu.open` (M1/M4); a
+  composed source is assumed opaque today, which holds for decoded video but
+  not for a future alpha overlay (M2); the one-time allocated error string from
+  `render_gpu.open` is not freed on the failure latch (L3).
 - **D — export host.** Separate process, dGPU pinned, deterministic frame
   stepping, offscreen target, hardware encode, audio mux, staging/cancel/
   progress; one small full-export row and a preview/export parity row.

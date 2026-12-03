@@ -74,3 +74,23 @@ test_pool_bytes_uses_rgba8 :: proc(t: ^testing.T) {
 	testing.expect(t, pool_bytes(320, 180) == 320 * 180 * 4, "a target is four bytes per pixel")
 	testing.expect(t, pool_bytes(0, 180) == 0, "an empty target has no bytes")
 }
+
+@(test)
+test_preference_from_name_is_case_insensitive :: proc(t: ^testing.T) {
+	testing.expect(t, preference_from_name("AUTO") == .Auto, "an upper-case auto is auto")
+	testing.expect(t, preference_from_name("Integrated") == .Integrated, "a mixed-case integrated is integrated")
+	testing.expect(t, preference_from_name("dIsCrEtE") == .Discrete, "a mixed-case discrete is discrete")
+}
+
+@(test)
+test_preference_from_name_falls_back_to_auto :: proc(t: ^testing.T) {
+	testing.expect(t, preference_from_name("") == .Auto, "an empty name is auto")
+	testing.expect(t, preference_from_name("gpu") == .Auto, "an unknown name is auto")
+}
+
+@(test)
+test_preference_names_round_trip :: proc(t: ^testing.T) {
+	testing.expect(t, preference_name(preference_from_name("auto")) == "auto", "auto round trips")
+	testing.expect(t, preference_name(preference_from_name("integrated")) == "integrated", "integrated round trips")
+	testing.expect(t, preference_name(preference_from_name("discrete")) == "discrete", "discrete round trips")
+}
