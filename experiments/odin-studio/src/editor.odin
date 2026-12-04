@@ -78,6 +78,7 @@ Editor :: struct {
 	save_button:    ^bui.BKNode,
 	save_cap_button: ^bui.BKNode,
 	export_button:  ^bui.BKNode,
+	render_frame_button: ^bui.BKNode,
 
 	view_start:     f64,
 	view_seconds:   f64,

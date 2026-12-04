@@ -635,6 +635,8 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		save_project()
 	case .Export:
 		export_timeline()
+	case .Render_Frame:
+		render_frame_action()
 	case .Open:
 		open_recording()
 	case .Undo:

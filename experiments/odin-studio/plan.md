@@ -114,8 +114,8 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice E (E1 GPU zoom row done; the Render frame action
-  remains).**
+- **Next: item 4.5 Slice F (E1/E2 GPU zoom and the Render frame action are
+  done).**
   Slices D1–D4 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
@@ -1321,6 +1321,42 @@ Slices:
     (`export-zoom` rmse 0.047/zoom 0.046, `export-gpu` rmse 0.049/zoom 0.039,
     `export-parity` 0.049/0.040, `export-ui` export 888347 bytes in 1.295 s),
     `quick.ps1` PASS and `affected.ps1 -SelfTest` PASS.
+  - **E2 — Render frame at output quality (done).** One `--render-frame
+    <project> <png> <seconds>` mode serves direct headless use and the UI
+    action. `export_gpu.render_frame` snaps *down* to the frame containing the
+    requested time (`export.snap_frame_time` floors and clamps; the preview
+    decoder and full export use the same grid), opens the same discrete device
+    as the export host (feature level 11.0, no software fallback), and calls the
+    shared `prepare_plan`/`prepare_output`/`render_output_frame` helpers so plan
+    selection, output size, fps reduction, `scene.frame_at`/`zoom_view_for`, the
+    layer decode at `layer.source_time` and the zoom view cannot drift from
+    `run.odin`. A time with no layer at all is a background fill, matching the
+    export host (which ignores `frame_at`'s ok). It reads the RGBA target back
+    and writes a PNG through `vendor:stb/image` (the pure `render` package
+    cannot take a vendor import), then renames `<output>.partial.png`.
+    `src/export/child_export.odin` generalizes the child spawn/wait/cancel
+    protocol with an `output_kind` and a `--child-pipe` flag; a parent-spawned
+    child cancels on the cancel byte *or* EOF, while a direct invocation starts
+    no watcher. The parent removes the partial PNG on cancel/failure. The UI
+    adds a toolbar button (Ctrl+Shift+E) that reuses the `job`/`export_job`
+    worker with a job kind, names the file from the snapped time as
+    `<project>-frame-<seconds>.png` beside a saved `.capodin` project
+    (recordings dir otherwise), and shows `Rendering frame…`/`Rendered …`.
+    Measured: `export-ui` `frame_w=320`, `frame_h=180`, `frame_bytes=42614`,
+    `frame_luma=0.485`, `frame_size_ok=1`, `frame_png=1`, `frame_failed=1`;
+    direct probes at 1.0 s and 1.02 s (floored to 1.0) write the same 320×180,
+    42614 B, luma 0.4847 PNG, and a `--child-pipe` run with an EOF stdin exits
+    2 with no output. Validation: `odin test src/export` 50/50, `src/cli` 15/15,
+    `src/editor_state` 112/112, `tools/test-all -all-packages` 861/861, tier 0
+    PASS (both vet lanes and the aggregate), `-Only "export-ui,commands"` PASS,
+    `-Only "export-gpu,export-parity,export-zoom"` PASS, `quick.ps1` PASS (with
+    the render goldens refreshed for the new toolbar button). Follow-ups: the
+    PNG writer stays in `export_gpu` until a small `src/png` package exists (the
+    tier-0 purity boundary forbids a vendor import in `render`); a multi-track
+    export-ui fixture is still needed for a frame-at-zoom/upper-layer row; the
+    packed-clip model has no gap representation, so the zero-layer fill is
+    covered by `src/render` and a real gap probe needs a gap-capable fixture;
+    the cancel watcher is process-only and is never reused in-process.
 - **F — shader effects.** Versioned effect library, capability matrix,
   transitions and camera on the same primitives. An effect unsupported by the
   core is a plan error, never a silent CPU path.

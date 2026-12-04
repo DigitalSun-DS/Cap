@@ -87,6 +87,30 @@ test_export_child_flag_takes_a_project_and_output :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_render_frame_flag_takes_a_project_output_and_time :: proc(t: ^testing.T) {
+	result := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png", "1.500")
+	testing.expect(t, result.command == .Render_Frame, "the frame flag selects the still render")
+	testing.expect_value(t, result.render_project, "clip.capodin.json")
+	testing.expect_value(t, result.render_output, "frame.png")
+	testing.expect(t, abs(result.render_time - 1.5) < 1e-9, "the output time is parsed")
+	testing.expect_value(t, result.unknown, "")
+
+	missing := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png")
+	testing.expect(t, missing.command != .Render_Frame, "a missing time does not select the still render")
+	testing.expect_value(t, missing.unknown, export.FRAME_FLAG)
+
+	bad_time := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png", "nope")
+	testing.expect(t, bad_time.command != .Render_Frame, "a non-numeric time does not select the still render")
+	testing.expect_value(t, bad_time.unknown, export.FRAME_FLAG)
+
+	direct := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png", "1.5")
+	testing.expect(t, !direct.child_pipe, "a direct invocation has no parent pipe")
+	piped := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png", "1.5", export.CHILD_PIPE_FLAG)
+	testing.expect(t, piped.command == .Render_Frame && piped.child_pipe, "the child flag keeps the frame mode and marks the pipe")
+	testing.expect_value(t, piped.unknown, "")
+}
+
+@(test)
 test_known_flags_stay_clean :: proc(t: ^testing.T) {
 	result := parse_args("--decode-compare", "--open", "clip.mp4", "--json")
 	testing.expect(t, result.unknown == "", "known flags do not report an unknown argument")

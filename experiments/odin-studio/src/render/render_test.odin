@@ -9,6 +9,14 @@ valid_source :: proc(opaque := true) -> Source {
 }
 
 @(test)
+test_build_fills_a_frame_with_no_layers :: proc(t: ^testing.T) {
+	graph, ok := build({width = 320, height = 180, background = [4]f32{0, 0, 0, 1}})
+	testing.expect(t, ok, "a gap still builds")
+	testing.expect(t, graph.count == 1, "a gap is one background pass")
+	testing.expect(t, graph.passes[0].kind == .Fill, "a gap fills the background")
+}
+
+@(test)
 test_build_draws_layers_bottom_to_top :: proc(t: ^testing.T) {
 	frame: scene.Frame
 	frame.count = 2

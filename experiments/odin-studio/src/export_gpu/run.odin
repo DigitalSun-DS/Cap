@@ -32,6 +32,17 @@ Result :: struct {
 
 DEFAULT_BITRATE :: u32(8_000_000)
 
+// Export and the still renderer share the adapter policy: the discrete device,
+// no software fallback. render_gpu.open also enforces D3D11 feature level 11_0
+// and rejects a software adapter.
+open_device :: proc(preference: render.Preference) -> (device: ^render_gpu.Device, err: string) {
+	chosen := preference
+	if chosen == .Auto {
+		chosen = .Discrete
+	}
+	return render_gpu.open(chosen)
+}
+
 Reader_Slot :: struct {
 	opened: bool,
 	reader: mf.Reader,
@@ -59,47 +70,16 @@ run :: proc(
 	if output == "" {
 		return {}, false, fmt.aprintf("output path is empty")
 	}
-	if timeline == nil || len(timeline.tracks) == 0 || len(timeline.sources) == 0 {
-		return {}, false, fmt.aprintf("the timeline is empty")
+	prepared, prepared_ok, prepared_err := prepare_plan(timeline)
+	defer destroy_prepared(&prepared)
+	if !prepared_ok {
+		return {}, false, prepared_err
 	}
-	program_track := export.first_visible_media_track(timeline)
-	if program_track < 0 {
-		return {}, false, fmt.aprintf("the timeline has no visible media track")
-	}
-	track := model.timeline_track(timeline, program_track)
-	if track == nil || len(track.clips) == 0 {
-		return {}, false, fmt.aprintf("the timeline has no visible media track")
-	}
-	duration := export.timeline_visible_duration(timeline)
-	if duration <= 0 {
-		return {}, false, fmt.aprintf("the timeline has no duration")
-	}
-	program_source_index := track.clips[0].source
-	if program_source_index < 0 || program_source_index >= len(timeline.sources) {
-		return {}, false, fmt.aprintf("the program clip references a missing source")
-	}
-	program_source := timeline.sources[program_source_index]
-	if program_source.path == "" {
-		return {}, false, fmt.aprintf("the program source has no path")
-	}
-
-	plan, plan_ok := export.plan_build(timeline)
-	defer export.plan_destroy(&plan)
-	if !plan_ok {
-		return {}, false, fmt.aprintf("the timeline has no exportable plan")
-	}
-	resolved, resolve_ok, resolve_err := export.plan_resolve_sources(&plan, timeline.sources[:])
-	if !resolve_ok {
-		return {}, false, resolve_err
-	}
-	defer delete(resolved)
-	has_audio := export.plan_has_audio(&plan, resolved[:])
+	duration := prepared.duration
+	has_audio := prepared.has_audio
 
 	preference := options.preference
-	if preference == .Auto {
-		preference = .Discrete
-	}
-	device, device_err := render_gpu.open(preference)
+	device, device_err := open_device(preference)
 	if device_err != "" {
 		return {}, false, fmt.aprintf("%s", device_err)
 	}
@@ -133,44 +113,21 @@ run :: proc(
 	defer delete(readers)
 	defer destroy_readers(readers)
 
-	program_info, reader_ok, reader_err := ensure_reader(readers, resolved, program_source_index)
-	if !reader_ok {
-		return {}, false, reader_err
+	output_info, output_ok, output_err := prepare_output(
+		prepared.resolved,
+		prepared.program_source_index,
+		readers,
+		options.width,
+		options.fps_n,
+		options.fps_d,
+	)
+	if !output_ok {
+		return {}, false, output_err
 	}
-
-	width := int(options.width)
-	if width == 0 {
-		width = int(program_info.Out_W)
-	}
-	width = even_round(width)
-	height := int(program_info.Out_H)
-	if program_info.Out_W > 0 {
-		height = int(f64(width) * f64(program_info.Out_H) / f64(program_info.Out_W) + 0.5) & ~int(1)
-	}
-	height = max(height, 2)
-	if width <= 0 {
-		return {}, false, fmt.aprintf("the program source has no video size")
-	}
-
-	fps_n, fps_d := options.fps_n, options.fps_d
-	if fps_n == 0 || fps_d == 0 {
-		if program_info.Fps_N > 0 && program_info.Fps_D > 0 {
-			fps_n = program_info.Fps_N
-			fps_d = program_info.Fps_D
-		} else if program_source.fps > 0 {
-			fps_n = u32(f64(program_source.fps) * 1000.0 + 0.5)
-			fps_d = 1000
-		}
-	}
-	if fps_n == 0 || fps_d == 0 {
-		return {}, false, fmt.aprintf("the program source has no frame rate")
-	}
-	rate := gcd(fps_n, fps_d)
-	if rate == 0 {
-		return {}, false, fmt.aprintf("the frame rate is invalid")
-	}
-	fps_n /= rate
-	fps_d /= rate
+	width := output_info.width
+	height := output_info.height
+	fps_n := output_info.fps_n
+	fps_d := output_info.fps_d
 
 	count := export.frame_count(duration, fps_n, fps_d)
 	if count <= 0 {
@@ -241,7 +198,7 @@ run :: proc(
 		}
 		audio_ok: bool
 		audio_err: string
-		audio, audio_ok, audio_err = export.audio_pcm_open(&plan, resolved[:], staging)
+		audio, audio_ok, audio_err = export.audio_pcm_open(&prepared.plan, prepared.resolved[:], staging)
 		if !audio_ok {
 			return {}, false, audio_err
 		}
@@ -255,8 +212,6 @@ run :: proc(
 
 	layer_slots: [scene.MAX_LAYERS]Layer_Slot
 	defer destroy_layers(device, &layer_slots)
-	render_sources: [scene.MAX_LAYERS]render.Source
-	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
 
 	zoom_cache: scene.Zoom_Cache
 	defer scene.zoom_cache_destroy(&zoom_cache)
@@ -266,59 +221,20 @@ run :: proc(
 			return {}, false, fmt.aprintf("export cancelled")
 		}
 		moment := export.frame_time(index, fps_n, fps_d)
-		frame, _ := scene.frame_at(timeline, moment)
-		program, has_program := scene.layer_for_track(frame, plan.program_track)
-		zoom := scene.zoom_view_for(timeline, frame, program, has_program, moment, &zoom_cache)
-		for layer_index in 0 ..< frame.count {
-			layer := frame.layers[layer_index]
-			source := timeline.sources[layer.source]
-			info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)
-			if !has_reader {
-				return {}, false, layer_reader_err
-			}
-			slot := &layer_slots[layer_index]
-			texture_ok, texture_err := ensure_layer_texture(device, slot, layer.source, source.path, info)
-			if !texture_ok {
-				return {}, false, texture_err
-			}
-			_, _, read_ok := mf.read_frame_into(
-				&readers[layer.source].reader,
-				layer.source_time,
-				slot.texture,
-				slot.width,
-				slot.height,
-			)
-			if !read_ok {
-				return {}, false, fmt.aprintf(
-					"could not decode %s at %.3f",
-					source.path,
-					layer.source_time,
-				)
-			}
-			render_sources[layer_index] = {
-				width  = int(slot.width),
-				height = int(slot.height),
-				valid  = true,
-				opaque = true,
-			}
-			gpu_sources[layer_index] = slot.view
-		}
-		graph, built := render.build(
-			{
-				frame = frame,
-				sources = render_sources[:frame.count],
-				zoom = zoom,
-				width = width,
-				height = height,
-				background = [4]f32{0, 0, 0, 1},
-			},
+		rendered, rendered_ok, render_err := render_output_frame(
+			timeline,
+			&prepared.plan,
+			prepared.resolved,
+			device,
+			readers,
+			&layer_slots,
+			&zoom_cache,
+			moment,
+			width,
+			height,
 		)
-		if !built {
-			return {}, false, fmt.aprintf("the render graph did not build at frame %d", index)
-		}
-		rendered, has_frame := render_gpu.render_frame(device, graph, gpu_sources[:frame.count])
-		if !has_frame {
-			return {}, false, fmt.aprintf("the render frame failed at frame %d", index)
+		if !rendered_ok {
+			return {}, false, render_err
 		}
 		nv12, converted := mf.nv12_target_convert(
 			&target,

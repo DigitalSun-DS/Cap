@@ -576,6 +576,12 @@ process is required because the preview process already owns a D3D11 device on
 the display adapter. There is one video path: decode, compose, convert and
 encode on the GPU. The FFmpeg video filter graph and the zoom chunker are gone.
 
+The same host writes the **Render frame** still without an encoder:
+`--render-frame <project> <png> <seconds>` floors the time to the containing
+export frame, renders that one frame at the project output size and reads the
+render target back to a PNG. It shares the discrete-adapter device open and the
+child protocol; audio and the SinkWriter are skipped.
+
 `src/export/` owns the plan and the CPU half: `plan_build` takes the program
 segments from the first visible media track, projects every visible media track
 above it, and adds one entry per clip of every unmuted audio track.
@@ -624,15 +630,17 @@ and never emits `amix`.
   file.
 - `CAP_EXPORT_BPP` switches the encoder to a bits-per-pixel target, matching
   Rust's Social/Web presets.
-- The UI snapshots the timeline and runs the export on a worker thread. The
+- The UI snapshots the timeline and runs the job on a worker thread. The
   worker saves the snapshot to `<output>.partial.capodin.json` and spawns this
-  executable with `--export-gpu-child`; the child prints `progress <0..1>`
-  lines and removes its staging on cancel or failure.
+  executable with `--export-gpu-child` (MP4) or `--render-frame` (PNG still);
+  the child prints `progress <0..1>` lines and removes its staging on cancel or
+  failure. The still writes `<output>.partial.png` and renames it into place.
 - The worker parses those lines into the mutex-protected control, so the timer
-  shows `Exporting… N%` and the UI thread never blocks on the child. Clicking
-  Export while a job is running writes one byte to the child's stdin; the child
-  cancels its render and exits, and the worker kills it after 10 s if it does
-  not. The status becomes `Export cancelled` with the button back at `Export…`.
+  shows `Exporting… N%` (or `Rendering frame…`) and the UI thread never blocks on
+  the child. Clicking the action while a job is running writes one byte to the
+  child's stdin; the child cancels its render and exits, and the worker kills it
+  after 10 s if it does not. The status becomes `Export cancelled` (or
+  `Render cancelled`) with the button back at `Export…`/`Render frame`.
 
 Preview consumes the same plan: the player resolves the region at the published
 output time and builds the same render graph. The `export-gpu`,
@@ -695,7 +703,9 @@ writes and inspects a temporary Cap project,
 reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
 the JSON, name, source count, clip count, duration and source-range survival, and
 removes the fixture. `--export-gpu-child` runs the GPU host for one saved
-project and is driven by `export-ui`; `export-gpu`, `export-parity` and
+project and is driven by `export-ui`; `--render-frame <project> <png> <seconds>`
+writes one still from a saved project at the snapped export frame and is driven
+by both `export-ui` and direct headless use; `export-gpu`, `export-parity` and
 `export-zoom` call `export_gpu.run` in-process and verify content.
 `--rate-test` opens the window, plays the clip at `--rate-speed` (default 2×)
 and logs the source time and playhead every 500 ms; the source time should advance

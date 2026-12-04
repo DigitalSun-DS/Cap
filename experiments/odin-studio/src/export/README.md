@@ -92,6 +92,14 @@ PTS from the cumulative sample count.
 deterministic output grid. The GPU host asks them for each frame time, so a
 timeline frame is never inferred from wall-clock progress.
 
+`snap_frame_time` floors a requested time to the frame containing it and clamps
+inside the frame count; `output_size` rounds the program source to the even
+output size. The still renderer (`--render-frame`/Render frame) uses both so its
+PNG is the frame a full export would write and the file name uses the snapped
+time; the raw requested time is sent to the child with nine decimals. The child
+spawn protocol carries `--child-pipe` for parent-spawned renders, where closing
+the pipe is a cancel; a direct invocation omits it and runs to completion.
+
 ## Tests
 
 `odin test src/export` covers the plan (program segments, audio-track placement

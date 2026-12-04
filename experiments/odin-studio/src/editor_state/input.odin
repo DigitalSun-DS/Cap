@@ -67,6 +67,7 @@ Action_Kind :: enum u8 {
 	Split,
 	Save,
 	Export,
+	Render_Frame,
 	Open,
 	Undo,
 	Redo,
@@ -102,6 +103,7 @@ SHORTCUTS := [?]Shortcut {
 	{"ctrl+y", {kind = .Redo, handled = true}},
 	{"ctrl+s", {kind = .Save, handled = true}},
 	{"ctrl+e", {kind = .Export, handled = true}},
+	{"ctrl+shift+e", {kind = .Render_Frame, handled = true}},
 	{"ctrl+o", {kind = .Open, handled = true}},
 	{"F9", {kind = .Pause, handled = true}},
 }

@@ -17,11 +17,13 @@ import "model"
 import "recorder"
 
 Export_Job :: struct {
-	thread:  ^thread.Thread,
-	timeline: model.Timeline,
-	mutex:   sync.Mutex,
-	control: export.Render_Control,
-	engine:  job.Engine,
+	thread:      ^thread.Thread,
+	timeline:    model.Timeline,
+	mutex:       sync.Mutex,
+	control:     export.Render_Control,
+	engine:      job.Engine,
+	output_kind: export.Child_Output,
+	frame_time:  f64,
 }
 
 export_job: Export_Job
@@ -66,6 +68,17 @@ export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 	if len(model.timeline_media_clips(&entry.timeline)) == 0 {
 		return false, fmt.aprintf("nothing to export")
 	}
+	switch entry.output_kind {
+	case .Frame:
+		return export.child_frame_run(
+			os.args[0],
+			&entry.timeline,
+			entry.engine.output,
+			entry.frame_time,
+			cast(^export.Render_Control)control,
+		)
+	case .Video:
+	}
 	return export.child_export_run(
 		os.args[0],
 		&entry.timeline,
@@ -103,15 +116,30 @@ export_worker :: proc(t: ^thread.Thread) {
 }
 
 export_job_start :: proc(timeline: ^model.Timeline, output: string) -> (ok: bool, err: string) {
+	return export_job_begin(timeline, output, .Video, 0)
+}
+
+export_job_start_frame :: proc(timeline: ^model.Timeline, output: string, seconds: f64) -> (ok: bool, err: string) {
+	return export_job_begin(timeline, output, .Frame, seconds)
+}
+
+export_job_begin :: proc(
+	timeline: ^model.Timeline,
+	output: string,
+	output_kind: export.Child_Output,
+	seconds: f64,
+) -> (ok: bool, err: string) {
 	started, start_err := job.start(&export_job.engine, output)
 	if !started {
 		return false, start_err
 	}
 	export_job.control = {}
+	export_job.output_kind = output_kind
+	export_job.frame_time = seconds
 	job.bind(&export_job.engine, export_job_port())
 	if len(model.timeline_media_clips(timeline)) == 0 {
 		job.shutdown(&export_job.engine)
-		return false, "nothing to export"
+		return false, output_kind == .Frame ? "nothing to render" : "nothing to export"
 	}
 
 	model.timeline_copy(&export_job.timeline, timeline)
@@ -166,7 +194,7 @@ export_timeline :: proc() {
 	#partial switch export.command(export_job_active(), clip_count) {
 	case .Cancel:
 		export_job_cancel()
-		set_status("Cancelling export…")
+		set_status(export_job.output_kind == .Frame ? "Cancelling render…" : "Cancelling export…")
 		return
 	case .Empty:
 		set_status("Nothing to export")
@@ -207,18 +235,71 @@ export_timeline_to :: proc(path: string) -> bool {
 	return true
 }
 
+render_frame_action :: proc() {
+	clip_count := len(model.timeline_media_clips(&editor.timeline))
+	#partial switch export.command(export_job_active(), clip_count) {
+	case .Cancel:
+		export_job_cancel()
+		set_status(export_job.output_kind == .Frame ? "Cancelling render…" : "Cancelling export…")
+		return
+	case .Empty:
+		set_status("Nothing to render")
+		return
+	}
+
+	requested := editor.playhead
+	initial := export.frame_name_for(&editor.timeline, editor.project_name, requested)
+	defer delete(initial)
+	dir := recorder.recordings_dir()
+	defer delete(dir)
+	dir_arg := dir
+	if editor.project_path != "" {
+		dir_arg = filepath.dir(editor.project_path, context.temp_allocator)
+	}
+
+	filters := [2]cstring{"PNG\t*.png", "All files\t*"}
+	set_status("Choose where to render the frame…")
+	if chosen, ok := ask_path(
+		"Render frame",
+		1,
+		filters[:],
+		strings.clone_to_cstring(initial, context.temp_allocator),
+		strings.clone_to_cstring(dir_arg, context.temp_allocator),
+	); ok {
+		defer delete(chosen)
+		path := export.frame_output_path(chosen)
+		defer delete(path)
+		render_frame_to(path, requested)
+	}
+}
+
+render_frame_to :: proc(path: string, seconds: f64) -> bool {
+	started, err := export_job_start_frame(&editor.timeline, path, seconds)
+	if !started {
+		set_status("Render failed: %s", err)
+		return false
+	}
+	set_status("Rendering %s…", string(filepath.base(path)))
+	if editor.render_frame_button != nil {
+		bui.set_str(editor.render_frame_button, "text", "Rendering…")
+	}
+	return true
+}
+
 export_job_update :: proc() {
 	finished, ok, output, message, cancelled := export_job_poll()
 	if finished {
-		if editor.export_button != nil {
-			bui.set_str(editor.export_button, "text", "Export…")
+		frame := export_job.output_kind == .Frame
+		button := frame ? editor.render_frame_button : editor.export_button
+		if button != nil {
+			bui.set_str(button, "text", frame ? "Render frame" : "Export…")
 		}
 		if cancelled {
-			set_status("Export cancelled")
+			set_status(frame ? "Render cancelled" : "Export cancelled")
 		} else if ok {
-			set_status("Exported %s", string(filepath.base(output)))
+			set_status(frame ? "Rendered %s" : "Exported %s", string(filepath.base(output)))
 		} else {
-			set_status("Export failed: %s", message)
+			set_status(frame ? "Render failed: %s" : "Export failed: %s", message)
 		}
 		if output != "" {
 			delete(output)
@@ -229,8 +310,11 @@ export_job_update :: proc() {
 		return
 	}
 	if export_job_active() {
+		frame := export_job.output_kind == .Frame
 		if job.cancel_requested(&export_job.engine) {
-			set_status("Cancelling export…")
+			set_status(frame ? "Cancelling render…" : "Cancelling export…")
+		} else if frame {
+			set_status("Rendering frame…")
 		} else {
 			set_status("Exporting… %d%%", int(export_job_progress() * 100))
 		}

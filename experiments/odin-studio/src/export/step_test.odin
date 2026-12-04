@@ -45,3 +45,40 @@ test_frame_duration_matches_the_grid :: proc(t: ^testing.T) {
 	testing.expect_value(t, frame_duration_100ns(30000, 1001), i64(333667))
 	testing.expect_value(t, frame_duration_100ns(0, 1), i64(0))
 }
+
+@(test)
+test_still_renderable_rejects_only_an_empty_export :: proc(t: ^testing.T) {
+	testing.expect(t, !still_renderable(0), "no export frames is not renderable")
+	testing.expect(t, still_renderable(1), "one export frame is renderable")
+	testing.expect(t, still_renderable(60), "a full timeline is renderable")
+}
+
+@(test)
+test_snap_frame_time_floors_to_the_containing_frame :: proc(t: ^testing.T) {
+	testing.expect(t, abs(snap_frame_time(1.01, 2, 30, 1) - 1.0) < 1e-9, "a time inside a frame floors to that frame")
+	testing.expect(t, abs(snap_frame_time(1.02, 2, 30, 1) - 1.0) < 1e-9, "a frame does not round up to the next grid point")
+	testing.expect(t, abs(snap_frame_time(0.9999, 2, 30, 1) - 29.0 / 30.0) < 1e-9, "a time just before a boundary stays on the lower frame")
+	testing.expect(t, abs(snap_frame_time(1.0, 2, 30, 1) - 1.0) < 1e-9, "an exact boundary stays on its own frame")
+	testing.expect(t, abs(snap_frame_time(1.0 / 30.0, 2, 30, 1) - 1.0 / 30.0) < 1e-9, "the first boundary is exact")
+	testing.expect(t, abs(snap_frame_time(1.9999, 2, 30, 1) - 59.0 / 30.0) < 1e-9, "the last inside time clamps to the last frame")
+	testing.expect(t, abs(snap_frame_time(5, 2, 30, 1) - 59.0 / 30.0) < 1e-9, "a time past the end clamps to the last frame")
+	testing.expect(t, abs(snap_frame_time(1e300, 2, 30, 1) - 59.0 / 30.0) < 1e-9, "a huge time clamps without overflow")
+	testing.expect(t, snap_frame_time(-1, 2, 30, 1) == 0, "a negative time is the first frame")
+	testing.expect(t, snap_frame_time(math.nan_f64(), 2, 30, 1) == 0, "a non-finite time is the first frame")
+	testing.expect(t, snap_frame_time(1, 0, 30, 1) == 0, "an empty timeline has no frame")
+}
+
+@(test)
+test_output_size_rounds_even_and_keeps_the_aspect :: proc(t: ^testing.T) {
+	width, height := output_size(320, 180)
+	testing.expect_value(t, width, 320)
+	testing.expect_value(t, height, 180)
+
+	width, height = output_size(1919, 1079)
+	testing.expect_value(t, width, 1920)
+	testing.expect_value(t, height, 1080)
+
+	width, height = output_size(0, 180)
+	testing.expect_value(t, width, 0)
+	testing.expect_value(t, height, 0)
+}

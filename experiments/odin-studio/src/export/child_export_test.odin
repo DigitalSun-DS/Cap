@@ -3,6 +3,7 @@ package export
 import "core:fmt"
 import "core:os"
 import "core:os/os2"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 
@@ -20,11 +21,49 @@ sink_progress :: proc(ctx: rawptr, progress: f64) {
 @(test)
 test_child_export_argv :: proc(t: ^testing.T) {
 	argv := child_export_argv("cap-studio.exe", "out.mp4.partial.capodin.json", "out.mp4")
-	testing.expect_value(t, len(argv), 4)
+	testing.expect_value(t, len(argv), 5)
 	testing.expect_value(t, argv[0], "cap-studio.exe")
 	testing.expect_value(t, argv[1], CHILD_FLAG)
 	testing.expect_value(t, argv[2], "out.mp4.partial.capodin.json")
 	testing.expect_value(t, argv[3], "out.mp4")
+	testing.expect_value(t, argv[4], CHILD_PIPE_FLAG)
+}
+
+@(test)
+test_child_frame_argv_carries_the_work_time :: proc(t: ^testing.T) {
+	argv := child_frame_argv("cap-studio.exe", "frame.png.partial.capodin.json", "frame.png", 1.5)
+	testing.expect_value(t, len(argv), 6)
+	testing.expect_value(t, argv[1], FRAME_FLAG)
+	testing.expect_value(t, argv[2], "frame.png.partial.capodin.json")
+	testing.expect_value(t, argv[3], "frame.png")
+	testing.expect_value(t, argv[4], "1.500000000")
+	testing.expect_value(t, argv[5], CHILD_PIPE_FLAG)
+}
+
+// Both UI-spawned child kinds carry the pipe flag; a direct invocation omits it
+// and therefore starts no cancel watcher.
+@(test)
+test_child_argv_marks_parent_spawned_children :: proc(t: ^testing.T) {
+	video := child_export_argv("cap-studio.exe", "p.json", "out.mp4")
+	frame := child_frame_argv("cap-studio.exe", "p.json", "out.png", 1)
+	testing.expect_value(t, video[len(video) - 1], CHILD_PIPE_FLAG)
+	testing.expect_value(t, frame[len(frame) - 1], CHILD_PIPE_FLAG)
+}
+
+// The parent sends the raw requested time, the child snaps it; formatting must
+// not move a time across a frame boundary.
+@(test)
+test_frame_time_formatting_round_trips_through_the_grid :: proc(t: ^testing.T) {
+	values := []f64{0, 0.01, 0.5, 0.966, 0.967, 0.9999, 1.0, 1.016, 1.017, 1.033, 1.034, 1.5, 1.9999}
+	for requested in values {
+		snapped := snap_frame_time(requested, 2, 30, 1)
+		text := format_argv_seconds(requested)
+		parsed, ok := strconv.parse_f64(text)
+		testing.expect(t, ok, "the formatted time parses")
+		again := snap_frame_time(parsed, 2, 30, 1)
+		testing.expectf(t, abs(again - snapped) < 1e-9, "%.6f round-trips to %.9f, got %.9f", requested, snapped, again)
+		delete(text)
+	}
 }
 
 @(test)
@@ -105,11 +144,11 @@ wait_child :: proc(
 			_ = os2.close(stdin)
 		}
 	}
-	return child_export_wait(&process, stdin, control, output)
+	return child_wait(&process, stdin, control, output)
 }
 
 @(test)
-test_child_export_wait_reads_progress_and_succeeds :: proc(t: ^testing.T) {
+test_child_wait_reads_progress_and_succeeds :: proc(t: ^testing.T) {
 	control: Render_Control
 	ok, err := wait_child(t, "echo progress 0.5 & exit /b 0", &control, "export-child-wait-ok.mp4")
 	if err != "" {
@@ -120,7 +159,7 @@ test_child_export_wait_reads_progress_and_succeeds :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_child_export_wait_reports_the_error_line_and_cleans_staging :: proc(t: ^testing.T) {
+test_child_wait_reports_the_error_line_and_cleans_staging :: proc(t: ^testing.T) {
 	output := "export-child-wait-fail.mp4"
 	staging := fmt.aprintf("%s.partial.mp4", output)
 	defer delete(staging)
@@ -139,7 +178,7 @@ test_child_export_wait_reports_the_error_line_and_cleans_staging :: proc(t: ^tes
 }
 
 @(test)
-test_child_export_wait_maps_the_cancel_exit :: proc(t: ^testing.T) {
+test_child_wait_maps_the_cancel_exit :: proc(t: ^testing.T) {
 	control: Render_Control
 	ok, err := wait_child(t, "exit /b 2", &control, "export-child-wait-cancel.mp4")
 	if err != "" {

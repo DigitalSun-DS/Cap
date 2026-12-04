@@ -68,6 +68,14 @@ change the Rust desktop app; it adds a parallel implementation under
   hardware H.264 encoder on the selected adapter and never falls back to x264,
   which is diagnostic only. `CAP_EXPORT_BPP` (for example `0.12`) targets a
   bits-per-pixel bitrate like Rust's quality presets.
+- **Render frame** — writes one PNG still at the project output size from the
+  current playhead, through the same GPU child host as export. The requested
+  time floors to the containing export frame, so the still is the frame a full
+  export would write there; the child is hardware-only and leaves no partial
+  file on cancel or failure. The toolbar button (or Ctrl+Shift+E) asks for the
+  PNG path and names it from the snapped time as
+  `<project>-frame-<seconds>.png`, beside a saved `.capodin` project or in the
+  recordings directory otherwise.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
   `--run-suite` and `--all-tiers` are the machine interface; the app binary
@@ -78,7 +86,7 @@ change the Rust desktop app; it adds a parallel implementation under
   diff artifacts. The `ui`, `export-ui` and `lifecycle` rows drive real
   windowless app
   wiring: source toggles, record guards, device dropdowns, the export command
-  (empty, cancelled and completed), and repeated
+  (empty, cancelled and completed) and the render-frame still, and repeated
   open/unload cycles with a live-resource gate. Unknown arguments exit 2
   instead of opening the UI. Tiers, gates and the registry are
   specified in [`docs/testing.md`](docs/testing.md); the mode catalogue is under
@@ -292,6 +300,7 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --edit-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-gpu-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-parity-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --render-frame "C:\path\to\cut-project.capodin.json" frame.png 1.0
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\clip.mp4"
 $env:CAP_MF_ADAPTER="1"  # select a DXGI adapter; logs the actual device

@@ -445,6 +445,9 @@ build_ui :: proc() -> ^bui.BKNode {
 	editor.export_button = icon_button(.Upload, "Export")
 	bui.add(header, editor.export_button)
 
+	editor.render_frame_button = icon_button(.Scan, "Render frame")
+	bui.add(header, editor.render_frame_button)
+
 	bui.add(header, toolbar_separator())
 
 	editor.add_video_button = icon_button(.Film, "Add video track")
@@ -1132,6 +1135,8 @@ on_click :: proc(node: ^bui.BKNode) {
 		save_cap_project()
 	} else if node == editor.export_button {
 		export_timeline()
+	} else if node == editor.render_frame_button {
+		render_frame_action()
 	}
 }
 
@@ -1397,9 +1402,28 @@ main :: proc() {
 		}
 		return
 	case .Export_Child:
-		code, export_err := export_gpu.run_project(parsed.export_project, parsed.export_output, opts.export_bpp)
+		code, export_err := export_gpu.run_project(
+			parsed.export_project,
+			parsed.export_output,
+			opts.export_bpp,
+			parsed.child_pipe,
+		)
 		if export_err != "" {
 			fmt.eprintfln("%s%s", export.CHILD_ERROR_PREFIX, export_err)
+		}
+		if code != 0 {
+			os.exit(code)
+		}
+		return
+	case .Render_Frame:
+		code, frame_err := export_gpu.render_frame_project(
+			parsed.render_project,
+			parsed.render_output,
+			parsed.render_time,
+			parsed.child_pipe,
+		)
+		if frame_err != "" {
+			fmt.eprintfln("%s%s", export.CHILD_ERROR_PREFIX, frame_err)
 		}
 		if code != 0 {
 			os.exit(code)
@@ -1431,7 +1455,7 @@ main :: proc() {
 				}
 				ui_test_name = parsed.args.name
 				headless_playback = !ui_test_needs_window(ui_test_name)
-			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui, .Export_Child:
+			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui, .Export_Child, .Render_Frame:
 			}
 		} else {
 			_ = ui_test_name

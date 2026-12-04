@@ -111,7 +111,8 @@ is only a BUI translator: it builds an `editor_state.Input_Event`, calls
 wheel and every key binding therefore run at tier 0 without a window. The GPU
 export host consumes the same `scene.frame_at`/`zoom_view_for` plan, renders it
 through `render.build`/`render_gpu`, and the `export-gpu`/`export-parity`/
-`export-zoom` rows decode the encoded file and compare it with that plan.
+`export-zoom` rows decode the encoded file and compare it with that plan; the
+render-frame still consumes the same plan at one snapped export time.
 A frame has one layer per visible media track with its `scene` opacity;
 transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
@@ -339,9 +340,10 @@ aggregate's source scan fails a direct spawn and an inheritable `core:os.open`.
 Background work has one
 lifecycle: `src/job` owns the start/finish/take-once state, the cancel latch,
 owned output/error strings, the elapsed clock and the autosave policy;
-`export_job.odin` keeps the export thread,
-the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
-The export thread spawns the GPU export host as a child process (the preview
+`export_job.odin` keeps the render thread, the render control, the output kind
+(MP4 export or PNG still) and BUI, and `editor_autosave_tick` asks
+`job.autosave_due`.
+The render thread spawns the GPU host as a child process (the preview
 process owns the display adapter's D3D11 device, so the export cannot open the
 discrete adapter in-process); `src/export` owns that session and relays the
 child's progress lines and the cancel byte over the same `Render_Control`.
@@ -442,7 +444,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
 | `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
-| `export_gpu` | GPU export host: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs it from a saved project |
+| `export_gpu` | GPU export host and still renderer: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs a saved project, and the `--render-frame` PNG still at the snapped export time |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
@@ -567,7 +569,10 @@ PowerShell process, and a helper process would add a second failure mode.
   rect for its render, and the GPU export host resolves the same rect at each
   output time and builds a render-core crop. `export-zoom` runs the multi-track
   project on the GPU host and compares the encoded frame with a preview-policy
-  render, while `export-gpu`/`export-parity` cover the single-source host. There
+  render, while `export-gpu`/`export-parity` cover the single-source host. The
+  render-frame action and `--render-frame` reuse that host without the encoder:
+  they floor the requested time to the same frame grid, render one still at the
+  project output size and write a PNG. There
   is no FFmpeg video graph or CPU video fallback. Transitions and camera still
   need the export effect plan. The `render` goldens cover the window layout and timeline,
   not playback: a windowed row still needs an unlocked desktop, and the goldens

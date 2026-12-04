@@ -18,6 +18,7 @@ Command :: enum u8 {
 	Set_Mic,
 	Set_System,
 	Export_Child,
+	Render_Frame,
 }
 
 Result :: struct {
@@ -27,6 +28,10 @@ Result :: struct {
 	unknown:        string,
 	export_project: string,
 	export_output:  string,
+	render_project: string,
+	render_output:  string,
+	render_time:    f64,
+	child_pipe:     bool,
 	args:           testargs.Args,
 }
 
@@ -219,6 +224,22 @@ parse :: proc(argv: []string) -> Result {
 			} else {
 				result.unknown = arg
 			}
+		case export.FRAME_FLAG:
+			if index + 3 < len(argv) {
+				if value, ok := strconv.parse_f64(argv[index + 3]); ok && value >= 0 {
+					result.command = .Render_Frame
+					result.render_project = argv[index + 1]
+					result.render_output = argv[index + 2]
+					result.render_time = value
+					index += 3
+				} else {
+					result.unknown = arg
+				}
+			} else {
+				result.unknown = arg
+			}
+		case export.CHILD_PIPE_FLAG:
+			result.child_pipe = true
 		case:
 			registered := false
 			for spec in harness.test_specs() {
