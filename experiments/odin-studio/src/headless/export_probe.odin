@@ -191,7 +191,7 @@ export_truth :: proc(
 		if len(zoom_chunks) > 0 && fps > 0 {
 			// Match the chunk the export actually rendered: it holds one crop
 			// for the whole span, so sample at that span rather than the exact
-			// spring time (which the 15 Hz chunk has not reached yet).
+			// spring time (the chunk is resolved at its midpoint).
 			frame_index := clamp(int(math.floor(at * f64(fps))), 0, int(math.round(total * f64(fps))) - 1)
 			for chunk in zoom_chunks {
 				end := chunk.end_frame

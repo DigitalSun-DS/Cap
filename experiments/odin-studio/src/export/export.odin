@@ -716,7 +716,11 @@ write_filter_graph :: proc(
 		}
 	}
 	if len(zoom) > 0 {
-		write_zoom_stage(builder, zoom, width, height)
+		total_frames := 0
+		if fps > 0 {
+			total_frames = int(math.round(plan.total_duration * f64(fps)))
+		}
+		write_zoom_stage(builder, zoom, width, height, fps, total_frames)
 	}
 
 	write_audio_mix(builder, plan, len(segments) + overlay_count)

@@ -211,8 +211,9 @@ scrub overlay zoom crop) and `--export-test` pass as recorded in
   persist in the project, `scene` resolves the cursor-followed
   `{scale, centre, viewport}`, the zoom lane creates and edits regions, and
   preview draws the resolved crop as one GPU source-rect blit. Export applies
-  the same crop to the composed picture as constant-viewport chunks
-  (15 Hz, at least two frames); transitions have no model at all.
+  the same crop to the composed picture as one constant-viewport chunk per
+  frame (padded for concat, widening past 1024 chunks); transitions have no
+  model at all.
 - Preview and scrub no longer read frames back: MF's RGB32 sample is a
   single-slice BGRA8 texture with `SHADER_RESOURCE`; the player samples slot
   textures and the scrub overlay samples the pinned cached texture through
@@ -917,11 +918,12 @@ them on an active desktop.
   optimization).
 - Done: **chunking, not a resized crop.** FFmpeg `crop` `w`/`h` cannot change
   mid-stream (it silently truncates), and the per-frame `scale=eval=frame` path
-  crashed the 7.1 probe with an invalid size. Chunks are candidates every
-  1/15 s, at least two frames and at most 1024, with the crop evaluated at the
-  chunk midpoint and quantized to even pixels inside the frame. A one-frame
-  plain run next to a zoom is folded into the zoom edge, and the trailing chunk
-  omits `end_frame` so frame rounding never clips the tail.
+  crashed the 7.1 probe with an invalid size. Chunks are one frame each (the
+  1/15 s, two-frame minimum is superseded by the per-frame follow-up below),
+  at most 1024, with the crop evaluated at the frame midpoint and quantized to
+  even pixels inside the frame. A one-frame plain run next to a zoom is folded
+  into the zoom edge, and the trailing chunk omits `end_frame` so frame
+  rounding never clips the tail.
 - Done: **the graph stage.** `write_filter_graph` composes program and layers
   into `[vcomp]` and `write_zoom_stage` splits/trims/crops/scales/concats back
   to `[vout]`; audio is untouched. With no effect `build_zoom_chunks` returns
@@ -937,6 +939,18 @@ them on an active desktop.
   `ab_diff=0.445`, wall 0.78 s. `export-multi` carries the same zoom and moved
   from `rmse_src=0.003` to 0.006; `export`/`export-cut`/`export-pad`/`export-cover`
   are unchanged.
+- Per-frame follow-up (2026-12-03): the four-frame step read as a low frame
+  rate during a 2x spring, so chunks are now one frame each. `concat` cannot
+  take single-frame inputs, so every zoomed-run chunk is padded with a cloned
+  frame, the run is joined and the clones are selected out, and whole
+  passthrough runs join afterwards. The step widens only past 1024 chunks.
+  Measured on the reported project (509 cursor samples, 2x region
+  4.42-11.44 s, 1920x1080 at 60 fps): the crop width moves up to 390 px per
+  four-frame step, 206 px per two-frame step and 104 px per frame.
+  `export-zoom`/`export-multi` now report 54 crop chunks, `zoom_src_min=0.25`,
+  `rmse_src=0.016` (the truth sample lands between two different per-frame
+  crops, still inside the 0.05 gate), `ab_diff=0.442`, wall 0.96-1.07 s across
+  two runs (was 0.78 s); the no-zoom rows are unchanged.
 - Review fix: activity comes from the emitted crop (`crop[2] > 0`), not a raw
   scale threshold, so only the region is chunked; the scan walks the region
   spans plus the glide tail instead of every output frame; one-frame runs that

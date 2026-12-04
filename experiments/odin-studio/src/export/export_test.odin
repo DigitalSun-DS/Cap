@@ -740,12 +740,14 @@ test_zoom_chunks_cover_the_timeline_with_effect_spans :: proc(t: ^testing.T) {
 			end = total_frames
 		}
 		testing.expect(t, end > chunk.start_frame, "a chunk covers at least one frame")
-		testing.expect(t, end - chunk.start_frame >= 2, "a chunk is never one frame")
 		if zoom_chunk_is_effect(chunk) {
+			testing.expect(t, end - chunk.start_frame >= 1, "a crop chunk covers a frame")
 			effect += 1
 			testing.expect(t, chunk.crop[2] <= 1920 && chunk.crop[3] <= 1080, "the crop fits the frame")
 			testing.expect(t, chunk.crop[0] + chunk.crop[2] <= 1920, "the crop x fits the frame")
 			testing.expect(t, chunk.crop[1] + chunk.crop[3] <= 1080, "the crop y fits the frame")
+		} else {
+			testing.expect(t, end - chunk.start_frame >= 2, "a passthrough chunk needs no padding")
 		}
 		frame = end
 	}
@@ -798,19 +800,27 @@ test_zoom_chunks_merge_a_one_frame_span :: proc(t: ^testing.T) {
 	defer delete(chunks)
 	testing.expect(t, has_zoom, "a one-frame zoom keeps its frame")
 	crop_count := 0
+	effect_index := -1
 	for chunk, index in chunks {
 		end := chunk.end_frame
 		if index == len(chunks) - 1 {
 			end = 60
 		}
-		testing.expect(t, end - chunk.start_frame >= 2, "a single-frame span is absorbed")
+		testing.expect(t, end > chunk.start_frame, "a chunk covers a frame")
 		if !zoom_chunk_is_effect(chunk) {
 			continue
 		}
 		crop_count += 1
-		testing.expect_value(t, end - chunk.start_frame, 2)
+		effect_index = index
 	}
 	testing.expect_value(t, crop_count, 1)
+	testing.expect(t, effect_index >= 0 && effect_index + 1 < len(chunks), "the merged span has a neighbour")
+	if effect_index >= 0 && effect_index + 1 < len(chunks) {
+		testing.expect_value(t, chunks[effect_index].end_frame - chunks[effect_index].start_frame, 1)
+		testing.expect_value(t, chunks[effect_index + 1].start_frame, chunks[effect_index].end_frame)
+		testing.expect_value(t, chunks[effect_index + 1].end_frame - chunks[effect_index + 1].start_frame, 1)
+		testing.expect(t, chunks[effect_index + 1].active, "the absorbed frame stays in the zoomed run")
+	}
 }
 
 @(test)
@@ -940,7 +950,11 @@ test_filter_graph_adds_the_zoom_stage :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(graph, ";[vcomp]split="), "the composed picture is split into chunks")
 	testing.expect(t, strings.contains(graph, ",crop="), "a chunk crops the zoom rect")
 	testing.expect(t, strings.contains(graph, ",scale=1920:1080,setsar=1"), "the crop is scaled back to the output")
+	testing.expect(t, strings.contains(graph, ",tpad=stop_mode=clone:stop=1"), "a one-frame run chunk is padded for concat")
+	testing.expect(t, strings.contains(graph, "select='not(mod(n,2))'"), "the padding clones are selected out")
+	testing.expect(t, strings.contains(graph, "setpts=N/(30*TB)"), "the zoom span returns to the output rate")
 	testing.expect(t, strings.contains(graph, "concat=n=") && strings.contains(graph, ":v=1:a=0[vout]"), "the chunks rejoin at vout")
+	testing.expect(t, strings.contains(graph, "[vout]"), "the zoom stage emits vout")
 	testing.expect(t, !strings.contains(graph, "[aout][m"), "zoom adds no audio stage")
 }
 
@@ -949,17 +963,56 @@ test_filter_graph_single_zoom_chunk_skips_split :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 1, .Present)
-	append(&timeline.sources[0].cursor.samples, cursor.Sample{time = 0.5, x = 0.5, y = 0.5})
 	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
-	_ = model.track_add_clip(track, 0, 0, 2, 1)
-	append(&timeline.zoom_regions, model.Zoom_Region{start = 0, end = 2, amount = 2, instant = true})
+	_ = model.track_add_clip(track, 0, 0, 1, 1)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 0, end = 1, amount = 2, instant = true})
 
 	graph := test_graph_at(t, &timeline, 1)
 	defer delete(graph)
 	testing.expect(t, strings.contains(graph, ";[vcomp]trim=start_frame=0"), "one chunk trims the composed stream")
 	testing.expect(t, !strings.contains(graph, "[vcomp]split="), "one chunk needs no split")
 	testing.expect(t, strings.contains(graph, ",crop="), "the single chunk still crops")
+	testing.expect(t, strings.contains(graph, ",tpad=stop_mode=clone:stop=1"), "the single frame is padded for concat")
+	testing.expect(t, strings.contains(graph, "select='not(mod(n,2))'"), "the padding clone is selected out")
+	testing.expect(t, strings.contains(graph, "setpts=N/(1*TB)"), "the single chunk returns to the output rate")
 	testing.expect(t, strings.contains(graph, "[vout]"), "the single chunk emits vout")
+}
+
+@(test)
+test_zoom_stage_pads_a_run_chunk_without_a_crop :: proc(t: ^testing.T) {
+	chunks := []Zoom_Chunk {
+		{start_frame = 0, end_frame = 1, active = true},
+		{start_frame = 1, end_frame = 2, active = true},
+		{start_frame = 2, end_frame = -1},
+	}
+	builder := strings.builder_make()
+	defer strings.builder_destroy(&builder)
+	write_zoom_stage(&builder, chunks, 1920, 1080, 30, 60)
+	graph := strings.to_string(builder)
+
+	testing.expect(t, strings.contains(graph, "[zs0]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=1"), "an identity crop in a run is still padded")
+	testing.expect(t, strings.contains(graph, "[zs1]trim=start_frame=1:end_frame=2,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=1"), "every run chunk is padded")
+	testing.expect(t, strings.contains(graph, "concat=n=2:v=1:a=0[zc0]"), "the run chunks join before the select")
+	testing.expect(t, strings.contains(graph, "[zs2]trim=start_frame=2,setpts=PTS-STARTPTS[z2]"), "a trailing passthrough runs to EOF")
+	testing.expect(t, !strings.contains(graph, ",fps="), "no chunk is retimed")
+}
+
+@(test)
+test_zoom_stage_falls_back_past_the_chunk_cap :: proc(t: ^testing.T) {
+	chunks := []Zoom_Chunk {
+		{start_frame = 0, end_frame = 30},
+		{start_frame = 30, end_frame = 32, crop = {10, 10, 100, 100}, active = true},
+		{start_frame = 32, end_frame = -1},
+	}
+	builder := strings.builder_make()
+	defer strings.builder_destroy(&builder)
+	write_zoom_stage(&builder, chunks, 1920, 1080, 30, 60)
+	graph := strings.to_string(builder)
+
+	testing.expect(t, strings.contains(graph, "[vcomp]split=3"), "the widened step still splits")
+	testing.expect(t, !strings.contains(graph, "tpad=stop_mode=clone"), "the widened step is not padded")
+	testing.expect(t, !strings.contains(graph, "select="), "the widened step is not selected")
+	testing.expect(t, strings.contains(graph, "concat=n=3:v=1:a=0[vout]"), "the widened step joins every chunk")
 }
 
 @(test)

@@ -94,9 +94,10 @@ run without BUI, MSVC, a GPU or a window.
   `dropped_layers=1` (plan layers, not draws), so the skip is proven with real
   decoders. `export-zoom` exports the same multi-track project (its 2x glide is
   active for 0.2–1.8 s) and gates `zoom_chunks>=1` plus `zoom_src_min=0.3`; its
-  truth samples the planned chunk crop and compares 8x8 block means, so a wrong
-  framing fails without punishing FFmpeg's own rescale. The `export-multi`
-  fixture's audio tracks are single clips at zero,
+  chunks are one frame each, so the row also exercises the concat padding and
+  clone select. Its truth samples the planned chunk crop and compares 8x8 block
+  means, so a wrong framing fails without punishing FFmpeg's own rescale. The
+  `export-multi` fixture's audio tracks are single clips at zero,
   so that row proves the sum, not the placement;
   placement was checked by hand against the bundled FFmpeg with
   `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus

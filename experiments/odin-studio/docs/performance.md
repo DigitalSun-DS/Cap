@@ -502,29 +502,41 @@ have the same size. `export-multi` (two media and two audio tracks) measured
 `audio_db` -17.1 dB in 0.62 s; the overlay over the program track costs one
 extra input and filter chain per upper layer segment.
 
-### Zoom export (2026-12-02)
+### Zoom export (2026-12-02, per-frame 2026-12-03)
 
-Shipped as constant-viewport chunks on the composed picture: candidates every
-1/15 s, at least two frames, at most 1024 chunks. At 60 fps that is four-frame
-chunks, so the composed stream is split/trimmed/cropped/scaled and concatenated
-once per chunk. The crop width/height stays constant inside a chunk, which is
-the part FFmpeg actually supports.
+Shipped as constant-viewport chunks on the composed picture: one frame per
+chunk, at most 1024 chunks, so at 60 fps the export follows the spring at 60
+crop rects per second. `concat` cannot take single-frame inputs, so every chunk
+of a zoomed run is padded with a cloned frame, the run chunks are joined and
+the clones are selected out, and whole passthrough runs are concatenated with
+the joined runs afterwards. The crop width/height stays constant inside a
+chunk, which is the part FFmpeg actually supports.
 
+- The first prototype used four-frame chunks (15 Hz). A 2 Hz spring moves the
+  crop width by up to 390 px in one four-frame step on a 2x 1080p60 project
+  (509 cursor samples, region 4.42-11.44 s), 206 px at two frames and 104 px per
+  frame; the 390 px step is what reads as a low frame rate, so it is gone.
+  (Probe: `scene.zoom_at` sampled at chunk midpoints under `.build/zoom_probe`.)
 - The 2 s 1080p60 bars prototype with the chunk graph: no zoom 0.53 s, 4-frame
-  chunks 1.35 s, 2-frame chunks 1.83 s (libx264 veryfast). 15 Hz picks the
-  four-frame step; a per-frame table is not worth the extra 0.5 s offline.
+  chunks 1.35 s, 2-frame chunks 1.83 s (libx264 veryfast). Filter cost alone on a
+  10 s 1080p60 synthetic (420 zoomed frames, null output, bundled FFmpeg 7.1):
+  105 four-frame chunks 2.58 s, 210 two-frame chunks 4.29 s, 420 padded
+  per-frame chunks 9.16 s. A plain one-frame concat is invalid (non-monotonic
+  DTS), which is why the padding exists. The `export-zoom` row below is the
+  end-to-end cost signal at fixture scale.
 - `export-zoom` on the 320x180 multi-track fixture (a 0.2–1.8 s 2x glide on the
-  program track): 27 crop chunks plus one passthrough lead-in,
-  `zoom_src_min=0.25`, `rmse_src=0.006` against the same chunk crop,
-  `out_luma=0.54` (0.412 before zoom), `ab_diff=0.445`, wall 0.78 s.
-  `export-multi` now carries the same active zoom and measured `rmse_src=0.006`
-  instead of 0.003; the no-zoom rows are unchanged (`export`/`export-cut`
+  program track): 54 crop chunks plus passthrough spans, `zoom_src_min=0.25`,
+  `out_luma=0.54` (0.412 before zoom), `ab_diff=0.442`, wall 0.96–1.07 s across
+  two runs (was 0.78 s with 27 crop chunks). Its `rmse_src` moved 0.006 to 0.016
+  because the truth sample now lands between two different per-frame crops; the
+  0.05 gate still passes. `export-multi` carries the same active zoom and
+  measured `rmse_src=0.016`; the no-zoom rows are unchanged (`export`/`export-cut`
   `rmse_src=0.006`).
 - Only frames whose emitted crop is smaller than the frame are chunked, and the
   scan walks the region spans plus the 0.75 s glide tail, so a short zoom on a
   long timeline does not scan or split the whole project. Past 1024 total
-  chunks the step widens; a multi-minute continuous zoom trades smoothness for
-  a bounded graph.
+  chunks the step widens, the padding path is skipped and the plain concat
+  runs; a multi-minute continuous zoom trades smoothness for a bounded graph.
 - The bench (`export,export-cut`, 3 repeats, default scale) compares green
   across repeated runs: `export`/`export-cut` content is identical and the
   no-zoom graph is byte-identical. `wall_s` moved between −5% and +17% across

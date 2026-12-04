@@ -9,19 +9,24 @@ import "../scene"
 
 // `crop` cannot change its width or height mid-stream (FFmpeg accepts the
 // command and silently truncates the output), so a zoom effect is split into
-// short constant-viewport spans and concatenated. 15 Hz keeps the spring's
-// 2 Hz motion smooth without one filter per frame.
-ZOOM_CHUNK_HZ :: 15
-ZOOM_MIN_CHUNK_FRAMES :: 2
+// short constant-viewport spans and concatenated. One chunk per frame is the
+// smooth default; `concat` cannot take single-frame inputs, so each active-run
+// chunk is padded with a cloned frame and the clones are selected out once the
+// run is joined. The cap widens the step when a zoom outgrows the graph budget.
+ZOOM_CHUNK_FRAMES :: 1
+ZOOM_CAP_STEP_MIN :: 2
 MAX_ZOOM_CHUNKS :: 1024
 
 // One span of the composed video. A zero crop width is a passthrough span; a
 // negative `end_frame` runs to the end of the stream so frame rounding never
-// clips the tail.
+// clips the tail. `active` marks a chunk that belongs to a zoomed run even when
+// its resolved crop is the identity rect (the run edge can extend past the
+// region by one frame).
 Zoom_Chunk :: struct {
 	start_frame: int,
 	end_frame:   int,
 	crop:        [4]int,
+	active:      bool,
 }
 
 zoom_chunk_is_effect :: proc(chunk: Zoom_Chunk) -> bool {
@@ -152,9 +157,10 @@ zoom_effect_at :: proc(
 	return zoom_crop_rect(view, width, height)[2] > 0
 }
 
-// Merges a one-frame run into a neighbour: FFmpeg can drop a single-frame
-// input to `concat`, which would shorten the video and desync the audio. A
-// one-frame active run keeps the zoom by taking a frame from the next run.
+// Merges a one-frame run into a neighbour: `concat` extrapolates a segment's
+// duration from its last frame, so a single-frame input can shorten the video
+// and desync the audio. A one-frame active run keeps the zoom by taking a
+// frame from the next run.
 @(private = "file")
 merge_short_runs :: proc(runs: [dynamic]Run) -> [dynamic]Run {
 	merged: [dynamic]Run
@@ -315,11 +321,11 @@ build_zoom_chunks :: proc(
 		return nil, false
 	}
 
-	chunk_frames := max(ZOOM_MIN_CHUNK_FRAMES, int(math.round(f64(fps) / f64(ZOOM_CHUNK_HZ))))
+	chunk_frames := ZOOM_CHUNK_FRAMES
 	if total_chunk_count(merged[:], chunk_frames) > MAX_ZOOM_CHUNKS {
 		// Smallest step whose exact split (crop plus passthrough spans) fits.
-		low := chunk_frames
-		high := max(active_frames, chunk_frames)
+		low := ZOOM_CAP_STEP_MIN
+		high := max(active_frames, low)
 		chunk_frames = high
 		for low <= high {
 			mid := low + (high - low) / 2
@@ -340,14 +346,17 @@ build_zoom_chunks :: proc(
 		frame := run.start
 		for frame < run.end {
 			end := min(frame + chunk_frames, run.end)
-			if run.end - end == 1 {
+			if chunk_frames > 1 && run.end - end == 1 {
 				end = run.end
 			}
 			mid := (frame + end - 1) / 2
 			at := (f64(mid) + 0.5) / f64(fps)
 			view := zoom_view_at(timeline, program_track, at, &cache)
 			crop := zoom_crop_rect(view, width, height)
-			append(&chunks, Zoom_Chunk{start_frame = frame, end_frame = end, crop = crop})
+			append(
+				&chunks,
+				Zoom_Chunk{start_frame = frame, end_frame = end, crop = crop, active = true},
+			)
 			frame = end
 		}
 	}
@@ -362,11 +371,12 @@ build_zoom_chunks :: proc(
 write_zoom_stage :: proc(
 	builder: ^strings.Builder,
 	chunks: []Zoom_Chunk,
-	width, height: int,
+	width, height, fps, total_frames: int,
 ) {
 	if len(chunks) == 0 {
 		return
 	}
+	per_frame := fps > 0 && total_frames > 0 && zoom_chunks_are_single_frame(chunks, total_frames)
 	if len(chunks) == 1 {
 		chunk := chunks[0]
 		fmt.sbprintf(builder, ";[vcomp]trim=start_frame=%d", chunk.start_frame)
@@ -377,7 +387,7 @@ write_zoom_stage :: proc(
 		if chunk.crop[2] > 0 {
 			fmt.sbprintf(
 				builder,
-				",crop=%d:%d:%d:%d,scale=%d:%d,setsar=1[vout]",
+				",crop=%d:%d:%d:%d,scale=%d:%d,setsar=1",
 				chunk.crop[2],
 				chunk.crop[3],
 				chunk.crop[0],
@@ -385,9 +395,20 @@ write_zoom_stage :: proc(
 				width,
 				height,
 			)
+		}
+		if per_frame && chunk.active {
+			fmt.sbprintf(
+				builder,
+				",tpad=stop_mode=clone:stop=1[zpad];[zpad]select='not(mod(n,2))',setpts=N/(%d*TB)[vout]",
+				fps,
+			)
 		} else {
 			strings.write_string(builder, "[vout]")
 		}
+		return
+	}
+	if per_frame {
+		write_zoom_stage_per_frame(builder, chunks, width, height, fps)
 		return
 	}
 	fmt.sbprintf(builder, ";[vcomp]split=%d", len(chunks))
@@ -423,4 +444,124 @@ write_zoom_stage :: proc(
 		fmt.sbprintf(builder, "[z%d]", index)
 	}
 	fmt.sbprintf(builder, "concat=n=%d:v=1:a=0[vout]", len(chunks))
+}
+
+@(private = "file")
+chunk_length :: proc(chunk: Zoom_Chunk, total_frames: int) -> int {
+	if chunk.end_frame < 0 {
+		return max(total_frames - chunk.start_frame, 0)
+	}
+	return chunk.end_frame - chunk.start_frame
+}
+
+@(private = "file")
+zoom_chunks_are_single_frame :: proc(chunks: []Zoom_Chunk, total_frames: int) -> bool {
+	for chunk in chunks {
+		if chunk.active && chunk_length(chunk, total_frames) != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+Zoom_Span :: struct {
+	first: int,
+	end:   int,
+	index: int,
+}
+
+// Active-run chunks are one frame each, and `concat` cannot take single-frame
+// inputs: each run chunk is padded with a cloned frame, the run chunks are
+// concatenated, and the clones are selected out. Passthrough runs stay at their
+// own frame count, so the final concat only joins spans and whole runs.
+@(private = "file")
+write_zoom_stage_per_frame :: proc(
+	builder: ^strings.Builder,
+	chunks: []Zoom_Chunk,
+	width, height, fps: int,
+) {
+	fmt.sbprintf(builder, ";[vcomp]split=%d", len(chunks))
+	for index in 0 ..< len(chunks) {
+		fmt.sbprintf(builder, "[zs%d]", index)
+	}
+	strings.write_byte(builder, ';')
+	for chunk, index in chunks {
+		end := chunk.end_frame
+		if end < 0 && chunk.active {
+			end = chunk.start_frame + 1
+		}
+		fmt.sbprintf(builder, "[zs%d]trim=start_frame=%d", index, chunk.start_frame)
+		if end >= 0 {
+			fmt.sbprintf(builder, ":end_frame=%d", end)
+		}
+		strings.write_string(builder, ",setpts=PTS-STARTPTS")
+		if zoom_chunk_is_effect(chunk) {
+			fmt.sbprintf(
+				builder,
+				",crop=%d:%d:%d:%d,scale=%d:%d,setsar=1",
+				chunk.crop[2],
+				chunk.crop[3],
+				chunk.crop[0],
+				chunk.crop[1],
+				width,
+				height,
+			)
+		}
+		if chunk.active {
+			strings.write_string(builder, ",tpad=stop_mode=clone:stop=1")
+		}
+		fmt.sbprintf(builder, "[z%d]", index)
+		if index < len(chunks) - 1 {
+			strings.write_byte(builder, ';')
+		}
+	}
+
+	spans: [dynamic]Zoom_Span
+	defer delete(spans)
+	index := 0
+	for index < len(chunks) {
+		if !chunks[index].active {
+			index += 1
+			continue
+		}
+		first := index
+		for index < len(chunks) && chunks[index].active {
+			index += 1
+		}
+		append(&spans, Zoom_Span{first = first, end = index, index = len(spans)})
+	}
+
+	for span in spans {
+		strings.write_byte(builder, ';')
+		for chunk_index in span.first ..< span.end {
+			fmt.sbprintf(builder, "[z%d]", chunk_index)
+		}
+		fmt.sbprintf(
+			builder,
+			"concat=n=%d:v=1:a=0[zc%d];[zc%d]select='not(mod(n,2))',setpts=N/(%d*TB)[zg%d]",
+			span.end - span.first,
+			span.index,
+			span.index,
+			fps,
+			span.index,
+		)
+	}
+
+	strings.write_byte(builder, ';')
+	span_cursor := 0
+	groups := 0
+	index = 0
+	for index < len(chunks) {
+		if span_cursor < len(spans) && spans[span_cursor].first == index {
+			fmt.sbprintf(builder, "[zg%d]", spans[span_cursor].index)
+			index = spans[span_cursor].end
+			span_cursor += 1
+		} else {
+			fmt.sbprintf(builder, "[z%d]", index)
+			index += 1
+		}
+		groups += 1
+	}
+	fmt.sbprintf(builder, "concat=n=%d:v=1:a=0[vout]", groups)
 }
