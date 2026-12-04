@@ -55,6 +55,15 @@ control_progress :: proc(control: ^Render_Control) -> f64 {
 	return clamp(control.progress, 0, 1)
 }
 
+control_set_progress :: proc(control: ^Render_Control, progress: f64) {
+	if control == nil {
+		return
+	}
+	sync.lock(&control.mutex)
+	control.progress = clamp(progress, 0, 1)
+	sync.unlock(&control.mutex)
+}
+
 control_cancel :: proc(control: ^Render_Control) {
 	if control == nil {
 		return
@@ -816,9 +825,7 @@ handle_progress_line :: proc(text: string, control: ^Render_Control, total: f64)
 		return
 	}
 	seconds := max(f64(micros), 0) / 1_000_000
-	sync.lock(&control.mutex)
-	control.progress = clamp(seconds / total, 0, 1)
-	sync.unlock(&control.mutex)
+	control_set_progress(control, seconds / total)
 }
 
 @(private="package")

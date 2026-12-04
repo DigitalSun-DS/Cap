@@ -69,7 +69,6 @@ plan_build :: proc(timeline: ^model.Timeline) -> (plan: Render_Plan, ok: bool) {
 }
 
 // The first media track preview can draw as its program layer.
-@(private="package")
 first_visible_media_track :: proc(timeline: ^model.Timeline) -> int {
 	for &track, index in timeline.tracks {
 		if track.kind == .Media && !track.hidden && len(track.clips) > 0 {

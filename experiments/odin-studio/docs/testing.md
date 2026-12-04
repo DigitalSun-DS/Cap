@@ -105,7 +105,7 @@ run without BUI, MSVC, a GPU or a window.
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -132,7 +132,15 @@ run without BUI, MSVC, a GPU or a window.
   translucent layer over the fill, renders each offscreen at 320×180, checks
   their pixel content and compares committed goldens. It fails, rather than skipping, when the floor GPU or D3D11 device is
   absent; `render-plan` is the tier-0 pure suite for the same graph, adapter and
-  color decisions. The `multi-track`
+  color decisions. `export-gpu` is the windowless GPU export-host row: it pins
+  the discrete adapter, requires a hardware H.264 encoder there, exports the
+  tiny fixture through the render core → NV12 → SinkWriter into a staged MP4,
+  and gates `frames>=55`, `duration_s>=1.9`, `rmse=0.06`, `out_luma>=0.02` and
+  `cancel_clean>=1`. The content check decodes the output at full size and
+  compares it with the source at 1.0 s; `cancel_clean` runs a pre-cancelled
+  control and requires neither a destination nor a `.partial` file. It reports
+  `mf_users` balance and `staged_clean`, so a leaked reader or staging file
+  fails the row. The `multi-track`
   tier-1 row checks the same fixture's inline cursor samples/clicks and zoom
   region survive load and save/reload. `ui` dispatches real
   clicks and

@@ -437,7 +437,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
-| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, output naming and the export status text |
+| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, deterministic frame grid, output naming and the export status text |
+| `export_gpu` | GPU export host: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, SinkWriter staging, progress and cancel |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |

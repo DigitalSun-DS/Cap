@@ -22,48 +22,8 @@ import "../../src/harness"
 import "../../src/mf"
 import "../../src/options"
 
-foreign import mfreadwrite "system:mfreadwrite.lib"
 foreign import psapi "system:psapi.lib"
 
-IMFSinkWriter :: struct #raw_union {
-	#subtype IUnknown: win32.IUnknown,
-	using vtbl: ^IMFSinkWriter_VTable,
-}
-IMFSinkWriter_VTable :: struct {
-	using IUnknown_VTable: win32.IUnknown_VTable,
-
-	AddStream:           proc "system" (this: ^IMFSinkWriter, target: ^mf.IMFMediaType, index: ^u32) -> mf.HRESULT,
-	SetInputMediaType:   proc "system" (this: ^IMFSinkWriter, index: u32, input: ^mf.IMFMediaType, parameters: ^mf.IMFAttributes) -> mf.HRESULT,
-	BeginWriting:        proc "system" (this: ^IMFSinkWriter) -> mf.HRESULT,
-	WriteSample:         proc "system" (this: ^IMFSinkWriter, index: u32, sample: ^mf.IMFSample) -> mf.HRESULT,
-	SendStreamTick:      proc "system" (this: ^IMFSinkWriter, index: u32, timestamp: i64) -> mf.HRESULT,
-	PlaceMarker:         proc "system" (this: ^IMFSinkWriter, index: u32, marker_context: rawptr) -> mf.HRESULT,
-	NotifyEndOfSegment:  proc "system" (this: ^IMFSinkWriter, index: u32) -> mf.HRESULT,
-	Flush:               proc "system" (this: ^IMFSinkWriter, index: u32) -> mf.HRESULT,
-	Finalize:            proc "system" (this: ^IMFSinkWriter) -> mf.HRESULT,
-	GetServiceForStream: proc "system" (this: ^IMFSinkWriter, index: u32, service: ^mf.GUID, riid: ^mf.GUID, out: ^rawptr) -> mf.HRESULT,
-	GetStatistics:       proc "system" (this: ^IMFSinkWriter, index: u32, stats: rawptr) -> mf.HRESULT,
-}
-
-@(default_calling_convention = "system")
-foreign mfreadwrite {
-	MFCreateSinkWriterFromURL :: proc(url: win32.LPCWSTR, stream: rawptr, attributes: ^mf.IMFAttributes, writer: ^^IMFSinkWriter) -> mf.HRESULT ---
-}
-
-MFMediaType_Audio := mf.GUID{0x73647561, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
-MFAudioFormat_PCM := mf.GUID{0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
-MFAudioFormat_AAC := mf.GUID{0x00001610, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
-MF_SINK_WRITER_D3D_MANAGER := mf.GUID{0xEC822DA2, 0xE1E9, 0x4B29, {0xA0, 0xD8, 0x56, 0x3C, 0x71, 0x9F, 0x52, 0x69}}
-MF_SINK_WRITER_DISABLE_THROTTLING := mf.GUID{0x08B845D8, 0x2B74, 0x4AFE, {0x9D, 0x53, 0xBE, 0x16, 0xD2, 0xD5, 0xAE, 0x4F}}
-MF_MT_AUDIO_BLOCK_ALIGNMENT := mf.GUID{0x322DE230, 0x9EEB, 0x43BD, {0xAB, 0x7A, 0xFF, 0x41, 0x22, 0x51, 0x54, 0x1D}}
-MF_MT_AUDIO_NUM_CHANNELS := mf.GUID{0x37E48BF5, 0x645E, 0x4C5B, {0x89, 0xDE, 0xAD, 0xA9, 0xE2, 0x9B, 0x69, 0x6A}}
-MF_MT_AUDIO_SAMPLES_PER_SECOND := mf.GUID{0x5FAEEAE7, 0x0290, 0x4C31, {0x9E, 0x8A, 0xC5, 0x34, 0xF6, 0x8D, 0x9D, 0xBA}}
-MF_MT_AUDIO_BITS_PER_SAMPLE := mf.GUID{0xF2DEB57F, 0x40FA, 0x4764, {0xAA, 0x33, 0xED, 0x4F, 0x2D, 0x1F, 0xF6, 0x69}}
-MF_MT_AUDIO_AVG_BYTES_PER_SECOND := mf.GUID{0x1AAB75C8, 0xCFEF, 0x451C, {0xAB, 0x95, 0xAC, 0x03, 0x4B, 0x8E, 0x17, 0x31}}
-MF_MT_AAC_PAYLOAD_TYPE := mf.GUID{0xBFBABE79, 0x7434, 0x4D1C, {0x94, 0xF0, 0x72, 0xA3, 0xB9, 0xE1, 0x71, 0x88}}
-MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION := mf.GUID{0x7632F0E6, 0x9538, 0x4D61, {0xAC, 0xDA, 0xEA, 0x29, 0xC8, 0xC1, 0x44, 0x56}}
-
-AAC_LC_PROFILE :: u32(0x29)
 AUDIO_RATE :: u32(48_000)
 AUDIO_CHANNELS :: u32(2)
 AUDIO_BITS :: u32(16)
@@ -100,11 +60,7 @@ Config :: struct {
 	zoom:    bool,
 }
 
-Sink :: struct {
-	writer:      ^IMFSinkWriter,
-	video_index: u32,
-	audio_index: u32,
-	has_audio:   bool,
+Stats :: struct {
 	written:     u64,
 	audio_write: u64,
 }
@@ -221,13 +177,15 @@ main :: proc() {
 	}
 	harness.test_metric("bitrate_kbps", f64(bitrate / 1000))
 
-	sink: Sink
-	sink_ok, sink_err := sink_open(&sink, config.out, width, height, fps_n, fps_d, bitrate, config.audio)
-	if !sink_ok {
-		harness.test_abort("sink: %s", sink_err)
+	writer: mf.Writer
+	stats: Stats
+	writer_ok, writer_err := mf.writer_open(&writer, config.out, width, height, fps_n, fps_d, bitrate, config.audio)
+	if !writer_ok {
+		harness.test_abort("sink: %s", writer_err)
 		return
 	}
-	defer sink_close(&sink)
+	defer mf.writer_close(&writer)
+	harness.test_metric("audio_stream", writer.has_audio ? 1 : 0)
 
 	target: mf.Nv12_Target
 	target_ok, target_err := mf.nv12_target_init(&target, info.Out_W, info.Out_H, width, height, fps_n, fps_d)
@@ -253,7 +211,7 @@ main :: proc() {
 	started := time.tick_now()
 	read_ms, convert_ms, write_ms: f64
 	read_max, convert_max, write_max: f64
-	frame_duration := i64(HNS) * i64(fps_d) / i64(fps_n)
+	frame_duration := mf.writer_frame_duration(fps_n, fps_d)
 	vram_peak: u64
 
 	for frame_index in 0 ..= last_frame {
@@ -282,42 +240,36 @@ main :: proc() {
 		}
 
 		pts := i64(frame_index) * frame_duration
-		sample, sample_ok := mf.dxgi_sample(converted_texture, pts, frame_duration)
-		if !sample_ok {
-			harness.test_abort("DXGI sample failed at frame %d", frame_index)
-			return
-		}
 		write_started := time.tick_now()
-		written := mf.succeeded_hr(sink.writer->WriteSample(sink.video_index, sample))
+		written := mf.writer_write_video(&writer, converted_texture, pts, frame_duration)
 		write_spent := ms_since(write_started)
-		sample->Release()
 		write_ms += write_spent
 		write_max = max(write_max, write_spent)
 		if !written {
 			harness.test_abort("sink rejected frame %d", frame_index)
 			return
 		}
-		sink.written += 1
+		stats.written += 1
 		vram_peak = max(vram_peak, mf.vram_used_mb())
 	}
 
 	wall_s := time.duration_seconds(time.tick_since(started))
 	cpu_s := process_cpu_seconds() - cpu_start
-	if sink.has_audio {
+	if writer.has_audio {
 		audio_end := i64(last_frame + 1) * frame_duration
-		if !sink_write_silence(&sink, audio_end) {
+		if !write_silence(&writer, audio_end, &stats.audio_write) {
 			harness.test_abort("audio mux failed")
 			return
 		}
 	}
-	if !sink_finalize(&sink) {
-		harness.test_abort("sink finalize failed")
+	if finalize_ok, finalize_err := mf.writer_finalize(&writer); !finalize_ok {
+		harness.test_abort("sink finalize: %s", finalize_err)
 		return
 	}
 
 	frames := u64(last_frame + 1)
 	harness.test_metric("frames", f64(frames))
-	harness.test_metric("sink_frames", f64(sink.written))
+	harness.test_metric("sink_frames", f64(stats.written))
 	harness.test_metric("wall_s", wall_s)
 	harness.test_metric("cpu_s", cpu_s)
 	harness.test_metric("fps", f64(frames) / max(wall_s, 0.000001))
@@ -330,8 +282,8 @@ main :: proc() {
 	harness.test_metric("vram_peak_mb", f64(vram_peak))
 	harness.test_metric("peak_rss_mb", f64(process_peak_rss_mb()))
 	harness.test_metric("zoom", config.zoom ? 1 : 0)
-	if sink.written != frames {
-		_ = harness.test_fail("sink wrote %d of %d frames", sink.written, frames)
+	if stats.written != frames {
+		_ = harness.test_fail("sink wrote %d of %d frames", stats.written, frames)
 	}
 
 	if size, size_ok := file_size(config.out); size_ok {
@@ -503,168 +455,22 @@ file_size :: proc(path: string) -> (size: i64, ok: bool) {
 	return info.size, true
 }
 
-sink_open :: proc(
-	sink: ^Sink,
-	path: string,
-	width, height, fps_n, fps_d, bitrate: u32,
-	with_audio: bool,
-) -> (ok: bool, err: string) {
-	attributes: ^mf.IMFAttributes
-	if !mf.succeeded_hr(mf.MFCreateAttributes(&attributes, 4)) {
-		return false, "MFCreateAttributes failed"
-	}
-	defer attributes->Release()
-	_ = attributes->SetUINT32(&mf.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
-	_ = attributes->SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
-	if mf.device_manager_handle() != nil {
-		_ = attributes->SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, cast(^win32.IUnknown)mf.device_manager_handle())
-	}
-
-	url := win32.utf8_to_wstring(path)
-	writer: ^IMFSinkWriter
-	hr := MFCreateSinkWriterFromURL(url, nil, attributes, &writer)
-	if !mf.succeeded_hr(hr) || writer == nil {
-		return false, fmt.aprintf("MFCreateSinkWriterFromURL 0x%08x", u32(hr))
-	}
-	sink.writer = writer
-
-	output := mf.video_media_type(&mf.MFVideoFormat_H264, width, height, fps_n, fps_d, bitrate, mf.H264_PROFILE_HIGH)
-	if output == nil {
-		sink_close(sink)
-		return false, "H.264 output type failed"
-	}
-	defer output->Release()
-	hr = writer->AddStream(output, &sink.video_index)
-	if !mf.succeeded_hr(hr) {
-		sink_close(sink)
-		return false, fmt.aprintf("AddStream video 0x%08x", u32(hr))
-	}
-	input := mf.video_media_type(&mf.MFVideoFormat_NV12, width, height, fps_n, fps_d, 0, 0)
-	if input == nil {
-		sink_close(sink)
-		return false, "NV12 input type failed"
-	}
-	defer input->Release()
-	hr = writer->SetInputMediaType(sink.video_index, input, nil)
-	if !mf.succeeded_hr(hr) {
-		sink_close(sink)
-		return false, fmt.aprintf("SetInputMediaType NV12 0x%08x", u32(hr))
-	}
-
-	if with_audio {
-		aac := audio_type(&MFAudioFormat_AAC, true)
-		if aac == nil {
-			sink.has_audio = false
-		} else {
-			defer aac->Release()
-			hr = writer->AddStream(aac, &sink.audio_index)
-			if !mf.succeeded_hr(hr) {
-				sink.has_audio = false
-				harness.test_detail("audio stream unavailable 0x%08x", u32(hr))
-			} else {
-				pcm := audio_type(&MFAudioFormat_PCM, false)
-				if pcm == nil {
-					sink.has_audio = false
-				} else {
-					defer pcm->Release()
-					hr = writer->SetInputMediaType(sink.audio_index, pcm, nil)
-					if !mf.succeeded_hr(hr) {
-						sink.has_audio = false
-						harness.test_detail("audio input unavailable 0x%08x", u32(hr))
-					} else {
-						sink.has_audio = true
-					}
-				}
-			}
-		}
-	}
-	harness.test_metric("audio_stream", sink.has_audio ? 1 : 0)
-
-	hr = writer->BeginWriting()
-	if !mf.succeeded_hr(hr) {
-		sink_close(sink)
-		return false, fmt.aprintf("BeginWriting 0x%08x", u32(hr))
-	}
-	return true, ""
-}
-
-audio_type :: proc(subtype: ^mf.GUID, encoded: bool) -> ^mf.IMFMediaType {
-	media_type: ^mf.IMFMediaType
-	if !mf.succeeded_hr(mf.MFCreateMediaType(&media_type)) {
-		return nil
-	}
-	_ = media_type->SetGUID(&mf.MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-	_ = media_type->SetGUID(&mf.MF_MT_SUBTYPE, subtype)
-	_ = media_type->SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, AUDIO_CHANNELS)
-	_ = media_type->SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, AUDIO_RATE)
-	block_alignment := AUDIO_CHANNELS * AUDIO_BITS / 8
-	if encoded {
-		_ = media_type->SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)
-		_ = media_type->SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-		_ = media_type->SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, AAC_LC_PROFILE)
-	} else {
-		_ = media_type->SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, AUDIO_BITS)
-		_ = media_type->SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block_alignment)
-		_ = media_type->SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_RATE * block_alignment)
-	}
-	return media_type
-}
-
-sink_write_silence :: proc(sink: ^Sink, end: i64) -> bool {
-	if sink.writer == nil || !sink.has_audio {
+write_silence :: proc(writer: ^mf.Writer, end: i64, writes: ^u64) -> bool {
+	if !writer.has_audio {
 		return false
 	}
 	bytes_per_frame := u32(AUDIO_CHANNELS * AUDIO_BITS / 8)
 	chunk_bytes := AUDIO_BLOCK_FRAMES * bytes_per_frame
 	duration := i64(HNS) * i64(AUDIO_BLOCK_FRAMES) / i64(AUDIO_RATE)
+	silence := make([]u8, int(chunk_bytes))
+	defer delete(silence)
 	pts := i64(0)
 	for pts < end {
-		buffer: ^mf.IMFMediaBuffer
-		if !mf.succeeded_hr(mf.MFCreateMemoryBuffer(chunk_bytes, &buffer)) || buffer == nil {
+		if !mf.writer_write_audio(writer, silence, pts, duration) {
 			return false
 		}
-		locked: [^]u8
-		max_length: u32
-		current: u32
-		if mf.succeeded_hr(buffer->Lock(&locked, &max_length, &current)) {
-			for i in 0 ..< int(chunk_bytes) {
-				locked[i] = 0
-			}
-			_ = buffer->Unlock()
-			_ = buffer->SetCurrentLength(chunk_bytes)
-		}
-		sample: ^mf.IMFSample
-		if !mf.succeeded_hr(mf.MFCreateSample(&sample)) || sample == nil {
-			buffer->Release()
-			return false
-		}
-		_ = sample->AddBuffer(buffer)
-		buffer->Release()
-		_ = sample->SetSampleTime(pts)
-		_ = sample->SetSampleDuration(duration)
-		if !mf.succeeded_hr(sink.writer->WriteSample(sink.audio_index, sample)) {
-			sample->Release()
-			return false
-		}
-		sink.audio_write += 1
-		sample->Release()
+		writes^ += 1
 		pts += duration
 	}
 	return true
-}
-
-sink_finalize :: proc(sink: ^Sink) -> bool {
-	if sink.writer == nil {
-		return false
-	}
-	hr := sink.writer->Finalize()
-	return mf.succeeded_hr(hr)
-}
-
-sink_close :: proc(sink: ^Sink) {
-	if sink.writer != nil {
-		_ = sink.writer->Release()
-		sink.writer = nil
-	}
-	sink^ = {}
 }

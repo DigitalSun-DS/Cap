@@ -114,7 +114,14 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice D (export host).** Slice C is done: preview renders
+- **Next: item 4.5 Slice D2 (export audio).** Slice D1 is done: the GPU export
+  host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
+  encoder, steps frames deterministically, renders layers through the render
+  core, converts to NV12 and encodes with the SinkWriter library
+  (`src/mf/writer.odin`) into a staged MP4 with cancel and progress; the
+  windowless `export-gpu` row gates frames, duration, content luma, rmse and
+  cancel cleanup. Audio mux, the separate export process/app wiring and the
+  preview/export parity row remain. Slice C is done: preview renders
   the composed picture through `render.build`/`render_gpu` and presents one
   BUI quad, the per-layer draw/zoom path and `composite.draw_plan` are gone,
   and the persisted Preview GPU setting resolves the adapter at startup. Slice
@@ -1088,9 +1095,10 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice D**. Slice C kept the `player*` rows green
-through the preview migration; Slice B's tier-0 graph tests and offscreen
-goldens gate the same plan the export host will run.
+Next session starts at **Slice D2 (audio)**. Slice D1 landed the GPU export
+host and its row; Slice C kept the `player*` rows green through the preview
+migration; Slice B's tier-0 graph tests and offscreen goldens gate the same plan
+the export host runs.
 
 Slices:
 
@@ -1179,9 +1187,40 @@ Slices:
   composed source is assumed opaque today, which holds for decoded video but
   not for a future alpha overlay (M2); the one-time allocated error string from
   `render_gpu.open` is not freed on the failure latch (L3).
-- **D — export host.** Separate process, dGPU pinned, deterministic frame
-  stepping, offscreen target, hardware encode, audio mux, staging/cancel/
-  progress; one small full-export row and a preview/export parity row.
+- **D — export host (in progress).** Separate process, dGPU pinned,
+  deterministic frame stepping, offscreen target, hardware encode, audio mux,
+  staging/cancel/progress; one small full-export row and a preview/export parity
+  row.
+  - **D1 — video host and row (done).** `src/mf/writer.odin` owns the SinkWriter
+    (H.264 NV12 + AAC PCM input, hardware transforms, D3D manager);
+    `src/export/step.odin` owns the deterministic frame grid
+    (`frame_count`/`frame_time`/`frame_duration_100ns`); `src/export_gpu` is the
+    GPU export host: program track from `export.first_visible_media_track`,
+    visible duration, `.Discrete` pin, a hardware H.264 encoder required on that
+    adapter, one `mf` reader per source, one adopted decoder texture per layer,
+    `render.build`/`render_gpu.render_frame`, `mf.nv12_target_convert`,
+    `mf.writer_write_video` with the exact rational PTS, `<output>.partial.mp4`
+    staging + rename, per-frame cancel/progress, and readers/textures closed
+    before the device. Zoom regions are rejected explicitly until Slice E and
+    no audio stream is written yet. The windowless `export-gpu` row exports the
+    tiny fixture and gates `frames>=55;duration_s>=1.9;rmse=0.06;out_luma>=0.02;
+    cancel_clean>=1`: measured `frames=60`, `duration_s=2`, `rmse=0.049`,
+    `out_luma=0.485`, `file_bytes=806717`, `mf_users=0`, `staged_clean=1`, and a
+    pre-cancelled control leaves neither the destination nor a staging file.
+    `NV12_RING` is 32 because the unthrottled SinkWriter keeps submitted
+    textures (ring 8 corrupted frames after 8 in flight); a throttled or
+    fragmented drain is the follow-up. Validation: `odin test src/export`
+    48/48, `check.ps1 -Tier 0` PASS (859 tests, both vet lanes), the 15 affected
+    rows PASS, and the `scrub` and `export,export-cut` benches compare green.
+    Review fixes: full-resolution verification, owned error strings, visible
+    duration, exact PTS/fps, the cancel-clean case and the dependency mapping.
+  - **D2 audio mux.** Mixed PCM from the FFmpeg audio chain feeds AAC in the
+    SinkWriter; add the audio gate.
+  - **D3 separate process and app wiring.** Spawn the dGPU-pinned host from the
+    export job (it cannot share the preview process's device) and drive
+    progress/cancel over the existing control.
+  - **D4 parity row.** Exported frame vs the preview-path render at the same
+    output time.
 - **E — migrate zoom.** `scene` zoom becomes a render-core crop/scale effect;
   delete the FFmpeg chunker and video filter graph; keep the `export-zoom`
   content truth. Add a **Render frame at output quality** action that runs the
