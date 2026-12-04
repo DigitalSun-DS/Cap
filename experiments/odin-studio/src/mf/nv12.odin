@@ -7,9 +7,10 @@ import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
 
 // The encoder keeps a submitted texture until it has produced that frame's
-// bitstream, and the Sink Writer is not throttled, so the ring must cover the
-// whole queued set; a smaller ring reuses a texture the encoder is still reading.
+// bitstream. The writer waits while the encoder holds more than this limit, so
+// the ring always has a texture the encoder no longer reads.
 NV12_RING :: 32
+NV12_QUEUE_LIMIT :: NV12_RING - 8
 
 // Output of the render core for an export frame: one BGRA source texture is
 // cropped/scaled and converted to NV12 on the GPU, ready for the hardware

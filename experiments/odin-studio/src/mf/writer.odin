@@ -1,6 +1,7 @@
 package mf
 
 import "core:fmt"
+import "core:time"
 
 import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
@@ -37,6 +38,26 @@ MFAudioFormat_PCM := GUID{0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0
 MFAudioFormat_AAC := GUID{0x00001610, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 MF_SINK_WRITER_D3D_MANAGER := GUID{0xEC822DA2, 0xE1E9, 0x4B29, {0xA0, 0xD8, 0x56, 0x3C, 0x71, 0x9F, 0x52, 0x69}}
 MF_SINK_WRITER_DISABLE_THROTTLING := GUID{0x08B845D8, 0x2B74, 0x4AFE, {0x9D, 0x53, 0xBE, 0x16, 0xD2, 0xD5, 0xAE, 0x4F}}
+
+// Matches MF_SINK_WRITER_STATISTICS in mfreadwrite.h.
+MF_Sink_Writer_Statistics :: struct {
+	cb:                                 u32,
+	llLastTimestampReceived:            i64,
+	llLastTimestampEncoded:             i64,
+	llLastTimestampProcessed:           i64,
+	llLastStreamTickReceived:           i64,
+	llLastSinkSampleRequest:            i64,
+	qwNumSamplesReceived:               u64,
+	qwNumSamplesEncoded:                u64,
+	qwNumSamplesProcessed:              u64,
+	qwNumStreamTicksReceived:           u64,
+	dwByteCountQueued:                  u32,
+	qwByteCountProcessed:               u64,
+	dwNumOutstandingSinkSampleRequests: u32,
+	dwAverageSampleRateReceived:        u32,
+	dwAverageSampleRateEncoded:         u32,
+	dwAverageSampleRateProcessed:       u32,
+}
 MF_MT_AUDIO_BLOCK_ALIGNMENT := GUID{0x322DE230, 0x9EEB, 0x43BD, {0xAB, 0x7A, 0xFF, 0x41, 0x22, 0x51, 0x54, 0x1D}}
 MF_MT_AUDIO_NUM_CHANNELS := GUID{0x37E48BF5, 0x645E, 0x4C5B, {0x89, 0xDE, 0xAD, 0xA9, 0xE2, 0x9B, 0x69, 0x6A}}
 MF_MT_AUDIO_SAMPLES_PER_SECOND := GUID{0x5FAEEAE7, 0x0290, 0x4C31, {0x9E, 0x8A, 0xC5, 0x34, 0xF6, 0x8D, 0x9D, 0xBA}}
@@ -84,6 +105,10 @@ writer_open :: proc(
 	if !succeeded(attributes->SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)) {
 		return false, "SetUINT32(hardware transforms) failed"
 	}
+	// Throttling is disabled because the SinkWriter's throttle serializes the
+	// audio stream (an export measured 292 s in audio writes against 4 s total).
+	// Video backpressure is applied per frame in writer_write_video instead, so
+	// the encoder never holds more NV12 ring textures than the ring has.
 	if !succeeded(attributes->SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)) {
 		return false, "SetUINT32(disable throttling) failed"
 	}
@@ -230,7 +255,31 @@ writer_write_video :: proc(w: ^Writer, texture: ^d3d11.ITexture2D, pts, dur: i64
 		return false
 	}
 	defer sample->Release()
-	return succeeded(w.writer->WriteSample(w.video_index, sample))
+	if !succeeded(w.writer->WriteSample(w.video_index, sample)) {
+		return false
+	}
+	return writer_wait_video(w)
+}
+
+// The encoder keeps a submitted texture until it has encoded that sample. The
+// NV12 ring hands textures out round-robin, so waiting while the encoder holds
+// more than the ring covers is what keeps a texture from being overwritten
+// before it is read.
+writer_wait_video :: proc(w: ^Writer) -> bool {
+	stats := MF_Sink_Writer_Statistics {
+		cb = u32(size_of(MF_Sink_Writer_Statistics)),
+	}
+	for {
+		if !succeeded(w.writer->GetStatistics(w.video_index, &stats)) {
+			return true
+		}
+		received := stats.qwNumSamplesReceived
+		encoded := stats.qwNumSamplesEncoded
+		if received <= encoded || received - encoded < NV12_QUEUE_LIMIT {
+			return true
+		}
+		time.sleep(time.Millisecond)
+	}
 }
 
 writer_write_audio :: proc(w: ^Writer, pcm: []u8, pts, dur: i64) -> bool {

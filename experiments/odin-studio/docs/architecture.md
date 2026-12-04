@@ -453,7 +453,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target and DXGI encoder samples |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `model` | track timeline model, track/clip mutations, project JSON v3 (v1/v2 migrate) with timeline zoom regions, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |

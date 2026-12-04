@@ -1230,9 +1230,13 @@ Slices:
     control leaves neither the destination nor a staging file. An ignored zoom
     measured `zoom_rmse=0.511`, so the row fails instead of accepting the
     uncropped picture.
-    `NV12_RING` is 32 because the unthrottled SinkWriter keeps submitted
-    textures (ring 8 corrupted frames after 8 in flight); a throttled or
-    fragmented drain is the follow-up. Validation: `odin test src/export`
+    `NV12_RING` is 32 and `writer_wait_video` keeps the encoder below
+    `NV12_QUEUE_LIMIT` (24) in-flight samples by polling the SinkWriter's
+    `MFSinkWriterStatistics` counters; without that wait the unbounded encoder
+    queue overwrote ring textures (a 15.5 s 1080p60 project exported frames
+    from up to ~5 s ahead and then froze the tail on the last frame). Global
+    SinkWriter throttling is not the fix: it serialized the audio stream
+    (292 s of audio writes in a 4 s export). Validation: `odin test src/export`
     48/48, `check.ps1 -Tier 0` PASS (859 tests, both vet lanes), the 15 affected
     rows PASS, and the `scrub` and `export,export-cut` benches compare green.
     Review fixes: full-resolution verification, owned error strings, visible
