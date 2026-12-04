@@ -62,7 +62,7 @@ run without BUI, MSVC, a GPU or a window.
   accumulating, and the same source is checked both without and with the suite
   surface. `src/bui` discards its `bui_core` foreign import on purpose:
   `bui_kit` links it and this subset binds no symbol from it.
-- Tier 1 is `src/headless` over BUI-free packages (`export`, `cap_project`,
+- Tier 1 is `src/headless` over BUI-free packages (`cap_project`,
   `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
   includes `decode-ffmpeg` (the FFmpeg source-port diagnostic against a
@@ -73,40 +73,22 @@ run without BUI, MSVC, a GPU or a window.
   real FFmpeg reader with a simulated sink), and `record-engine` (the capture
   and encoder loop over a synthetic frame source and a counting sink, with an
   injected stall; no capture device, window or GPU). `multi-track` loads the
-  schema v2 project with two media and two audio tracks, saves it, reloads it
-  and checks per-track frame/segment parity. The `export` and
-  `export-cut` rows
-  also decode three frames from the rendered file and from the source frame the
-  scene plan names at the same time: `rmse_src` is the worst difference,
-  `ab_diff` compares the first and last sample so a cut between two sources
-  cannot silently export one of them, `out_luma` catches a black render and
-  `audio_db` catches a silent mix. `export-multi` exports the two-media/two-audio
-  project and gates `rmse_src=0.05` against the top layer `scene.frame_at`
-  returns (Video 2) plus `audio_db>=-20`: without the overlay the render cannot
-  match that layer, and the 0.5/0.75-gain track mix measures -17.1 dB so a
-  dropped audio track fails instead of only turning quiet. Video 2 covers Video 1
-  for the whole timeline, so the row proves the full-length top overlay, not a
-  partial span or the coverage skip; the tier-0 graph tests cover the offsets,
-  spans and speed retime. `export-pad` runs a 2 s program against a 3 s upper
-  layer and gates `pads_audio>=1`, `duration_s>=2.9` and `audio_s>=2.9`, so the
-  real `tpad`/`apad` path cannot silently regress; `export-cover` exports three
-  media tracks whose middle layer is fully covered and gates `layers=1` and
-  `dropped_layers=1` (plan layers, not draws), so the skip is proven with real
-  decoders. `export-zoom` exports the same multi-track project (its 2x glide is
-  active for 0.2–1.8 s) and gates `zoom_chunks>=1` plus `zoom_src_min=0.3`; its
-  chunks are one frame each, so the row also exercises the concat padding and
-  clone select. Its truth samples the planned chunk crop and compares 8x8 block
-  means, so a wrong framing fails without punishing FFmpeg's own rescale. The
-  `export-multi` fixture's audio tracks are single clips at zero,
-  so that row proves the sum, not the placement;
-  placement was checked by hand against the bundled FFmpeg with
-  `-filter_complex "...adelay=1000:all=1..." -map "[aoutmix]" -f null` plus
-  `silencedetect`, which reported 0–1 s silent for a clip at output 1.0 s. The
-  `cap-project` row only runs with
+  schema v3 project with two media and two audio tracks, saves it, reloads it
+  and checks per-track frame/segment parity. The CPU FFmpeg video export rows
+  (`export`, `export-perf`, `export-cut`, `export-multi`, `export-pad`,
+  `export-cover`) are
+  retired: `src/export` still owns the plan, frame grid and audio mix at tier 0,
+  but every video export runs on the GPU host. The pad/cover plan decisions stay
+  covered by the tier-0 plan tests, and `export-zoom` covers the multi-track
+  scene plan, the 0.5/0.75 gain audio mix and the active zoom crop on the GPU
+  host. Because the fixture's top layer fully covers the program layer, the
+  render core legitimately draws one opaque layer; multi-layer composition
+  truth is covered by `composite-pool`, `render-core` and the export-plan
+  tests, not by the encoded pixels. The `cap-project` row only runs with
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -161,14 +143,23 @@ run without BUI, MSVC, a GPU or a window.
   because the export host has already shut MF down), resolves the frame and
   zoom view through `scene.frame_at`/`scene.zoom_view_for` (identity when the
   zoom is inactive, as the player does), decodes every frame layer at its
-  layer source time (the fixture is one media track, so this is the program
-  layer), and runs the same `render.build`/`render_gpu.render_frame` the
-  player runs before reading the target back. It therefore compares the
+  layer source time, and runs the same `render.build`/`render_gpu.render_frame`
+  the player runs before reading the target back. It therefore compares the
   encoded picture against a preview-policy render at export resolution, not
   against the player itself and not against the source pixels, and covers the
   NV12 conversion, encoder and decoder as one chain. Both samples sit inside
-  the instant zoom plateau; the non-instant spring tail is not compared. The
-  `multi-track`
+  the instant zoom plateau; the non-instant spring tail is not compared.
+  `export-zoom` runs the two-media/two-audio project (its 2x glide is active for
+  0.2–1.8 s) through the GPU host and compares the encoded picture with the same
+  preview-policy render at 1.0 s and 1.5 s, gating `duration_s>=1.9`,
+  `rmse=0.08`, `zoom_rmse=0.08`, `zoom_src_min=0.35`, `layers>=2` and
+  `audio_db>=-20`. The `layers` gate is the scene-plan layer count at the zoom
+  sample; because the fixture's top layer fully covers the program layer, the
+  render core correctly draws one opaque layer, so this is not a draw-count
+  gate. Multi-layer composition truth comes from `composite-pool`,
+  `render-core` and the export-plan tests. The audio gate proves the
+  0.5/0.75-gain track mix survived, and the zoom area gate fails an uncropped
+  frame. The `multi-track`
   tier-1 row checks the same fixture's inline cursor samples/clicks and zoom
   region survive load and save/reload. `ui` dispatches real
   clicks and
@@ -217,7 +208,7 @@ imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
 
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
-  `lifecycle`, `ui`, `export-ui`, `shot`, `render`, `mux`, `list-sources`) in
+  `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `render`, `mux`, `list-sources`) in
   about 30 s. It passes `-DenySkips` to the windowless app invocation, so a row
   that skips there fails the quick gate. Use it before a windowed run. `encode`
   and `record` are hardware-tier and stay out of the quick gate.
@@ -235,7 +226,7 @@ for `src/headless/`, `quick.ps1` for `src/suite/` and anything else, and
 `build.ps1 -NoRun` for a BUI submodule change. With no arguments it
 reads `git diff --name-only HEAD` plus untracked files; pass paths explicitly,
 or `-Json` for a structured result. A performance-relevant path (decode, scrub,
-player, export, scene) also prints the default-scale benchmark command for the
+player, scene) also prints the default-scale benchmark command for the
 rows it owns and sets `bench: true` plus `bench_cases` in `-Json`; run it when
 the change is about speed, not only correctness. A mixed change can print one
 bench-target and one suite command; run them separately. It is the recommended
@@ -262,7 +253,7 @@ Registry rows therefore come in two scales:
   `av-sync-cut-perf`, and 60 drag steps for `scrub-perf`; `-PlayerSeconds` and
   `-AvSyncSeconds` shorten a probe deliberately, not by default.
 
-Do not make a correctness check depend on a 30 s 1080p export or a 12 s
+Do not make a correctness check depend on a full-length hardware export or a 12 s
 playback. If a bound is only reachable at acceptance size, it is a `perf_gate`.
 
 Thresholds (frame budgets, latency ceilings, timeouts that scale with a run
@@ -283,7 +274,7 @@ with an actionable message. `-NoBaseline` is the measurement-only probe.
 
 The registry owns the routing. A `TEST_CONFIGS` row with `bench_runner = .Bench`
 runs in the BUI-free `cap-studio-bench.exe`; `.App` rows run in the suite host.
-`scrub` is the current fast case; player, export, capture engine and the editor
+`scrub` is the current fast case; player, capture engine and the editor
 drag rows use the suite host. Do not add a per-case branch to `bench.ps1`; add or
 change the registry row.
 
@@ -299,8 +290,8 @@ discards one pass before the measured repeats so device creation and a cold
 disk read do not land in the median; pass `-Warmup 0` only for a deliberate
 cold-start probe.
 
-`-Scale default` is the inner loop (3 s playback, tiny export, 30-step scrub);
-`-Scale perf` selects the acceptance rows (60 s playback, 1080p export, 60-step
+`-Scale default` is the inner loop (3 s playback, 30-step scrub);
+`-Scale perf` selects the acceptance rows (60 s playback, 60-step
 scrub). `-Target suite` forces a bench-target row through the suite host, which
 is how `scrub/app` is measured. Bench-target and suite cases are separate
 baseline keys (`scrub/bench`, `player/app`, ...) and never
@@ -372,14 +363,11 @@ things:
 `scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
 matches each row to the binary it built. `source` selects the media argument:
 `none`, `file`, `compare_file`, `cap_project`, `file_or_project`,
-`cut_project`, `tiny_cut_project`, `multi_track_project`, `pad_project`,
-`cover_project`, `tiny_file`. The two
-cut sources are the source-changing regression for `player-cut`, `av-sync-cut`
-and `export-cut`; a single-fixture run never crosses a source boundary. The
-`multi_track_project` source is the schema v2 project with two media and two
-audio tracks. `pad_project` is a 2 s program with a 3 s upper layer (the padded
-base and audio), and `cover_project` has three media tracks whose middle layer is
-fully covered by the top one. `tiny_file` is the 2 s 320x180 clip, so a
+`cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
+cut sources are the source-changing regression for `player-cut` and
+`av-sync-cut`; a single-fixture run never crosses a source boundary. The
+`multi_track_project` source is the schema v3 project with two media and two
+audio tracks and backs `export-zoom`. `tiny_file` is the 2 s 320x180 clip, so a
 correctness export does not pay for a 30 s 1080p encode.
 
 `variant_of` re-runs another row's runner with an optional `variant_env` or with
@@ -575,13 +563,13 @@ without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
 SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.
-`multi-track-project.capodin.json` is the schema v2 project with two media and
+`multi-track-project.capodin.json` is the schema v3 project with two media and
 two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) that the `multi-track`
 row loads, saves, reloads and resolves per track and that `player-multi` plays
-through the preview composite. `tiny-pad-320x180-30.mp4` is the 3 s clip for
-`pad-project.capodin.json`, and `tiny-c-320x180-30.mp4` is the third distinct
-source for `cover-project.capodin.json`; the two projects back the `export-pad`
-and `export-cover` rows.
+through the preview composite. `export-zoom` exports it on the GPU host and
+compares the encoded picture with the preview-policy render. The CPU pad/cover
+fixtures were retired with their rows; their plan decisions stay covered by the
+tier-0 plan tests.
 
 ## Goldens
 
@@ -641,7 +629,7 @@ binaries expose it and re-spawn `os.args[0]` for each row, so the app binary
 runs headless and app rows and the headless binary runs headless rows only.
 
 ```powershell
-cap-studio.exe --run-suite --suite-tier 1 --only project,export `
+cap-studio.exe --run-suite --suite-tier 1 --only project,multi-track `
     --fixture .build/fixtures/tiny-320x180-30.mp4 --suite-out .build/checks/manual
 ```
 
@@ -658,7 +646,7 @@ cap-studio.exe --run-suite --suite-tier 1 --only project,export `
 | `--deny-skips` | report a skipped row as a failure |
 | `--suite-out <dir>` | run directory for logs and `summary.txt` |
 | `--suite-json` | print the result as one JSON object instead of the table |
-| `--export-bpp <value>` | `CAP_EXPORT_BPP` for the export rows |
+| `--export-bpp <value>` | `CAP_EXPORT_BPP` for the `export-gpu` and `export-zoom` rows |
 | `--player-seconds`, `--av-sync-seconds` | threshold placeholders for the perf rows |
 
 Selection reproduces the registry data, not per-case branches: a `variant_of`

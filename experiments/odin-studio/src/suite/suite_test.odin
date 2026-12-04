@@ -29,10 +29,6 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.tiny_cut_project, "cut-tiny-project.capodin.json"), "the tiny cut project is the default one")
 	testing.expect(t, strings.has_suffix(paths.multi_track_project, "multi-track-project.capodin.json"), "the multi-track project is the default one")
 	testing.expect(t, filepath.dir(paths.multi_track_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the multi-track project shares the default directory")
-	testing.expect(t, strings.has_suffix(paths.pad_project, "pad-project.capodin.json"), "the pad project is the default one")
-	testing.expect(t, strings.has_suffix(paths.cover_project, "cover-project.capodin.json"), "the cover project is the default one")
-	testing.expect(t, filepath.dir(paths.pad_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the pad project shares the default directory")
-	testing.expect(t, filepath.dir(paths.cover_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the cover project shares the default directory")
 	testing.expect(t, paths.open_project == "", "no project is opened by default")
 	testing.expect(t, paths.cap_project == "", "no Cap project is opened by default")
 }
@@ -137,22 +133,6 @@ test_skip_benchmarks_drops_the_scrub_rows :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_export_rows_own_the_bitrate_option :: proc(t: ^testing.T) {
-	args := test_args()
-	paths := test_paths()
-	rows, problems := select_rows(Select{tier = 2, scopes = .App}, paths, &args)
-	testing.expectf(t, len(problems) == 0, "the tier 2 rows are scheduled: %v", problems)
-	for row in rows {
-		switch row.name {
-		case "export", "export-cut":
-			testing.expectf(t, row.export_bpp, "%s accepts the export bitrate", row.name)
-		case:
-			testing.expectf(t, !row.export_bpp, "%s must not receive the export bitrate", row.name)
-		}
-	}
-}
-
-@(test)
 test_rank_prefers_the_preferred_rows :: proc(t: ^testing.T) {
 	args := test_args()
 	paths := test_paths()
@@ -172,15 +152,15 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 	args := test_args()
 	paths := test_paths()
 
-	export_rows, _ := select_rows(Select{tier = 2, only = "export", scopes = .App}, paths, &args)
-	testing.expect(t, len(export_rows) == 1, "the export row is selected")
-	export_args := row_arguments(export_rows[0], paths, false)
-	testing.expect(t, export_args[0] == "--test" && export_args[1] == "export", "the test name comes first")
-	testing.expect(t, export_args[2] == "--open" && export_args[3] == paths.tiny_fixture, "the tiny fixture is opened")
+	export_gpu_rows, _ := select_rows(Select{tier = 2, only = "export-gpu", scopes = .App}, paths, &args)
+	testing.expect(t, len(export_gpu_rows) == 1, "the export-gpu row is selected")
+	export_gpu_args := row_arguments(export_gpu_rows[0], paths, false)
+	testing.expect(t, export_gpu_args[0] == "--test" && export_gpu_args[1] == "export-gpu", "the test name comes first")
+	testing.expect(t, export_gpu_args[2] == "--open" && export_gpu_args[3] == paths.tiny_fixture, "the tiny fixture is opened")
 
-	cut_rows, _ := select_rows(Select{tier = 2, only = "export-cut", scopes = .App}, paths, &args)
-	cut_args := row_arguments(cut_rows[0], paths, false)
-	testing.expect(t, cut_args[2] == "--open-project" && cut_args[3] == paths.tiny_cut_project, "the cut project is opened as a project")
+	export_ui_rows, _ := select_rows(Select{tier = 2, only = "export-ui", scopes = .App}, paths, &args)
+	export_ui_args := row_arguments(export_ui_rows[0], paths, false)
+	testing.expect(t, export_ui_args[2] == "--open-project" && export_ui_args[3] == paths.tiny_cut_project, "the cut project is opened as a project")
 
 	multi_rows, multi_problems := select_rows(Select{tier = 1, only = "multi-track", scopes = .Headless}, paths, &args)
 	testing.expectf(t, len(multi_problems) == 0, "the multi-track row is scheduled: %v", multi_problems)
@@ -189,18 +169,11 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 		testing.expect(t, multi_args[2] == "--open-project" && multi_args[3] == paths.multi_track_project, "the multi-track project is opened as a project")
 	}
 
-	pad_rows, pad_problems := select_rows(Select{tier = 1, only = "export-pad", scopes = .Headless}, paths, &args)
-	testing.expectf(t, len(pad_problems) == 0, "the export-pad row is scheduled: %v", pad_problems)
-	if len(pad_rows) == 1 {
-		pad_args := row_arguments(pad_rows[0], paths, false)
-		testing.expect(t, pad_args[2] == "--open-project" && pad_args[3] == paths.pad_project, "the pad project is opened as a project")
-	}
-
-	cover_rows, cover_problems := select_rows(Select{tier = 1, only = "export-cover", scopes = .Headless}, paths, &args)
-	testing.expectf(t, len(cover_problems) == 0, "the export-cover row is scheduled: %v", cover_problems)
-	if len(cover_rows) == 1 {
-		cover_args := row_arguments(cover_rows[0], paths, false)
-		testing.expect(t, cover_args[2] == "--open-project" && cover_args[3] == paths.cover_project, "the cover project is opened as a project")
+	export_zoom_rows, export_zoom_problems := select_rows(Select{tier = 2, only = "export-zoom", scopes = .App}, paths, &args)
+	testing.expectf(t, len(export_zoom_problems) == 0, "the export-zoom row is scheduled: %v", export_zoom_problems)
+	if len(export_zoom_rows) == 1 {
+		export_zoom_args := row_arguments(export_zoom_rows[0], paths, false)
+		testing.expect(t, export_zoom_args[2] == "--open-project" && export_zoom_args[3] == paths.multi_track_project, "the export-zoom project is opened as a project")
 	}
 
 	player_rows, _ := select_rows(Select{tier = 2, only = "player", perf = true, scopes = .App}, paths, &args)
@@ -396,17 +369,6 @@ test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	player_perf, player_perf_err := bench_plan("player", .Perf, &args, paths)
 	testing.expect_value(t, player_perf_err, "")
 	testing.expect_value(t, player_perf.args, "--player-seconds 60")
-
-	export, export_err := bench_plan("export", .Default, &args, paths)
-	testing.expect_value(t, export_err, "")
-	testing.expect_value(t, export.target, Bench_Target.Suite)
-	testing.expect_value(t, export.source, harness.Test_Source.Tiny_File)
-	testing.expect(t, strings.has_suffix(export.fixture, "tiny-320x180-30.mp4"), "the export correctness case opens the tiny fixture")
-
-	export_perf, export_perf_err := bench_plan("export", .Perf, &args, paths)
-	testing.expect_value(t, export_perf_err, "")
-	testing.expect_value(t, export_perf.source, harness.Test_Source.File_Or_Project)
-	testing.expect(t, strings.has_suffix(export_perf.fixture, "sync-a-1080p60.mp4"), "the export acceptance case opens the 1080p fixture")
 
 	record, record_err := bench_plan("record-engine", .Default, &args, paths)
 	testing.expect_value(t, record_err, "")

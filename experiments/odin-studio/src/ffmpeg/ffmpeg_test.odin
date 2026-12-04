@@ -2,15 +2,6 @@ package ffmpeg
 
 import "core:testing"
 
-expect_contains :: proc(t: ^testing.T, args: []string, value, label: string) {
-	for arg in args {
-		if arg == value {
-			return
-		}
-	}
-	testing.expectf(t, false, "%s: missing %s", label, value)
-}
-
 @(test)
 test_configure_overrides_tool_paths :: proc(t: ^testing.T) {
 	configure("C:/tools/ffmpeg.exe", "C:/tools/ffprobe.exe", "x264")
@@ -58,34 +49,6 @@ test_encoder_codec_names :: proc(t: ^testing.T) {
 	testing.expect(t, encoder_codec_name(.MF) == "h264_mf", "mf codec")
 	testing.expect(t, encoder_codec_name(.X264) == "libx264", "x264 codec")
 	testing.expect(t, encoder_codec_name(.Auto) == "libx264", "auto falls back to x264")
-}
-
-@(test)
-test_export_args_select_codec :: proc(t: ^testing.T) {
-	expect_contains(t, encoder_export_args(.NVENC), "h264_nvenc", "nvenc args")
-	expect_contains(t, encoder_export_args(.QSV), "h264_qsv", "qsv args")
-	expect_contains(t, encoder_export_args(.AMF), "h264_amf", "amf args")
-	expect_contains(t, encoder_export_args(.MF), "h264_mf", "mf args")
-	expect_contains(t, encoder_export_args(.X264), "libx264", "x264 args")
-	expect_contains(t, encoder_export_args(.Auto), "libx264", "auto args")
-}
-
-@(test)
-test_bitrate_args_own_their_strings :: proc(t: ^testing.T) {
-	args := encoder_export_bitrate_args(.NVENC, 6_000_000)
-	defer encoder_export_args_destroy(&args)
-	expect_contains(t, args.values[:], "h264_nvenc", "nvenc bitrate args")
-	expect_contains(t, args.values[:], "6000000", "target bitrate")
-	expect_contains(t, args.values[:], "9000000", "max bitrate")
-	expect_contains(t, args.values[:], "12000000", "buffer size")
-	testing.expect(t, len(args.owned) == 3, "the formatted strings are owned")
-}
-
-@(test)
-test_bitrate_args_clamp_the_floor :: proc(t: ^testing.T) {
-	args := encoder_export_bitrate_args(.X264, 1)
-	defer encoder_export_args_destroy(&args)
-	expect_contains(t, args.values[:], "100000", "the minimum bitrate")
 }
 
 @(test)

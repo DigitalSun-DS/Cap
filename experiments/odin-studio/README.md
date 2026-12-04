@@ -17,7 +17,7 @@ change the Rust desktop app; it adds a parallel implementation under
     or a DXGI screen-region crop when **Follow window** is off.
   - Source picker for monitors and top-level windows, Refresh, and a
     full-screen layered area selector with a live size label.
-  - FFmpeg hardware H.264 capture (NVENC/QSV/AMF only; x264 is export/diagnostic
+  - FFmpeg hardware H.264 capture (NVENC/QSV/AMF only; x264 is diagnostic
     only), quality cap, one-second GOPs, CFR pacing, microphone and optional
     system audio with AAC mux. Capture feeds a bounded frame queue with a
     dedicated encoder worker, so an encoder stall does not stall capture;
@@ -64,11 +64,10 @@ change the Rust desktop app; it adds a parallel implementation under
   at its gain over the program audio. It renders the program media track and
   overlays the visible upper media layers in track order; a layer fully covered
   by a higher one is left out. Zoom regions crop the composed picture with the
-  same cursor-follow rect preview draws. The headless export rows still use the
-  FFmpeg graph, where `CAP_ENCODER` forces an encoder and export may use x264,
-  while capture accepts only NVENC, Quick Sync or AMF and reports an error
-  otherwise. `CAP_EXPORT_BPP` (for example `0.12`) targets a bits-per-pixel
-  bitrate like Rust's quality presets on the FFmpeg path.
+  same cursor-follow rect preview draws. Export is GPU-only: it requires a
+  hardware H.264 encoder on the selected adapter and never falls back to x264,
+  which is diagnostic only. `CAP_EXPORT_BPP` (for example `0.12`) targets a
+  bits-per-pixel bitrate like Rust's quality presets.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
   `--run-suite` and `--all-tiers` are the machine interface; the app binary
@@ -182,8 +181,8 @@ Requirements:
 - A Direct3D 11 GPU with hardware video decode and a video processor (the app
   exits with a diagnostic rather than starting on a software preview path)
 - A hardware H.264 encoder (NVENC, Quick Sync or AMF) for capture; the app
-  export runs on the discrete adapter and also requires a hardware encoder
-  there, while the headless FFmpeg export rows may use x264
+  export also requires a hardware encoder on the discrete adapter and is
+  GPU-only (x264 is diagnostic only)
 - Windows 10 1903+ for Windows Graphics Capture
 - FFmpeg + ffprobe (beside the executable, under `target/ffmpeg/bin`, or set
   `CAP_FFMPEG` / `CAP_FFPROBE`)
@@ -201,8 +200,8 @@ odin test src/capture_geometry # capture rects, crop, display overlap and RGBA f
 odin test src/mf/format    # MF frame index, PAR output size and row packing
 odin test src/options      # CAP_* environment parsing and defaults
 odin test src/cli          # shared argument parsing and defaults
-odin test src/ffmpeg       # tool names and encoder arguments
-odin test src/export       # render plan, filter graph, audio mix, atempo, duration
+odin test src/ffmpeg       # tool names and encoder probes
+odin test src/export       # render plan, audio graph, atempo, duration
 odin test src/cap_project  # Cap import/write, path remap, non-destructive write
 odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
 odin test src/history      # undo/redo snapshots
@@ -259,9 +258,9 @@ powershell -NoProfile -File build.ps1 -PrintKey
 powershell -NoProfile -File build.ps1 -Headless -Release
 
 # one build, one case; app cases need the -Suite build
-.\.build\cap-studio.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
+.\.build\cap-studio.exe --test export-gpu --open .build\fixtures\tiny-320x180-30.mp4
 .\.build\cap-studio-headless.exe --list-tests
-.\.build\cap-studio-headless.exe --test export --open .build\fixtures\tiny-320x180-30.mp4
+.\.build\cap-studio-headless.exe --test multi-track --open-project .build\fixtures\multi-track-project.capodin.json
 
 # isolate a build from another agent (default is .build)
 $env:CAP_BUILD_DIR = ".build\agent-a"
@@ -291,8 +290,8 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
 .\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --edit-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --export-test --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --export-test --open-project "C:\path\to\project.capodin.json"
+.\.build\cap-studio.exe --export-gpu-test --open "C:\path\to\clip.mp4"
+.\.build\cap-studio.exe --export-parity-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --decode-compare --open "C:\path\to\clip.mp4"
 $env:CAP_MF_ADAPTER="1"  # select a DXGI adapter; logs the actual device

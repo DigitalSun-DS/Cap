@@ -41,8 +41,6 @@ Test_Source :: enum u8 {
 	Cut_Project,
 	Tiny_Cut_Project,
 	Multi_Track_Project,
-	Pad_Project,
-	Cover_Project,
 	Tiny_File,
 }
 
@@ -128,7 +126,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "composite-pool", preferred = true, timeout = "60", gates = "layers>=2;valid>=2;reads_after>=4;key_swaps>=2;distinct>=2;zoom_scale>=1.5;zoom_travel>=0.1;readers=0", bench_runner = .App},
 	{name = "render-core", preferred = true, timeout = "60", gates = "layers>=2;invalid_layers=0;passes>=6;draws>=4;fills>=1;crops>=1;pool_reuses>=1;render_core_layers_pct=0.35;render_core_zoom_pct=0.35;render_core_fill_pct=0.35"},
-	{name = "export-gpu", preferred = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;zoom_rmse=0.08;zoom_src_min=0.3;out_luma>=0.02;audio_db>=-40;audio_s>=1.9;cancel_clean>=1;live_cancel_clean>=1"},
+	{name = "export-gpu", preferred = true, export_bpp = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;zoom_rmse=0.08;zoom_src_min=0.3;out_luma>=0.02;audio_db>=-40;audio_s>=1.9;cancel_clean>=1;live_cancel_clean>=1"},
 	{name = "export-parity", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
@@ -143,13 +141,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "av-sync-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
 	{name = "av-sync-cut-perf", realtime = true, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds {AvSyncSeconds}", gates = "cut_valid>=1;play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150", perf_gates = "play_audio_ms={AvSyncAudioLimitMs};play_video_ms={AvSyncVideoLimitMs};pause_audio_ms={AvSyncAudioLimitMs};pause_video_ms={AvSyncVideoLimitMs};cut_audio_ms={AvSyncAudioLimitMs};cut_video_ms={AvSyncVideoLimitMs};cut_gap_ms=50", variant_of = "av-sync-cut", perf_scale = true},
 	{name = "rate", window = true, desktop = true, realtime = true, timeout = "120", gates = "rate_ratio>=0.8;rate_ratio=1.25"},
-	{name = "export", preferred = true, export_bpp = true, bench_runner = .App, timeout = "{ExportTimeoutSeconds}", gates = "out_luma>=0.02;rmse_src=0.05;audio_db>=-45"},
-	{name = "export-perf", preferred = true, export_bpp = true, timeout = "{ExportTimeoutSeconds}", wall = "{ExportMaxWallSeconds}", variant_of = "export", perf_scale = true},
-	{name = "export-cut", preferred = true, export_bpp = true, bench_runner = .App, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;ab_diff>=0.4;audio_db>=-45"},
-	{name = "export-multi", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=1.9;audio_db>=-20"},
-	{name = "export-pad", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=2.9;layers>=1;layers=1;pads_audio>=1;program_track=0;audio_db>=-45;audio_s>=2.9"},
-	{name = "export-cover", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=1.9;layers>=1;layers=1;dropped_layers>=1;dropped_layers=1;media_tracks>=3;program_track=0;audio_db>=-45"},
-	{name = "export-zoom", preferred = true, timeout = "120", gates = "out_luma>=0.02;rmse_src=0.05;duration_s>=1.9;audio_db>=-20;zoom_chunks>=1;zoom_src_min=0.3"},
+	{name = "export-zoom", preferred = true, export_bpp = true, timeout = "120", gates = "duration_s>=1.9;rmse=0.08;zoom_rmse=0.08;zoom_src_min=0.35;layers>=2;audio_db>=-20"},
 	{name = "decode-ffmpeg", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=5;total_frames>=50"},
 	{name = "player-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=35;presents>=35;drops=0;read_frames>=35"},
 	{name = "scrub-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "frames>=4;width>=2;height>=2;cached>=1;fallback_reads>=1"},
@@ -386,13 +378,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"multi-track", "", .Software, .Headless, "", "project with two media and two audio tracks", "two media and two audio tracks load, save and round-trip", true, .Multi_Track_Project},
 	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
 	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
-	{"export", "--export-test", .Software, .Headless, "", "video file, encoder", "FFmpeg timeline export with progress", true, .Tiny_File},
-	{"export-perf", "", .Software, .Headless, "", "1080p60 fixture, encoder", "FFmpeg timeline export at acceptance size", true, .File_Or_Project},
-	{"export-cut", "", .Software, .Headless, "", "project with a source-changing cut", "FFmpeg timeline export across sources", true, .Tiny_Cut_Project},
-	{"export-multi", "", .Software, .Headless, "", "project with two media and two audio tracks", "FFmpeg export mixes every audio track at its gain", true, .Multi_Track_Project},
-	{"export-pad", "", .Software, .Headless, "", "project whose upper layer outlasts the program", "FFmpeg export pads the program base and audio to the upper layer", true, .Pad_Project},
-	{"export-cover", "", .Software, .Headless, "", "project with three media tracks and a covered middle", "FFmpeg export drops a fully covered media layer", true, .Cover_Project},
-	{"export-zoom", "", .Software, .Headless, "", "project with a cursor-follow zoom", "FFmpeg export frames the zoom crop like preview", true, .Multi_Track_Project},
+	{"export-zoom", "", .Hardware, .App, "", "project with two media and two audio tracks, cursor-follow zoom, GPU", "GPU export frames the multi-track zoom crop and audio like preview", true, .Multi_Track_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
 	{"decode-ffmpeg", "", .Software, .Headless, "", "video file", "FFmpeg source port decode, seek and end of stream", true, .Tiny_File},
@@ -752,7 +738,7 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, pad_project, cover_project, tiny_file, or none")
+	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
@@ -789,10 +775,6 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "tiny_cut_project"
 	case .Multi_Track_Project:
 		return "multi_track_project"
-	case .Pad_Project:
-		return "pad_project"
-	case .Cover_Project:
-		return "cover_project"
 	case .Tiny_File:
 		return "tiny_file"
 	}

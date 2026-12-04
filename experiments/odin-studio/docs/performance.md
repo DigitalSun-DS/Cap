@@ -22,9 +22,9 @@ mode, env set, args, backend and tolerance), preserving unrelated cases.
 `.build/bench/` without touching the committed files.
 
 `-Scale default` uses `benchmarks/baseline-default.json` and the cheap rows a
-plain `check.ps1` runs (30-step scrub, 3 s playback, tiny export). `-Scale perf`
+plain `check.ps1` runs (30-step scrub, 3 s playback). `-Scale perf`
 uses `benchmarks/baseline.json` and the acceptance rows (60-step scrub, 60 s
-playback, 1080p export). For `scrub` the default target is the BUI-free
+playback). For `scrub` the default target is the BUI-free
 `cap-studio-bench.exe`. `-Target suite` runs the app row as a separate
 `scrub/app` case, so save its own baseline or use `-NoBaseline`. Every suite run
 writes `results.json` next to `summary.txt`, so a single case can be compared
@@ -462,10 +462,11 @@ achieved bitrate. Odin's encoder arguments mirror Rust's NVENC export options
 Odin is 15–16x faster wall-clock and uses 4–5x less CPU at
 essentially the same output size. The peak RSS values are close, but Odin's is
 the sum of the separate `cap-studio` and `ffmpeg` peaks, while Rust's is one
-process. These are pipeline differences: Odin runs a trim/concat filter graph
+process. These are pipeline differences: Odin ran a trim/concat filter graph
 and hardware H.264, while Rust runs its full GPU compositor through a separate
 export pipeline and pays for rendering, readback and muxing. They are not a
-language comparison.
+language comparison. The Odin CPU video graph was retired in item 4.5; this
+table is the historical CPU-path baseline, and the GPU host is measured below.
 
 Quality was checked against the raw `display.mp4`: Odin measured SSIM 0.99976
 and PSNR 60.9 dB (Social pair), Rust 0.99707 and 47.6 dB; the Web pair was
@@ -486,23 +487,28 @@ output was valid. CPU and RSS were sampled externally at 100 ms, so the short
 Odin runs are approximate; Rust's longer runs are more stable. The export table
 is one fresh-process run per pipeline, unlike the interleaved scrub runs above.
 
-The `export` and `export-perf` rows now report `wall_s`, `file_bytes` and
-`bitrate_mbps`; `export-perf` also gates process wall at 30 s. The measured
-value is the render call, not the whole process, so the row stays comparable
+The retired CPU `export` and `export-perf` rows reported `wall_s`, `file_bytes` and
+`bitrate_mbps`; `export-perf` also gated process wall at 30 s. The measured
+value was the render call, not the whole process, so the row stays comparable
 with the table above.
 
-The tier-1 content gates use the tiny fixtures at 320x180 in a debug build:
+The historical tier-1 content gates used the tiny fixtures at 320x180 in a debug build:
 `export` measured `out_luma` 0.480, `rmse_src` 0.0062 and `audio_db` -24.1 dB;
 `export-cut` measured `ab_diff` 0.579 across the testsrc2-to-SMPTE-bars change,
 with `rmse_src` 0.0062 again. A same-source control (two testsrc2 frames 1.3 s
 apart) measured `ab_diff` 0.255, so the cut gate is 0.4 and the source gate is
-0.05. The frame comparison opens the source at the output width so both frames
-have the same size. `export-multi` (two media and two audio tracks) measured
+0.05. The frame comparison opened the source at the output width so both frames
+had the same size. `export-multi` (two media and two audio tracks) measured
 `rmse_src` 0.003 against the top layer, `ab_diff` 0.013, `out_luma` 0.412 and
-`audio_db` -17.1 dB in 0.62 s; the overlay over the program track costs one
+`audio_db` -17.1 dB in 0.62 s; the overlay over the program track cost one
 extra input and filter chain per upper layer segment.
 
-### Zoom export (2026-12-02, per-frame 2026-12-03)
+### Zoom export (2026-12-02, per-frame 2026-12-03; superseded by the GPU host)
+
+The FFmpeg constant-viewport chunker below was deleted in item 4.5 Slice E1.
+Zoom is now one render-core `.Crop` pass in the GPU export host, so the numbers
+in this section are historical; the current signal is the `export-zoom` row
+(`rmse`/`zoom_rmse`/`zoom_src_min`/`layers`/`audio_db`) and its wall time.
 
 Shipped as constant-viewport chunks on the composed picture: one frame per
 chunk, at most 1024 chunks, so at 60 fps the export follows the spring at 60
@@ -537,11 +543,9 @@ chunk, which is the part FFmpeg actually supports.
   long timeline does not scan or split the whole project. Past 1024 total
   chunks the step widens, the padding path is skipped and the plain concat
   runs; a multi-minute continuous zoom trades smoothness for a bounded graph.
-- The bench (`export,export-cut`, 3 repeats, default scale) compares green
-  across repeated runs: `export`/`export-cut` content is identical and the
-  no-zoom graph is byte-identical. `wall_s` moved between −5% and +17% across
-  runs on the same tree, so machine load dominates that metric here; the
-  `export-zoom` row is the zoom cost signal.
+- The CPU `export,export-cut` bench cases are retired with the FFmpeg video
+  graph. The `export-zoom` row is the zoom cost signal; run the GPU rows through
+  `check.ps1 -Only` or the suite host instead of the retired bench case.
 - The truth comparison for a zoomed frame samples the planned chunk rect with
   nearest resampling and compares 8x8 block means. The export scales the crop
   with FFmpeg, so a per-pixel comparison would report the resampler, not the
@@ -655,10 +659,10 @@ Remove-Item Env:CAP_MF_ADAPTER
 $env:CAP_RECORD_ENCODER_STALL_MS="1000"  # one stall before the first encoder write
 .\.build\cap-studio.exe --record-test --record-seconds 30 --record-fps 30 --no-mic
 Remove-Item Env:CAP_RECORD_ENCODER_STALL_MS
-.\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
+.\.build\cap-studio.exe --export-gpu-test --open "C:\path\to\display.mp4"
 $env:CAP_EXPORT_BPP="0.12"   # 0.12 matched social, 0.07 matched web
-$env:CAP_ENCODER="nvenc"
-.\.build\cap-studio.exe --export-test --open "C:\path\to\display.mp4"
+.\.build\cap-studio.exe --export-gpu-test --open "C:\path\to\display.mp4"
+Remove-Item Env:CAP_EXPORT_BPP
 
 # GPU encode spike (Slice A): hardware H.264 + AAC, no video readback
 odin build tools/encode-spike -out:.build/encode-spike.exe

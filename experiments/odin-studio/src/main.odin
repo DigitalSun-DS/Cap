@@ -19,7 +19,6 @@ import "export"
 import "export_gpu"
 import "ffmpeg"
 import "harness"
-import "headless"
 import "mf"
 import "options"
 import "project_io"
@@ -1371,7 +1370,6 @@ main :: proc() {
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
 	player_configure(opts.playback, opts.preview_width, opts.player_stage, opts.cut_timing)
-	headless.configure({bits_per_pixel = opts.export_bpp})
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	audio_devices_install()

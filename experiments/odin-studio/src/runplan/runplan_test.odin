@@ -74,7 +74,7 @@ test_fixture_needs_follow_the_selected_rows :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		fixture_needs({tier = 1}, true),
-		bit_set[Fixture]{.Tiny_File, .Tiny_Cut_Project, .Multi_Track_Project, .Pad_Project, .Cover_Project},
+		bit_set[Fixture]{.Tiny_File, .Multi_Track_Project},
 	)
 	testing.expect_value(
 		t,
@@ -85,17 +85,13 @@ test_fixture_needs_follow_the_selected_rows :: proc(t: ^testing.T) {
 			.Compare_File,
 			.Cut_Project,
 			.Multi_Track_Project,
-			.Pad_Project,
-			.Cover_Project,
 		},
 	)
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"commands"}}, false), bit_set[Fixture]{})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"decode"}}, false), bit_set[Fixture]{})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"lifecycle"}}, false), bit_set[Fixture]{.Tiny_Cut_Project})
 	testing.expect_value(t, fixture_needs({tier = 1, only = []string{"multi-track"}}, true), bit_set[Fixture]{.Multi_Track_Project})
-	testing.expect_value(t, fixture_needs({tier = 1, only = []string{"export-pad"}}, true), bit_set[Fixture]{.Pad_Project})
-	testing.expect_value(t, fixture_needs({tier = 1, only = []string{"export-cover"}}, true), bit_set[Fixture]{.Cover_Project})
-	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"export-perf"}}, false), bit_set[Fixture]{})
+	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"export-zoom"}}, false), bit_set[Fixture]{.Multi_Track_Project})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"decode-compare"}}, false), bit_set[Fixture]{.Compare_File})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"commands"}}, true), bit_set[Fixture]{})
 }

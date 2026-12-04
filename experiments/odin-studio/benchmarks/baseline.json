@@ -64,41 +64,6 @@
         "play_video_ms": {"median": 15.333333, "min": 15.333333, "max": 16.666667, "count": 3}
       }
     },
-    "export/app": {
-      "name": "export",
-      "base": "export",
-      "runner": "app",
-      "status": "PASS",
-      "build": "Release",
-      "machine": "SAGER",
-      "fixture_path": "C:\\development\\projects\\cap\\experiments\\odin-studio\\.build\\fixtures\\sync-a-1080p60.mp4",
-      "fixture_sha256": "9c038958b8bc1de5bd5215e5aaff959cf5c3005440ecd4868a01c298275232d1",
-      "fixture_bytes": 58494716,
-      "args": "",
-      "backend": "",
-      "git_rev": "3e9f3cf85",
-      "odin_version": "dev-2025-12-nightly:6ef91e2",
-      "git_dirty": true,
-      "env": {},
-      "repeats": 3,
-      "limit": "out_luma >= 0.02, rmse_src <= 0.05, audio_db >= -45, wall <= 30 s",
-      "metrics": {
-        "ab_diff": {"median": 0.226661, "min": 0.226661, "max": 0.226661, "count": 3},
-        "audio": {"median": 1, "min": 1, "max": 1, "count": 3},
-        "audio_db": {"median": -24.092451, "min": -24.092451, "max": -24.092451, "count": 3},
-        "bitrate_mbps": {"median": 24.781471, "min": 24.781471, "max": 24.781471, "count": 3},
-        "cpu_s": {"median": 0.375, "min": 0.3125, "max": 0.390625, "count": 3},
-        "duration_s": {"median": 30, "min": 30, "max": 30, "count": 3},
-        "file_bytes": {"median": 92930516, "min": 92930516, "max": 92930516, "count": 3},
-        "fps": {"median": 60, "min": 60, "max": 60, "count": 3},
-        "height": {"median": 1080, "min": 1080, "max": 1080, "count": 3},
-        "out_luma": {"median": 0.482826, "min": 0.482826, "max": 0.482826, "count": 3},
-        "peak_rss_mb": {"median": 9.324219, "min": 9.316406, "max": 9.339844, "count": 3},
-        "rmse_src": {"median": 0.002662, "min": 0.002662, "max": 0.002662, "count": 3},
-        "wall_s": {"median": 7.878329, "min": 7.805208, "max": 8.79049, "count": 3},
-        "width": {"median": 1920, "min": 1920, "max": 1920, "count": 3}
-      }
-    },
     "player/app": {
       "name": "player",
       "base": "player",

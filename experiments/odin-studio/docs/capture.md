@@ -157,8 +157,8 @@ distinguished from a real click.
 `src/recorder/encoder.odin` pipes raw BGRA frames to FFmpeg. Capture requires a
 hardware encoder: it probes `h264_nvenc`, then `h264_qsv`, then `h264_amf`, and
 fails with a clear error when none is available. `h264_mf` and `libx264` are not
-accepted for capture (MF can resolve to a software MFT; x264 is export/
-diagnostic only). The hardware encoder is chosen once per process and reported in
+accepted for capture (MF can resolve to a software MFT; x264 is diagnostic
+only). The hardware encoder is chosen once per process and reported in
 the UI.
 Quality is a maximum output height; FFmpeg scales only when the source is
 larger. Keyframes are emitted every second so paused seeks and final scrub

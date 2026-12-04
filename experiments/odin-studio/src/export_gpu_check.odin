@@ -12,6 +12,7 @@ import "harness"
 import "headless"
 import "mf"
 import "model"
+import "options"
 import "ppm"
 import "scene"
 import "testargs"
@@ -76,7 +77,10 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	_ = os.remove(live_filter)
 
 	before := mf.user_count()
-	result, ran, run_err := export_gpu.run(&timeline, output, nil)
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	gpu_options := export_gpu.Options{bits_per_pixel = opts.export_bpp}
+	result, ran, run_err := export_gpu.run(&timeline, output, nil, gpu_options)
 	after_normal := mf.user_count()
 	if !ran {
 		harness.test_fail("gpu export: %s", run_err)
@@ -89,7 +93,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 
 	cancel_control: export.Render_Control
 	export.control_cancel(&cancel_control)
-	_, cancel_ran, cancel_err := export_gpu.run(&timeline, cancel_output, &cancel_control)
+	_, cancel_ran, cancel_err := export_gpu.run(&timeline, cancel_output, &cancel_control, gpu_options)
 	after_cancel := mf.user_count()
 	if cancel_err != "" {
 		delete(cancel_err)
@@ -105,7 +109,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		cancel_thread.data = &live_control
 		thread.start(cancel_thread)
 	}
-	_, live_ran, live_err := export_gpu.run(&timeline, live_output, &live_control)
+	_, live_ran, live_err := export_gpu.run(&timeline, live_output, &live_control, gpu_options)
 	if cancel_thread != nil {
 		thread.join(cancel_thread)
 		thread.destroy(cancel_thread)
@@ -176,6 +180,128 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	)
 	harness.test_end()
 	return .Done
+}
+
+EXPORT_ZOOM_SAMPLE :: 1.5
+
+// The multi-track project carries two media and two audio tracks plus a 2x
+// glide zoom active over 0.2-1.8 s. Both content samples fall inside the zoom,
+// so the row compares the encoded picture with the preview-policy
+// render of the same project and output time.
+export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	harness.test_begin("export-zoom", .Hardware)
+	if args.open_project == "" {
+		harness.test_abort("pass --open-project <multi-track-project.capodin.json>")
+		return .Done
+	}
+	timeline, project_name, loaded, load_err := model.project_load(args.open_project)
+	defer model.timeline_clear(&timeline)
+	defer delete(project_name)
+	if !harness.test_require(loaded, "project: %s", load_err) {
+		harness.test_end()
+		return .Done
+	}
+	plan, plan_ok := export.plan_build(&timeline)
+	defer export.plan_destroy(&plan)
+	if !harness.test_require(plan_ok, "the multi-track project has no export plan") {
+		harness.test_end()
+		return .Done
+	}
+
+	output := harness.test_path("export-zoom.mp4")
+	defer delete(output)
+	_ = os.remove(output)
+
+	before := mf.user_count()
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	result, ran, run_err := export_gpu.run(
+		&timeline,
+		output,
+		nil,
+		export_gpu.Options{bits_per_pixel = opts.export_bpp},
+	)
+	after := mf.user_count()
+	if !ran {
+		harness.test_fail("gpu export: %s", run_err)
+		if run_err != "" {
+			delete(run_err)
+		}
+		harness.test_end()
+		return .Done
+	}
+
+	duration, _, _, _, _, probe_err := ffmpeg.probe_media(output)
+	if probe_err != "" {
+		harness.test_fail("probe output: %s", probe_err)
+		delete(probe_err)
+		harness.test_end()
+		return .Done
+	}
+	layers, zoom_src_min := export_zoom_shape(&timeline, plan.program_track, EXPORT_ZOOM_SAMPLE)
+	rmse, zoom_rmse, out_w, out_h, verified, verify_err := export_parity_verify(
+		output,
+		&timeline,
+		plan.program_track,
+		result.width,
+	)
+	audio_db, audio_s, audio_ok := headless.audio_rms_db(output)
+
+	harness.test_metric("frames", f64(result.frames))
+	harness.test_metric("duration_s", duration)
+	harness.test_metric("rmse", rmse)
+	harness.test_metric("zoom_rmse", zoom_rmse)
+	harness.test_metric("zoom_src_min", zoom_src_min)
+	harness.test_metric("layers", f64(layers))
+	harness.test_metric("audio_db", audio_db)
+	harness.test_metric("audio_s", audio_s)
+	harness.test_metric("mf_users", f64(after - before))
+	harness.test_metric("file_bytes", f64(result.bytes))
+	_ = harness.test_require(after == before, "the export host released its Media Foundation user")
+	if !verified {
+		harness.test_fail("verify: %s", verify_err)
+		if verify_err != "" {
+			delete(verify_err)
+		}
+	}
+	if !audio_ok {
+		harness.test_fail("the export has no decodable audio stream")
+	}
+	fmt.printf(
+		"export-zoom frames=%d duration_s=%.3f rmse=%.4f zoom_rmse=%.4f zoom_src_min=%.3f layers=%d audio_db=%.2f audio_s=%.2f size=%dx%d bytes=%d\n",
+		result.frames,
+		duration,
+		rmse,
+		zoom_rmse,
+		zoom_src_min,
+		layers,
+		audio_db,
+		audio_s,
+		out_w,
+		out_h,
+		result.bytes,
+	)
+	harness.test_end()
+	return .Done
+}
+
+export_zoom_shape :: proc(
+	timeline: ^model.Timeline,
+	program_track: int,
+	at: f64,
+) -> (
+	layers: int,
+	zoom_src_min: f64,
+) {
+	frame, has_frame := scene.frame_at(timeline, at)
+	if !has_frame {
+		return 0, 1
+	}
+	program, has_program := scene.layer_for_track(frame, program_track)
+	cache: scene.Zoom_Cache
+	defer scene.zoom_cache_destroy(&cache)
+	view := scene.zoom_view_for(timeline, frame, program, has_program, at, &cache)
+	return frame.count, f64(view.viewport.width) * f64(view.viewport.height)
 }
 
 // The export test timeline: one media track spanning the fixture plus the 2x

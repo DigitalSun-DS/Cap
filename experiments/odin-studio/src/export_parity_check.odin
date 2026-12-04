@@ -206,7 +206,7 @@ export_parity_compare :: proc(
 // Renders one output time the way the player does: the same scene frame, zoom
 // view and render plan as `player_resolve_zoom`/`player_draw_composed`, with
 // every layer decoded from its source at the layer source time the composite
-// pool reads (the fixture is one media track, so this is the program layer).
+// pool reads.
 export_parity_preview :: proc(
 	timeline: ^model.Timeline,
 	output: f64,

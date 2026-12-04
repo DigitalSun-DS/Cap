@@ -88,9 +88,9 @@ covers the stack from the top. A stack taller than the pool keeps its top
 layers, and a layer under an opaque one is never decoded, so the active lane
 alone costs nothing extra. Playback needs an active-lane clip at the playhead.
 Export renders
-the primary media track; the multi-track export render plan is the
-export-polish milestone. The project model and the scene projection already carry
-every track.
+the same visible media tracks above the primary track through the GPU host, and
+`export-zoom` is the multi-track acceptance row. The project model and the scene
+projection carry every track.
 
 Transitions and fullscreen text holds are not implemented, so output offsets are
 a plain running sum.
@@ -573,49 +573,33 @@ source ranges and durations (plus the embedded muxed audio).
 The app export command runs the GPU export host in a child process pinned to
 the discrete adapter (`src/export_gpu`, `--export-gpu-child`); the separate
 process is required because the preview process already owns a D3D11 device on
-the display adapter. The FFmpeg graph described in this section is the CPU path
-that still backs the headless export rows.
+the display adapter. There is one video path: decode, compose, convert and
+encode on the GPU. The FFmpeg video filter graph and the zoom chunker are gone.
 
-`src/export/` renders the program media track overlaid by the visible upper
-media layers in one FFmpeg `filter_complex`. `plan_build` takes the program
-segments from `scene.track_segments` over the first media track (the same
-projection preview samples with `frame_at`), projects every visible media track
-above it, and adds one entry per clip of every unmuted audio track. It then
-opens one input per segment and builds:
+`src/export/` owns the plan and the CPU half: `plan_build` takes the program
+segments from the first visible media track, projects every visible media track
+above it, and adds one entry per clip of every unmuted audio track.
+`plan_resolve_sources` validates and probes those sources. The GPU host decodes
+one texture per `scene.frame_at` layer, builds the same `render.build` graph the
+player runs (including the `scene.zoom_view_for` crop), executes it with
+`render_gpu`, converts the composed RGBA target to NV12, and writes the
+hardware-encoded H.264 frame. Output size and CFR frame rate come from the
+program source; the deterministic grid is `step.odin`.
 
-```text
-[k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS,
-     scale=W:H:force_original_aspect_ratio=decrease,
-     pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[vk]
-[k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,
-     aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=<chain>[ak]
-[v0][a0][v1][a1]...concat=n=N:v=1:a=1[vprog][aout]
-```
+Hidden tracks contribute no layer, and a layer fully covered by opaque layers
+above it is dropped by `plan_build`, matching preview's topmost-opaque draw
+rule; all media layers are opaque today. Export runs to the longest visible
+media track, so a visible upper track can outlast the program. A visible upper
+track that cannot project every clip, or more than `MAX_PLAN_LAYER_SEGMENTS`
+layer segments, fails the export instead of being dropped silently.
 
-Each upper layer segment is scaled and padded like a program segment, shifted to
-its output start and overlaid over the running base, enabled only over its span:
-
-```text
-[k:v]trim=start=<in>:end=<out>,setpts=PTS-STARTPTS+<output_start>/TB,
-     scale=W:H:force_original_aspect_ratio=decrease,
-     pad=W:H:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[lk]
-[base][lk]overlay=eof_action=pass:enable='between(t,<start>,<end>)'[vout]
-```
-
-The chain starts at `[vprog]` and ends at `[vout]`. Hidden tracks contribute no
-layer, and a layer fully covered by opaque layers above it is dropped, matching
-preview's topmost-opaque draw rule; all media layers are opaque today. The first
-visible media track is the program (preview's program layer), and the program
-track stays as the base because its embedded audio feeds the concat and it fills
-gaps where an upper track ends early. Export runs to the longest visible media
-track: when an upper track outlasts the program, the base is padded with black
-and the program audio with silence to that end. A visible upper track that
-cannot project every clip, or more than `MAX_PLAN_LAYER_SEGMENTS` layer segments,
-fails the export instead of being dropped silently.
-
-Sources without audio get an `anullsrc` segment of the clip's output duration,
-so the export always has an AAC track. Audible audio tracks are added after the
-segments as their own inputs and mixed over the program audio at the track gain:
+Audio is the only CPU stage in the product path. `audio_pcm.odin` renders the
+audio-only half of the FFmpeg graph (`write_audio_graph`, the same
+program/track mix as before) and pipes 48 kHz stereo s16le PCM; `audio_feed`
+splits pipe chunks at sample-frame boundaries and stamps PTS from the cumulative
+sample count. Sources without audio get silence of the clip's output duration,
+so the export always has an AAC track. Audible audio tracks are mixed over the
+program audio at the track gain:
 
 ```text
 [k:a]atrim=start=<in>:end=<out>,asetpts=PTS-STARTPTS,aresample=48000,
@@ -629,49 +613,32 @@ segments as their own inputs and mixed over the program audio at the track gain:
 the program audio's length, so a late or short audio track is padded with
 silence rather than stretching the export. The start offset must be real
 silence samples: `amix` reads every input from its first sample and ignores a
-shifted start PTS. A project with no audible audio
-track maps `[aout]` directly and never emits `amix`, so the straight-cut graph
-is unchanged.
+shifted start PTS. A project with no audible audio track maps `[aout]` directly
+and never emits `amix`.
 
-- Output size comes from the first clip's source, rounded to even dimensions.
-- Output fps comes from the first source when known and is forced with
-  `-fps_mode cfr`.
-- `speed != 1` uses an `atempo` chain (0.5–2.0 factors). Every audio segment is
-  normalized to 48 kHz FLTP stereo before `concat`.
-- Encoding uses the same hardware selection as recording
-  (NVENC → QSV → AMF → MF → x264) with export-quality settings. `CAP_EXPORT_BPP`
-  switches to a bits-per-pixel bitrate target, matching Rust's Social/Web
-  presets.
+- `speed != 1` uses an `atempo` chain (0.5–2.0 factors); audio segments are
+  normalized to 48 kHz FLTP stereo before the mix.
+- The host requires a hardware H.264 encoder on the selected adapter. The
+  SinkWriter writes `<output>.partial.mp4` and renames it into place on success,
+  so a cancelled or failed export leaves neither the destination nor the staging
+  file.
+- `CAP_EXPORT_BPP` switches the encoder to a bits-per-pixel target, matching
+  Rust's Social/Web presets.
 - The UI snapshots the timeline and runs the export on a worker thread. The
   worker saves the snapshot to `<output>.partial.capodin.json` and spawns this
-  executable with `--export-gpu-child`; the child renders and encodes on the
-  GPU, prints `progress <0..1>` lines and removes its staging on cancel or
-  failure.
+  executable with `--export-gpu-child`; the child prints `progress <0..1>`
+  lines and removes its staging on cancel or failure.
 - The worker parses those lines into the mutex-protected control, so the timer
   shows `Exporting… N%` and the UI thread never blocks on the child. Clicking
   Export while a job is running writes one byte to the child's stdin; the child
   cancels its render and exits, and the worker kills it after 10 s if it does
   not. The status becomes `Export cancelled` with the button back at `Export…`.
-- The CPU path below is kept for the headless export rows: FFmpeg runs with
-  `-progress pipe:1 -nostats`; the worker reads the progress stream and reports
-  `out_time_us` against the timeline's total output duration.
-- Both paths write `<output>.partial.mp4` and rename it into place on success,
-  so a cancelled or failed export leaves neither the destination nor the
-  staging file.
 
-This is not the Rust renderer, which composites every output frame through the
-editor pipeline. It is equivalent for straight cuts at speed 1 plus opaque upper
-layers, applies the cursor-follow zoom and mixes the audio tracks. It renders
-the program media track, overlays the visible upper media layers and crops the
-composed picture per zoom region. Preview consumes the same plan: the player
-resolves the region at the published output time and samples
-`zoom_source_rect` through the same `BUI_raster_image` call, one source-rect
-blit per layer; export splits the composed stream into constant-viewport chunks
-because FFmpeg cannot resize a crop mid-stream. The shared
-`scene.track_segments`
-projection keeps the output→source mapping aligned with preview; preview
-composites the upper media tracks with `src/composite`, and export overlays the
-same layer plan through FFmpeg.
+Preview consumes the same plan: the player resolves the region at the published
+output time and builds the same render graph. The `export-gpu`,
+`export-parity` and `export-zoom` rows decode the encoded picture and compare it
+with the preview-policy render or the source-through-zoom rect; there is no CPU
+video fallback.
 
 ## Headless checks
 
@@ -707,10 +674,10 @@ pins the session pump, audio slot activation and position, with a fake reader
 and a fake sink. `preview-audio-engine` at tier 1 runs the same pump over the
 real FFmpeg reader.
 `odin test src/export` pins the render plan (program segments, audio-track
-placement and the probe-decided mix), the filter graph for normal, speed and
-missing-audio clips plus the audio mix, the `atempo` chains and rate parsing,
-and the zoom scan (active spans, even in-frame crops, the two-frame minimum and
-the passthrough fast path) with its `[vcomp]` stage, with no FFmpeg or GPU.
+placement and the probe-decided mix), the audio-only graph for normal,
+speed and missing-audio clips plus the track mix, the `atempo` chains and rate
+parsing, with no FFmpeg or GPU. The GPU rows (`export-gpu`, `export-parity`,
+`export-zoom`) need a D3D11 adapter and hardware H.264 encoder.
 `src/cap_project`,
 `src/settings` and `src/history` cover the format, persistence and undo/redo
 boundaries at tier 0. `--test <name>` runs one
@@ -727,9 +694,9 @@ clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two hal
 writes and inspects a temporary Cap project,
 reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
 the JSON, name, source count, clip count, duration and source-range survival, and
-removes the fixture. `--export-test` runs the worker and probes the produced MP4;
-with `--open-project` it exports that saved timeline instead of building one from
-a video, which is also how mixed-audio silence fill is checked.
+removes the fixture. `--export-gpu-child` runs the GPU host for one saved
+project and is driven by `export-ui`; `export-gpu`, `export-parity` and
+`export-zoom` call `export_gpu.run` in-process and verify content.
 `--rate-test` opens the window, plays the clip at `--rate-speed` (default 2×)
 and logs the source time and playhead every 500 ms; the source time should advance
 at the requested multiple of wall time until the clip ends. `--scrub-benchmark`

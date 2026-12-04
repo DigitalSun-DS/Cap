@@ -11,7 +11,6 @@ import "core:time"
 import "../audio_sink"
 import "../cap_project"
 import "../editor_document"
-import "../export"
 import "../ffmpeg"
 import "../harness"
 import "../media"
@@ -19,7 +18,6 @@ import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
 import "../preview_audio_engine"
-import "../proc_metrics"
 import "../scrub"
 import "../thumbs"
 
@@ -71,146 +69,6 @@ run_project :: proc(path: string, keep := false) {
 		"the clip count changed",
 	)
 	_ = harness.test_require(abs(model.timeline_duration(&loaded) - model.timeline_duration(&timeline)) < 1e-6, "the duration changed")
-	harness.test_end()
-}
-
-run_export :: proc(path: string, name := "export") {
-	harness.test_begin(name, .Software)
-	if path == "" {
-		harness.test_abort("pass --open <video>")
-		return
-	}
-	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
-	if probe_err != "" {
-		harness.test_abort("probe: %s", probe_err)
-		delete(probe_err)
-		return
-	}
-	if duration <= model.MIN_CLIP_SECONDS * 2 {
-		harness.test_abort("clip is too short")
-		return
-	}
-	timeline: model.Timeline
-	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(&timeline, path, duration, f64(width), f64(height), fps, model.audio_state_from_probe(has_audio))
-	track := model.timeline_add_track(&timeline, .Media)
-	mid := duration * 0.5
-	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, mid, 1)
-	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, mid, duration, 1)
-	export_timeline(&timeline)
-}
-
-run_export_project :: proc(path: string, name := "export") {
-	harness.test_begin(name, .Software)
-	timeline, project_name, loaded, load_err := model.project_load(path)
-	if !harness.test_require(loaded, "project: %s", load_err) {
-		harness.test_end()
-		return
-	}
-	defer model.timeline_clear(&timeline)
-	delete(project_name)
-	export_timeline(&timeline)
-}
-
-headless_export_options: export.Export_Options
-
-configure :: proc(options: export.Export_Options) {
-	headless_export_options = options
-}
-
-export_timeline :: proc(timeline: ^model.Timeline) {
-	output := harness.test_path("export-test.mp4")
-	defer delete(output)
-
-	started := time.now()
-	ok, err := export.render(timeline, output, headless_export_options)
-	wall_s := time.duration_seconds(time.since(started))
-	if !harness.test_require(ok, "render: %s", err) {
-		delete(err)
-		harness.test_end()
-		return
-	}
-	delete(err)
-
-	out_duration, out_width, out_height, out_fps, out_audio, out_err := ffmpeg.probe_media(output)
-	if !harness.test_require(out_err == "", "output probe: %s", out_err) {
-		delete(out_err)
-		harness.test_end()
-		return
-	}
-	delete(out_err)
-	harness.test_metric("duration_s", out_duration)
-	harness.test_metric("width", f64(out_width))
-	harness.test_metric("height", f64(out_height))
-	harness.test_metric("fps", f64(out_fps))
-	harness.test_metric("audio", out_audio ? 1 : 0)
-	harness.test_metric("wall_s", wall_s)
-	media_tracks := 0
-	media_above := 0
-	if planned, planned_ok := export.plan_build(timeline); planned_ok {
-		defer export.plan_destroy(&planned)
-		for &track, index in timeline.tracks {
-			if track.kind != .Media || track.hidden {
-				continue
-			}
-			media_tracks += 1
-			if index > planned.program_track && len(track.clips) > 0 {
-				media_above += 1
-			}
-		}
-		harness.test_metric("layers", f64(len(planned.layers)))
-		harness.test_metric("dropped_layers", f64(media_above - len(planned.layers)))
-		harness.test_metric("pads_audio", export.plan_pads_audio(&planned) ? 1 : 0)
-		harness.test_metric("program_track", f64(planned.program_track))
-
-		zoom_chunks, _ := export.build_zoom_chunks(
-			timeline,
-			planned.program_track,
-			planned.total_duration,
-			out_width,
-			out_height,
-			out_fps,
-		)
-		defer delete(zoom_chunks)
-		zoom_count := 0
-		zoom_src_min := 1.0
-		for chunk in zoom_chunks {
-			if !export.zoom_chunk_is_effect(chunk) {
-				continue
-			}
-			zoom_count += 1
-			area := f64(chunk.crop[2]) * f64(chunk.crop[3]) /
-				(f64(out_width) * f64(out_height))
-			zoom_src_min = min(zoom_src_min, area)
-		}
-		harness.test_metric("zoom_chunks", f64(zoom_count))
-		if zoom_count > 0 {
-			harness.test_metric("zoom_src_min", zoom_src_min)
-		}
-	}
-	harness.test_metric("media_tracks", f64(media_tracks))
-	if info, stat_err := os.stat(output, context.temp_allocator); stat_err == nil {
-		file_bytes := f64(info.size)
-		harness.test_metric("file_bytes", file_bytes)
-		if out_duration > 0 {
-			harness.test_metric("bitrate_mbps", file_bytes * 8 / 1_000_000 / out_duration)
-		}
-	}
-	harness.test_metric("peak_rss_mb", proc_metrics.peak_rss_mb())
-	harness.test_metric("cpu_s", proc_metrics.cpu_seconds())
-	_ = harness.test_require(out_duration > 0, "the export has no duration")
-	_ = harness.test_require(out_width > 0 && out_height > 0, "the export has no video size")
-
-	truth, truth_ok := export_truth(timeline, output, out_width, out_height, out_fps)
-	if harness.test_require(truth_ok, "the export content could not be sampled") {
-		harness.test_metric("out_luma", truth.luma)
-		harness.test_metric("rmse_src", truth.rmse)
-		harness.test_metric("ab_diff", truth.boundary)
-		if truth.has_audio {
-			harness.test_metric("audio_db", truth.audio_db)
-			harness.test_metric("audio_s", truth.audio_s)
-		}
-	}
 	harness.test_end()
 }
 

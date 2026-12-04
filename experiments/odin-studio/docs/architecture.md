@@ -25,7 +25,7 @@ The short version:
   the zoom milestone (see [`capture.md`](capture.md#cursor-track)).
 - **Encoder** is FFmpeg over a raw BGRA pipe. Capture requires a hardware H.264
   encoder (NVENC, Quick Sync or AMF) and fails with a clear error if none is
-  available; x264 is export/diagnostic only. Keyframes are every second.
+  available; x264 is diagnostic only. Keyframes are every second.
 - **Audio** is microphone plus optional system audio: miniaudio capture → WAV →
   AAC mux. System audio uses WASAPI loopback with a silent playback keepalive.
   Selected capture/playback devices are persisted in
@@ -81,9 +81,9 @@ repaints), so a slow playhead does not redraw at display rate.
 `src/editor_media.odin` media load and attach, filmstrip thumbs, the
 preview/scrub overlay and pending scrub requests;
 `src/editor_project.odin` project open/save/autosave (`.capodin.json` and Cap)
-plus the probe and load; `src/export/` consumes `scene.track_segments` for the
-same ranges and overlays the upper media tracks in track order. See
-[`editor.md`](editor.md) for the full model and formulas.
+plus the probe and load; `src/export_gpu` consumes the `scene` plan for the
+same output times and renders the upper media tracks through the render core.
+See [`editor.md`](editor.md) for the full model and formulas.
 
 ```
 Timeline
@@ -108,11 +108,10 @@ editor
 `scene.frame_at` instead of re-deriving output→source mapping. `timeline_event`
 is only a BUI translator: it builds an `editor_state.Input_Event`, calls
 `timeline_action`, and executes the returned `Action`. Press, motion, release,
-wheel and every key binding therefore run at tier 0 without a window. Export consumes
-`scene.segments`, which derives the same output→source mapping for clip ranges;
-a parity test samples both projections at segment boundaries and midpoints, and
-the tier-1 export rows decode the rendered file and compare it with the source
-frame the same plan names.
+wheel and every key binding therefore run at tier 0 without a window. The GPU
+export host consumes the same `scene.frame_at`/`zoom_view_for` plan, renders it
+through `render.build`/`render_gpu`, and the `export-gpu`/`export-parity`/
+`export-zoom` rows decode the encoded file and compare it with that plan.
 A frame has one layer per visible media track with its `scene` opacity;
 transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
@@ -442,7 +441,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
-| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
+| `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
 | `export_gpu` | GPU export host: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs it from a saved project |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
@@ -560,17 +559,17 @@ PowerShell process, and a helper process would add a second failure mode.
   and repeat loop is `src/recorder/loop` (tier 0 plus `record-engine` at tier 1);
   the DXGI/WGC, miniaudio and FFmpeg adapters still need a tier-2 machine. Plan
   item 9 tracks the remaining adapters.
-- Preview/export parity now shares `scene.segments` for the primary media
-  track's clip-range mapping,
-  so the old mirrored types cannot drift. Preview composites the upper media
-  tracks with `src/composite` (bounded pool, `player-multi` row); export
-  projects the same visible upper tracks and overlays their segments in track
-  order, dropping a layer a higher opaque layer fully covers. Zoom is one crop
-  of the composed picture in both: preview samples the resolved source rect and
-  export splits the composed stream into constant-viewport chunks (FFmpeg
-  cannot resize a crop mid-stream) after the layers are composed, so the same
-  `scene` spring rect drives `export-zoom`. Transitions and camera still need
-  the export effect plan and a real-media check. The `render` goldens cover the window layout and timeline,
+- Preview/export parity now shares `scene.frame_at` and `scene.segments`: preview
+  composites the upper media tracks with `src/composite` (bounded pool,
+  `player-multi` row) and export projects the same visible upper tracks through
+  the render core, dropping a layer a higher opaque layer fully covers. Zoom is
+  one crop pass over the composed picture in both: preview resolves the source
+  rect for its render, and the GPU export host resolves the same rect at each
+  output time and builds a render-core crop. `export-zoom` runs the multi-track
+  project on the GPU host and compares the encoded frame with a preview-policy
+  render, while `export-gpu`/`export-parity` cover the single-source host. There
+  is no FFmpeg video graph or CPU video fallback. Transitions and camera still
+  need the export effect plan. The `render` goldens cover the window layout and timeline,
   not playback: a windowed row still needs an unlocked desktop, and the goldens
   are per machine and raster adapter.
 - GPL/AGPL applies to the whole linked app.

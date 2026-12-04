@@ -114,7 +114,8 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice E (migrate zoom).**
+- **Next: item 4.5 Slice E (E1 GPU zoom row done; the Render frame action
+  remains).**
   Slices D1–D4 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
@@ -192,7 +193,7 @@ path and caveats are in
 `--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
 `--rate-test`, `--record-test`, `--ui-test`, `--lifecycle-test`, the tier-1
 rows, `render`, the `player-multi` two-media-track composite, `shot-zoom` (the
-scrub overlay zoom crop) and `--export-test` pass as recorded in
+scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
 [`README.md`](README.md) and [`docs/performance.md`](docs/performance.md).
 
 ### Known limits
@@ -1107,10 +1108,10 @@ Export : decode -> render core (RGBA) -> GPU RGB->NV12/P010
   one BUI quad. Export host renders at project size offscreen, steps time
   deterministically, feeds a hardware encoder, and muxes audio.
 
-Transitional: the FFmpeg video filter graph and `src/export/zoom.odin` chunker
-stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
-mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
-survive.
+Transitional removed in E1: the FFmpeg video filter graph and
+`src/export/zoom.odin` chunker are gone. `scene.zoom_at`/`zoom_source_rect`, the
+audio mix (`audio_graph`), and export orchestration (staging, cancel, progress,
+rename) survive.
 
 Next session starts at **Slice D4 (parity row)**. Slice D3 landed the separate
 export process and app wiring; Slice D2
@@ -1295,6 +1296,31 @@ Slices:
   delete the FFmpeg chunker and video filter graph; keep the `export-zoom`
   content truth. Add a **Render frame at output quality** action that runs the
   export host on the current frame.
+  - **E1 — GPU zoom row and CPU video export retirement (done).**
+    `export-zoom` is now a `.Hardware`/`.App` row on
+    `multi-track-project.capodin.json`; its runner loads the project, runs
+    `export_gpu.run`, and compares the encoded picture with the preview-policy
+    render at 1.0 s and 1.5 s through `export_parity_preview`. Gates:
+    `duration_s>=1.9`, `rmse<=0.08`, `zoom_rmse<=0.08`, `zoom_src_min<=0.35`,
+    `layers>=2`, `audio_db>=-20`. Measured: `frames=60`, `duration_s=2.005`,
+    `rmse=0.047`, `zoom_rmse=0.046`, `zoom_src_min=0.25`, `layers=2`,
+    `audio_db=-17.077`, `audio_s=2.005`, `mf_users=0`,
+    `file_bytes=307674`. `src/export/zoom.odin`, `write_video_chain`,
+    `write_filter_graph`, `render`/`render_controlled` and their graph-only
+    tests are deleted; the CPU rows `export`, `export-perf`, `export-cut`,
+    `export-multi`, `export-pad` and `export-cover` are retired with their
+    headless runner/probe code. Deliberate coverage note: the pad/cover
+    real-media rows are gone, but their decisions stay covered by the tier-0
+    plan tests. `export-zoom` covers the multi-track scene plan, the 0.5/0.75
+    gain audio mix and the active zoom crop on the GPU host; its `layers` gate
+    is the scene-plan layer count, and multi-layer composition truth comes from
+    `composite-pool`, `render-core` and the export-plan tests. Validation:
+    `odin test src/export` 41/41, `odin test src/runplan` 7/7,
+    `odin test tools/test-all -all-packages` 850/850, tier 0 PASS (both vet
+    lanes and the aggregate), tier 1 PASS (10 rows), the four export rows PASS
+    (`export-zoom` rmse 0.047/zoom 0.046, `export-gpu` rmse 0.049/zoom 0.039,
+    `export-parity` 0.049/0.040, `export-ui` export 888347 bytes in 1.295 s),
+    `quick.ps1` PASS and `affected.ps1 -SelfTest` PASS.
 - **F — shader effects.** Versioned effect library, capability matrix,
   transitions and camera on the same primitives. An effect unsupported by the
   core is a plan error, never a silent CPU path.

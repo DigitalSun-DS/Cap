@@ -18,15 +18,6 @@ cap_write_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
-export_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	if args.open_project != "" {
-		run_export_project(args.open_project, args.name)
-	} else {
-		run_export(args.open_path, args.name)
-	}
-	return .Done
-}
-
 thumbs_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_thumbs(args.open_path)
 	return .Done
@@ -71,12 +62,6 @@ HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"project", project_runner},
 	{"cap-project", cap_project_runner},
 	{"cap-write", cap_write_runner},
-	{"export", export_runner},
-	{"export-cut", export_runner},
-	{"export-multi", export_runner},
-	{"export-pad", export_runner},
-	{"export-cover", export_runner},
-	{"export-zoom", export_runner},
 	{"thumbs", thumbs_runner},
 	{"edit", edit_runner},
 	{"decode-ffmpeg", decode_ffmpeg_runner},

@@ -682,16 +682,12 @@ function Initialize-Fixtures {
     $generatedFixtures = @(
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-320x180-30.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-b-320x180-30.mp4")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-c-320x180-30.mp4")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/tiny-pad-320x180-30.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-a-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/sync-b-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-project.capodin.json")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/multi-track-project.capodin.json")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/pad-project.capodin.json")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cover-project.capodin.json"))
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/multi-track-project.capodin.json"))
     )
     foreach ($missingFixture in $missing) {
         if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($missingFixture)) {
