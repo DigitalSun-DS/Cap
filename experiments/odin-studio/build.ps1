@@ -116,6 +116,8 @@ function Get-SourceHashes {
 $odin = (Get-Command odin -ErrorAction SilentlyContinue).Source
 if (-not $odin) { $odin = "C:\development\tools\odin\odin.exe" }
 if (-not (Test-Path $odin)) { throw "Odin not found. Set PATH or install it at C:\development\tools\odin." }
+$odinVersion = (& $odin version | Out-String).Trim()
+if ($odinVersion -match '(dev-\S+)') { $odinVersion = $Matches[1] }
 
 if ($Headless) {
     $headlessExe = Join-Path $outDir "cap-studio-headless.exe"
@@ -143,6 +145,7 @@ if ($Headless) {
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value $headlessMode -Encoding ASCII
         $headlessHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/headless"))
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $outDir "odin.version") -Value $odinVersion -Encoding ASCII
     }
     finally {
         Pop-Location
@@ -168,6 +171,7 @@ if ($Bench) {
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio-bench.mode") -Value "Release" -Encoding ASCII
         $benchHashes = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "tools/bench"))
         Set-Content -LiteralPath (Join-Path $outDir "cap-studio-bench.buildinfo") -Value ($benchHashes -join "`n") -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $outDir "odin.version") -Value $odinVersion -Encoding ASCII
         Write-Host "bench: $benchExe"
     }
     finally {
@@ -302,6 +306,7 @@ try {
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
     $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $outDir "odin.version") -Value $odinVersion -Encoding ASCII
 }
 finally {
     Pop-Location

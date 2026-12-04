@@ -515,9 +515,9 @@ restores per-package isolation when a collision is suspected.
   `cap-studio-bench.buildinfo`; `scripts/bench.ps1 -SkipBuild` verifies both. It
   is the fast scrub-benchmark target.
 - `build.ps1 -PrintKey` prints the BUI library key the next build would record.
-- `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes) and
-  `cap-studio.buildkey` next to the binary after every successful build, not
-  only under `-NoRun`.
+- `build.ps1` writes `<exe>.mode`, `cap-studio.buildinfo` (source hashes),
+  `cap-studio.buildkey` and `odin.version` next to the binary after every
+  successful build, not only under `-NoRun`.
 - `check.ps1` refreshes the same `cap-studio-headless.exe` it will run (under the
   per-build-dir registry lock, using the source staleness rule) and writes the
   same `.mode`/`.buildinfo` record, so the registry and the tier-1 lane share one
@@ -525,8 +525,8 @@ restores per-package isolation when a collision is suspected.
   binary it is about to test.
 - `check.ps1 -SkipBuild` fails instead of reusing a stale binary: it compares the
   recorded mode, the recorded defines kind (`suite` is required unless
-  `-Headless`), the BUI key and the source hashes. A missing build record or key
-  is stale, not trusted; headless builds are exempt from the key requirement. The recorded mode must match
+  `-Headless`), the BUI key, the source hashes and the recorded Odin version. A
+  missing build record or key is stale, not trusted; headless builds are exempt from the key requirement. The recorded mode must match
   the mode the current selection would build. A skipped build passes its state to
   `--run-suite`, so `summary.txt` still records whether the binary was built this
   run or verified by `-SkipBuild`.

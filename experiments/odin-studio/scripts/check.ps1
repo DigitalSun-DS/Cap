@@ -154,6 +154,18 @@ function Resolve-Odin {
     return $odin
 }
 
+function Get-OdinVersion {
+    param([string]$Odin)
+    if ($Odin -eq "") {
+        return ""
+    }
+    $text = (& $Odin version | Out-String).Trim()
+    if ($text -match '(dev-\S+)') {
+        return $Matches[1]
+    }
+    return $text
+}
+
 function Get-TestRegistry {
     $odin = Resolve-Odin
     if ($odin -eq "") {
@@ -200,6 +212,7 @@ function Get-TestRegistry {
                     ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
             Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.mode") -Value "Debug" -Encoding ASCII
             Set-Content -LiteralPath (Join-Path $outDir "cap-studio-headless.buildinfo") -Value ($headlessHashes -join "`n") -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $outDir "odin.version") -Value (Get-OdinVersion $odin) -Encoding ASCII
         }
         $playerSecondsText = ConvertTo-InvariantText $PlayerSeconds
         $avSyncSecondsText = ConvertTo-InvariantText $AvSyncSeconds
@@ -433,11 +446,11 @@ function Invoke-VetCheck {
         return
     }
     $targets = @(
-        @{ Name = "vet-src-release"; Arguments = @("check", "src", "-vet") },
-        @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-unused-procedures", "-vet-packages:main", "-define:SUITE=true") },
-        @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
-        @{ Name = "vet-bench"; Arguments = @("check", "tools/bench", "-vet", "-vet-unused-procedures", "-vet-packages:main") },
-        @{ Name = "vet-aggregate"; Arguments = @("check", "tools/gen-aggregate", "-vet") }
+        @{ Name = "vet-src-release"; Arguments = @("check", "src", "-vet", "-vet-style", "-vet-tabs", "-vet-cast", "-vet-semicolon") },
+        @{ Name = "vet-src"; Arguments = @("check", "src", "-vet", "-vet-style", "-vet-tabs", "-vet-cast", "-vet-semicolon", "-vet-unused-procedures", "-vet-packages:main", "-define:SUITE=true") },
+        @{ Name = "vet-headless"; Arguments = @("check", "tools/headless", "-vet", "-vet-style", "-vet-tabs", "-vet-cast", "-vet-semicolon", "-vet-unused-procedures", "-vet-packages:main") },
+        @{ Name = "vet-bench"; Arguments = @("check", "tools/bench", "-vet", "-vet-style", "-vet-tabs", "-vet-cast", "-vet-semicolon", "-vet-unused-procedures", "-vet-packages:main") },
+        @{ Name = "vet-aggregate"; Arguments = @("check", "tools/gen-aggregate", "-vet", "-vet-style", "-vet-tabs", "-vet-cast", "-vet-semicolon") }
     )
     foreach ($target in $targets) {
         $name = [string]$target.Name
@@ -900,7 +913,16 @@ if ($canRun -and -not $script:modelOnly) {
             $newestName = $newestSource.Name
             $sourceIsNewer = $newestSource.LastWriteTime -gt $exeItem.LastWriteTime
         }
+        $versionPath = Join-Path $outDir "odin.version"
+        $recordedVersion = ""
+        if (Test-Path -LiteralPath $versionPath) {
+            $recordedVersion = (Get-Content -LiteralPath $versionPath -Raw).Trim()
+        }
+        $currentVersion = Get-OdinVersion (Resolve-Odin)
         $stale = @(Get-StaleProblems -RecordedMode $recordedMode -RecordedDefines $recordedDefines -BuildInfoPresent $buildInfoPresent -HashesMatch $hashesMatch -BuildKeyPresent $buildKeyPresent -BuildKeyMatches $keyMatches -NewestSource $newestName -SourceIsNewer $sourceIsNewer -Headless:([bool]$Headless))
+        if ($recordedVersion -ne $currentVersion) {
+            $stale += "the Odin toolchain changed (recorded '$recordedVersion', current '$currentVersion')"
+        }
         if ($stale.Count -gt 0) {
             Write-Host "check.ps1: stale binary: $($stale -join '; '); rebuild without -SkipBuild" -ForegroundColor Red
             $script:runFailed = $true
