@@ -1113,11 +1113,11 @@ Transitional removed in E1: the FFmpeg video filter graph and
 audio mix (`audio_graph`), and export orchestration (staging, cancel, progress,
 rename) survive.
 
-Next session starts at **Slice D4 (parity row)**. Slice D3 landed the separate
-export process and app wiring; Slice D2
-landed export audio; Slice D1 landed the GPU export host and its row; Slice C
-kept the `player*` rows green through the preview migration; Slice B's tier-0
-graph tests and offscreen goldens gate the same plan the export host runs.
+Next session starts at **Slice F (shader effects)**. Slices D1–D4 landed the
+GPU export host, export audio, the separate export process with app wiring, and
+the preview/export parity row; Slice E migrated zoom to the render core, deleted
+the FFmpeg video export path, and added the Render frame action plus the
+`--render-frame` mode.
 
 Slices:
 
