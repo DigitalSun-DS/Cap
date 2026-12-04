@@ -305,7 +305,7 @@ describes behaviour, caps and the design trade-offs behind them.
 `src/options` parses the `CAP_*` environment once at startup into one `Options`
 struct. `main` then configures each service once (`ffmpeg.configure`,
 `settings.configure`, `player_configure`, `mf.configure_adapter`,
-`diag_configure` and `export_job_configure`) instead of
+`diag_configure`) instead of
 reading environment variables at call sites. A value therefore has one parse
 site, one default and one test surface (`odin test src/options`); changing a
 `CAP_*` variable takes effect on the next start. `src/cli` holds the shared
@@ -342,6 +342,10 @@ lifecycle: `src/job` owns the start/finish/take-once state, the cancel latch,
 owned output/error strings, the elapsed clock and the autosave policy;
 `export_job.odin` keeps the export thread,
 the render control and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
+The export thread spawns the GPU export host as a child process (the preview
+process owns the display adapter's D3D11 device, so the export cannot open the
+discrete adapter in-process); `src/export` owns that session and relays the
+child's progress lines and the cancel byte over the same `Render_Control`.
 Decision ownership is the routing table under
 [Where decisions live](#where-decisions-live); this section keeps only the
 structural rules.
@@ -431,15 +435,15 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `cap_project` | Cap project read/write, path remap and non-destructive save |
 | `capture_geometry` | capture rect, crop, display overlap, RGBA fit and the area-selection overlay geometry (handle hit, label placement, drag/min-size, screen translate) |
 | `capture_options` | fps and quality presets to capture options |
-| `child` | the only process-creation site: spawn, read, kill, reap and capture |
+| `child` | the only process-creation site: spawn (stdout, stderr, stdin, or stdin plus stdout), read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool and composite order above the program track |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
 | `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
-| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, the mixed-PCM audio pipe, deterministic frame grid, output naming and the export status text |
-| `export_gpu` | GPU export host: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel |
+| `export` | export render plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), graph, the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
+| `export_gpu` | GPU export host: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs it from a saved project |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |

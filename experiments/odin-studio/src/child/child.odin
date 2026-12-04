@@ -183,6 +183,18 @@ spawn_stdin :: proc(
 	return spawn_streams(args, {stdin = true, stderr_file = stderr})
 }
 
+spawn_stdin_stdout :: proc(
+	args: []string,
+	merge_stderr := false,
+) -> (
+	c: Child,
+	stdin: ^os2.File,
+	ok: bool,
+	err: string,
+) {
+	return spawn_streams(args, {stdin = true, stdout = true, merge_stderr = merge_stderr})
+}
+
 poll :: proc(c: ^Child) -> (has_data, exited: bool) {
 	if c.stdout == nil {
 		return false, true

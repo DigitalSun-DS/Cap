@@ -411,7 +411,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"lifecycle", "--lifecycle-test", .Software, .App, "", "project with two sources", "repeated project open and unload leaks no live resources", true, .Tiny_Cut_Project},
 	{"lifecycle-multi", "--lifecycle-multi-test", .Hardware, .App, "", "project with two media tracks, window, GPU, audio", "preview composite readers are released by unload", true, .Multi_Track_Project},
 	{"ui", "--ui-test", .Software, .App, "", "none", "windowless UI dispatch and capture guards", true, .None},
-	{"export-ui", "", .Software, .App, "", "project with two sources, encoder", "windowless export command, cancel and completion", true, .Tiny_Cut_Project},
+	{"export-ui", "", .Hardware, .App, "", "project with two sources, D3D11 GPU, hardware H.264 encoder", "windowless export command, cancel and completion", true, .Tiny_Cut_Project},
 	{"decode", "--decode-test", .Hardware, .App, "", "video file, DXVA", "scrub decoder frames and cache", true, .File},
 	{"decode-compare", "--decode-compare", .Hardware, .App, "", "video file, DXVA", "MF frames against the FFmpeg fallback", true, .Compare_File},
 	{"composite-pool", "--composite-test", .Hardware, .App, "", "project with two media tracks, DXVA", "two pooled layer decoders resolve one output time", true, .Multi_Track_Project},

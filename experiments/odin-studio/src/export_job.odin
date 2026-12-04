@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -24,11 +25,6 @@ Export_Job :: struct {
 }
 
 export_job: Export_Job
-export_job_options: export.Export_Options
-
-export_job_configure :: proc(options: export.Export_Options) {
-	export_job_options = options
-}
 
 export_job_active :: proc() -> bool {
 	sync.lock(&export_job.mutex)
@@ -70,11 +66,11 @@ export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 	if len(model.timeline_media_clips(&entry.timeline)) == 0 {
 		return false, fmt.aprintf("nothing to export")
 	}
-	return export.render_controlled(
+	return export.child_export_run(
+		os.args[0],
 		&entry.timeline,
 		entry.engine.output,
 		cast(^export.Render_Control)control,
-		export_job_options,
 	)
 }
 

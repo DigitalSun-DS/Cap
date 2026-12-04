@@ -35,7 +35,7 @@ export_ui_wait :: proc(timeout: time.Duration) -> (finished: bool, progress_peak
 }
 
 run_export_ui_test :: proc(args: ^testargs.Args) {
-	harness.test_begin("export-ui", .Software)
+	harness.test_begin("export-ui", .Hardware)
 	if editor.export_button == nil || app.status == nil {
 		harness.test_abort("the UI was not built")
 		return

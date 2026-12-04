@@ -15,6 +15,8 @@ import "app_actions"
 import "capture_options"
 import "cli"
 import "editor_state"
+import "export"
+import "export_gpu"
 import "ffmpeg"
 import "harness"
 import "headless"
@@ -1369,7 +1371,6 @@ main :: proc() {
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
 	player_configure(opts.playback, opts.preview_width, opts.player_stage, opts.cut_timing)
-	export_job_configure({bits_per_pixel = opts.export_bpp})
 	headless.configure({bits_per_pixel = opts.export_bpp})
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
@@ -1395,6 +1396,15 @@ main :: proc() {
 			fmt.println("AREA", rect.x, rect.y, rect.w, rect.h)
 		} else {
 			fmt.println("CANCELLED")
+		}
+		return
+	case .Export_Child:
+		code, export_err := export_gpu.run_project(parsed.export_project, parsed.export_output, opts.export_bpp)
+		if export_err != "" {
+			fmt.eprintfln("%s%s", export.CHILD_ERROR_PREFIX, export_err)
+		}
+		if code != 0 {
+			os.exit(code)
 		}
 		return
 	case .List_Tests, .Run_Suite, .Run_Test:
@@ -1423,7 +1433,7 @@ main :: proc() {
 				}
 				ui_test_name = parsed.args.name
 				headless_playback = !ui_test_needs_window(ui_test_name)
-			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui:
+			case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Ui, .Export_Child:
 			}
 		} else {
 			_ = ui_test_name

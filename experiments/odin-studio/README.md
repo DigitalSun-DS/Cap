@@ -58,17 +58,17 @@ change the Rust desktop app; it adds a parallel implementation under
   layer and composites the visible layers above it with a bounded two-reader
   pool (`src/composite`), so an upper lane covers the one below;
   every track and its state survive save/open and undo.
-- **Export** — local MP4 from the timeline through FFmpeg, with hardware H.264
-  selection and AAC, filling missing source audio with silence and mixing every
-  unmuted audio track at its gain over the program audio. It renders the program
-  media track and overlays the visible upper media layers in track order; a layer
-  fully covered by a higher one is left out. Zoom regions crop the composed
-  picture with the same cursor-follow rect preview draws.
-  `CAP_ENCODER`
-  forces an encoder; export may use x264, while capture accepts only NVENC,
-  Quick Sync or AMF and reports an error otherwise. `CAP_EXPORT_BPP` (for example
-  `0.12`) targets a bits-per-pixel bitrate like Rust's quality presets instead of
-  the CQ/CRF default.
+- **Export** — local MP4 from the timeline. The app runs the GPU export host in
+  a child process pinned to the discrete adapter, with hardware H.264 and AAC,
+  filling missing source audio with silence and mixing every unmuted audio track
+  at its gain over the program audio. It renders the program media track and
+  overlays the visible upper media layers in track order; a layer fully covered
+  by a higher one is left out. Zoom regions crop the composed picture with the
+  same cursor-follow rect preview draws. The headless export rows still use the
+  FFmpeg graph, where `CAP_ENCODER` forces an encoder and export may use x264,
+  while capture accepts only NVENC, Quick Sync or AMF and reports an error
+  otherwise. `CAP_EXPORT_BPP` (for example `0.12`) targets a bits-per-pixel
+  bitrate like Rust's quality presets on the FFmpeg path.
 - **Headless checks** — registry-driven cases, one JSON result line per test,
   exit code 1 on failure. `--list-tests [--json]`, `--test <name>`,
   `--run-suite` and `--all-tiers` are the machine interface; the app binary
@@ -181,8 +181,9 @@ Requirements:
 - Visual Studio Build Tools (MSVC, x64)
 - A Direct3D 11 GPU with hardware video decode and a video processor (the app
   exits with a diagnostic rather than starting on a software preview path)
-- A hardware H.264 encoder (NVENC, Quick Sync or AMF) for capture; export can
-  use x264
+- A hardware H.264 encoder (NVENC, Quick Sync or AMF) for capture; the app
+  export runs on the discrete adapter and also requires a hardware encoder
+  there, while the headless FFmpeg export rows may use x264
 - Windows 10 1903+ for Windows Graphics Capture
 - FFmpeg + ffprobe (beside the executable, under `target/ffmpeg/bin`, or set
   `CAP_FFMPEG` / `CAP_FFPROBE`)

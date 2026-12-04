@@ -169,7 +169,11 @@ run without BUI, MSVC, a GPU or a window.
   `export-ui` drives the export command through real button clicks: an empty
   timeline, a rejected path, the cancel path (which must leave neither the
   destination nor a staging file) and a completed export, then asserts the
-  status text, the button text and the written file. `commands` covers the
+  status text, the button text and the written file. It exercises the product
+  path end to end: the worker spawns the GPU export host as a child process
+  pinned to the discrete adapter, relays its `progress` lines and cancels it
+  over stdin, so the row needs the GPU and a hardware H.264 encoder. `commands`
+  covers the
   save-to-known-path branch the same way, plus a multi-track pass: it adds a video
   and an audio lane, splits and deletes on the new lane, drives a real
   press/motion/release clip drag between lanes, clicks an audio mute header,

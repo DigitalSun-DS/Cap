@@ -2,6 +2,7 @@ package cli
 
 import "core:strconv"
 
+import "../export"
 import "../harness"
 import "../testargs"
 
@@ -16,14 +17,17 @@ Command :: enum u8 {
 	Set_Output,
 	Set_Mic,
 	Set_System,
+	Export_Child,
 }
 
 Result :: struct {
-	command: Command,
-	json:    bool,
-	setting: string,
-	unknown: string,
-	args:    testargs.Args,
+	command:        Command,
+	json:           bool,
+	setting:        string,
+	unknown:        string,
+	export_project: string,
+	export_output:  string,
+	args:           testargs.Args,
 }
 
 parse :: proc(argv: []string) -> Result {
@@ -205,6 +209,15 @@ parse :: proc(argv: []string) -> Result {
 				case "--system-device":
 					result.command = .Set_System
 				}
+			}
+		case export.CHILD_FLAG:
+			if index + 2 < len(argv) {
+				result.command = .Export_Child
+				result.export_project = argv[index + 1]
+				result.export_output = argv[index + 2]
+				index += 2
+			} else {
+				result.unknown = arg
 			}
 		case:
 			registered := false

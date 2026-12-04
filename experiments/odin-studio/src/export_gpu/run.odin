@@ -14,11 +14,12 @@ import "../render_gpu"
 import "../scene"
 
 Options :: struct {
-	width:      u32,
-	fps_n:      u32,
-	fps_d:      u32,
-	bitrate:    u32,
-	preference: render.Preference,
+	width:          u32,
+	fps_n:          u32,
+	fps_d:          u32,
+	bitrate:        u32,
+	bits_per_pixel: f64,
+	preference:     render.Preference,
 }
 
 Result :: struct {
@@ -184,6 +185,12 @@ run :: proc(
 	if bitrate == 0 {
 		bitrate = DEFAULT_BITRATE
 	}
+	if options.bits_per_pixel > 0 {
+		target := int(f64(width * height) * (f64(fps_n) / f64(fps_d)) * options.bits_per_pixel)
+		if target > 0 {
+			bitrate = u32(target)
+		}
+	}
 
 	staging := fmt.aprintf("%s.partial.mp4", output)
 	defer delete(staging)
@@ -347,6 +354,9 @@ run :: proc(
 	mf.writer_close(&writer)
 	if size := os.file_size_from_path(staging); size <= 0 {
 		return {}, false, fmt.aprintf("the GPU export wrote an empty file at %s", staging)
+	}
+	if export.control_cancelled(control) {
+		return {}, false, fmt.aprintf("export cancelled")
 	}
 	if rename_err := os.rename(staging, output); rename_err != nil {
 		return {}, false, fmt.aprintf("could not move the export into place: %v", rename_err)

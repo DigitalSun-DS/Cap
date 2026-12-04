@@ -570,6 +570,12 @@ source ranges and durations (plus the embedded muxed audio).
 
 ## Export
 
+The app export command runs the GPU export host in a child process pinned to
+the discrete adapter (`src/export_gpu`, `--export-gpu-child`); the separate
+process is required because the preview process already owns a D3D11 device on
+the display adapter. The FFmpeg graph described in this section is the CPU path
+that still backs the headless export rows.
+
 `src/export/` renders the program media track overlaid by the visible upper
 media layers in one FFmpeg `filter_complex`. `plan_build` takes the program
 segments from `scene.track_segments` over the first media track (the same
@@ -636,17 +642,22 @@ is unchanged.
   (NVENC → QSV → AMF → MF → x264) with export-quality settings. `CAP_EXPORT_BPP`
   switches to a bits-per-pixel bitrate target, matching Rust's Social/Web
   presets.
-- The UI snapshots the timeline and runs the export on a worker thread.
-- FFmpeg runs with `-progress pipe:1 -nostats`; the worker reads the progress
-  stream and reports `out_time_us` against the timeline's total output duration.
-  The timer shows `Exporting… N%`.
-- Clicking Export while a job is running cancels it. The worker kills FFmpeg,
-  closes the pipes and process handle, and the status becomes `Export cancelled`
-  with the button back at `Export…`. The render writes
-  `<output>.partial.mp4` and renames it into place on success, so a cancelled or
-  failed export leaves neither the destination nor the staging file.
-- Progress and cancellation are polled through a small mutex-protected control
-  struct, so the UI thread never blocks on FFmpeg or the worker.
+- The UI snapshots the timeline and runs the export on a worker thread. The
+  worker saves the snapshot to `<output>.partial.capodin.json` and spawns this
+  executable with `--export-gpu-child`; the child renders and encodes on the
+  GPU, prints `progress <0..1>` lines and removes its staging on cancel or
+  failure.
+- The worker parses those lines into the mutex-protected control, so the timer
+  shows `Exporting… N%` and the UI thread never blocks on the child. Clicking
+  Export while a job is running writes one byte to the child's stdin; the child
+  cancels its render and exits, and the worker kills it after 10 s if it does
+  not. The status becomes `Export cancelled` with the button back at `Export…`.
+- The CPU path below is kept for the headless export rows: FFmpeg runs with
+  `-progress pipe:1 -nostats`; the worker reads the progress stream and reports
+  `out_time_us` against the timeline's total output duration.
+- Both paths write `<output>.partial.mp4` and rename it into place on success,
+  so a cancelled or failed export leaves neither the destination nor the
+  staging file.
 
 This is not the Rust renderer, which composites every output frame through the
 editor pipeline. It is equivalent for straight cuts at speed 1 plus opaque upper

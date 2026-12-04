@@ -72,7 +72,7 @@ main :: proc() {
 			fmt.eprintf("cap-studio-headless: %s is unknown; run --list-tests\n", parsed.args.name)
 		}
 		os.exit(2)
-	case .Select_Area, .Set_Output, .Set_Mic, .Set_System:
+	case .Select_Area, .Set_Output, .Set_Mic, .Set_System, .Export_Child:
 		fmt.eprintln("cap-studio-headless: this command needs the app binary")
 		os.exit(2)
 	case .Ui:

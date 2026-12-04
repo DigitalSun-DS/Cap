@@ -114,8 +114,8 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice D3 (separate export process and app wiring).**
-  Slices D1 and D2 are done: the GPU export
+- **Next: item 4.5 Slice D4 (preview/export parity row).**
+  Slices D1–D3 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
   core, converts to NV12, muxes the FFmpeg audio mix as AAC and encodes with the
@@ -123,8 +123,7 @@ Consequences:
   (`src/mf/writer.odin`) into a staged MP4 with cancel and progress; the
   windowless `export-gpu` row gates frames, duration, content luma, rmse, audio
   level and
-  cancel cleanup. The separate export process/app wiring and the
-  preview/export parity row remain. Slice C is done: preview renders
+  cancel cleanup. The preview/export parity row remains. Slice C is done: preview renders
   the composed picture through `render.build`/`render_gpu` and presents one
   BUI quad, the per-layer draw/zoom path and `composite.draw_plan` are gone,
   and the persisted Preview GPU setting resolves the adapter at startup. Slice
@@ -1112,7 +1111,8 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice D3 (separate process and app wiring)**. Slice D2
+Next session starts at **Slice D4 (parity row)**. Slice D3 landed the separate
+export process and app wiring; Slice D2
 landed export audio; Slice D1 landed the GPU export host and its row; Slice C
 kept the `player*` rows green through the preview migration; Slice B's tier-0
 graph tests and offscreen goldens gate the same plan the export host runs.
@@ -1252,9 +1252,30 @@ Slices:
     src/export` 55/55, `check.ps1 -Tier 0` PASS (866 tests, both vet lanes), the
     8 affected rows PASS, and the `export,export-cut` bench compares green
     (content metrics unchanged, wall -3.2%/-9.1%).
-  - **D3 separate process and app wiring.** Spawn the dGPU-pinned host from the
-    export job (it cannot share the preview process's device) and drive
-    progress/cancel over the existing control.
+  - **D3 separate process and app wiring (done).** The export worker saves its
+    timeline snapshot to `<output>.partial.capodin.json` and spawns
+    `os.args[0] --export-gpu-child <project> <output>` through
+    `child.spawn_stdin_stdout`; the child pins `.Discrete`, prints
+    `progress <0..1>` lines, watches stdin for the cancel byte and exits
+    0/1/2 (ok/failed/cancelled). The parent parses the lines into the existing
+    `Render_Control` (which gained an `on_progress` sink), writes one byte on
+    cancel, kills after 10 s, reaps, and removes the temp project plus any
+    staging/audio-filter leftovers. The child is a separate process because the
+    preview process already owns a D3D11 device on the display adapter.
+    `export-ui` is now a `.Hardware` row and gates the path: measured
+    `export_bytes=888347`, `export_seconds=1.30`, `progress_peak=1`,
+    `cancel_finished=1`, `cancelled=1`. Validation: `odin test src/child` 7/7,
+    `src/export` 64/64, `src/cli` 14/14; `check.ps1 -Tier 0` PASS (877 tests,
+    both vet lanes); the 15 affected rows PASS (`export-gpu` unchanged,
+    `export-ui` through the child); `quick.ps1` PASS; the `export,export-cut`
+    bench compares green (content unchanged; wall +1.6%/−13.5%). Review fixes:
+    an owned error at the child boundary, kill and staging cleanup when the
+    reap fails, exit 0 wins over a late cancel (and the host re-checks cancel
+    before the rename), `CAP_EXPORT_BPP` threaded into the GPU host, and
+    tier-0 tests for the wait loop's progress/error/exit mapping. Follow-ups
+    not in this slice: a no-output stall watchdog, throttled progress with a
+    separate stderr pipe, and moving the child protocol constants out of
+    `src/export` so `src/cli` stops importing the export engine.
   - **D4 parity row.** Exported frame vs the preview-path render at the same
     output time.
 - **E — migrate zoom.** `scene` zoom becomes a render-core crop/scale effect;

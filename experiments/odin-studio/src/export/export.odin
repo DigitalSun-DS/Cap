@@ -35,11 +35,13 @@ source_needs_probe :: proc(source: model.Timeline_Source) -> bool {
 }
 
 Render_Control :: struct {
-	mutex:       sync.Mutex,
-	progress:    f64,
-	cancel:      bool,
-	process:     os2.Process,
-	has_process: bool,
+	mutex:        sync.Mutex,
+	progress:     f64,
+	cancel:       bool,
+	process:      os2.Process,
+	has_process:  bool,
+	on_progress:  proc(ctx: rawptr, progress: f64),
+	progress_ctx: rawptr,
 }
 
 Export_Options :: struct {
@@ -59,9 +61,15 @@ control_set_progress :: proc(control: ^Render_Control, progress: f64) {
 	if control == nil {
 		return
 	}
+	clamped := clamp(progress, 0, 1)
 	sync.lock(&control.mutex)
-	control.progress = clamp(progress, 0, 1)
+	control.progress = clamped
+	sink := control.on_progress
+	ctx := control.progress_ctx
 	sync.unlock(&control.mutex)
+	if sink != nil {
+		sink(ctx, clamped)
+	}
 }
 
 control_cancel :: proc(control: ^Render_Control) {

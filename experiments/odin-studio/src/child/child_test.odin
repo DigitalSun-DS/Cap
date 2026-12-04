@@ -174,3 +174,42 @@ test_spawn_stdin_owns_the_write_end :: proc(t: ^testing.T) {
 	state, wait_err := wait(&started_child, 5 * time.Second)
 	testing.expect(t, wait_err == nil && state.exited && state.exit_code == 7, "the child exits after stdin closes")
 }
+
+@(test)
+test_spawn_stdin_stdout_pipes_both_ends :: proc(t: ^testing.T) {
+	started_child, stdin, started, err := spawn_stdin_stdout(
+		[]string{"cmd.exe", "/C", "echo child-out & echo child-err 1>&2 & exit /b 5"},
+		true,
+	)
+	if !testing.expectf(t, started, "the control child starts: %s", err) {
+		delete(err)
+		return
+	}
+	defer close(&started_child)
+	if !testing.expect(t, stdin != nil, "the parent keeps the stdin write end") {
+		return
+	}
+	output: [dynamic]u8
+	defer delete(output)
+	buffer: [256]u8
+	deadline := time.tick_now()
+	for time.tick_since(deadline) < 5 * time.Second {
+		has_data, exited := poll(&started_child)
+		if has_data {
+			count, _ := read(&started_child, buffer[:])
+			if count > 0 {
+				append(&output, ..buffer[:count])
+			}
+		}
+		if exited {
+			break
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	_ = os2.close(stdin)
+	state, wait_err := wait(&started_child, 5 * time.Second)
+	testing.expect(t, wait_err == nil && state.exited && state.exit_code == 5, "the child reports its exit code")
+	text := string(output[:])
+	testing.expect(t, strings.contains(text, "child-out"), "stdout is captured")
+	testing.expect(t, strings.contains(text, "child-err"), "stderr is merged into stdout")
+}

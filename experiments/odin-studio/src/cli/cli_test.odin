@@ -2,6 +2,8 @@ package cli
 
 import "core:testing"
 
+import "../export"
+
 parse_args :: proc(args: ..string) -> Result {
 	argv := make([]string, len(args) + 1, context.temp_allocator)
 	argv[0] = "cap-studio.exe"
@@ -69,6 +71,19 @@ test_device_setters_are_distinct_commands :: proc(t: ^testing.T) {
 
 	system := parse_args("--system-device", "Loopback")
 	testing.expect(t, system.command == .Set_System, "the system setter")
+}
+
+@(test)
+test_export_child_flag_takes_a_project_and_output :: proc(t: ^testing.T) {
+	result := parse_args(export.CHILD_FLAG, "clip.capodin.json", "clip.mp4")
+	testing.expect(t, result.command == .Export_Child, "the child flag selects the export child")
+	testing.expect(t, result.export_project == "clip.capodin.json", "the project path is parsed")
+	testing.expect(t, result.export_output == "clip.mp4", "the output path is parsed")
+	testing.expect(t, result.unknown == "", "the child arguments are not unknown flags")
+
+	missing := parse_args(export.CHILD_FLAG, "clip.capodin.json")
+	testing.expect(t, missing.command != .Export_Child, "a missing output does not select the child")
+	testing.expect_value(t, missing.unknown, export.CHILD_FLAG)
 }
 
 @(test)
