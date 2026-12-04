@@ -114,8 +114,8 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice D4 (preview/export parity row).**
-  Slices D1–D3 are done: the GPU export
+- **Next: item 4.5 Slice E (migrate zoom).**
+  Slices D1–D4 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
   core, converts to NV12, muxes the FFmpeg audio mix as AAC and encodes with the
@@ -123,7 +123,8 @@ Consequences:
   (`src/mf/writer.odin`) into a staged MP4 with cancel and progress; the
   windowless `export-gpu` row gates frames, duration, content luma, rmse, audio
   level and
-  cancel cleanup. The preview/export parity row remains. Slice C is done: preview renders
+  cancel cleanup, and `export-parity` compares the encoded picture with the
+  preview-path render at the same output time. Slice C is done: preview renders
   the composed picture through `render.build`/`render_gpu` and presents one
   BUI quad, the per-layer draw/zoom path and `composite.draw_plan` are gone,
   and the persisted Preview GPU setting resolves the adapter at startup. Slice
@@ -1276,8 +1277,20 @@ Slices:
     not in this slice: a no-output stall watchdog, throttled progress with a
     separate stderr pipe, and moving the child protocol constants out of
     `src/export` so `src/cli` stops importing the export engine.
-  - **D4 parity row.** Exported frame vs the preview-path render at the same
-    output time.
+  - **D4 parity row (done).** `export-parity` exports the tiny fixture and
+    decodes the output at 1.0 s and 1.5 s, then compares each frame against a
+    preview-policy render at the same output time: `render_gpu.open(.Auto)` on
+    the display adapter, `scene.frame_at`/`scene.zoom_view_for` (identity when
+    the zoom is inactive), every frame layer decoded at its layer source time,
+    the same `render.build`/`render_gpu.render_frame` the player runs, and an
+    RGBA readback. It compares the encoded picture (NV12 conversion, hardware
+    encoder, decoder) with the picture preview would show instead of with the
+    source pixels. Measured `frames=60`, `parity_rmse=0.049`,
+    `zoom_parity_rmse=0.040`, `mf_users=0`; gates are 0.07/0.07. Validation:
+    `check.ps1 -Tier 0` PASS (877 tests, both vet lanes, aggregate check),
+    `-Only "export-gpu,export-parity,ui,commands,composite-pool,
+    lifecycle-multi"` PASS, and the `export,export-cut` bench compares green
+    (wall −1.2%/−8.4%, content unchanged).
 - **E — migrate zoom.** `scene` zoom becomes a render-core crop/scale effect;
   delete the FFmpeg chunker and video filter graph; keep the `export-zoom`
   content truth. Add a **Render frame at output quality** action that runs the

@@ -39,22 +39,16 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
-	source := model.timeline_add_source(
+	program_track, zoom_added := export_gpu_test_timeline(
 		&timeline,
 		args.open_path,
 		duration,
-		f64(width),
-		f64(height),
+		width,
+		height,
 		fps,
-		model.audio_state_from_probe(has_audio),
+		has_audio,
 	)
-	track := model.timeline_add_track(&timeline, .Media)
-	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, duration, 1)
-	program_track := export.first_visible_media_track(&timeline)
-	if _, zoom_added := model.timeline_zoom_add(
-		&timeline,
-		model.Zoom_Region{start = 1.2, end = 1.8, amount = 2, instant = true},
-	); !zoom_added {
+	if !zoom_added {
 		harness.test_abort("could not add the zoom region")
 		return .Done
 	}
@@ -182,6 +176,35 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	)
 	harness.test_end()
 	return .Done
+}
+
+// The export test timeline: one media track spanning the fixture plus the 2x
+// instant zoom region the content checks sample at 1.5 s.
+export_gpu_test_timeline :: proc(
+	timeline: ^model.Timeline,
+	open_path: string,
+	duration: f64,
+	width, height: int,
+	fps: int,
+	has_audio: bool,
+) -> (program_track: int, zoom_added: bool) {
+	source := model.timeline_add_source(
+		timeline,
+		open_path,
+		duration,
+		f64(width),
+		f64(height),
+		fps,
+		model.audio_state_from_probe(has_audio),
+	)
+	track := model.timeline_add_track(timeline, .Media)
+	_ = model.track_add_clip(model.timeline_track(timeline, track), source, 0, duration, 1)
+	program_track = export.first_visible_media_track(timeline)
+	_, zoom_added = model.timeline_zoom_add(
+		timeline,
+		model.Zoom_Region{start = 1.2, end = 1.8, amount = 2, instant = true},
+	)
+	return
 }
 
 // Cancels once the export has written its first frame, so the audio child is

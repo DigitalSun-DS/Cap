@@ -106,7 +106,7 @@ run without BUI, MSVC, a GPU or a window.
   `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
   writer→reader round trip from the video fixture.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -153,7 +153,22 @@ run without BUI, MSVC, a GPU or a window.
   audio child is live, and requires the same clean state plus the removed audio
   filter script. It reports
   `mf_users` balance and `staged_clean`, so a leaked reader or staging file
-  fails the row. The `multi-track`
+  fails the row. `export-parity` is the preview/export parity row: it exports
+  the same fixture, then decodes the output at 1.0 s and 1.5 s and compares
+  each frame against a preview-policy render at the same output time, gating
+  `frames>=55`, `parity_rmse=0.07`, `zoom_parity_rmse=0.07` and `mf_users=0`.
+  The parity render opens the display adapter (`Auto`, the default adapter
+  because the export host has already shut MF down), resolves the frame and
+  zoom view through `scene.frame_at`/`scene.zoom_view_for` (identity when the
+  zoom is inactive, as the player does), decodes every frame layer at its
+  layer source time (the fixture is one media track, so this is the program
+  layer), and runs the same `render.build`/`render_gpu.render_frame` the
+  player runs before reading the target back. It therefore compares the
+  encoded picture against a preview-policy render at export resolution, not
+  against the player itself and not against the source pixels, and covers the
+  NV12 conversion, encoder and decoder as one chain. Both samples sit inside
+  the instant zoom plateau; the non-instant spring tail is not compared. The
+  `multi-track`
   tier-1 row checks the same fixture's inline cursor samples/clicks and zoom
   region survive load and save/reload. `ui` dispatches real
   clicks and
