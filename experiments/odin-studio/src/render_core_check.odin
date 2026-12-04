@@ -1,7 +1,9 @@
 package main
 
 import "core:fmt"
+import "core:math"
 
+import "effect"
 import "harness"
 import "mf"
 import "render"
@@ -219,6 +221,70 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	}
 	render_gpu.destroy_source(device, fill_source)
 
+	grade_pixels := solid_rgba(320, 180, 128, 64, 32, 255)
+	grade_source, grade_ok := render_gpu.create_source(device, 320, 180, grade_pixels)
+	delete(grade_pixels)
+
+	if grade_ok {
+		grade_frame: scene.Frame
+		grade_frame.count = 1
+		grade_frame.layers[0].opacity = 1
+		grade_frame.layers[0].effect = effect.grade_ref({contrast = 1.5, saturation = 0})
+		graph, built := render.build(
+			{
+				frame = grade_frame,
+				sources = []render.Source{{width = 320, height = 180, valid = true, opaque = true}},
+				width = 320,
+				height = 180,
+			},
+		)
+		if built {
+			total_passes += graph.count
+			invalid_layers += graph.invalid_layers
+			_ = harness.test_require(
+				pass_count(graph, .Draw) == 1 && graph.passes[0].effect.id == .Grade,
+				"the grade graph draws once with the effect",
+			)
+			target, rendered := render_gpu.render_frame(device, graph, []render_gpu.Source{grade_source})
+			if rendered {
+				grade_rgba, read := render_gpu.read_rgba(device, target)
+				if read {
+					center := pixel_at(grade_rgba, 320, 160, 90)
+					want := grade_expected(
+						{f32(128) / 255, f32(64) / 255, f32(32) / 255},
+						{contrast = 1.5, saturation = 0},
+					)
+					graded := channel_near(center.r, int(want[0] * 255 + 0.5), 3) &&
+						channel_near(center.g, int(want[1] * 255 + 0.5), 3) &&
+						channel_near(center.b, int(want[2] * 255 + 0.5), 3)
+					_ = harness.test_require(
+						graded,
+						"the grade desaturates and lifts contrast: %v want %v",
+						center,
+						want,
+					)
+					_ = render_compare_scene(
+						"core-grade",
+						"render_core_grade_pct",
+						"render_core_grade_max_delta",
+						{pixels = grade_rgba, width = 320, height = 180},
+					)
+					delete(grade_rgba)
+				} else {
+					_ = harness.test_fail("the grade target did not read back")
+				}
+				render_gpu.release(device, target)
+			} else {
+				_ = harness.test_fail("the grade frame did not render")
+			}
+		} else {
+			_ = harness.test_fail("the grade graph did not build")
+		}
+	} else {
+		_ = harness.test_fail("the grade source did not upload")
+	}
+	render_gpu.destroy_source(device, grade_source)
+
 	measured := render_gpu.stats(device)
 	render_gpu.close(device)
 	closed = true
@@ -235,16 +301,18 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("draws", f64(measured.draws))
 	harness.test_metric("fills", f64(measured.fills))
 	harness.test_metric("crops", f64(measured.crops))
+	harness.test_metric("effects", f64(measured.effects))
 	harness.test_metric("pool_reuses", f64(measured.pool_reuses))
 	harness.test_metric("shader_compiles", f64(measured.shader_compiles))
 	harness.test_metric("state_swaps", f64(measured.state_swaps))
 	fmt.printf(
-		"render-core passes=%d layers=%d draws=%d fills=%d crops=%d reuses=%d acquires=%d compiles=%d swaps=%d\n",
+		"render-core passes=%d layers=%d draws=%d fills=%d crops=%d effects=%d reuses=%d acquires=%d compiles=%d swaps=%d\n",
 		total_passes,
 		layer_count,
 		measured.draws,
 		measured.fills,
 		measured.crops,
+		measured.effects,
 		measured.pool_reuses,
 		measured.pool_acquires,
 		measured.shader_compiles,
@@ -278,6 +346,14 @@ channel_near :: proc(value: u8, want, tolerance: int) -> bool {
 red_at :: proc(pixels: []u8, width, x, y: int) -> bool {
 	color := pixel_at(pixels, width, x, y)
 	return color.r >= 200 && color.g <= 10 && color.b <= 10
+}
+
+grade_expected :: proc(rgb: [3]f32, grade: effect.Grade) -> [3]f32 {
+	color := rgb * math.pow_f32(2, grade.exposure)
+	color = (color - 0.5) * grade.contrast + 0.5
+	luma := 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
+	color = luma + (color - luma) * grade.saturation
+	return {clamp(color[0], 0, 1), clamp(color[1], 0, 1), clamp(color[2], 0, 1)}
 }
 
 pass_count :: proc(graph: render.Graph, kind: render.Pass_Kind) -> int {

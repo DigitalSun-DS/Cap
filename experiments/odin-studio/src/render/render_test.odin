@@ -2,6 +2,7 @@ package render
 
 import "core:testing"
 
+import "../effect"
 import "../scene"
 
 valid_source :: proc(opaque := true) -> Source {
@@ -258,4 +259,50 @@ test_validate_rejects_an_out_of_range_opacity :: proc(t: ^testing.T) {
 	graph.passes[0].opacity = 2
 	_, valid := validate(graph)
 	testing.expect(t, !valid, "an opacity above one fails")
+}
+
+@(test)
+test_build_carries_a_layer_effect :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	frame.layers[0].effect = effect.grade_ref({contrast = 1.5})
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the graph builds")
+	testing.expect(t, graph.passes[0].kind == .Draw, "the effect rides a draw")
+	testing.expect(t, graph.passes[0].effect.id == .Grade, "the layer effect reaches the pass")
+	testing.expect(t, graph.passes[0].effect.params[1] == 1.5, "the parameters reach the pass")
+}
+
+@(test)
+test_build_rejects_an_unsupported_effect :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	frame.layers[0].effect = {id = .Grade, version = effect.GRADE_VERSION + 1}
+	_, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, !ok, "an unsupported effect is a plan error")
+}
+
+@(test)
+test_validate_rejects_an_effect_off_a_draw :: proc(t: ^testing.T) {
+	graph := Graph {
+		count = 1,
+		targets = 1,
+		output = 0,
+		width = 8,
+		height = 8,
+	}
+	graph.passes[0] = {
+		kind = .Fill,
+		target = 0,
+		input = -1,
+		layer = -1,
+		src = FULL_RECT,
+		dst = FULL_RECT,
+		opacity = 1,
+		effect = effect.grade_ref(effect.DEFAULT_GRADE),
+	}
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "an effect on a fill is invalid")
 }

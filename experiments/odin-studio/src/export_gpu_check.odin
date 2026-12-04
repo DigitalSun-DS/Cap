@@ -253,6 +253,7 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("zoom_rmse", zoom_rmse)
 	harness.test_metric("zoom_src_min", zoom_src_min)
 	harness.test_metric("layers", f64(layers))
+	harness.test_metric("effects", f64(result.effects))
 	harness.test_metric("audio_db", audio_db)
 	harness.test_metric("audio_s", audio_s)
 	harness.test_metric("mf_users", f64(after - before))
@@ -268,13 +269,14 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		harness.test_fail("the export has no decodable audio stream")
 	}
 	fmt.printf(
-		"export-zoom frames=%d duration_s=%.3f rmse=%.4f zoom_rmse=%.4f zoom_src_min=%.3f layers=%d audio_db=%.2f audio_s=%.2f size=%dx%d bytes=%d\n",
+		"export-zoom frames=%d duration_s=%.3f rmse=%.4f zoom_rmse=%.4f zoom_src_min=%.3f layers=%d effects=%d audio_db=%.2f audio_s=%.2f size=%dx%d bytes=%d\n",
 		result.frames,
 		duration,
 		rmse,
 		zoom_rmse,
 		zoom_src_min,
 		layers,
+		result.effects,
 		audio_db,
 		audio_s,
 		out_w,

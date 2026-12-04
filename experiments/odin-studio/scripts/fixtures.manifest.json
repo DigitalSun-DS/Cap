@@ -65,8 +65,8 @@
                      },
                      {
                          "name":  "multi-track-project.capodin.json",
-                         "bytes":  6621,
-                         "sha256":  "c10075d05f42092647398acf91b13def9f458dbebce716b448d492e41c651e2f",
+                         "bytes":  7484,
+                         "sha256":  "cbb235218765f599874bd5c96f872d3ac025f597ff8f4d4c559222dc6b1827e1",
                          "command":  "scripts/fixtures.ps1 New-MultiTrackProject"
                      }
                  ]

@@ -85,6 +85,7 @@ Player :: struct {
 	layer_draws: u64,
 	layer_draws_max: int,
 	composite_draws: u64,
+	effect_draws: u64,
 	composed_frames: u64,
 	composed_fallbacks: u64,
 	layer_plan_max: int,
@@ -507,6 +508,7 @@ player_stats_reset :: proc() {
 	player.layer_draws = 0
 	player.layer_draws_max = 0
 	player.composite_draws = 0
+	player.effect_draws = 0
 	player.composed_frames = 0
 	player.composed_fallbacks = 0
 	player.layer_plan_max = 0
@@ -921,6 +923,7 @@ player_ensure_render_device :: proc() -> ^render_gpu.Device {
 player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_track: int) {
 	draws := 0
 	composite_draws := 0
+	effect_draws := 0
 	for index in 0 ..< graph.count {
 		pass := graph.passes[index]
 		switch pass.kind {
@@ -928,6 +931,9 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 			draws += 1
 			if pass.layer >= 0 && pass.layer < frame.count && frame.layers[pass.layer].track != program_track {
 				composite_draws += 1
+			}
+			if pass.effect.id != .None {
+				effect_draws += 1
 			}
 		case .Crop:
 			player.zoom_src_min = min(player.zoom_src_min, f64(pass.src.w) * f64(pass.src.h))
@@ -938,6 +944,7 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 	player.gpu_draws += 1
 	player.composed_frames += 1
 	player.composite_draws += u64(composite_draws)
+	player.effect_draws += u64(effect_draws)
 	player.layer_draws += u64(draws)
 	player.layer_draws_max = max(player.layer_draws_max, draws)
 }

@@ -422,7 +422,14 @@ function New-MultiTrackProject {
         [ordered]@{
             kind = "media"
             name = "Video 2"
-            clips = @([ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 2; name = "overlay" })
+            clips = @([ordered]@{
+                recordingSegment = 1
+                timescale = 1
+                start = 0
+                end = 2
+                name = "overlay"
+                effects = @([ordered]@{ id = "grade"; version = 1; params = @(0.5, 1.2, 0.8, 0) })
+            })
             gain = 1
         },
         [ordered]@{
@@ -439,13 +446,13 @@ function New-MultiTrackProject {
         }
     )
     $project = [ordered]@{
-        version = 3
+        version = 4
         name = "multi-track-project"
         sources = $sources
         tracks = $tracks
         zoomRegions = @([ordered]@{ start = 0.2; end = 1.8; amount = 2 })
     }
-    return ($project | ConvertTo-Json -Depth 6)
+    return ($project | ConvertTo-Json -Depth 8)
 }
 
 $fixtureDir = Resolve-UserPath $Dir $studio
@@ -520,7 +527,7 @@ if ($Verify) {
     if (-not (Test-Path -LiteralPath $multiTrackPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $multiTrackPath")
     } else {
-        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 3 -ExpectedTracks 4 -ExpectedClips 4
+        Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 4 -ExpectedTracks 4 -ExpectedClips 4
     }
 
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems

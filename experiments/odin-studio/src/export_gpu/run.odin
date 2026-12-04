@@ -28,6 +28,7 @@ Result :: struct {
 	width:        u32,
 	height:       u32,
 	audio_frames: i64,
+	effects:      int,
 }
 
 DEFAULT_BITRATE :: u32(8_000_000)
@@ -283,6 +284,7 @@ run :: proc(
 	result.width = u32(width)
 	result.height = u32(height)
 	result.audio_frames = feed.frames
+	result.effects = render_gpu.stats(device).effects
 	if size := os.file_size_from_path(output); size > 0 {
 		result.bytes = size
 	}

@@ -7,6 +7,7 @@ import "core:sync"
 import d3d11 "vendor:directx/d3d11"
 import d3dcompiler "vendor:directx/d3d_compiler"
 
+import "../effect"
 import "../mf"
 import "../render"
 
@@ -32,6 +33,7 @@ Stats :: struct {
 	draws:           int,
 	fills:           int,
 	crops:           int,
+	effects:         int,
 	pool_acquires:   int,
 	pool_reuses:     int,
 	shader_compiles: int,
@@ -42,6 +44,11 @@ Blend_State :: enum {
 	None,
 	Replace,
 	Alpha,
+}
+
+Effect_Shader :: struct {
+	id: effect.Id,
+	ps: ^d3d11.IPixelShader,
 }
 
 Pool_Slot :: struct {
@@ -78,6 +85,8 @@ Device :: struct {
 	blend_replace: ^d3d11.IBlendState,
 	blend_alpha:   ^d3d11.IBlendState,
 	bound_blend:   Blend_State,
+	bound_ps:      ^d3d11.IPixelShader,
+	effect_shaders: [dynamic]Effect_Shader,
 
 	pool:         [dynamic]Pool_Slot,
 	source_views: [dynamic]Source_View,
@@ -134,6 +143,33 @@ float4 PSMain(VSOut input) : SV_TARGET
 {
 	float4 color = tex0.Sample(samp0, input.uv);
 	return float4(color.rgb, color.a * params.x);
+}
+`
+
+GRADE_PIXEL_SHADER :: `Texture2D tex0 : register(t0);
+SamplerState samp0 : register(s0);
+
+cbuffer Frame : register(b0)
+{
+	float4 dst;
+	float4 src;
+	float4 params;
+};
+
+struct VSOut
+{
+	float4 pos : SV_POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+float4 GradeMain(VSOut input) : SV_TARGET
+{
+	float4 color = tex0.Sample(samp0, input.uv);
+	float3 rgb = color.rgb * exp2(params.y);
+	rgb = (rgb - 0.5) * params.z + 0.5;
+	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	rgb = lerp(luma.xxx, rgb, params.w);
+	return float4(saturate(rgb), color.a * params.x);
 }
 `
 
@@ -497,6 +533,7 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 	ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
 	ctx->VSSetShader(device.vs, nil, 0)
 	ctx->PSSetShader(device.ps, nil, 0)
+	device.bound_ps = device.ps
 	ctx->PSSetSamplers(0, 1, &device.sampler)
 	ctx->VSSetConstantBuffers(0, 1, &device.cb)
 	ctx->PSSetConstantBuffers(0, 1, &device.cb)
@@ -532,12 +569,21 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 				failed = true
 				break
 			}
+			ps := effect_shader(device, pass.effect.id)
+			if ps == nil {
+				failed = true
+				break
+			}
 			ctx->OMSetRenderTargets(1, &rtv, nil)
 			ctx->PSSetShaderResources(0, 1, &srv)
 			set_blend(device, ctx, pass.blend)
-			update_constants(device, ctx, pass.dst, pass.src, pass.opacity)
+			set_pixel_shader(device, ctx, ps)
+			update_constants(device, ctx, pass)
 			ctx->Draw(4, 0)
 			device.stats.draws += 1
+			if pass.effect.id != .None {
+				device.stats.effects += 1
+			}
 		case .Crop:
 			if pass.input < 0 || pass.input >= acquired_count {
 				failed = true
@@ -547,7 +593,8 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 			ctx->OMSetRenderTargets(1, &rtv, nil)
 			ctx->PSSetShaderResources(0, 1, &srv)
 			set_blend(device, ctx, .Replace)
-			update_constants(device, ctx, pass.dst, pass.src, pass.opacity)
+			set_pixel_shader(device, ctx, device.ps)
+			update_constants(device, ctx, pass)
 			ctx->Draw(4, 0)
 			device.stats.crops += 1
 		}
@@ -764,11 +811,55 @@ set_blend :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, blend: render.Ble
 	device.stats.state_swaps += 1
 }
 
-update_constants :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, dst, src: render.Rect, opacity: f32) {
+set_pixel_shader :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, ps: ^d3d11.IPixelShader) {
+	if device.bound_ps == ps {
+		return
+	}
+	device.bound_ps = ps
+	ctx->PSSetShader(ps, nil, 0)
+}
+
+effect_shader :: proc(device: ^Device, id: effect.Id) -> ^d3d11.IPixelShader {
+	if id == .None {
+		return device.ps
+	}
+	for shader in device.effect_shaders {
+		if shader.id == id {
+			return shader.ps
+		}
+	}
+	return nil
+}
+
+effect_shader_source :: proc(id: effect.Id) -> (source: string, entry: cstring, ok: bool) {
+	switch id {
+	case .Grade:
+		return GRADE_PIXEL_SHADER, "GradeMain", true
+	case .None:
+	}
+	return "", nil, false
+}
+
+effect_constants :: proc(ref: effect.Ref) -> [4]f32 {
+	switch ref.id {
+	case .Grade:
+		grade := effect.grade_from_params(ref.params)
+		return {grade.exposure, grade.contrast, grade.saturation, 0}
+	case .None:
+	}
+	return {}
+}
+
+update_constants :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, pass: render.Pass) {
+	params := [4]f32{pass.opacity, 0, 0, 0}
+	effect_params := effect_constants(pass.effect)
+	params.y = effect_params.x
+	params.z = effect_params.y
+	params.w = effect_params.z
 	constants := Frame_Constants {
-		dst    = {dst.x, dst.y, dst.w, dst.h},
-		src    = {src.x, src.y, src.w, src.h},
-		params = {opacity, 0, 0, 0},
+		dst    = {pass.dst.x, pass.dst.y, pass.dst.w, pass.dst.h},
+		src    = {pass.src.x, pass.src.y, pass.src.w, pass.src.h},
+		params = params,
 	}
 	ctx->UpdateSubresource(
 		cast(^d3d11.IResource)device.cb,
@@ -812,6 +903,30 @@ init_pipeline :: proc(device: ^Device) -> (err: string) {
 		return fmt.aprintf("CreatePixelShader: 0x%08x", u32(ps_hr))
 	}
 	device.stats.shader_compiles += 1
+
+	for cap in effect.CAPABILITIES {
+		source, entry, has_shader := effect_shader_source(cap.id)
+		if !has_shader {
+			return fmt.aprintf("no shader for effect %q", effect.name(cap.id))
+		}
+		blob, shader_err := compile_blob(source, entry, "ps_5_0")
+		if shader_err != "" {
+			return shader_err
+		}
+		shader: ^d3d11.IPixelShader
+		shader_hr := device.device->CreatePixelShader(
+			blob->GetBufferPointer(),
+			uint(blob->GetBufferSize()),
+			nil,
+			&shader,
+		)
+		_ = blob->Release()
+		if !succeeded(shader_hr) {
+			return fmt.aprintf("CreatePixelShader(%s): 0x%08x", effect.name(cap.id), u32(shader_hr))
+		}
+		device.stats.shader_compiles += 1
+		append(&device.effect_shaders, Effect_Shader{id = cap.id, ps = shader})
+	}
 
 	cb_desc := d3d11.BUFFER_DESC {
 		ByteWidth = u32(size_of(Frame_Constants)),
@@ -941,6 +1056,12 @@ destroy_objects :: proc(device: ^Device) {
 	if device.cb != nil {
 		_ = device.cb->Release()
 	}
+	for shader in device.effect_shaders {
+		if shader.ps != nil {
+			_ = shader.ps->Release()
+		}
+	}
+	delete(device.effect_shaders)
 	if device.ps != nil {
 		_ = device.ps->Release()
 	}

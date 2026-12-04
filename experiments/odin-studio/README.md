@@ -29,8 +29,8 @@ change the Rust desktop app; it adds a parallel implementation under
   MF/DXVA
   exact-frame scrub texture cache (no CPU readback), preview audio for embedded
   tracks and audio tracks,
-  zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v3; v1 and
-  v2 migrate on load), opening Rust Cap
+  zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v4; v1-v3
+  migrate on load), opening Rust Cap
   project directories (`recording-meta.json` plus an optional
   `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
   project directory. A finished recording loads automatically. A Cap project
@@ -121,7 +121,7 @@ active lane has no clip at that time. Layers are transparent-free today: opacity
 comes from `scene` and is always 1 until transitions exist. The playhead and
 scrub span the program duration, not the active lane. Export renders the primary
 media track. Odin projects save
-as `.capodin.json` (v3; v1 and v2 files migrate on load). Rust Cap project
+as `.capodin.json` (v4; v1-v3 files migrate on load). Rust Cap project
 directories open without being written back; **Save Cap…** writes a new
 display-only Cap project directory with the timeline clips, remapped recording
 segments and hardlinked or copied media. It points each segment's `mic` at the

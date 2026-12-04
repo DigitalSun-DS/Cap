@@ -292,6 +292,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("layer_draws", f64(player.layer_draws))
 		harness.test_metric("layer_draws_max", f64(player.layer_draws_max))
 		harness.test_metric("composite_draws", f64(player.composite_draws))
+		harness.test_metric("effect_draws", f64(player.effect_draws))
 		harness.test_metric("composed_frames", f64(player.composed_frames))
 		harness.test_metric("composed_fallbacks", f64(player.composed_fallbacks))
 		harness.test_metric("zoom_scale_max", player.zoom_scale_max)

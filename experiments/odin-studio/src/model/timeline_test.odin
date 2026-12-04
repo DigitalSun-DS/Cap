@@ -11,6 +11,7 @@ import "core:testing"
 import "core:time"
 
 import "../cursor"
+import "../effect"
 
 expect_near :: proc(t: ^testing.T, actual, expected: f64, label: string) {
 	testing.expectf(t, abs(actual - expected) < 1e-9, "%s: got %v, want %v", label, actual, expected)
@@ -395,6 +396,7 @@ test_project_round_trip :: proc(t: ^testing.T) {
 	_ = track_add_clip(top_track, second, 0, 4, 2)
 	_ = track_add_clip(audio, source, 0, 6, 1)
 	_ = track_add_clip(second_audio, second, 1, 3, 1)
+	media_track.clips[0].effect = effect.grade_ref({exposure = 0.5, contrast = 1.25, saturation = 0.75})
 	top_track.hidden = true
 	audio.gain = 0.75
 	audio.muted = true
@@ -434,6 +436,10 @@ test_project_round_trip :: proc(t: ^testing.T) {
 	expect_equal(t, len(loaded.tracks), 4, "project track count")
 	expect_equal(t, len(loaded.tracks[0].clips), 2, "first media track clips")
 	testing.expect(t, loaded.tracks[0].clips[0].name == "main", "clip name round trips")
+	testing.expect(t, loaded.tracks[0].clips[0].effect.id == .Grade, "the clip effect id round trips")
+	testing.expect(t, loaded.tracks[0].clips[0].effect.version == effect.GRADE_VERSION, "the clip effect version round trips")
+	testing.expect(t, loaded.tracks[0].clips[0].effect.params == effect.grade_ref({exposure = 0.5, contrast = 1.25, saturation = 0.75}).params, "the clip effect params round trip")
+	testing.expect(t, loaded.tracks[0].clips[1].effect.id == .None, "a clip without an effect loads as none")
 	expect_near(t, track_duration(&loaded.tracks[0]), 6, "first media track duration")
 	expect_near(t, track_duration(&loaded.tracks[1]), 2, "second media track duration")
 	expect_near(t, timeline_duration(&loaded), 6, "project duration")
@@ -547,13 +553,13 @@ test_project_loads_v2_tracks :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_project_save_writes_v3_and_omits_empty_regions :: proc(t: ^testing.T) {
+test_project_save_writes_v4_and_omits_empty_lists :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
 	defer os2.remove_all(dir)
 	defer delete(dir)
-	media := test_temp_path(dir, "model-test-v3.mp4")
+	media := test_temp_path(dir, "model-test-v4.mp4")
 	defer delete(media)
-	project := test_temp_path(dir, "model-test-v3.capodin.json")
+	project := test_temp_path(dir, "model-test-v4.capodin.json")
 	defer delete(project)
 
 	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
@@ -568,7 +574,7 @@ test_project_save_writes_v3_and_omits_empty_regions :: proc(t: ^testing.T) {
 	track := new_media_track(&timeline)
 	_ = track_add_clip(track, source, 0, 4, 1)
 
-	ok, err := project_save(project, &timeline, "v3")
+	ok, err := project_save(project, &timeline, "v4")
 	if !testing.expectf(t, ok, "save project: %s", err) {
 		return
 	}
@@ -578,8 +584,98 @@ test_project_save_writes_v3_and_omits_empty_regions :: proc(t: ^testing.T) {
 		return
 	}
 	text := string(data)
-	testing.expect(t, strings.contains(text, "\"version\": 3"), "new projects are version 3")
+	testing.expect(t, strings.contains(text, "\"version\": 4"), "new projects are version 4")
 	testing.expect(t, !strings.contains(text, "zoomRegions"), "an empty region list is omitted")
+	testing.expect(t, !strings.contains(text, "effects"), "a clip without an effect omits effects")
+}
+
+@(test)
+test_project_loads_v3_without_effects :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-v3-effects.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-v3-effects.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	data := fmt.aprintf(
+		`{{"version":3,"name":"v3","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0}}]}}]}}`,
+		escaped,
+	)
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write v3 project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load v3 project: %s", err) {
+		return
+	}
+	testing.expect(t, name == "v3", "the v3 project name is kept")
+	testing.expect(t, loaded.tracks[0].clips[0].effect.id == .None, "a v3 clip has no effect")
+}
+
+@(test)
+test_project_rejects_bad_effects :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-bad-effect.mp4")
+	defer delete(media)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+
+	cases := [?]struct {
+		effects: string,
+		label:   string,
+		want:    string,
+	} {
+		{`[{"id":"missing","version":1,"params":[]}]`, "unknown name", "unknown effect"},
+		{`[{"id":"grade","version":99,"params":[]}]`, "unsupported version", "unsupported effect"},
+		{`[{"id":"grade","version":1,"params":[]},{"id":"grade","version":1,"params":[]}]`, "multiple effects", "more than one effect"},
+	}
+	for item, index in cases {
+		project_name := fmt.aprintf("model-test-bad-effect-%d.capodin.json", index)
+		project := test_temp_path(dir, project_name)
+		delete(project_name)
+		defer delete(project)
+		defer os.remove(project)
+		data := fmt.aprintf(
+			`{{"version":4,"name":"bad","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0,"effects":%s}}]}}]}}`,
+			escaped,
+			item.effects,
+		)
+		defer delete(data)
+		if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write project") {
+			continue
+		}
+		_, _, ok, err := project_load(project)
+		testing.expectf(t, !ok, "%s is rejected", item.label)
+		testing.expectf(t, strings.contains(err, item.want), "%s: unexpected error %s", item.label, err)
+	}
 }
 
 @(test)
@@ -2137,4 +2233,50 @@ test_project_load_accepts_audio_clip_with_empty_media_track :: proc(t: ^testing.
 	}
 	expect_equal(t, len(loaded.tracks), 2, "both tracks load")
 	expect_equal(t, timeline_clip_count(&loaded), 1, "the audio clip is the only clip")
+}
+
+@(test)
+test_project_effects_normalize_and_reject :: proc(t: ^testing.T) {
+	ref, problem := project_effects_ref(
+		[]Project_Effect{{id = "grade", version = effect.GRADE_VERSION, params = []f32{100, -1, 0.5}}},
+	)
+	testing.expect(t, problem == .None, "a known effect parses")
+	testing.expect(t, ref.params == effect.Params{4, 0, 0.5, 0}, "loaded params normalize")
+
+	ref, problem = project_effects_ref([]Project_Effect{{id = "grade", version = effect.GRADE_VERSION}})
+	testing.expect(t, problem == .None, "the grade defaults parse")
+	testing.expect(t, ref.params == effect.Params{0, 1, 1, 0}, "missing params use the effect defaults")
+
+	_, problem = project_effects_ref([]Project_Effect{{}})
+	testing.expect(t, problem == .Unknown_Name, "an empty effect id is rejected")
+	_, problem = project_effects_ref(
+		[]Project_Effect{{id = "grade", version = effect.GRADE_VERSION, params = []f32{0, 1, 1, 0, 0}}},
+	)
+	testing.expect(t, problem == .Too_Many_Params, "five params are rejected")
+}
+
+@(test)
+test_effect_survives_split_and_timeline_copy :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, 0, 0, 4, 1)
+	track.clips[0].effect = effect.grade_ref({contrast = 1.5})
+
+	_, split := track_split(track, 2)
+	testing.expect(t, split, "the clip splits")
+	testing.expect(
+		t,
+		track.clips[0].effect.id == .Grade && track.clips[1].effect.id == .Grade,
+		"both halves keep the effect",
+	)
+
+	copied: Timeline
+	defer timeline_clear(&copied)
+	timeline_copy(&copied, &timeline)
+	testing.expect(
+		t,
+		copied.tracks[0].clips[0].effect.params == timeline.tracks[0].clips[0].effect.params,
+		"the copy keeps the effect",
+	)
 }

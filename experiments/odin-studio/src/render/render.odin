@@ -1,5 +1,6 @@
 package render
 
+import "../effect"
 import "../scene"
 
 SUITE_PATH :: "src/render"
@@ -40,6 +41,7 @@ Pass :: struct {
 	opacity: f32,
 	color:   [4]f32,
 	blend:   Blend,
+	effect:  effect.Ref,
 }
 
 Graph :: struct {
@@ -123,6 +125,7 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 				dst = FULL_RECT,
 				opacity = opacity,
 				blend = index == first && first_opaque ? .Replace : .Alpha,
+				effect = input.frame.layers[index].effect,
 			},
 		)
 	}
@@ -230,6 +233,14 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 		}
 		if !rect_valid(pass.src) || !rect_valid(pass.dst) {
 			return "pass rect is out of range", false
+		}
+		if pass.effect.id != .None {
+			if pass.kind != .Draw {
+				return "effect is only valid on a draw pass", false
+			}
+			if !effect.supported(pass.effect.id, pass.effect.version) {
+				return "draw effect is unsupported", false
+			}
 		}
 		switch pass.kind {
 		case .Fill:

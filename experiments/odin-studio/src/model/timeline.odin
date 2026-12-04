@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 
 import "../cursor"
+import "../effect"
 import "../jsonfile"
 
 SUITE_PATH :: "src/model"
@@ -19,7 +20,7 @@ MIN_ZOOM_AMOUNT :: 1
 MAX_ZOOM_AMOUNT :: 5
 DEFAULT_ZOOM_AMOUNT :: 2
 MAX_ZOOM_REGIONS :: 256
-PROJECT_VERSION :: 3
+PROJECT_VERSION :: 4
 MAX_MEDIA_TRACKS :: 8
 MAX_AUDIO_TRACKS :: 12
 
@@ -85,6 +86,7 @@ Timeline_Clip :: struct {
 	source_out: f64,
 	speed:      f64,
 	name:       string,
+	effect:     effect.Ref,
 }
 
 Timeline_Track :: struct {
@@ -121,6 +123,7 @@ Error_Code :: enum u8 {
 	Clip_Source,
 	Clip_Range,
 	Clip_Speed,
+	Clip_Effect,
 	Track_Gain,
 	Zoom_Limit,
 	Zoom_Range,
@@ -427,6 +430,10 @@ timeline_clip_speed_invalid :: proc(speed: f64) -> bool {
 	return timeline_bad_number(speed) || speed < 0.01
 }
 
+timeline_clip_effect_invalid :: proc(ref: effect.Ref) -> bool {
+	return !effect.supported(ref.id, ref.version)
+}
+
 timeline_clip_range_invalid :: proc(source_in, source_out, source_duration: f64) -> bool {
 	if timeline_bad_number(source_in) ||
 	   timeline_bad_number(source_out) ||
@@ -490,6 +497,9 @@ timeline_validate :: proc(timeline: ^Timeline) -> [dynamic]Timeline_Error {
 			}
 			if timeline_clip_speed_invalid(clip.speed) {
 				append(&problems, timeline_problem(.Clip_Speed, track_index, clip_index))
+			}
+			if timeline_clip_effect_invalid(clip.effect) {
+				append(&problems, timeline_problem(.Clip_Effect, track_index, clip_index))
 			}
 			source_duration := 0.0
 			if source_valid {
@@ -655,6 +665,8 @@ timeline_error_text :: proc(err: Timeline_Error) -> string {
 		return fmt.tprintf("track %d clip %d has an invalid source range", err.track, err.item)
 	case .Clip_Speed:
 		return fmt.tprintf("track %d clip %d has an invalid speed", err.track, err.item)
+	case .Clip_Effect:
+		return fmt.tprintf("track %d clip %d has an unsupported effect", err.track, err.item)
 	case .Track_Gain:
 		return fmt.tprintf("track %d has an invalid gain", err.track)
 	case .Zoom_Limit:
@@ -1044,6 +1056,7 @@ track_copy :: proc(destination: ^Timeline_Track, source: ^Timeline_Track) {
 				source_out = clip.source_out,
 				speed = clip.speed,
 				name = strings.clone(clip.name),
+				effect = clip.effect,
 			},
 		)
 	}
@@ -1110,12 +1123,71 @@ Project_Source :: struct {
 	cursorClicks:   [][2]f64 `json:"cursorClicks,omitempty"`,
 }
 
+Project_Effect :: struct {
+	id:      string `json:"id"`,
+	version: u32    `json:"version"`,
+	params:  []f32  `json:"params"`,
+}
+
+Effect_Problem :: enum u8 {
+	None,
+	Multiple,
+	Unknown_Name,
+	Unsupported_Version,
+	Too_Many_Params,
+}
+
+project_effects_ref :: proc(entries: []Project_Effect) -> (ref: effect.Ref, problem: Effect_Problem) {
+	if len(entries) == 0 {
+		return effect.none(), .None
+	}
+	if len(entries) > 1 {
+		return effect.none(), .Multiple
+	}
+	entry := entries[0]
+	id, known := effect.id_from_name(entry.id)
+	if !known || id == .None {
+		return effect.none(), .Unknown_Name
+	}
+	if !effect.supported(id, entry.version) {
+		return effect.none(), .Unsupported_Version
+	}
+	if len(entry.params) > effect.MAX_PARAMS {
+		return effect.none(), .Too_Many_Params
+	}
+	ref = {id = id, version = entry.version, params = effect.default_params(id)}
+	for value, index in entry.params {
+		ref.params[index] = value
+	}
+	resolved, ok := effect.resolve(ref)
+	if !ok {
+		return effect.none(), .Unsupported_Version
+	}
+	return resolved, .None
+}
+
+project_effect_problem_text :: proc(problem: Effect_Problem, entries: []Project_Effect) -> string {
+	switch problem {
+	case .Multiple:
+		return "a clip has more than one effect"
+	case .Unknown_Name:
+		return fmt.tprintf("unknown effect %q", entries[0].id)
+	case .Unsupported_Version:
+		return fmt.tprintf("unsupported effect %q version %d", entries[0].id, entries[0].version)
+	case .Too_Many_Params:
+		return fmt.tprintf("effect %q has more than %d parameters", entries[0].id, effect.MAX_PARAMS)
+	case .None:
+	}
+	return ""
+}
+
 Project_Clip :: struct {
-	recordingSegment: int     `json:"recordingSegment"`,
-	timescale:        f64     `json:"timescale"`,
-	start:            f64     `json:"start"`,
-	end:              f64     `json:"end"`,
-	name:             string  `json:"name,omitempty"`,
+	recordingSegment: int             `json:"recordingSegment"`,
+	timescale:        f64             `json:"timescale"`,
+	start:            f64             `json:"start"`,
+	end:              f64             `json:"end"`,
+	name:             string          `json:"name,omitempty"`,
+	effects:          []Project_Effect `json:"effects,omitempty"`,
 }
 
 Project_Track :: struct {
@@ -1203,6 +1275,32 @@ project_parse_kind :: proc(text: string) -> (kind: Track_Kind, ok: bool) {
 	return .Media, false
 }
 
+project_add_clip :: proc(track: ^Timeline_Track, source: int, clip: Project_Clip) -> Effect_Problem {
+	index := track_add_clip(track, source, clip.start, clip.end, clip.timescale, clip.name)
+	ref, problem := project_effects_ref(clip.effects)
+	if problem != .None {
+		return problem
+	}
+	track.clips[index].effect = ref
+	return .None
+}
+
+project_file_effect_problem :: proc(file: ^Project_File) -> (problem: Effect_Problem, entries: []Project_Effect) {
+	for track in file.tracks {
+		for clip in track.clips {
+			if _, p := project_effects_ref(clip.effects); p != .None {
+				return p, clip.effects
+			}
+		}
+	}
+	for clip in file.clips {
+		if _, p := project_effects_ref(clip.effects); p != .None {
+			return p, clip.effects
+		}
+	}
+	return .None, nil
+}
+
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
 	problems := timeline_validate(timeline)
 	if len(problems) > 0 {
@@ -1219,10 +1317,17 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 		zoomRegions = timeline.zoom_regions[:],
 	}
 	clip_total := 0
+	effect_total := 0
 	for &track in timeline.tracks {
 		clip_total += len(track.clips)
+		for clip in track.clips {
+			if clip.effect.id != .None {
+				effect_total += 1
+			}
+		}
 	}
 	clip_storage := make([]Project_Clip, clip_total)
+	effect_storage := make([]Project_Effect, effect_total)
 	defer {
 		for &source in file.sources {
 			delete(source.cursorSamples)
@@ -1231,6 +1336,7 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 		delete(file.sources)
 		delete(file.tracks)
 		delete(clip_storage)
+		delete(effect_storage)
 	}
 
 	owned_paths: [dynamic]string
@@ -1264,15 +1370,27 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 	}
 
 	offset := 0
+	effect_offset := 0
 	for &track, i in timeline.tracks {
 		clips := clip_storage[offset:offset + len(track.clips)]
-		for clip, j in track.clips {
+		for &clip, j in track.clips {
+			effects: []Project_Effect
+			if clip.effect.id != .None {
+				effect_storage[effect_offset] = Project_Effect {
+					id      = effect.name(clip.effect.id),
+					version = clip.effect.version,
+					params  = clip.effect.params[:],
+				}
+				effects = effect_storage[effect_offset:effect_offset + 1]
+				effect_offset += 1
+			}
 			clips[j] = Project_Clip {
 				recordingSegment = clip.source,
 				timescale        = clip_speed(clip),
 				start            = clip.source_in,
 				end              = clip.source_out,
 				name             = clip.name,
+				effects          = effects,
 			}
 		}
 		offset += len(track.clips)
@@ -1306,6 +1424,9 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	}
 	if len(file.sources) == 0 {
 		return {}, "", false, "the project has no media sources"
+	}
+	if problem, entries := project_file_effect_problem(&file); problem != .None {
+		return {}, "", false, project_effect_problem_text(problem, entries)
 	}
 	file_problems := project_validate_file(&file)
 	if len(file_problems) > 0 {
@@ -1373,27 +1494,21 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 				loaded.gain = track.gain
 			}
 			for clip in track.clips {
-				_ = track_add_clip(
-					loaded,
-					source_map[clip.recordingSegment],
-					clip.start,
-					clip.end,
-					clip.timescale,
-					clip.name,
-				)
+				if problem := project_add_clip(loaded, source_map[clip.recordingSegment], clip); problem != .None {
+					text := project_effect_problem_text(problem, clip.effects)
+					timeline_clear(&timeline)
+					return {}, "", false, text
+				}
 			}
 		}
 	} else if len(file.clips) > 0 {
 		track := timeline_track(&timeline, timeline_add_track(&timeline, .Media, "Video 1"))
 		for clip in file.clips {
-			_ = track_add_clip(
-				track,
-				source_map[clip.recordingSegment],
-				clip.start,
-				clip.end,
-				clip.timescale,
-				clip.name,
-			)
+			if problem := project_add_clip(track, source_map[clip.recordingSegment], clip); problem != .None {
+				text := project_effect_problem_text(problem, clip.effects)
+				timeline_clear(&timeline)
+				return {}, "", false, text
+			}
 		}
 	}
 

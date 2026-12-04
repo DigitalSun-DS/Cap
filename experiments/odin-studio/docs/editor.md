@@ -656,7 +656,7 @@ editor-relevant cases.
 `odin test src/cursor` covers the capture sampler policy, the track bounds and
 clamp, the sidecar path and the JSON round trip. `odin test src/model` covers
 the pure per-track math, track removal/reorder,
-clip take/insert/move, project schema v3 (v1/v2 migration), the
+clip take/insert/move, project schema v4 (v1-v3 migration), the
 audio-only-project rejection and the playback clock/frame-selection rules.
 `odin test src/editor_state` covers timeline view math, the multi-lane layout
 and surface hit test, header zones, snapping, clip/track drag sessions, trim

@@ -257,8 +257,10 @@ source-range clips. Sources may also carry the per-source microphone/system
 audio fields and an optional source-time cursor track (samples and clicks in
 normalized frame coordinates). The timeline carries output-time zoom regions:
 start, end, amount and an instant/glide flag. Version 3 adds the regions;
-v1 and v2 files load unchanged with no regions. Paths are absolute, a relative
-path is resolved
+version 4 adds an optional per-clip shader effect (a named id, a version and
+normalized parameters; `src/effect` owns the library and capability matrix).
+v1-v3 files load unchanged with no regions or effect. Paths are absolute, a
+relative path is resolved
 against the project file, and saves are atomic. It deliberately copies the Rust
 clip semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
 offsets). Cap project directories can be opened read-only through
@@ -395,8 +397,12 @@ diff PNG, instead of waiting for a human to open the app.
 The GPU render core is split at the purity boundary. `render` owns the pure
 per-frame plan: ordered layer draws, the topmost-opaque start, the zoom crop
 pass, adapter preference ranking, pool admission and the BT.709 matrix/range
-math. `render_gpu` owns the D3D11 executor over `mf`'s device: the HLSL library and
-per-device compile cache, blend/raster/sampler state objects, the BGRA8 target
+math. A draw carries the layer's `effect.Ref`; `src/effect` owns the versioned
+effect ids, normalized parameters and the capability matrix, and `render`
+rejects an unsupported effect as a plan error instead of drawing it ungraded.
+`render_gpu` owns the D3D11 executor over `mf`'s device: the HLSL library and
+per-device compile cache (one pixel shader per capability, selected per draw),
+blend/raster/sampler state objects, the BGRA8 target
 pool, pass execution and a staging readback for offscreen checks. Passes are
 recorded on a deferred context and executed as one command list with state
 restore, so the shared immediate context that BUI and the MF workers use keeps
@@ -455,7 +461,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `model` | track timeline model, track/clip mutations, project JSON v3 (v1/v2 migrate) with timeline zoom regions, the embedded-audio tri-state, structural validation, and playback selection |
+| `model` | track timeline model, track/clip mutations, project JSON v4 (v1-v3 migrate) with timeline zoom regions and per-clip effects, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |

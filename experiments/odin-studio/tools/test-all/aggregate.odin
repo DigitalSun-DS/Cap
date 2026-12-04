@@ -16,6 +16,7 @@ import "../../src/cursor"
 import "../../src/editor_core"
 import "../../src/editor_document"
 import "../../src/editor_state"
+import "../../src/effect"
 import "../../src/export"
 import "../../src/ffmpeg"
 import "../../src/harness"
@@ -66,6 +67,7 @@ SUITE_PATHS := [?]string {
 	editor_core.SUITE_PATH,
 	editor_document.SUITE_PATH,
 	editor_state.SUITE_PATH,
+	effect.SUITE_PATH,
 	export.SUITE_PATH,
 	ffmpeg.SUITE_PATH,
 	harness.SUITE_PATH,

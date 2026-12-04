@@ -109,13 +109,13 @@ Consequences:
   audio lane with track headers; clips move between media lanes, track headers
   reorder by drag, and add/remove track buttons live in the project row.
   Projects store ordered media and audio tracks plus timeline zoom regions
-  (schema v3; v1 and v2 migrate on load); the track-aware clamps, load state and
+  (schema v4; v1-v3 migrate on load); the track-aware clamps, load state and
   edit guards live in `src/editor_core`, and the `multi-track` tier-1 row loads,
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice F (E1/E2 GPU zoom and the Render frame action are
-  done).**
+- **Next: item 4.5 Slice F2 (F1 landed the effect library and one shader
+  effect; transitions and camera remain).**
   Slices D1–D4 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
@@ -1113,11 +1113,12 @@ Transitional removed in E1: the FFmpeg video filter graph and
 audio mix (`audio_graph`), and export orchestration (staging, cancel, progress,
 rename) survive.
 
-Next session starts at **Slice F (shader effects)**. Slices D1–D4 landed the
-GPU export host, export audio, the separate export process with app wiring, and
-the preview/export parity row; Slice E migrated zoom to the render core, deleted
-the FFmpeg video export path, and added the Render frame action plus the
-`--render-frame` mode.
+Next session starts at **Slice F2 (transitions and camera)**. Slices D1–D4
+landed the GPU export host, export audio, the separate export process with app
+wiring, and the preview/export parity row; Slice E migrated zoom to the render
+core, deleted the FFmpeg video export path, and added the Render frame action
+plus the `--render-frame` mode; F1 added the versioned effect library and the
+first shader effect (grade) through the shared render plan.
 
 Slices:
 
@@ -1364,6 +1365,32 @@ Slices:
 - **F — shader effects.** Versioned effect library, capability matrix,
   transitions and camera on the same primitives. An effect unsupported by the
   core is a plan error, never a silent CPU path.
+  - **F1 — effect library and one shader effect (done).** `src/effect` is the
+    versioned library: `Id`/`Ref`/`Params`, a `Capability` matrix, name
+    round-trip, version-gated `resolve`, and per-effect normalization (the
+    grade clamps exposure/contrast/saturation). A clip carries one
+    `effect.Ref`; project v4 writes `effects` JSON (omitted when empty), v1-v3
+    load as `.None`, and an unknown name, unsupported version, multiple entries
+    or too many params is a load problem. `scene.frame_at` copies it onto
+    `Layer.effect`, `render.build` onto the draw pass, and `render.validate`
+    rejects an unsupported effect as a plan error. `render_gpu` compiles one
+    pixel shader per capability from a shader table, selects it per draw and
+    packs the grade into the constant buffer (`shader_compiles=3` on the floor).
+    Preview and export run the same pass: the multi-track fixture grades its
+    overlay clip, measured `player-multi effect_draws=27` and `export-zoom
+    effects=60`. `render-core` adds the grade scene, gating `effects>=1` and
+    `render_core_grade_pct=0.35` against `core-grade.png` (measured pct 0 /
+    max_delta 0). Validation: `odin test src/effect` 6/6, `src/render` 36/36,
+    `src/model` 73/73, `src/scene` 43/43 and the aggregate 875; tier 0 PASS
+    (both vet lanes, aggregate check); `render-core`, `export-zoom`,
+    `export-gpu`, `export-parity`, `player-multi`, `player-zoom`,
+    `composite-pool`, `multi-track` and `export-ui` PASS; `quick.ps1` PASS; the
+    `player,player-cut,player-seek,shot` bench compares green (player +0.5% fps
+    with 0 drops, player-cut +0.4% fps, shot p95 -16.1%).
+  - **F2 — transitions and camera (next).** A transition is two inputs mixed by
+    output time; a camera is a transform on the composed target. Both add
+    passes to the same plan and reuse the effect library's ids/versions, with
+    UI and project editing for the effect parameters.
 
 Testing for fast iterations:
 

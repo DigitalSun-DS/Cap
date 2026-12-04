@@ -32,6 +32,7 @@ $packageRows = [ordered]@{
     "preview_audio_engine" = @("preview-audio-engine", "av-sync")
     "player_state" = @("player-engine", "player-cut")
     "scene" = @("export-zoom", "player-multi", "player-zoom", "composite-pool", "export-gpu", "export-parity")
+    "effect" = @("render-core", "export-zoom", "player-multi", "multi-track")
     "export" = @("export-zoom", "export-ui", "export-gpu", "export-parity")
     "cap_project" = @("cap-project", "cap-write")
     "model" = @("commands", "edit", "multi-track", "export-zoom", "export-gpu", "export-parity")

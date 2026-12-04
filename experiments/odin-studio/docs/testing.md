@@ -73,7 +73,7 @@ run without BUI, MSVC, a GPU or a window.
   real FFmpeg reader with a simulated sink), and `record-engine` (the capture
   and encoder loop over a synthetic frame source and a counting sink, with an
   injected stall; no capture device, window or GPU). `multi-track` loads the
-  schema v3 project with two media and two audio tracks, saves it, reloads it
+  schema v4 project with two media and two audio tracks, saves it, reloads it
   and checks per-track frame/segment parity. The CPU FFmpeg video export rows
   (`export`, `export-perf`, `export-cut`, `export-multi`, `export-pad`,
   `export-cover`) are
@@ -371,7 +371,7 @@ matches each row to the binary it built. `source` selects the media argument:
 `cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
 cut sources are the source-changing regression for `player-cut` and
 `av-sync-cut`; a single-fixture run never crosses a source boundary. The
-`multi_track_project` source is the schema v3 project with two media and two
+`multi_track_project` source is the schema v4 project with two media and two
 audio tracks and backs `export-zoom`. `tiny_file` is the 2 s 320x180 clip, so a
 correctness export does not pay for a 30 s 1080p encode.
 
@@ -568,8 +568,9 @@ without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
 SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
 two visibly different sources and its export can prove the source change.
-`multi-track-project.capodin.json` is the schema v3 project with two media and
-two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) that the `multi-track`
+`multi-track-project.capodin.json` is the schema v4 project with two media and
+two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) whose overlay clip
+carries a grade effect, that the `multi-track`
 row loads, saves, reloads and resolves per track and that `player-multi` plays
 through the preview composite. `export-zoom` exports it on the GPU host and
 compares the encoded picture with the preview-policy render. The CPU pad/cover
@@ -591,8 +592,12 @@ a layout or colour change. The row carries no gate numbers, so a deliberate
 limit change edits one package and its tests.
 
 `render-core` uses the same `render_check` comparison and 320×180 goldens for
-the D3D11 render core (`core-layers`, `core-zoom`, `core-fill`), but the
-offscreen frame comes from `render_gpu` rather than the BUI raster. All three
+the D3D11 render core (`core-layers`, `core-zoom`, `core-fill`, `core-grade`),
+but the
+offscreen frame comes from `render_gpu` rather than the BUI raster. The grade
+scene draws one source through the effect pipeline: the per-draw effect shader
+and its packed parameters are exercised, so a missing shader or a swapped
+parameter is named by both the pixel assertion and the golden. All these
 scenes resolve to flat colors, so the goldens are adapter-independent; the row
 also asserts the composed pixel values and the graph shape, so a crop or blend
 regression is named even when a tolerant golden would pass. The zoom source

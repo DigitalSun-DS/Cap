@@ -1,6 +1,7 @@
 package scene
 
 import "../audio_graph"
+import "../effect"
 import "../model"
 
 SUITE_PATH :: "src/scene"
@@ -18,6 +19,7 @@ Layer :: struct {
 	speed:       f64,
 	opacity:     f32,
 	z:           int,
+	effect:      effect.Ref,
 }
 
 Frame :: struct {
@@ -109,6 +111,7 @@ frame_at :: proc(timeline: ^model.Timeline, output: f64) -> (frame: Frame, ok: b
 			speed       = model.clip_speed(clip),
 			opacity     = 1,
 			z           = frame.count,
+			effect      = clip.effect,
 		}
 		frame.count += 1
 	}

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
+import "../effect"
 import "../model"
 
 make_timeline :: proc(sources: int) -> model.Timeline {
@@ -63,6 +64,25 @@ test_single_clip_maps_output_to_source :: proc(t: ^testing.T) {
 	testing.expect(t, layer.speed == 1, "the clip speed is recorded")
 	testing.expect(t, layer.opacity == 1, "a single layer is opaque")
 	testing.expect(t, layer.z == 0, "a single layer is at the back")
+}
+
+@(test)
+test_layer_carries_the_clip_effect :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	plain, _ := frame_at(&timeline, 1)
+	testing.expect(t, plain.layers[0].effect.id == .None, "a clip without an effect yields none")
+
+	grade := effect.grade_ref({exposure = 0.5, contrast = 1.5, saturation = 0.25})
+	timeline.tracks[track].clips[0].effect = grade
+	frame, ok := frame_at(&timeline, 1)
+	testing.expect(t, ok, "the effected clip has a frame")
+	layer := frame.layers[0]
+	testing.expect(t, layer.effect.id == grade.id, "the layer keeps the effect id")
+	testing.expect(t, layer.effect.version == grade.version, "the layer keeps the effect version")
+	testing.expect(t, layer.effect.params == grade.params, "the layer keeps the effect params")
 }
 
 @(test)
