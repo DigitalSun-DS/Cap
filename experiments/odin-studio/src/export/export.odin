@@ -125,110 +125,11 @@ render_controlled :: proc(
 		}
 	}
 
-	if seg_err := validate_segment_list(plan.segments, sources, "clip"); seg_err != "" {
-		return false, seg_err
+	resolved, resolve_ok, resolve_err := plan_resolve_sources(&plan, sources)
+	if !resolve_ok {
+		return false, resolve_err
 	}
-	for layer in plan.layers {
-		if seg_err := validate_segment_list(layer.segments, sources, "layer clip"); seg_err != "" {
-			return false, seg_err
-		}
-	}
-	for audio, index in plan.audio {
-		if audio.source < 0 || audio.source >= len(sources) {
-			return false, fmt.aprintf(
-				"audio clip %d references source %d, but there are %d sources",
-				index,
-				audio.source,
-				len(sources),
-			)
-		}
-		span := audio.source_out - audio.source_in
-		if !ffmpeg.is_finite(audio.source_in) ||
-		   !ffmpeg.is_finite(audio.source_out) ||
-		   audio.source_in < 0 ||
-		   span <= 0 {
-			return false, fmt.aprintf("audio clip %d has an invalid trim range", index)
-		}
-	}
-
-	used := make([]bool, len(sources))
-	defer delete(used)
-	for segment in plan.segments {
-		used[segment.source] = true
-	}
-	for layer in plan.layers {
-		for segment in layer.segments {
-			used[segment.source] = true
-		}
-	}
-	for audio in plan.audio {
-		used[audio.source] = true
-	}
-
-	resolved := make([]model.Timeline_Source, len(sources))
-	copy(resolved, sources)
 	defer delete(resolved)
-
-	for &source, index in resolved {
-		if !used[index] {
-			continue
-		}
-		if source.path == "" {
-			return false, fmt.aprintf("source %d has no path", index)
-		}
-		if !os.exists(source.path) {
-			return false, fmt.aprintf("source %d does not exist: %s", index, source.path)
-		}
-
-		needs_probe := source_needs_probe(source)
-		if needs_probe {
-			duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
-			if probe_err != "" {
-				return false, probe_err
-			}
-			_ = project_io.fill_source_info(
-				&source,
-				{
-					duration = duration,
-					width = width,
-					height = height,
-					fps = fps,
-					audio_state = model.audio_state_from_probe(has_audio),
-				},
-			)
-			if !ffmpeg.is_finite(source.duration) {
-				source.duration = duration
-			}
-		}
-		if source.width <= 0 || source.height <= 0 {
-			return false, fmt.aprintf("source %d has no usable video size", index)
-		}
-	}
-	if len(plan.audio) >= MAX_PLAN_AUDIO_CLIPS {
-		return false, fmt.aprintf("the timeline has too many audio clips to export")
-	}
-	plan.audio = plan_audio_heard(plan.audio, resolved[:])
-
-	if seg_err := segment_list_duration_error(plan.segments, resolved[:], "clip"); seg_err != "" {
-		return false, seg_err
-	}
-	for layer in plan.layers {
-		if seg_err := segment_list_duration_error(layer.segments, resolved[:], "layer clip"); seg_err != "" {
-			return false, seg_err
-		}
-	}
-	for audio, index in plan.audio {
-		source := resolved[audio.source]
-		if source.duration > 0 && audio.source_out > source.duration + duration_tolerance {
-			return false, fmt.aprintf(
-				"audio clip %d ends at %.3f s, beyond source %d's %.3f s",
-				index,
-				audio.source_out,
-				audio.source,
-				source.duration,
-			)
-		}
-	}
 
 	first := resolved[plan.segments[0].source]
 	out_width := first.width & ~int(1)
@@ -464,6 +365,126 @@ render_controlled :: proc(
 	return true, ""
 }
 
+// Validates the plan's source references and probes the metadata the graph
+// needs (duration, size, embedded audio). The caller owns the returned copy.
+plan_resolve_sources :: proc(
+	plan: ^Render_Plan,
+	sources: []model.Timeline_Source,
+) -> (
+	resolved: []model.Timeline_Source,
+	ok: bool,
+	err: string,
+) {
+	if seg_err := validate_segment_list(plan.segments, sources, "clip"); seg_err != "" {
+		return nil, false, seg_err
+	}
+	for layer in plan.layers {
+		if seg_err := validate_segment_list(layer.segments, sources, "layer clip"); seg_err != "" {
+			return nil, false, seg_err
+		}
+	}
+	for audio, index in plan.audio {
+		if audio.source < 0 || audio.source >= len(sources) {
+			return nil, false, fmt.aprintf(
+				"audio clip %d references source %d, but there are %d sources",
+				index,
+				audio.source,
+				len(sources),
+			)
+		}
+		span := audio.source_out - audio.source_in
+		if !ffmpeg.is_finite(audio.source_in) ||
+		   !ffmpeg.is_finite(audio.source_out) ||
+		   audio.source_in < 0 ||
+		   span <= 0 {
+			return nil, false, fmt.aprintf("audio clip %d has an invalid trim range", index)
+		}
+	}
+
+	used := make([]bool, len(sources))
+	defer delete(used)
+	for segment in plan.segments {
+		used[segment.source] = true
+	}
+	for layer in plan.layers {
+		for segment in layer.segments {
+			used[segment.source] = true
+		}
+	}
+	for audio in plan.audio {
+		used[audio.source] = true
+	}
+
+	owned := make([]model.Timeline_Source, len(sources))
+	copy(owned, sources)
+	failed := true
+	defer if failed {
+		delete(owned)
+	}
+
+	for &source, index in owned {
+		if !used[index] {
+			continue
+		}
+		if source.path == "" {
+			return nil, false, fmt.aprintf("source %d has no path", index)
+		}
+		if !os.exists(source.path) {
+			return nil, false, fmt.aprintf("source %d does not exist: %s", index, source.path)
+		}
+
+		if source_needs_probe(source) {
+			duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(source.path)
+			if probe_err != "" {
+				return nil, false, probe_err
+			}
+			_ = project_io.fill_source_info(
+				&source,
+				{
+					duration = duration,
+					width = width,
+					height = height,
+					fps = fps,
+					audio_state = model.audio_state_from_probe(has_audio),
+				},
+			)
+			if !ffmpeg.is_finite(source.duration) {
+				source.duration = duration
+			}
+		}
+		if source.width <= 0 || source.height <= 0 {
+			return nil, false, fmt.aprintf("source %d has no usable video size", index)
+		}
+	}
+	if len(plan.audio) >= MAX_PLAN_AUDIO_CLIPS {
+		return nil, false, fmt.aprintf("the timeline has too many audio clips to export")
+	}
+	plan.audio = plan_audio_heard(plan.audio, owned[:])
+
+	if seg_err := segment_list_duration_error(plan.segments, owned[:], "clip"); seg_err != "" {
+		return nil, false, seg_err
+	}
+	for layer in plan.layers {
+		if seg_err := segment_list_duration_error(layer.segments, owned[:], "layer clip"); seg_err != "" {
+			return nil, false, seg_err
+		}
+	}
+	for audio, index in plan.audio {
+		source := owned[audio.source]
+		if source.duration > 0 && audio.source_out > source.duration + duration_tolerance {
+			return nil, false, fmt.aprintf(
+				"audio clip %d ends at %.3f s, beyond source %d's %.3f s",
+				index,
+				audio.source_out,
+				audio.source,
+				source.duration,
+			)
+		}
+	}
+	failed = false
+	return owned, true, ""
+}
+
 @(private="package")
 plan_layer_segment_count :: proc(plan: ^Render_Plan) -> int {
 	total := 0
@@ -612,33 +633,11 @@ write_filter_graph :: proc(
 		if index > 0 {
 			strings.write_byte(builder, ';')
 		}
-		speed := segment.speed
-		if !ffmpeg.is_finite(speed) || speed <= 0 {
-			speed = 1
-		}
 		write_video_chain(builder, index, segment, width, height, 0, false)
 		fmt.sbprintf(builder, "[v%d]", index)
 
 		strings.write_byte(builder, ';')
-		if sources[segment.source].audio_state == .Present {
-			fmt.sbprintf(
-				builder,
-				"[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
-				index,
-				segment.source_in,
-				segment.source_out,
-			)
-			write_atempo(builder, speed)
-			fmt.sbprintf(builder, "[a%d]", index)
-		} else {
-			duration := (segment.source_out - segment.source_in) / max(speed, 0.0001)
-			fmt.sbprintf(
-				builder,
-				"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d]",
-				duration,
-				index,
-			)
-		}
+		write_program_audio(builder, index, segment, sources[segment.source])
 	}
 
 	strings.write_byte(builder, ';')
@@ -720,6 +719,77 @@ write_filter_graph :: proc(
 		write_zoom_stage(builder, zoom, width, height)
 	}
 
+	write_audio_mix(builder, plan, len(segments) + overlay_count)
+}
+
+// The audio half of the export graph without video chains, for hosts that
+// render video elsewhere (the GPU export host). Inputs are the segment sources
+// in order, then the audio-track clip sources.
+@(private="package")
+write_audio_graph :: proc(
+	builder: ^strings.Builder,
+	plan: ^Render_Plan,
+	sources: []model.Timeline_Source,
+) {
+	segments := plan.segments
+	for segment, index in segments {
+		if index > 0 {
+			strings.write_byte(builder, ';')
+		}
+		write_program_audio(builder, index, segment, sources[segment.source])
+	}
+	strings.write_byte(builder, ';')
+	for index in 0 ..< len(segments) {
+		fmt.sbprintf(builder, "[a%d]", index)
+	}
+	fmt.sbprintf(builder, "concat=n=%d:v=0:a=1[aout]", len(segments))
+	write_audio_mix(builder, plan, len(segments))
+}
+
+// The label a host maps when it wants the mixed audio: the track mix exists
+// only when there is something to mix or pad.
+@(private="package")
+audio_output_label :: proc(plan: ^Render_Plan) -> string {
+	if plan_mixes_audio(plan) || plan_pads_audio(plan) {
+		return "aoutmix"
+	}
+	return "aout"
+}
+
+@(private="package")
+write_program_audio :: proc(
+	builder: ^strings.Builder,
+	index: int,
+	segment: scene.Segment,
+	source: model.Timeline_Source,
+) {
+	speed := segment.speed
+	if !ffmpeg.is_finite(speed) || speed <= 0 {
+		speed = 1
+	}
+	if source.audio_state == .Present {
+		fmt.sbprintf(
+			builder,
+			"[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+			index,
+			segment.source_in,
+			segment.source_out,
+		)
+		write_atempo(builder, speed)
+		fmt.sbprintf(builder, "[a%d]", index)
+	} else {
+		duration := (segment.source_out - segment.source_in) / max(speed, 0.0001)
+		fmt.sbprintf(
+			builder,
+			"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d]",
+			duration,
+			index,
+		)
+	}
+}
+
+@(private="package")
+write_audio_mix :: proc(builder: ^strings.Builder, plan: ^Render_Plan, audio_input_base: int) {
 	if !plan_mixes_audio(plan) {
 		if plan_pads_audio(plan) {
 			fmt.sbprintf(
@@ -731,12 +801,11 @@ write_filter_graph :: proc(
 		}
 		return
 	}
-
 	for audio, index in plan.audio {
 		fmt.sbprintf(
 			builder,
 			";[%d:a]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
-			len(segments) + overlay_count + index,
+			audio_input_base + index,
 			audio.source_in,
 			audio.source_out,
 		)

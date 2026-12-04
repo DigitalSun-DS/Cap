@@ -30,6 +30,17 @@ test_graph_at :: proc(t: ^testing.T, timeline: ^model.Timeline, fps: int) -> str
 	return strings.clone(strings.to_string(builder))
 }
 
+test_audio_graph :: proc(t: ^testing.T, timeline: ^model.Timeline) -> string {
+	plan, ok := plan_build(timeline)
+	testing.expect(t, ok, "the timeline builds an export plan")
+	defer plan_destroy(&plan)
+
+	builder := strings.builder_make()
+	defer strings.builder_destroy(&builder)
+	write_audio_graph(&builder, &plan, timeline.sources[:])
+	return strings.clone(strings.to_string(builder))
+}
+
 @(test)
 test_filter_graph_maps_three_clips :: proc(t: ^testing.T) {
 	timeline: model.Timeline
@@ -587,6 +598,74 @@ test_filter_graph_mixes_audio_tracks :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_audio_graph_is_the_audio_half_of_the_mix :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Absent)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	_ = model.track_add_clip(track, 1, 0, 2, 1)
+	music := add_audio_track(t, &timeline, 0.5, false)
+	_ = model.track_add_clip(music, 0, 0.5, 1.5, 1)
+
+	graph := test_audio_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, "[0:a]atrim=start=0.000000:end=2.000000"), "the program audio is trimmed")
+	testing.expect(t, strings.contains(graph, "anullsrc=channel_layout=stereo"), "a silent program source becomes silence")
+	testing.expect(t, strings.contains(graph, "[a0][a1]concat=n=2:v=0:a=1[aout]"), "the program audio concats without video")
+	testing.expect(t, strings.contains(graph, ";[2:a]atrim=start=0.500000:end=1.500000"), "the audio clip reads the input after the segments")
+	testing.expect(t, strings.contains(graph, "[aout][m0]amix=inputs=2"), "the program audio and the clip are mixed")
+	testing.expect(t, !strings.contains(graph, "[v0]"), "the audio graph has no video chains")
+}
+
+@(test)
+test_audio_graph_pads_a_short_program :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 0, 0, 4, 1)
+
+	graph := test_audio_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.has_suffix(graph, ";[aout]apad=whole_dur=4.000000,atrim=0:4.000000[aoutmix]"), "the program audio is padded to the visible duration")
+}
+
+@(test)
+test_plan_has_audio_only_when_there_is_sound :: proc(t: ^testing.T) {	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Absent)
+	track := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(track, 0, 0, 2, 1)
+	_ = model.track_add_clip(track, 1, 0, 2, 1)
+
+	plan, ok := plan_build(&timeline)
+	defer plan_destroy(&plan)
+	testing.expect(t, ok, "the plan builds")
+	testing.expect(t, plan_has_audio(&plan, timeline.sources[:]), "a present program source has audio")
+
+	// Drop the audible segment: only the muted source remains.
+	_ = model.track_delete(track, 0)
+	plan_destroy(&plan)
+	plan, ok = plan_build(&timeline)
+	testing.expect(t, ok, "the plan rebuilds")
+	testing.expect(t, !plan_has_audio(&plan, timeline.sources[:]), "silent sources without tracks have no audio")
+
+	music := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(music, 1, 0, 1, 1)
+	plan_destroy(&plan)
+	plan, ok = plan_build(&timeline)
+	testing.expect(t, ok, "the plan rebuilds with a track")
+	testing.expect(t, plan_has_audio(&plan, timeline.sources[:]), "an audio-track clip has audio")
+}
+
+@(test)
 test_zoom_crop_rect_is_even_and_inside_the_frame :: proc(t: ^testing.T) {
 	identity := zoom_crop_rect(scene.Zoom_View{scale = 1, viewport = {width = 1, height = 1}}, 1920, 1080)
 	testing.expect_value(t, identity, [4]int{})
@@ -903,4 +982,80 @@ test_filter_graph_zoom_consumes_the_composed_layers :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(graph, "concat=n=1:v=1:a=1[vprog][aout]"), "the overlay chain starts at vprog")
 	testing.expect(t, strings.contains(graph, "[l0]overlay=eof_action=pass:enable='between(t,0.000000,2.000000)'[vcomp]"), "the last overlay emits the composed picture")
 	testing.expect(t, strings.contains(graph, ";[vcomp]split="), "zoom runs after the layers are composed")
+}
+
+@(test)
+test_audio_mix_base_skips_the_layer_inputs :: proc(t: ^testing.T) {
+	timeline: model.Timeline
+	defer model.timeline_clear(&timeline)
+	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_source(&timeline, "b.mp4", 10, 1920, 1080, 30, .Present)
+	base := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(base, 0, 0, 2, 1)
+	upper := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
+	_ = model.track_add_clip(upper, 1, 0, 2, 1)
+	music := add_audio_track(t, &timeline, 1, false)
+	_ = model.track_add_clip(music, 0, 0, 1, 1)
+
+	graph := test_graph(t, &timeline)
+	defer delete(graph)
+
+	testing.expect(t, strings.contains(graph, ";[2:a]atrim=start=0.000000"), "the audio clip reads the input after the segment and the layer")
+}
+
+@(test)
+test_audio_feed_keeps_split_sample_frames :: proc(t: ^testing.T) {
+	feed: Audio_Feed
+	merged: [AUDIO_PCM_BYTES_PER_FRAME]u8
+	first := []u8{1, 2, 3, 4, 5, 6}
+	spans, count := audio_feed_chunk(&feed, first, merged[:])
+	testing.expect_value(t, count, 1)
+	testing.expect_value(t, len(spans[0].pcm), AUDIO_PCM_BYTES_PER_FRAME)
+	testing.expect_value(t, spans[0].pts, i64(0))
+	testing.expect_value(t, spans[0].dur, audio_pts(1))
+
+	second := []u8{7, 8}
+	spans, count = audio_feed_chunk(&feed, second, merged[:])
+	testing.expect_value(t, count, 1)
+	testing.expect_value(t, len(spans[0].pcm), AUDIO_PCM_BYTES_PER_FRAME)
+	testing.expect_value(t, spans[0].pcm[0], u8(5))
+	testing.expect_value(t, spans[0].pcm[1], u8(6))
+	testing.expect_value(t, spans[0].pcm[2], u8(7))
+	testing.expect_value(t, spans[0].pts, audio_pts(1))
+	testing.expect_value(t, spans[0].dur, audio_pts(2) - audio_pts(1))
+}
+
+@(test)
+test_audio_feed_pts_is_cumulative_and_monotonic :: proc(t: ^testing.T) {
+	feed: Audio_Feed
+	merged: [AUDIO_PCM_BYTES_PER_FRAME]u8
+	chunk: [400]u8
+	last_end: i64
+	total: i64
+	for _ in 0 ..< 100 {
+		spans, count := audio_feed_chunk(&feed, chunk[:], merged[:])
+		for span in spans[:count] {
+			testing.expect_value(t, span.pts, last_end)
+			last_end += span.dur
+			total += i64(len(span.pcm)) / AUDIO_PCM_BYTES_PER_FRAME
+		}
+	}
+	testing.expect_value(t, feed.frames, total)
+	testing.expect_value(t, last_end, audio_pts(total))
+}
+
+@(test)
+test_audio_feed_flushes_a_padded_tail :: proc(t: ^testing.T) {
+	feed: Audio_Feed
+	merged: [AUDIO_PCM_BYTES_PER_FRAME]u8
+	chunk := []u8{1, 2, 3}
+	_, count := audio_feed_chunk(&feed, chunk, merged[:])
+	testing.expect_value(t, count, 0)
+	span, ok := audio_feed_flush(&feed)
+	testing.expect(t, ok, "the tail is padded")
+	testing.expect_value(t, span.pcm[0], u8(1))
+	testing.expect_value(t, span.pcm[3], u8(0))
+	testing.expect_value(t, feed.carry_len, 0)
+	_, ok = audio_feed_flush(&feed)
+	testing.expect(t, !ok, "a flushed feed has no tail")
 }

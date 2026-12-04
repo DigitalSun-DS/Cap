@@ -128,7 +128,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "composite-pool", preferred = true, timeout = "60", gates = "layers>=2;valid>=2;reads_after>=4;key_swaps>=2;distinct>=2;zoom_scale>=1.5;zoom_travel>=0.1;readers=0", bench_runner = .App},
 	{name = "render-core", preferred = true, timeout = "60", gates = "layers>=2;invalid_layers=0;passes>=6;draws>=4;fills>=1;crops>=1;pool_reuses>=1;render_core_layers_pct=0.35;render_core_zoom_pct=0.35;render_core_fill_pct=0.35"},
-	{name = "export-gpu", preferred = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;out_luma>=0.02;cancel_clean>=1"},
+	{name = "export-gpu", preferred = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;out_luma>=0.02;audio_db>=-40;audio_s>=1.9;cancel_clean>=1;live_cancel_clean>=1"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},

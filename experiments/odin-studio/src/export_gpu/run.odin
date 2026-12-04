@@ -2,6 +2,7 @@ package export_gpu
 
 import "core:fmt"
 import "core:os"
+import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
 
@@ -21,10 +22,11 @@ Options :: struct {
 }
 
 Result :: struct {
-	frames: int,
-	bytes:  i64,
-	width:  u32,
-	height: u32,
+	frames:       int,
+	bytes:        i64,
+	width:        u32,
+	height:       u32,
+	audio_frames: i64,
 }
 
 DEFAULT_BITRATE :: u32(8_000_000)
@@ -83,6 +85,18 @@ run :: proc(
 		return {}, false, fmt.aprintf("the program source has no path")
 	}
 
+	plan, plan_ok := export.plan_build(timeline)
+	defer export.plan_destroy(&plan)
+	if !plan_ok {
+		return {}, false, fmt.aprintf("the timeline has no exportable plan")
+	}
+	resolved, resolve_ok, resolve_err := export.plan_resolve_sources(&plan, timeline.sources[:])
+	if !resolve_ok {
+		return {}, false, resolve_err
+	}
+	defer delete(resolved)
+	has_audio := export.plan_has_audio(&plan, resolved[:])
+
 	preference := options.preference
 	if preference == .Auto {
 		preference = .Discrete
@@ -121,7 +135,7 @@ run :: proc(
 	defer delete(readers)
 	defer destroy_readers(readers)
 
-	program_info, reader_ok, reader_err := ensure_reader(readers, timeline.sources[:], program_source_index)
+	program_info, reader_ok, reader_err := ensure_reader(readers, resolved, program_source_index)
 	if !reader_ok {
 		return {}, false, reader_err
 	}
@@ -193,7 +207,7 @@ run :: proc(
 		fps_n,
 		fps_d,
 		bitrate,
-		false,
+		has_audio,
 	)
 	if !writer_ok {
 		return {}, false, fmt.aprintf("%s", writer_err)
@@ -215,6 +229,26 @@ run :: proc(
 	}
 	defer mf.nv12_target_destroy(&target)
 
+	audio: export.Audio_PCM
+	feed: Audio_Feed
+	if has_audio {
+		if export.control_cancelled(control) {
+			return {}, false, fmt.aprintf("export cancelled")
+		}
+		audio_ok: bool
+		audio_err: string
+		audio, audio_ok, audio_err = export.audio_pcm_open(&plan, resolved[:], staging)
+		if !audio_ok {
+			return {}, false, audio_err
+		}
+	}
+	defer if has_audio {
+		if !feed.done {
+			export.audio_pcm_kill(&audio)
+		}
+		export.audio_pcm_close(&audio)
+	}
+
 	layer_slots: [scene.MAX_LAYERS]Layer_Slot
 	defer destroy_layers(device, &layer_slots)
 	render_sources: [scene.MAX_LAYERS]render.Source
@@ -229,7 +263,7 @@ run :: proc(
 		for layer_index in 0 ..< frame.count {
 			layer := frame.layers[layer_index]
 			source := timeline.sources[layer.source]
-			info, has_reader, layer_reader_err := ensure_reader(readers, timeline.sources[:], layer.source)
+			info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)
 			if !has_reader {
 				return {}, false, layer_reader_err
 			}
@@ -292,7 +326,17 @@ run :: proc(
 			return {}, false, fmt.aprintf("the hardware encoder rejected frame %d", index)
 		}
 		render_gpu.release(device, rendered)
+		if has_audio && !pump_audio(&writer, &audio, &feed) {
+			return {}, false, fmt.aprintf("the hardware encoder rejected the audio mix")
+		}
 		export.control_set_progress(control, f64(index+1)/f64(count))
+	}
+
+	if has_audio {
+		drained, drain_err := drain_audio(&writer, &audio, &feed, control)
+		if !drained {
+			return {}, false, drain_err
+		}
 	}
 
 	if finalize_ok, finalize_err := mf.writer_finalize(&writer); !finalize_ok {
@@ -310,10 +354,105 @@ run :: proc(
 	result.frames = count
 	result.width = u32(width)
 	result.height = u32(height)
+	result.audio_frames = feed.frames
 	if size := os.file_size_from_path(output); size > 0 {
 		result.bytes = size
 	}
 	return result, true, ""
+}
+
+// The host keeps the feed's completion flag beside the pure splitter, which
+// owns the carry and the PTS math (src/export/audio_feed.odin).
+Audio_Feed :: struct {
+	using split: export.Audio_Feed,
+	done:        bool,
+}
+
+write_audio_spans :: proc(writer: ^mf.Writer, spans: []export.Audio_Span) -> bool {
+	for span in spans {
+		if !mf.writer_write_audio(writer, span.pcm, span.pts, span.dur) {
+			return false
+		}
+	}
+	return true
+}
+
+write_audio_chunk :: proc(writer: ^mf.Writer, feed: ^Audio_Feed, chunk: []u8) -> bool {
+	merged: [export.AUDIO_PCM_BYTES_PER_FRAME]u8
+	spans, count := export.audio_feed_chunk(&feed.split, chunk, merged[:])
+	return write_audio_spans(writer, spans[:count])
+}
+
+// Non-blocking per-frame pump: the child fills its pipe while frames render,
+// so the host drains what is ready instead of waiting on the mix.
+pump_audio :: proc(writer: ^mf.Writer, pcm: ^export.Audio_PCM, feed: ^Audio_Feed) -> bool {
+	buf: [16384]u8
+	for _ in 0 ..< 64 {
+		if feed.done {
+			return true
+		}
+		has_data, exited := export.audio_pcm_poll(pcm)
+		if has_data {
+			n, _ := export.audio_pcm_read(pcm, buf[:])
+			if !write_audio_chunk(writer, feed, buf[:n]) {
+				return false
+			}
+		}
+		if exited {
+			feed.done = true
+		} else if !has_data {
+			return true
+		}
+	}
+	return true
+}
+
+drain_audio :: proc(
+	writer: ^mf.Writer,
+	pcm: ^export.Audio_PCM,
+	feed: ^Audio_Feed,
+	control: ^export.Render_Control,
+) -> (
+	ok: bool,
+	err: string,
+) {
+	buf: [16384]u8
+	deadline := time.tick_now()
+	for !feed.done {
+		if export.control_cancelled(control) {
+			return false, fmt.aprintf("export cancelled")
+		}
+		has_data, exited := export.audio_pcm_poll(pcm)
+		if has_data {
+			n, _ := export.audio_pcm_read(pcm, buf[:])
+			if !write_audio_chunk(writer, feed, buf[:n]) {
+				return false, fmt.aprintf("the hardware encoder rejected the audio mix")
+			}
+		}
+		if exited {
+			feed.done = true
+			break
+		}
+		if !has_data {
+			if time.tick_since(deadline) > 60 * time.Second {
+				return false, fmt.aprintf("the audio mix did not finish")
+			}
+			time.sleep(1 * time.Millisecond)
+		}
+	}
+	if span, has_tail := export.audio_feed_flush(&feed.split); has_tail {
+		if !mf.writer_write_audio(writer, span.pcm, span.pts, span.dur) {
+			return false, fmt.aprintf("the hardware encoder rejected the last audio frame")
+		}
+	}
+	exited, code := export.audio_pcm_wait(pcm)
+	if !exited {
+		return false, fmt.aprintf("the audio mix did not exit")
+	}
+	if code != 0 {
+		return false, fmt.aprintf("the audio mix exited with code %d", code)
+	}
+	return true, ""
 }
 
 ensure_reader :: proc(

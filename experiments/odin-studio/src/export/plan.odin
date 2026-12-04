@@ -122,6 +122,24 @@ plan_pads_audio :: proc(plan: ^Render_Plan) -> bool {
 	return plan.total_duration > plan.segments[len(plan.segments) - 1].output_end + SPAN_EPSILON
 }
 
+// Whether a host should write an audio stream at all: real program audio or an
+// audio-track clip. A silent timeline stays video-only.
+plan_has_audio :: proc(plan: ^Render_Plan, sources: []model.Timeline_Source) -> bool {
+	if plan == nil {
+		return false
+	}
+	if plan_mixes_audio(plan) {
+		return true
+	}
+	for segment in plan.segments {
+		if segment.source >= 0 && segment.source < len(sources) &&
+		   sources[segment.source].audio_state == .Present {
+			return true
+		}
+	}
+	return false
+}
+
 // Projects every visible media track above the program track and drops the
 // ones a higher opaque layer fully covers: preview starts its draw at the
 // topmost opaque layer, so a covered layer can never be seen. Every media

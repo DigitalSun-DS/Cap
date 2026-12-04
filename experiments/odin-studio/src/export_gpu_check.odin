@@ -2,11 +2,14 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:thread"
+import "core:time"
 
 import "export"
 import "export_gpu"
 import "ffmpeg"
 import "harness"
+import "headless"
 import "mf"
 import "model"
 import "ppm"
@@ -51,10 +54,19 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	defer delete(cancel_output)
 	cancel_staging := fmt.aprintf("%s.partial.mp4", cancel_output)
 	defer delete(cancel_staging)
+	live_output := harness.test_path("export-gpu-live-cancel.mp4")
+	defer delete(live_output)
+	live_staging := fmt.aprintf("%s.partial.mp4", live_output)
+	defer delete(live_staging)
+	live_filter := fmt.aprintf("%s.audio.filter.txt", live_staging)
+	defer delete(live_filter)
 	_ = os.remove(output)
 	_ = os.remove(staging)
 	_ = os.remove(cancel_output)
 	_ = os.remove(cancel_staging)
+	_ = os.remove(live_output)
+	_ = os.remove(live_staging)
+	_ = os.remove(live_filter)
 
 	before := mf.user_count()
 	result, ran, run_err := export_gpu.run(&timeline, output, nil)
@@ -76,7 +88,28 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		delete(cancel_err)
 	}
 
+	// A cancel after the first frame cancels a running export with a live
+	// audio child, which the pre-cancelled control above never reaches.
+	live_control: export.Render_Control
+	cancel_thread := thread.create(cancel_after_first_frame)
+	if cancel_thread == nil {
+		harness.test_fail("could not start the live-cancel thread")
+	} else {
+		cancel_thread.data = &live_control
+		thread.start(cancel_thread)
+	}
+	_, live_ran, live_err := export_gpu.run(&timeline, live_output, &live_control)
+	if cancel_thread != nil {
+		thread.join(cancel_thread)
+		thread.destroy(cancel_thread)
+	}
+	if live_err != "" {
+		delete(live_err)
+	}
+	after_live_cancel := mf.user_count()
+
 	harness.test_metric("frames", f64(result.frames))
+	harness.test_metric("audio_frames", f64(result.audio_frames))
 	harness.test_metric("file_bytes", f64(result.bytes))
 	harness.test_metric("mf_users", f64(after_cancel - before))
 	_ = harness.test_require(after_normal == before, "the export host released its Media Foundation user")
@@ -90,6 +123,12 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("cancel_clean", cancel_clean ? 1 : 0)
 	_ = harness.test_require(!cancel_ran, "the cancelled export returned success")
 	_ = harness.test_require(cancel_clean, "the cancelled export left a file behind")
+
+	live_cancel_clean := !os.exists(live_output) && !os.exists(live_staging) && !os.exists(live_filter)
+	harness.test_metric("live_cancel_clean", live_cancel_clean ? 1 : 0)
+	_ = harness.test_require(!live_ran, "the live-cancelled export returned success")
+	_ = harness.test_require(live_cancel_clean, "the live-cancelled export left a file behind")
+	_ = harness.test_require(after_live_cancel == after_normal, "the live-cancelled export released its Media Foundation user")
 
 	measured_duration, rmse, out_luma, verified, verify_err := export_gpu_verify(
 		output,
@@ -105,12 +144,20 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 			delete(verify_err)
 		}
 	}
+	audio_db, audio_s, audio_ok := headless.audio_rms_db(output)
+	harness.test_metric("audio_db", audio_db)
+	harness.test_metric("audio_s", audio_s)
+	if !audio_ok {
+		harness.test_fail("the export has no decodable audio stream")
+	}
 	fmt.printf(
-		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f cancel_clean=%v bytes=%d\n",
+		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f audio_db=%.2f audio_s=%.2f cancel_clean=%v bytes=%d\n",
 		result.frames,
 		measured_duration,
 		rmse,
 		out_luma,
+		audio_db,
+		audio_s,
 		cancel_clean,
 		result.bytes,
 	)
@@ -118,8 +165,21 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
-export_gpu_verify :: proc(output, source_path: string, width: u32) -> (
-	duration: f64,
+// Cancels once the export has written its first frame, so the audio child is
+// already running when the cancel lands.
+cancel_after_first_frame :: proc(t: ^thread.Thread) {
+	control := cast(^export.Render_Control)t.data
+	deadline := time.tick_now()
+	for export.control_progress(control) <= 0 {
+		if time.tick_since(deadline) > 5 * time.Second {
+			break
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	export.control_cancel(control)
+}
+
+export_gpu_verify :: proc(output, source_path: string, width: u32) -> (	duration: f64,
 	rmse: f64,
 	out_luma: f64,
 	ok: bool,

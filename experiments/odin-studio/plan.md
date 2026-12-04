@@ -114,13 +114,16 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
-- **Next: item 4.5 Slice D2 (export audio).** Slice D1 is done: the GPU export
+- **Next: item 4.5 Slice D3 (separate export process and app wiring).**
+  Slices D1 and D2 are done: the GPU export
   host (`src/export_gpu`) pins the discrete adapter, requires a hardware H.264
   encoder, steps frames deterministically, renders layers through the render
-  core, converts to NV12 and encodes with the SinkWriter library
+  core, converts to NV12, muxes the FFmpeg audio mix as AAC and encodes with the
+  SinkWriter library
   (`src/mf/writer.odin`) into a staged MP4 with cancel and progress; the
-  windowless `export-gpu` row gates frames, duration, content luma, rmse and
-  cancel cleanup. Audio mux, the separate export process/app wiring and the
+  windowless `export-gpu` row gates frames, duration, content luma, rmse, audio
+  level and
+  cancel cleanup. The separate export process/app wiring and the
   preview/export parity row remain. Slice C is done: preview renders
   the composed picture through `render.build`/`render_gpu` and presents one
   BUI quad, the per-layer draw/zoom path and `composite.draw_plan` are gone,
@@ -1095,10 +1098,10 @@ stay until Slice E replaces them. `scene.zoom_at`/`zoom_source_rect`, the audio
 mix (`audio_graph`), and export orchestration (staging, cancel, progress, rename)
 survive.
 
-Next session starts at **Slice D2 (audio)**. Slice D1 landed the GPU export
-host and its row; Slice C kept the `player*` rows green through the preview
-migration; Slice B's tier-0 graph tests and offscreen goldens gate the same plan
-the export host runs.
+Next session starts at **Slice D3 (separate process and app wiring)**. Slice D2
+landed export audio; Slice D1 landed the GPU export host and its row; Slice C
+kept the `player*` rows green through the preview migration; Slice B's tier-0
+graph tests and offscreen goldens gate the same plan the export host runs.
 
 Slices:
 
@@ -1214,8 +1217,23 @@ Slices:
     rows PASS, and the `scrub` and `export,export-cut` benches compare green.
     Review fixes: full-resolution verification, owned error strings, visible
     duration, exact PTS/fps, the cancel-clean case and the dependency mapping.
-  - **D2 audio mux.** Mixed PCM from the FFmpeg audio chain feeds AAC in the
-    SinkWriter; add the audio gate.
+  - **D2 — audio mux (done).** `src/export/audio_pcm.odin` renders the
+    audio-only half of the export graph (`write_audio_graph`, the same
+    program/track mix as the CPU path) and pipes 48 kHz stereo s16le PCM from
+    FFmpeg; `src/export/audio_feed.odin` splits arbitrary pipe chunks into whole
+    sample frames (a carry keeps split frames, the last frame is padded) and
+    stamps PTS from the cumulative sample count, so it cannot drift. The GPU
+    host feeds the SinkWriter's AAC stream, drains at the end, and kills the
+    child on cancel or failure; a silent timeline writes no audio stream. The
+    `export-gpu` row gates `audio_db>=-40`, `audio_s>=1.9` and
+    `live_cancel_clean>=1`, and reports `audio_frames`: measured
+    `audio_db=-24.12`, `audio_frames=96000`, `audio_s=2.005`,
+    `live_cancel_clean=1` (the CPU `export` row measures -24.101 dB on the same
+    fixture). The live-cancel control cancels after the first frame, so the
+    kill/close path runs with a live audio child. Validation: `odin test
+    src/export` 55/55, `check.ps1 -Tier 0` PASS (866 tests, both vet lanes), the
+    8 affected rows PASS, and the `export,export-cut` bench compares green
+    (content metrics unchanged, wall -3.2%/-9.1%).
   - **D3 separate process and app wiring.** Spawn the dGPU-pinned host from the
     export job (it cannot share the preview process's device) and drive
     progress/cancel over the existing control.
