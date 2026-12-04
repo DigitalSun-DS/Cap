@@ -7,51 +7,9 @@ import "editor_document"
 import "editor_state"
 import "model"
 
-editor_zoom_selected_region :: proc() -> (model.Zoom_Region, bool) {
-	index := editor.zoom_selected
-	if index < 0 || index >= len(editor.timeline.zoom_regions) {
-		return {}, false
-	}
-	return editor.timeline.zoom_regions[index], true
-}
-
 editor_zoom_changed :: proc() {
 	player_zoom_changed()
 	editor_invalidate_timeline()
-}
-
-editor_refresh_zoom_controls :: proc() {
-	selected := -1
-	amount := 0.0
-	instant := false
-	if region, ok := editor_zoom_selected_region(); ok {
-		selected = editor.zoom_selected
-		amount = region.amount
-		instant = region.instant
-	}
-	if editor.zoom_label_valid &&
-	   editor.zoom_label_selected == selected &&
-	   editor.zoom_label_amount == amount &&
-	   editor.zoom_label_instant == instant {
-		return
-	}
-	if editor.zoom_amount_button != nil {
-		buf: [32]u8
-		if selected >= 0 {
-			label := fmt.bprintf(buf[:len(buf) - 1], "Zoom %.1f×", amount)
-			buf[len(label)] = 0
-			bui.set_str(editor.zoom_amount_button, "text", cstring(&buf[0]))
-		} else {
-			bui.set_str(editor.zoom_amount_button, "text", "Zoom —")
-		}
-	}
-	if editor.zoom_instant_button != nil {
-		bui.set_str(editor.zoom_instant_button, "text", instant ? "Instant" : "Glide")
-	}
-	editor.zoom_label_valid = editor.zoom_amount_button != nil || editor.zoom_instant_button != nil
-	editor.zoom_label_selected = selected
-	editor.zoom_label_amount = amount
-	editor.zoom_label_instant = instant
 }
 
 editor_add_zoom :: proc() {
@@ -65,7 +23,7 @@ editor_add_zoom :: proc() {
 	}
 	editor_record_edit()
 	editor_zoom_changed()
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 }
 
 editor_remove_zoom :: proc() {
@@ -79,35 +37,7 @@ editor_remove_zoom :: proc() {
 	}
 	editor_record_edit()
 	editor_zoom_changed()
-	editor_refresh_zoom_controls()
-}
-
-editor_cycle_zoom_amount :: proc() {
-	editor_cancel_drag()
-	res := editor_document.cycle_zoom_amount(&editor.document, editor_document_ports())
-	if res.message != "" {
-		set_status(res.message)
-	}
-	if !res.changed {
-		return
-	}
-	editor_record_edit()
-	editor_zoom_changed()
-	editor_refresh_zoom_controls()
-}
-
-editor_toggle_zoom_instant :: proc() {
-	editor_cancel_drag()
-	res := editor_document.toggle_zoom_instant(&editor.document, editor_document_ports())
-	if res.message != "" {
-		set_status(res.message)
-	}
-	if !res.changed {
-		return
-	}
-	editor_record_edit()
-	editor_zoom_changed()
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 }
 
 editor_begin_zoom :: proc(index, edge: int, time: f64) {
@@ -127,7 +57,7 @@ editor_begin_zoom :: proc(index, edge: int, time: f64) {
 	)
 	editor.drag_mode = .Zoom
 	editor_push_undo()
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 	editor_invalidate_timeline()
 }
 
@@ -168,12 +98,12 @@ editor_end_zoom :: proc() {
 	case .Commit:
 		editor_commit_edit()
 		editor_zoom_changed()
-		editor_refresh_zoom_controls()
+		editor_refresh_attributes()
 		set_status("Zoom region %.1f–%.1f s", result.start, result.end)
 	case .Click:
 		editor_document.drop_undo(&editor.document)
 		editor.zoom_selected = result.index
-		editor_refresh_zoom_controls()
+		editor_refresh_attributes()
 	case .None:
 	}
 	editor_invalidate_timeline()

@@ -15,11 +15,13 @@ import "app_actions"
 import "capture_options"
 import "cli"
 import "editor_state"
+import "effect"
 import "export"
 import "export_gpu"
 import "ffmpeg"
 import "harness"
 import "mf"
+import "model"
 import "options"
 import "project_io"
 import "recorder"
@@ -118,6 +120,24 @@ dropdown :: proc(text: cstring, items: []cstring, index: int) -> ^bui.BKNode {
 	bui.set_str(n, "label", text)
 	bui.set_items(n, items)
 	bui.set_num(n, "value", f64(index))
+	return n
+}
+
+slider :: proc(text: cstring, min, max, value: f64) -> ^bui.BKNode {
+	n := bui.node("slider")
+	bui.set_str(n, "label", text)
+	bui.set_num(n, "min", min)
+	bui.set_num(n, "max", max)
+	bui.set_num(n, "value", value)
+	return n
+}
+
+number_field :: proc(text: cstring, min, max, value: f64) -> ^bui.BKNode {
+	n := bui.node("number")
+	bui.set_str(n, "label", text)
+	bui.set_num(n, "min", min)
+	bui.set_num(n, "max", max)
+	bui.set_num(n, "value", value)
 	return n
 }
 
@@ -387,25 +407,6 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.speed_dropdown, "weight", 0)
 	bui.add(controls, editor.speed_dropdown)
 
-	bui.add(controls, toolbar_separator())
-
-	editor.zoom_add_button = icon_button(.Plus, "Add zoom at playhead")
-	bui.add(controls, editor.zoom_add_button)
-
-	editor.zoom_amount_button = button("Zoom —")
-	bui.set_str(editor.zoom_amount_button, "description", "Cycle zoom amount")
-	bui.set_num(editor.zoom_amount_button, "weight", 0)
-	bui.BK_geom_set(editor.zoom_amount_button, "reqwidth", f64(ZOOM_AMOUNT_WIDTH))
-	bui.add(controls, editor.zoom_amount_button)
-
-	editor.zoom_instant_button = button("Glide")
-	bui.set_num(editor.zoom_instant_button, "weight", 0)
-	bui.BK_geom_set(editor.zoom_instant_button, "reqwidth", f64(ZOOM_INSTANT_WIDTH))
-	bui.add(controls, editor.zoom_instant_button)
-
-	editor.zoom_remove_button = icon_button(.X, "Remove selected zoom")
-	bui.add(controls, editor.zoom_remove_button)
-
 	bui.add(controls, toolbar_spacer())
 
 	bui.add(body, controls)
@@ -419,6 +420,99 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(hint, "font_scale", 0.8)
 	bui.set_num(hint, "text_color", 0xFF888888)
 	bui.add(body, hint)
+	return p
+}
+
+build_attributes :: proc() -> ^bui.BKNode {
+	p, body := panel("Attributes")
+	if body == nil {
+		return p
+	}
+
+	scroll := bui.node("scroll")
+	bui.set_num(scroll, "weight", 1)
+	bui.add(body, scroll)
+
+	column := bui.node("column")
+	bui.set_num(column, "spacing", 6)
+	bui.add(scroll, column)
+
+	editor.attributes.target_label = label("Nothing selected")
+	bui.add(column, editor.attributes.target_label)
+
+	editor.attributes.empty_label = label("Select a zoom region or a clip with an effect")
+	bui.set_num(editor.attributes.empty_label, "font_scale", 0.8)
+	bui.add(column, editor.attributes.empty_label)
+
+	zoom := bui.node("column")
+	bui.set_num(zoom, "spacing", 4)
+	editor.attributes.zoom_section = zoom
+	bui.add(column, zoom)
+
+	bui.add(zoom, label("Zoom region"))
+	editor.attributes.zoom_amount = slider(
+		"Amount",
+		model.MIN_ZOOM_AMOUNT,
+		model.MAX_ZOOM_AMOUNT,
+		model.DEFAULT_ZOOM_AMOUNT,
+	)
+	bui.add(zoom, editor.attributes.zoom_amount)
+	editor.attributes.zoom_instant = toggle("Glide", true)
+	bui.add(zoom, editor.attributes.zoom_instant)
+
+	span_row := bui.node("row")
+	bui.set_num(span_row, "spacing", 4)
+	editor.attributes.zoom_start = number_field("Start", 0, 0, 0)
+	bui.set_num(editor.attributes.zoom_start, "weight", 1)
+	bui.add(span_row, editor.attributes.zoom_start)
+	editor.attributes.zoom_end = number_field("End", 0, 0, 0)
+	bui.set_num(editor.attributes.zoom_end, "weight", 1)
+	bui.add(span_row, editor.attributes.zoom_end)
+	bui.add(zoom, span_row)
+
+	editor.attributes.zoom_remove = button("Remove zoom")
+	bui.add(zoom, editor.attributes.zoom_remove)
+
+	clip := bui.node("column")
+	bui.set_num(clip, "spacing", 4)
+	editor.attributes.clip_section = clip
+	bui.add(column, clip)
+
+	bui.add(clip, label("Grade"))
+	editor.attributes.exposure = slider(
+		"Exposure",
+		-f64(effect.GRADE_EXPOSURE_LIMIT),
+		f64(effect.GRADE_EXPOSURE_LIMIT),
+		0,
+	)
+	bui.add(clip, editor.attributes.exposure)
+	editor.attributes.contrast = slider(
+		"Contrast",
+		0,
+		f64(effect.GRADE_CONTRAST_LIMIT),
+		f64(effect.DEFAULT_GRADE.contrast),
+	)
+	bui.add(clip, editor.attributes.contrast)
+	editor.attributes.saturation = slider(
+		"Saturation",
+		0,
+		f64(effect.GRADE_SATURATION_LIMIT),
+		f64(effect.DEFAULT_GRADE.saturation),
+	)
+	bui.add(clip, editor.attributes.saturation)
+
+	effect_row := bui.node("row")
+	bui.set_num(effect_row, "spacing", 4)
+	editor.attributes.effect_add = button("Add grade")
+	bui.add(effect_row, editor.attributes.effect_add)
+	editor.attributes.effect_remove = button("Remove effect")
+	bui.add(effect_row, editor.attributes.effect_remove)
+	bui.add(clip, effect_row)
+
+	bui.add(column, bui.node("separator"))
+	editor.attributes.zoom_add = button("Add zoom at playhead")
+	bui.add(column, editor.attributes.zoom_add)
+
 	return p
 }
 
@@ -438,9 +532,6 @@ build_ui :: proc() -> ^bui.BKNode {
 
 	editor.save_button = icon_button(.Save, "Save project")
 	bui.add(header, editor.save_button)
-
-	editor.save_cap_button = icon_button(.Copy, "Save Cap project")
-	bui.add(header, editor.save_cap_button)
 
 	editor.export_button = icon_button(.Upload, "Export")
 	bui.add(header, editor.export_button)
@@ -487,6 +578,11 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.add(right, editor_build_grip())
 	bui.add(right, build_editor())
 	bui.add(body, right)
+
+	attributes := build_attributes()
+	bui.BK_geom_set(attributes, "reqwidth", 260)
+	bui.set_num(attributes, "weight", 0)
+	bui.add(body, attributes)
 	bui.add(root, body)
 
 	footer := bui.node("row")
@@ -807,7 +903,7 @@ open_recording :: proc() {
 }
 
 open_project :: proc() {
-	filters := [3]cstring{"Cap project\tproject-config.json;recording-meta.json", "Odin project\t*.capodin.json", "All files\t*"}
+	filters := [2]cstring{"Odin project\t*.capodin.json", "All files\t*"}
 	if path, ok := ask_path("Open project", 0, filters[:]); ok {
 		defer delete(path)
 		if !confirm_discard() {
@@ -832,13 +928,6 @@ save_project :: proc() {
 		suffixed := project_io.ensure_project_path(path)
 		defer delete(suffixed)
 		_ = editor_save_project(suffixed)
-	}
-}
-
-save_cap_project :: proc() {
-	if path, ok := ask_path("Save Cap project", 2, nil); ok {
-		defer delete(path)
-		_ = editor_save_cap(path)
 	}
 }
 
@@ -1076,6 +1165,8 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		}
 	} else if node == editor.speed_dropdown {
 		editor_set_speed(int(value))
+	} else if editor_attributes_change(node, value) {
+		return
 	}
 }
 
@@ -1119,20 +1210,12 @@ on_click :: proc(node: ^bui.BKNode) {
 		editor_add_track(.Audio)
 	} else if node == editor.remove_track_button {
 		editor_remove_track(editor.selected_track)
-	} else if node == editor.zoom_add_button {
-		editor_add_zoom()
-	} else if node == editor.zoom_amount_button {
-		editor_cycle_zoom_amount()
-	} else if node == editor.zoom_instant_button {
-		editor_toggle_zoom_instant()
-	} else if node == editor.zoom_remove_button {
-		editor_remove_zoom()
+	} else if editor_attributes_click(node) {
+		return
 	} else if node == editor.open_project_button {
 		open_project()
 	} else if node == editor.save_button {
 		save_project()
-	} else if node == editor.save_cap_button {
-		save_cap_project()
 	} else if node == editor.export_button {
 		export_timeline()
 	} else if node == editor.render_frame_button {

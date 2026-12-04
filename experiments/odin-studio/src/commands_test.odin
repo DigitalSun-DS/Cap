@@ -5,6 +5,7 @@ import "core:strings"
 import "core:time"
 
 import "bui"
+import "editor_document"
 import "editor_state"
 import "harness"
 import "model"
@@ -180,14 +181,24 @@ commands_zoom :: proc() {
 		return
 	}
 
-	editor_cycle_zoom_amount()
+	res := editor_document.set_zoom_amount(
+		&editor.document,
+		model.DEFAULT_ZOOM_AMOUNT + 1,
+		editor_document_ports(),
+	)
+	if res.changed {
+		editor_zoom_changed()
+	}
 	harness.test_metric("zoom_amount", editor.timeline.zoom_regions[editor.zoom_selected].amount)
 	_ = harness.test_require(
 		editor.timeline.zoom_regions[editor.zoom_selected].amount > model.DEFAULT_ZOOM_AMOUNT,
-		"cycling raises the zoom amount",
+		"the amount edit raises the zoom amount",
 	)
 
-	editor_toggle_zoom_instant()
+	res = editor_document.set_zoom_instant(&editor.document, true, editor_document_ports())
+	if res.changed {
+		editor_zoom_changed()
+	}
 	harness.test_metric("zoom_instant", editor.timeline.zoom_regions[editor.zoom_selected].instant ? 1 : 0)
 	_ = harness.test_require(
 		editor.timeline.zoom_regions[editor.zoom_selected].instant,

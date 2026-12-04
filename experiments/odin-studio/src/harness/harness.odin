@@ -36,7 +36,6 @@ Test_Source :: enum u8 {
 	None,
 	File,
 	Compare_File,
-	Cap_Project,
 	File_Or_Project,
 	Cut_Project,
 	Tiny_Cut_Project,
@@ -344,10 +343,9 @@ TEST_SPECS := [?]Test_Spec {
 	{"app-actions", "", .Pure, .Package, "src/app_actions", "odin", "source picker, selection and capture status decisions", false, .None},
 	{"ffmpeg", "", .Pure, .Package, "src/ffmpeg", "odin", "tool paths and encoder arguments", false, .None},
 	{"export-unit", "", .Pure, .Package, "src/export", "odin", "filter graph, atempo, output duration, rate parsing", false, .None},
-	{"cap-project-unit", "", .Pure, .Package, "src/cap_project", "odin", "Cap import/write, path remap, non-destructive write", false, .None},
 	{"settings", "", .Pure, .Package, "src/settings", "odin", "settings persistence", false, .None},
 	{"history", "", .Pure, .Package, "src/history", "odin", "undo/redo snapshots", false, .None},
-	{"project-io", "", .Pure, .Package, "src/project_io", "odin", "open kind, recording names, Cap folder targets and source metadata fill", false, .None},
+	{"project-io", "", .Pure, .Package, "src/project_io", "odin", "recording names, project paths and source metadata fill", false, .None},
 	{"jsonfile", "", .Pure, .Package, "src/jsonfile", "odin", "atomic JSON write and temp cleanup", false, .None},
 	{"harness", "", .Pure, .Package, "src/harness", "odin", "test result JSON and metric gates", false, .None},
 	{"bench-report", "", .Pure, .Package, "src/bench_report", "odin", "benchmark metric direction, aggregation, comparison and baseline merge", false, .None},
@@ -377,8 +375,6 @@ TEST_SPECS := [?]Test_Spec {
 	{"media-ffmpeg", "", .Pure, .Package, "src/media_ffmpeg", "odin", "FFmpeg PPM source framing, reads and end of stream", false, .None},
 	{"project", "--project-test", .Software, .Headless, "", "video file", "project save/load against real media", true, .File},
 	{"multi-track", "", .Software, .Headless, "", "project with two media and two audio tracks", "two media and two audio tracks load, save and round-trip", true, .Multi_Track_Project},
-	{"cap-project", "--cap-project-test", .Software, .Headless, "", "Cap project dir", "read-only Cap project import", true, .Cap_Project},
-	{"cap-write", "--cap-write-test", .Software, .Headless, "", "video file", "Cap project writer round trip", true, .File},
 	{"export-zoom", "", .Hardware, .App, "", "project with two media and two audio tracks, cursor-follow zoom, GPU", "GPU export frames the multi-track zoom crop and audio like preview", true, .Multi_Track_Project},
 	{"thumbs", "--thumbs-test", .Software, .Headless, "", "video file", "filmstrip generation", true, .File},
 	{"edit", "--edit-test", .Software, .Headless, "", "video file", "trim, split, delete, undo and redo sequence", true, .File},
@@ -739,7 +735,7 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, cap_project, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
+	fmt.println("source: file, compare_file, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
@@ -766,8 +762,6 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "file"
 	case .Compare_File:
 		return "compare_file"
-	case .Cap_Project:
-		return "cap_project"
 	case .File_Or_Project:
 		return "file_or_project"
 	case .Cut_Project:

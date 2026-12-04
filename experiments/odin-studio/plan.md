@@ -19,8 +19,8 @@ building a different editor and will diverge freely:
   follows the recorded cursor. The user edits the region and the amount; the
   anchor is derived from cursor data, never picked by hand.
 - **No Cap parity work.** No Cap writer track parity, no Cap project config
-  fidelity, no byte-matched presets, no `rust-parity.md` backlog. The Cap reader
-  stays frozen as a convenience for opening old recordings.
+  fidelity, no byte-matched presets, no `rust-parity.md` backlog. Cap project
+  import is gone; an old recording opens as an ordinary media file.
 - **Order of work:** multi-track editing and a Cap-like zoom first, then polish
   UI, capture and export. Big features wait for that polish pass.
 - **Performance is a product feature.** Scrubbing and preview rendering stay
@@ -114,6 +114,10 @@ Consequences:
   saves and round-trips a two-media/two-audio project. Preview composites the
   visible upper media tracks through the bounded `src/composite` decoder pool;
   `player-multi` is its windowed acceptance row.
+- Cleanup pass: Cap project import/export is removed (an old recording opens
+  as a media file); the right-hand attributes dock owns zoom and clip-effect
+  parameters instead of the zoom toolbar buttons; a zoom glide releases inside
+  its region and is identity at the endpoint.
 - **Next: item 4.5 Slice F2 (F1 landed the effect library and one shader
   effect; transitions and camera remain).**
   Slices D1–D4 are done: the GPU export
@@ -189,7 +193,7 @@ path and caveats are in
 ### Verified
 
 `--smoke`, `--decode-test`, `--decode-compare`, `--scrub-benchmark`,
-`--project-test`, `--cap-project-test`, `--cap-write-test`, `--thumbs-test`,
+`--project-test`, `--thumbs-test`,
 `--audio-test`, `--av-sync-test`, `--player-test`, `--player-seek-test`,
 `--rate-test`, `--record-test`, `--ui-test`, `--lifecycle-test`, the tier-1
 rows, `render`, the `player-multi` two-media-track composite, `shot-zoom` (the
@@ -230,7 +234,6 @@ scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
   environment errors; there is no software preview fallback.
 - The Odin `os2` process API leaks one `CreateProcessW` thread handle per child;
   the `lifecycle` row gates application-owned resources, not total handles.
-- Cap project import is frozen at display video plus embedded/mic/system audio.
 
 ## Roadmap
 
@@ -554,7 +557,7 @@ showed a windowed row passing over a frozen layer.
 - Validation: `odin test src/editor_document` 9/9; `odin test src/history` 12/12;
   `odin test tools/test-all -all-packages` 805/805; `check.ps1 -Tier 0` PASS
   (both vet lanes); `odin check src -vet` and `-define:SUITE=true` PASS;
-  `check.ps1 -Only "render,commands,ui,export-ui,lifecycle,shot,cap-write,player-zoom"`
+  `check.ps1 -Only "render,commands,ui,export-ui,lifecycle,shot,player-zoom"`
   PASS (`render` deltas all 0, so the layout goldens are unchanged; `player-zoom`
   skipped because the desktop was occluded, and the draw path is unchanged);
   `check.ps1 -Tier 1 -Headless` PASS (15 rows). `commands` metrics are unchanged:
@@ -587,7 +590,7 @@ showed a windowed row passing over a frozen layer.
   `timeline_copy` carries the state, so undo/redo keeps it. The dead
   `scene.Segment.has_audio` is gone. `export.source_needs_probe` owns the
   re-probe gate and is tier-0 tested. Tests: `model` 52/52, `project_io` 19/19,
-  `export` 30/30, `scene` 39/39, `cap_project` 10/10, aggregate 778/778;
+  `export` 30/30, `scene` 39/39, aggregate 778/778;
   `check.ps1 -Tier 0` and `-Tier 1 -Headless` PASS (15 rows); windowless
   `commands,render,ui,export-ui,lifecycle,shot` PASS; the `export,export-cut`
   bench is unchanged (`rmse_src=0.006`, `audio_db=-24.10`, wall −6.6%/−16.9%).
@@ -694,7 +697,7 @@ rerun both on an active desktop.
   17/17 and `src/recorder/session_engine` 19/19; `odin test tools/test-all
   -all-packages` 695/695; `check.ps1 -Tier 0` PASS (both vet lanes);
   `check.ps1 -Tier 1 -Headless` PASS (12 rows, including `multi-track`,
-  `project` and `record-engine`); `commands`, `cap-write`, `lifecycle`,
+  `project` and `record-engine`); `commands`, `lifecycle`,
   `export-ui`, `edit` and `mux` PASS; the `shot,record-engine` default bench
   compares green (shot drag median 47.0 ms, p95 86.5 ms, 59–60 of 60 accepted;
   record-engine unchanged). `record` was not run because the desktop was
@@ -954,7 +957,7 @@ them on an active desktop.
   two runs (was 0.78 s); the no-zoom rows are unchanged.
 - Review fix: activity comes from the emitted crop (`crop[2] > 0`), not a raw
   scale threshold, so only the region is chunked; the scan walks the region
-  spans plus the glide tail instead of every output frame; one-frame runs that
+  spans instead of every output frame; one-frame runs that
   carry a crop take a frame from the next run rather than being dropped; the
   layer-selection helper `scene.zoom_view_for` and preview's
   `scene.zoom_is_active` threshold are shared with the scrub overlay. Export
@@ -1486,15 +1489,7 @@ Remaining:
 - Package `cap-studio.exe` with the FFmpeg DLLs, licences and a short README.
 - Keep `docs/architecture.md`, `editor.md`, `capture.md` and `performance.md`
   current; reframe `docs/rust-parity.md` as reference notes.
-- Document the local-only scope and the frozen Cap import path.
-
-## Legacy: Cap project import
-
-`cap_project` remains for opening old recordings: display video, embedded audio
-and the separate mic/system tracks. It is frozen. Do not add fields,
-transitions, camera, cursor or zoom support to it, and do not let it shape the
-new model. **Save Cap…** and `--cap-write-test` may be removed once existing
-projects have a migration path into the v2 `.capodin.json` schema.
+- Document the local-only scope.
 
 ## Risks / open questions
 

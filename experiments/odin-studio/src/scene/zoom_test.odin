@@ -270,8 +270,10 @@ test_zoom_scale_springs_unless_instant :: proc(t: ^testing.T) {
 	expect_close(t, zoom_at(smooth, 1.0).scale, 1, "a glide opens unzoomed")
 	opening := zoom_at(smooth, 1.1)
 	testing.expect(t, opening.scale > 1 && opening.scale < 3, "the glide ramps toward the amount")
-	testing.expect(t, zoom_at(smooth, 1.9).scale > 2.9, "the glide settles inside")
-	testing.expect(t, zoom_at(smooth, 2.1).scale < 3, "the glide releases after the region")
+	testing.expect(t, zoom_at(smooth, 1.6).scale > 2.9, "the glide settles before its release")
+	testing.expect(t, zoom_at(smooth, 1.9).scale < 3, "the glide releases inside the region")
+	expect_close(t, zoom_at(smooth, 2.0).scale, 1, "the release completes at the region end")
+	expect_close(t, zoom_at(smooth, 2.0).viewport.width, 1, "the endpoint restores the full frame")
 	expect_close(t, zoom_at(smooth, 3.5).scale, 1, "the glide returns to identity")
 
 	instant := zoom_timeline_build(&timeline, frame.layers[0], model.Zoom_Region{start = 1, end = 2, amount = 3, instant = true})
@@ -279,6 +281,66 @@ test_zoom_scale_springs_unless_instant :: proc(t: ^testing.T) {
 	expect_close(t, zoom_at(instant, 1.0).scale, 3, "an instant region snaps in at its start")
 	expect_close(t, zoom_at(instant, 1.001).scale, 3, "an instant region stays snapped in")
 	expect_close(t, zoom_at(instant, 2.001).scale, 1, "an instant region snaps out")
+}
+
+@(test)
+test_zoom_long_region_reaches_the_amount :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 20, 1)
+	frame, _ := frame_at(&timeline, 0)
+	zoom := zoom_timeline_build(
+		&timeline,
+		frame.layers[0],
+		model.Zoom_Region{start = 1, end = 11, amount = 3},
+	)
+	defer zoom_timeline_destroy(&zoom)
+
+	testing.expect(t, zoom_at(zoom, 6).scale > 2.99, "a long region holds its amount in the middle")
+	testing.expect(t, zoom_at(zoom, 10.69).scale > 2.99, "the amount holds until the release window")
+	previous := zoom_at(zoom, 10.7).scale
+	for time in ([]f64{10.75, 10.8, 10.85, 10.9, 10.95, 10.99}) {
+		scale := zoom_at(zoom, time).scale
+		testing.expectf(t, scale <= previous + 1e-9, "the release is monotone at %v", time)
+		previous = scale
+	}
+	expect_close(t, zoom_at(zoom, 11).scale, 1, "the long region releases by its end")
+}
+
+@(test)
+test_zoom_short_region_stays_bounded :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	frame, _ := frame_at(&timeline, 0)
+	zoom := zoom_timeline_build(
+		&timeline,
+		frame.layers[0],
+		model.Zoom_Region{start = 1, end = 1.2, amount = 3},
+	)
+	defer zoom_timeline_destroy(&zoom)
+
+	for time in ([]f64{1.0, 1.05, 1.1, 1.15, 1.19, 1.2, 1.3}) {
+		scale := zoom_at(zoom, time).scale
+		testing.expectf(t, scale >= 1 && scale <= 3, "a short region stays in range at %v", time)
+	}
+	expect_close(t, zoom_at(zoom, 1.2).scale, 1, "a short region releases by its end")
+}
+
+@(test)
+test_zoom_centre_holds_after_the_end :: proc(t: ^testing.T) {
+	timeline, zoom := test_zoom_clusters_fixture(
+		model.Zoom_Region{start = 0.5, end = 3.5, amount = 2, instant = true},
+	)
+	defer model.timeline_clear(&timeline)
+	defer zoom_timeline_destroy(&zoom)
+
+	at_end := zoom_at(zoom, 3.5)
+	after := zoom_at(zoom, 4.5)
+	expect_close(t, after.centre.x, at_end.centre.x, "the centre holds horizontally after the end")
+	expect_close(t, after.centre.y, at_end.centre.y, "the centre holds vertically after the end")
 }
 
 @(test)
@@ -297,9 +359,11 @@ test_zoom_region_at_picks_the_active_region :: proc(t: ^testing.T) {
 	testing.expect(t, inside && index == 0, "the first region owns its span")
 	expect_close(t, region.amount, 2, "the active region carries its amount")
 	_, _, tail := zoom_region_at(&timeline, 2.5)
-	testing.expect(t, tail, "a glide keeps its region active through the tail")
+	testing.expect(t, !tail, "a region stops owning time at its end")
+	_, _, boundary := zoom_region_at(&timeline, 2.0)
+	testing.expect(t, boundary, "the endpoint itself is still covered")
 	_, _, gap := zoom_region_at(&timeline, 2.9)
-	testing.expect(t, !gap, "past the tail no region is active")
+	testing.expect(t, !gap, "past the end no region is active")
 	_, second_index, second := zoom_region_at(&timeline, 3.5)
 	testing.expect(t, second && second_index == 1, "the later region owns its own span")
 	_, _, snapped := zoom_region_at(&timeline, 4.1)

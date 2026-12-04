@@ -3,12 +3,30 @@ package editor_document
 import "core:fmt"
 
 import "../editor_core"
+import "../effect"
 import "../history"
 import "../model"
 
 SUITE_PATH :: "src/editor_document"
 
 NO_SELECTION :: -1
+
+Attribute_Target :: enum u8 {
+	None,
+	Zoom,
+	Clip_Effect,
+}
+
+Attribute_Key :: struct {
+	target: Attribute_Target,
+	item:   int,
+	param:  int,
+}
+
+Attribute_Edit :: struct {
+	open: bool,
+	key:  Attribute_Key,
+}
 
 Document :: struct {
 	timeline:       model.Timeline,
@@ -20,6 +38,7 @@ Document :: struct {
 	playhead:       f64,
 	zoom_selected:  int,
 	dirty:          bool,
+	attribute_edit: Attribute_Edit,
 	undo:           history.Stack,
 	redo:           history.Stack,
 	status:         [48]u8,
@@ -47,6 +66,7 @@ init :: proc(doc: ^Document) {
 	doc.playhead = 0
 	doc.zoom_selected = NO_SELECTION
 	doc.dirty = false
+	doc.attribute_edit = {}
 	doc.undo = history.stack_init()
 	doc.redo = history.stack_init()
 }
@@ -75,6 +95,7 @@ adopt_timeline :: proc(doc: ^Document, timeline: ^model.Timeline) -> editor_core
 	doc.active_source = load.active_source
 	doc.playhead = load.playhead
 	doc.zoom_selected = NO_SELECTION
+	doc.attribute_edit = {}
 	doc.undo = history.stack_init()
 	doc.redo = history.stack_init()
 	return load
@@ -90,6 +111,16 @@ duration :: proc(doc: ^Document) -> f64 {
 
 clip_count :: proc(doc: ^Document) -> int {
 	return model.timeline_clip_count(&doc.timeline)
+}
+
+attribute_target :: proc(doc: ^Document) -> Attribute_Target {
+	if index := doc.zoom_selected; index >= 0 && index < len(doc.timeline.zoom_regions) {
+		return .Zoom
+	}
+	if clip, ok := selected_clip(doc); ok && model.clip_effect_active(clip^) {
+		return .Clip_Effect
+	}
+	return .None
 }
 
 seek :: proc(doc: ^Document, output: f64) -> f64 {
@@ -114,11 +145,26 @@ clamp :: proc(doc: ^Document) {
 }
 
 push_undo :: proc(doc: ^Document) {
+	doc.attribute_edit = {}
 	history.push_undo(&doc.undo, &doc.timeline)
 }
 
 drop_undo :: proc(doc: ^Document) {
+	doc.attribute_edit = {}
 	history.stack_drop(&doc.undo)
+}
+
+attribute_begin :: proc(doc: ^Document, target: Attribute_Target, item, param: int) {
+	key := Attribute_Key{target = target, item = item, param = param}
+	if doc.attribute_edit.open && doc.attribute_edit.key == key {
+		return
+	}
+	push_undo(doc)
+	doc.attribute_edit = {open = true, key = key}
+}
+
+attribute_abort :: proc(doc: ^Document) {
+	drop_undo(doc)
 }
 
 commit_edit :: proc(doc: ^Document) -> Result {
@@ -265,34 +311,148 @@ remove_zoom :: proc(doc: ^Document, ports: Ports) -> Result {
 	return res
 }
 
-cycle_zoom_amount :: proc(doc: ^Document, ports: Ports) -> Result {
+set_zoom_amount :: proc(doc: ^Document, amount: f64, ports: Ports) -> Result {
 	region, ok := selected_region(doc)
 	if !ok {
 		return {message = "Select a zoom region first"}
 	}
-	push_undo(doc)
-	next := editor_core.zoom_amount_next(region.amount)
-	if !model.timeline_zoom_set_amount(&doc.timeline, doc.zoom_selected, next) {
-		drop_undo(doc)
+	if model.zoom_amount(amount) == region.amount {
 		return {}
 	}
+	attribute_begin(doc, .Zoom, doc.zoom_selected, 0)
+	if !model.timeline_zoom_set_amount(&doc.timeline, doc.zoom_selected, amount) {
+		attribute_abort(doc)
+		return {}
+	}
+	applied := doc.timeline.zoom_regions[doc.zoom_selected].amount
 	res := commit_changed(doc, ports)
-	res.message = format_message(doc, "Zoom amount %.1f×", next)
+	res.message = format_message(doc, "Zoom amount %.1f×", applied)
 	return res
 }
 
-toggle_zoom_instant :: proc(doc: ^Document, ports: Ports) -> Result {
+set_zoom_instant :: proc(doc: ^Document, instant: bool, ports: Ports) -> Result {
 	region, ok := selected_region(doc)
 	if !ok {
 		return {message = "Select a zoom region first"}
 	}
+	if region.instant == instant {
+		return {}
+	}
+	attribute_begin(doc, .Zoom, doc.zoom_selected, 1)
+	if !model.timeline_zoom_set_instant(&doc.timeline, doc.zoom_selected, instant) {
+		attribute_abort(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = instant ? "Zoom is instant" : "Zoom glides"
+	return res
+}
+
+set_zoom_start :: proc(doc: ^Document, start: f64, ports: Ports) -> Result {
+	region, ok := selected_region(doc)
+	if !ok {
+		return {message = "Select a zoom region first"}
+	}
+	if start == region.start {
+		return {}
+	}
+	attribute_begin(doc, .Zoom, doc.zoom_selected, 2)
+	moved, changed := model.timeline_zoom_set_span(&doc.timeline, doc.zoom_selected, start, region.end)
+	if !changed {
+		attribute_abort(doc)
+		return {}
+	}
+	doc.zoom_selected = moved
+	res := commit_changed(doc, ports)
+	res.message = "Zoom span updated"
+	return res
+}
+
+set_zoom_end :: proc(doc: ^Document, end: f64, ports: Ports) -> Result {
+	region, ok := selected_region(doc)
+	if !ok {
+		return {message = "Select a zoom region first"}
+	}
+	if end == region.end {
+		return {}
+	}
+	attribute_begin(doc, .Zoom, doc.zoom_selected, 3)
+	moved, changed := model.timeline_zoom_set_span(&doc.timeline, doc.zoom_selected, region.start, end)
+	if !changed {
+		attribute_abort(doc)
+		return {}
+	}
+	doc.zoom_selected = moved
+	res := commit_changed(doc, ports)
+	res.message = "Zoom span updated"
+	return res
+}
+
+add_clip_effect :: proc(doc: ^Document, ports: Ports) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok {
+		return {message = "Select a clip first"}
+	}
+	if model.clip_effect_active(clip^) {
+		return {message = "The clip already has an effect"}
+	}
+	pause(ports)
 	push_undo(doc)
-	if !model.timeline_zoom_set_instant(&doc.timeline, doc.zoom_selected, !region.instant) {
+	if !model.clip_effect_add(clip, .Grade) {
 		drop_undo(doc)
 		return {}
 	}
 	res := commit_changed(doc, ports)
-	res.message = region.instant ? "Zoom glides" : "Zoom is instant"
+	res.message = "Grade added"
+	return res
+}
+
+remove_clip_effect :: proc(doc: ^Document, ports: Ports) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok || !model.clip_effect_active(clip^) {
+		return {message = "The clip has no effect"}
+	}
+	pause(ports)
+	push_undo(doc)
+	if !model.clip_effect_remove(clip) {
+		drop_undo(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = "Grade removed"
+	return res
+}
+
+set_clip_effect_param :: proc(doc: ^Document, param: int, value: f32, ports: Ports) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok || !model.clip_effect_active(clip^) || param < 0 || param >= effect.MAX_PARAMS {
+		return {}
+	}
+	ref := clip.effect
+	ref.params[param] = value
+	resolved, resolves := effect.resolve(ref)
+	if !resolves || resolved.params == clip.effect.params {
+		return {}
+	}
+	attribute_begin(doc, .Clip_Effect, doc.selected, param)
+	if !model.clip_effect_set(clip, resolved) {
+		attribute_abort(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = "Effect updated"
 	return res
 }
 
@@ -467,6 +627,15 @@ selected_region :: proc(doc: ^Document) -> (model.Zoom_Region, bool) {
 		return {}, false
 	}
 	return doc.timeline.zoom_regions[index], true
+}
+
+@(private = "file")
+selected_clip :: proc(doc: ^Document) -> (^model.Timeline_Clip, bool) {
+	edit_track := track(doc)
+	if edit_track == nil || doc.selected < 0 || doc.selected >= len(edit_track.clips) {
+		return nil, false
+	}
+	return &edit_track.clips[doc.selected], true
 }
 
 @(private = "file")

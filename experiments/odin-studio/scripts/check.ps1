@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [string]$Fixture = "",
-    [string]$CapProject,
     [string]$OpenProject,
     [switch]$SkipBuild,
     [switch]$SkipBenchmarks,
@@ -116,7 +115,6 @@ $script:fixtureWasSet = $PSBoundParameters.ContainsKey("Fixture") -and $Fixture 
 $script:fixturePath = ""
 $script:compareFixturePath = ""
 $script:openProjectPath = ""
-$script:capProjectPath = ""
 
 function Stop-Check {
     param([string]$Message)
@@ -486,7 +484,6 @@ function Get-CheckPlan {
         [string]$Fixture,
         [bool]$FixtureWasSet,
         [string]$OpenProject,
-        [string]$CapProject,
         [switch]$Headless,
         [switch]$DebugBuild,
         [switch]$ReleaseBuild,
@@ -505,9 +502,6 @@ function Get-CheckPlan {
     }
     if ($OpenProject -ne "") {
         $arguments += @("--open-project", $OpenProject)
-    }
-    if ($CapProject -ne "") {
-        $arguments += @("--cap-project", $CapProject)
     }
     if ($Headless) { $arguments += "--headless" }
     if ($DebugBuild) { $arguments += "--debug" }
@@ -762,18 +756,7 @@ try {
     Stop-Check $_.Exception.Message
 }
 
-if ($CapProject -and $OpenProject) {
-    Stop-Check "use only one of -CapProject and -OpenProject"
-}
 $preflightErrors = @()
-if ($CapProject) {
-    $candidate = Resolve-UserPath $CapProject $studio
-    if (Test-Path -LiteralPath $candidate -PathType Container) {
-        $script:capProjectPath = $candidate
-    } else {
-        $preflightErrors += "Cap project directory not found: $candidate"
-    }
-}
 if ($OpenProject) {
     $candidate = Resolve-UserPath $OpenProject $studio
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -782,13 +765,9 @@ if ($OpenProject) {
         $preflightErrors += "project file not found: $candidate"
     }
 }
-if ($script:useOnly -and $script:onlyNames -contains "cap-project" -and $script:capProjectPath -eq "") {
-    Stop-Check "-Only cap-project needs -CapProject <dir>"
-}
-
 $plan = $null
 try {
-    $plan = Get-CheckPlan -Fixture $Fixture -FixtureWasSet $script:fixtureWasSet -OpenProject $script:openProjectPath -CapProject $script:capProjectPath -Headless:([bool]$Headless) -DebugBuild:([bool]$DebugBuild) -ReleaseBuild:([bool]$ReleaseBuild) -Perf:([bool]$Perf)
+    $plan = Get-CheckPlan -Fixture $Fixture -FixtureWasSet $script:fixtureWasSet -OpenProject $script:openProjectPath -Headless:([bool]$Headless) -DebugBuild:([bool]$DebugBuild) -ReleaseBuild:([bool]$ReleaseBuild) -Perf:([bool]$Perf)
 } catch {
     Stop-Check $_.Exception.Message
 }
@@ -991,9 +970,6 @@ if ($canRun -and -not $script:modelOnly) {
     }
     if ($script:openProjectPath -ne "") {
         $suiteArguments += @("--open-project", $script:openProjectPath)
-    }
-    if ($script:capProjectPath -ne "") {
-        $suiteArguments += @("--cap-project", $script:capProjectPath)
     }
     if ($Perf) {
         $suiteArguments += "--perf"

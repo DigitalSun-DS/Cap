@@ -43,8 +43,7 @@ the fixture and build mode.
 - Windows 11 Home 26200, Intel i7-9750H (6 cores / 12 threads), NVIDIA RTX 2060
   and Intel UHD Graphics 630, laptop power and thermals uncontrolled.
 - Fixture: a 32.433 s, 1920x1080, 60 fps H.264 capture from `Videos/Cap Odin`,
-  stripped to video only, placed in a one-segment Cap project. Frame count:
-  1946.
+  stripped to video only. Frame count: 1946.
 - Odin performance runs use `build.ps1 -Release -NoRun` (`-o:speed`); earlier
   probes used the default debug/minimal build. Rust examples are release builds.
 - At least two runs per case, interleaved in one session. The export table is one
@@ -539,7 +538,7 @@ chunk, which is the part FFmpeg actually supports.
   measured `rmse_src=0.016`; the no-zoom rows are unchanged (`export`/`export-cut`
   `rmse_src=0.006`).
 - Only frames whose emitted crop is smaller than the frame are chunked, and the
-  scan walks the region spans plus the 0.75 s glide tail, so a short zoom on a
+  scan walks the region spans, so a short zoom on a
   long timeline does not scan or split the whole project. Past 1024 total
   chunks the step widens, the padding path is skipped and the plain concat
   runs; a multi-minute continuous zoom trades smoothness for a bounded graph.

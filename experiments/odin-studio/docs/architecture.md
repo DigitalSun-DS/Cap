@@ -72,7 +72,8 @@ missing-source status); `src/editor.odin` holds the editor state types, globals,
 timeline node, its events and the split/delete/speed/undo adapters;
 `src/editor_tracks.odin` the multi-lane header draw, track add/remove/reorder and
 clip drag/drop adapters; `src/editor_zoom.odin` the zoom lane draw and the
-region add/amount/instant/drag adapters;
+region add/remove/drag adapters; `src/editor_attributes.odin` the attributes
+dock refresh cache and its zoom/grade click and change adapters;
 `src/editor_transport.odin` play/pause/seek and the scrub-to-play flow, the audio
 handoff and the playing tick. The tick invalidates the timeline node only when
 the rounded playhead pixel changes (`editor_state.playhead_pixel`/
@@ -118,8 +119,8 @@ transitions, camera and overlays extend
 the same layer list and the segment/effect model, and export compositing must
 consume that plan instead of duplicating the geometry. `scene.audio_at` is the
 audio sibling: the caller passes the program track explicitly, and it maps an
-output run to that track's embedded audio plus the Cap microphone and Cap
-system tracks with their start, span, delay and gain. Preview audio and future
+output run to that track's embedded audio plus the microphone and system
+audio tracks with their start, span, delay and gain. Preview audio and future
 export track mixing consume that one projection; `editor*.odin` no longer builds
 tracks.
 
@@ -263,9 +264,7 @@ v1-v3 files load unchanged with no regions or effect. Paths are absolute, a
 relative path is resolved
 against the project file, and saves are atomic. It deliberately copies the Rust
 clip semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
-offsets). Cap project directories can be opened read-only through
-`cap_project.odin`; the existing directory format keeps old Studio recordings
-openable during the transition, and a Cap writer is the next persistence step.
+offsets).
 
 ## Performance notes
 
@@ -439,14 +438,13 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `audio_sink` | playback device port: open, start, stop, latency and position |
 | `bench_report` | benchmark metric contract, aggregation, comparison and baseline merge |
 | `bui` | hand-written Odin binding over the BUI kit C API (subset) |
-| `cap_project` | Cap project read/write, path remap and non-destructive save |
 | `capture_geometry` | capture rect, crop, display overlap, RGBA fit and the area-selection overlay geometry (handle hit, label placement, drag/min-size, screen translate) |
 | `capture_options` | fps and quality presets to capture options |
 | `child` | the only process-creation site: spawn (stdout, stderr, stdin, or stdin plus stdout), read, kill, reap and capture |
 | `cli` | shared command-line parsing and defaults |
 | `composite` | bounded layer decoder pool and composite order above the program track |
 | `cursor` | cursor samples/clicks, capture sampler dedupe and the cursor sidecar format |
-| `editor_document` | document selection/playhead/zoom state, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip edit orchestration over pause/invalidate ports |
+| `editor_document` | document selection/playhead/zoom state, the attribute target precedence, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip/effect edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
 | `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
@@ -469,7 +467,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `preview_audio_engine` | preview audio pump, slot activation and position |
 | `preview_policy` | preview sizing, rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
-| `project_io` | open kind, recording names, Cap folder targets and source metadata fill |
+| `project_io` | recording names, project paths and source metadata fill |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
 | `recorder/audio_align` | mic/system offset alignment and mixing |
 | `recorder/loop` | capture and encoder pacing, eviction and frame repeat |

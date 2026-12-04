@@ -2280,3 +2280,32 @@ test_effect_survives_split_and_timeline_copy :: proc(t: ^testing.T) {
 		"the copy keeps the effect",
 	)
 }
+
+@(test)
+test_clip_effect_mutations :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, 0, 0, 4, 1)
+	clip := &track.clips[0]
+
+	testing.expect(t, !clip_effect_active(clip^), "a new clip has no effect")
+	testing.expect(t, !clip_effect_remove(clip), "removing a missing effect is rejected")
+
+	testing.expect(t, clip_effect_add(clip, .Grade), "a grade is added")
+	testing.expect(t, clip_effect_active(clip^), "the clip now has an effect")
+	testing.expect(t, !clip_effect_add(clip, .Grade), "a second effect is rejected")
+
+	ref := clip.effect
+	ref.params[effect.GRADE_EXPOSURE_PARAM] = 100
+	testing.expect(t, clip_effect_set(clip, ref), "the effect params are set")
+	testing.expect(
+		t,
+		clip.effect.params[effect.GRADE_EXPOSURE_PARAM] == effect.GRADE_EXPOSURE_LIMIT,
+		"the set normalizes the params",
+	)
+	testing.expect(t, !clip_effect_set(clip, clip.effect), "setting the same effect is unchanged")
+
+	testing.expect(t, clip_effect_remove(clip), "the effect is removed")
+	testing.expect(t, !clip_effect_active(clip^), "the clip has no effect again")
+}

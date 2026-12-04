@@ -41,6 +41,10 @@ GRADE_EXPOSURE_LIMIT :: f32(4)
 GRADE_CONTRAST_LIMIT :: f32(4)
 GRADE_SATURATION_LIMIT :: f32(4)
 
+GRADE_EXPOSURE_PARAM :: 0
+GRADE_CONTRAST_PARAM :: 1
+GRADE_SATURATION_PARAM :: 2
+
 CAPABILITIES :: [1]Capability {
 	{id = .Grade, min_version = 1, max_version = GRADE_VERSION},
 }
@@ -84,6 +88,14 @@ default_params :: proc(id: Id) -> Params {
 	case .None:
 	}
 	return {}
+}
+
+default_ref :: proc(id: Id) -> Ref {
+	cap, ok := capability(id)
+	if !ok {
+		return none()
+	}
+	return {id = id, version = cap.min_version, params = default_params(id)}
 }
 
 supported :: proc(id: Id, ref_version: u32) -> bool {

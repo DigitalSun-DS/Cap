@@ -4,7 +4,10 @@ import "core:strings"
 
 import "bui"
 import "app_actions"
+import "editor_document"
+import "effect"
 import "harness"
+import "model"
 import "recorder"
 import "settings"
 import "testargs"
@@ -115,6 +118,46 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	ui_change(app.system_dropdown, 0)
 	_ = harness.test_require(settings.app_settings.system_device == "", "the system dropdown clears the device")
 
+	_ = model.timeline_add_source(&editor.timeline, "ui.mp4", 4, 1920, 1080, 30, .Present)
+	track := model.timeline_ensure_media_track(&editor.timeline)
+	editor.track = track
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, track), 0, 0, 4, 1, "UI")
+	editor.selected = 0
+	editor.playhead = 1
+	editor.zoom_selected = -1
+	editor_refresh_attributes()
+
+	_ = harness.test_require(
+		editor_document.attribute_target(&editor.document) == editor_document.Attribute_Target.None,
+		"the panel has no target without a selection",
+	)
+	ui_click(editor.attributes.effect_add)
+	_ = harness.test_require(
+		editor.timeline.tracks[track].clips[0].effect.id == .Grade,
+		"the panel adds a grade to the selected clip",
+	)
+	ui_change(editor.attributes.exposure, 1)
+	_ = harness.test_require(
+		editor.timeline.tracks[track].clips[0].effect.params[effect.GRADE_EXPOSURE_PARAM] == 1,
+		"the exposure slider edits the grade",
+	)
+	ui_click(editor.attributes.effect_remove)
+	_ = harness.test_require(
+		editor.timeline.tracks[track].clips[0].effect.id == .None,
+		"the panel removes the grade",
+	)
+
+	ui_click(editor.attributes.zoom_add)
+	_ = harness.test_require(len(editor.timeline.zoom_regions) == 1, "the panel adds a zoom region")
+	ui_change(editor.attributes.zoom_amount, 3)
+	_ = harness.test_require(
+		editor.timeline.zoom_regions[0].amount == 3,
+		"the zoom amount slider edits the region",
+	)
+	ui_click(editor.attributes.zoom_remove)
+	_ = harness.test_require(len(editor.timeline.zoom_regions) == 0, "the panel removes the zoom region")
+
+	editor_reset()
 	refresh_sources()
 	harness.test_end()
 }

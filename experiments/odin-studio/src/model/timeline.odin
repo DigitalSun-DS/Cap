@@ -971,6 +971,42 @@ track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
 	return true
 }
 
+clip_effect_active :: proc(clip: Timeline_Clip) -> bool {
+	return clip.effect.id != .None
+}
+
+clip_effect_add :: proc(clip: ^Timeline_Clip, id: effect.Id) -> bool {
+	if clip == nil || clip.effect.id != .None {
+		return false
+	}
+	ref, ok := effect.resolve(effect.default_ref(id))
+	if !ok || ref.id == .None {
+		return false
+	}
+	clip.effect = ref
+	return true
+}
+
+clip_effect_remove :: proc(clip: ^Timeline_Clip) -> bool {
+	if clip == nil || clip.effect.id == .None {
+		return false
+	}
+	clip.effect = effect.none()
+	return true
+}
+
+clip_effect_set :: proc(clip: ^Timeline_Clip, ref: effect.Ref) -> bool {
+	if clip == nil {
+		return false
+	}
+	resolved, ok := effect.resolve(ref)
+	if !ok || resolved == clip.effect {
+		return false
+	}
+	clip.effect = resolved
+	return true
+}
+
 track_trim_start :: proc(
 	track: ^Timeline_Track,
 	sources: []Timeline_Source,

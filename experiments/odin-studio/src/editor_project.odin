@@ -4,7 +4,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
-import "cap_project"
 import "editor_core"
 import "editor_document"
 import "ffmpeg"
@@ -73,32 +72,6 @@ editor_load :: proc(path: string) {
 	editor_load_recording(path)
 }
 
-editor_open_cap_project :: proc(path: string) {
-	timeline, name, ok, err := cap_project.cap_project_load(path)
-	if !ok {
-		set_status("Open Cap project failed: %s", err)
-		return
-	}
-
-	editor_unload()
-	load := editor_document.adopt_timeline(&editor.document, &timeline)
-	editor.project_name = name
-	editor.project_path = ""
-	editor.dirty = false
-	editor.preview_media = -1
-	editor.waiting_duration = load.waiting_duration
-
-	editor_media_load(editor.active_source)
-	editor_set_active_source(editor.active_source)
-	editor_fit()
-	editor_show_time(0, true)
-	editor_start_thumbs(editor.active_source)
-	editor_update_play_button()
-	editor_update_labels()
-	editor_invalidate_timeline()
-	set_status(project_io.opened_status_format(.Cap), editor.project_name)
-}
-
 editor_probe_info :: proc(path: string) -> (info: project_io.Probe_Info, ok: bool) {
 	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
@@ -139,17 +112,11 @@ editor_open_capodin_project :: proc(path: string) {
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
-	set_status(project_io.opened_status_format(.CapOdin), editor.project_name)
+	set_status("Opened project %s", editor.project_name)
 }
 
 editor_open_project :: proc(path: string) {
-	kind := project_io.open_kind(cap_project.cap_project_detect(path))
-	switch kind {
-	case .Cap:
-		editor_open_cap_project(path)
-	case .CapOdin:
-		editor_open_capodin_project(path)
-	}
+	editor_open_capodin_project(path)
 }
 
 editor_save_project :: proc(path: string, quiet := false) -> bool {
@@ -202,25 +169,4 @@ editor_autosave_tick :: proc() {
 		return
 	}
 	editor.autosave_failed = false
-}
-
-editor_save_cap :: proc(directory: string) -> bool {
-	if directory == "" {
-		set_status("Choose a folder for the Cap project")
-		return false
-	}
-	path, ok := project_io.cap_directory(directory, editor.project_name)
-	if !ok {
-		set_status("Save Cap failed: could not resolve the project path")
-		return false
-	}
-	name := cap_project.cap_project_sanitize_name(editor.project_name)
-	defer delete(name)
-	saved, err := cap_project.cap_project_write(path, &editor.timeline, name)
-	if !saved {
-		set_status("Save Cap failed: %s", err)
-		return false
-	}
-	set_status("Saved Cap project %s", name)
-	return true
 }

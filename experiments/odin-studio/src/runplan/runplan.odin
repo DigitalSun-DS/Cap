@@ -193,7 +193,7 @@ fixture_needs :: proc(request: Request, headless: bool) -> bit_set[Fixture] {
 			needs += {.Tiny_File}
 		case .Compare_File:
 			needs += {.Compare_File}
-		case .None, .File, .Cap_Project, .File_Or_Project:
+		case .None, .File, .File_Or_Project:
 		}
 	}
 	return needs

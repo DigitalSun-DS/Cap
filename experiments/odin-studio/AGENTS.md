@@ -365,10 +365,10 @@ machine that cannot run it gets a clear error, not a slower mode.
 - Background job state (start/finish/take-once, cancel latch, owned strings,
   elapsed) and the autosave policy live in `src/job`; `export_job.odin` keeps
   the thread and BUI, and `editor_autosave_tick` asks `job.autosave_due`.
-- Project open/save decisions live in `src/project_io`: the Cap vs `.capodin`
-  open kind, the recording-name stem, the `<name>.cap` folder target and the
-  missing-source metadata fill. `editor_project.odin` supplies the probe and BUI
-  adapters; do not add another path-name or open-kind branch there.
+- Project open/save decisions live in `src/project_io`: the recording-name
+  stem, the `.capodin.json` path target and the missing-source metadata fill.
+  `editor_project.odin` supplies the probe and BUI adapters; do not add another
+  path-name branch there.
 - Windowed rows treat a non-drawing window (GPU ready, frame callbacks below
   `harness.WINDOW_MIN_CALLBACK_RATE`, nothing presented) as an environment
   skip, not a decode failure; `-Perf` passes `--deny-skips` so acceptance

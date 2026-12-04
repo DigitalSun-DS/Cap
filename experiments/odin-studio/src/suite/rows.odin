@@ -23,7 +23,6 @@ Paths :: struct {
 	cut_project:         string,
 	tiny_cut_project:    string,
 	multi_track_project: string,
-	cap_project:         string,
 	open_project:        string,
 }
 
@@ -33,7 +32,6 @@ Select :: struct {
 	perf:            bool,
 	skip_benchmarks: bool,
 	scopes:          Scopes,
-	cap_project:     string,
 }
 
 Row :: struct {
@@ -54,7 +52,7 @@ Row :: struct {
 	env:        []string,
 }
 
-resolve_paths :: proc(cwd: string, fixture: string, open_project: string, cap_project: string) -> Paths {
+resolve_paths :: proc(cwd: string, fixture: string, open_project: string) -> Paths {
 	paths: Paths
 	requested := fixture
 	if requested == "" {
@@ -90,9 +88,6 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string, cap_pr
 		paths.open_project = absolute_path(open_project, cwd)
 		paths.cut_project = paths.open_project
 	}
-	if cap_project != "" {
-		paths.cap_project = absolute_path(cap_project, cwd)
-	}
 	return paths
 }
 
@@ -124,12 +119,6 @@ select_rows :: proc(options: Select, paths: Paths, args: ^testargs.Args) -> (row
 		if !scope_allowed(options.scopes, spec.scope) {
 			if matches_only(only, spec.name) {
 				append(&issues, fmt.tprintf("%s is an app row; the headless binary cannot run it (use cap-studio.exe)", spec.name))
-			}
-			continue
-		}
-		if spec.name == "cap-project" && paths.cap_project == "" {
-			if matches_only(only, spec.name) {
-				append(&issues, "-Only cap-project needs --cap-project <dir>")
 			}
 			continue
 		}
@@ -363,14 +352,10 @@ source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: str
 		return "--open", paths.fixture
 	case .Compare_File:
 		return "--open", paths.compare_fixture
-	case .Cap_Project:
-		return "--open", paths.cap_project
 	case .File_Or_Project:
 		switch {
 		case paths.open_project != "":
 			return "--open-project", paths.open_project
-		case paths.cap_project != "":
-			return "--open-project", paths.cap_project
 		case:
 			return "--open", paths.fixture
 		}

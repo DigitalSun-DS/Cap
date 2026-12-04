@@ -8,16 +8,6 @@ project_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	return .Done
 }
 
-cap_project_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	run_cap_project(args.open_path)
-	return .Done
-}
-
-cap_write_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	run_cap_write(args.open_path)
-	return .Done
-}
-
 thumbs_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	run_thumbs(args.open_path)
 	return .Done
@@ -60,8 +50,6 @@ multi_track_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 
 HEADLESS_RUNNERS := [?]harness.Runner_Entry {
 	{"project", project_runner},
-	{"cap-project", cap_project_runner},
-	{"cap-write", cap_write_runner},
 	{"thumbs", thumbs_runner},
 	{"edit", edit_runner},
 	{"decode-ffmpeg", decode_ffmpeg_runner},

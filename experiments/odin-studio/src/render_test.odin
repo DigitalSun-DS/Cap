@@ -2,6 +2,7 @@ package main
 
 import "bui"
 import "editor_state"
+import "effect"
 import "harness"
 import "model"
 import "testargs"
@@ -61,6 +62,16 @@ render_zoom :: proc() {
 	editor_update_labels()
 }
 
+render_effect_attributes :: proc() {
+	render_two_clips()
+	clips := editor_track_clips()
+	clips[0].effect = effect.grade_ref({exposure = 0.5, contrast = 1.4, saturation = 0.8})
+	editor.selected = 0
+	editor.zoom_selected = -1
+	editor_refresh_attributes()
+	editor_update_labels()
+}
+
 render_trim :: proc() {
 	editor.selected = 0
 	editor.trim = editor_state.trim_begin(0, false, 4, editor_track_clips()[0])
@@ -108,6 +119,8 @@ run_render_test :: proc(_: ^testargs.Args, _: ^bui.BKWindow) {
 	render_scene("timeline", "timeline_pct", "timeline_max_delta")
 	render_zoom()
 	render_scene("zoom", "zoom_pct", "zoom_max_delta")
+	render_effect_attributes()
+	render_scene("effect-attributes", "effect_attributes_pct", "effect_attributes_max_delta")
 	render_trim()
 	render_scene("trim", "trim_pct", "trim_max_delta")
 	editor.trim = {}

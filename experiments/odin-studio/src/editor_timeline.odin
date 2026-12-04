@@ -149,7 +149,7 @@ editor_update_labels :: proc() {
 	}
 	editor.last_label = time.now()
 	editor_refresh_speed()
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 }
 
 editor_invalidate_timeline :: proc() {
@@ -221,7 +221,7 @@ editor_push_undo :: proc() {
 
 editor_commit_edit :: proc() {
 	res := editor_document.commit_edit(&editor.document)
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 	if res.empty {
 		editor_stop_empty_timeline()
 		return
@@ -595,7 +595,7 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_end_track_drag()
 	case .Deselect_Zoom:
 		editor.zoom_selected = -1
-		editor_refresh_zoom_controls()
+		editor_refresh_attributes()
 		editor_invalidate_timeline()
 	case .Begin_Zoom:
 		editor_begin_zoom(action.index, action.edge, action.time)
@@ -647,7 +647,7 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor.selected = -1
 		editor.zoom_selected = -1
 		editor_refresh_speed()
-		editor_refresh_zoom_controls()
+		editor_refresh_attributes()
 		editor_invalidate_timeline()
 	case .Home:
 		editor_pause()

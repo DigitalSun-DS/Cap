@@ -66,11 +66,6 @@ parse :: proc(argv: []string) -> Result {
 				index += 1
 				result.args.open_project = argv[index]
 			}
-		case "--cap-project":
-			if index + 1 < len(argv) {
-				index += 1
-				result.args.cap_project = argv[index]
-			}
 		case "--run-suite":
 			result.command = .Run_Suite
 		case "--suite-tier":

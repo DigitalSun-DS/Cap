@@ -9,7 +9,6 @@ Args :: struct {
 	list_all:             bool,
 	open_path:            string,
 	open_project:         string,
-	cap_project:          string,
 	keep_project:         bool,
 	player_seconds:       f64,
 	player_seek:          f64,

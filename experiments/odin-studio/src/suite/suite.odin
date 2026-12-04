@@ -28,14 +28,13 @@ run :: proc(config: Config) -> bool {
 		return false
 	}
 
-	paths := resolve_paths(cwd, args.fixture, args.open_project, args.cap_project)
+	paths := resolve_paths(cwd, args.fixture, args.open_project)
 	options := Select {
 		tier            = args.suite_tier,
 		only            = args.only,
 		perf            = args.perf,
 		skip_benchmarks = args.skip_benchmarks,
 		scopes          = config.scopes,
-		cap_project     = paths.cap_project,
 	}
 	rows, problems := select_rows(options, paths, args)
 	if len(problems) > 0 {
@@ -437,9 +436,6 @@ gates_text :: proc(perf: bool) -> string {
 project_text :: proc(paths: Paths) -> string {
 	if paths.open_project != "" {
 		return fmt.tprintf("open project %s", paths.open_project)
-	}
-	if paths.cap_project != "" {
-		return fmt.tprintf("Cap project %s", paths.cap_project)
 	}
 	return ""
 }

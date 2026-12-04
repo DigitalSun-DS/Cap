@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
-import "core:strings"
 import "core:testing"
 import "core:time"
 
@@ -51,51 +50,11 @@ probe_partial_source :: proc(path: string) -> (Probe_Info, bool) {
 }
 
 @(test)
-test_open_kind_follows_the_detected_layout :: proc(t: ^testing.T) {
-	testing.expect_value(t, open_kind(true), Kind.Cap)
-	testing.expect_value(t, open_kind(false), Kind.CapOdin)
-}
-
-@(test)
-test_opened_status_names_the_cap_write_rule :: proc(t: ^testing.T) {
-	cap_status := opened_status_format(.Cap)
-	testing.expect(t, strings.contains(cap_status, ".capodin.json"), "a Cap import says Save writes a .capodin.json")
-	testing.expect(t, strings.has_prefix(cap_status, "Opened Cap project %s"), "a Cap import names the project")
-	testing.expect_value(t, opened_status_format(.CapOdin), "Opened project %s")
-}
-
-@(test)
 test_recording_name_uses_the_file_stem :: proc(t: ^testing.T) {
 	testing.expect_value(t, recording_name("clip.mp4"), "clip")
 	testing.expect_value(t, recording_name("recordings/demo.mov"), "demo")
 	testing.expect_value(t, recording_name("clip"), "clip")
 	testing.expect_value(t, recording_name(""), "")
-}
-
-@(test)
-test_cap_folder_name_sanitizes_and_appends_the_extension :: proc(t: ^testing.T) {
-	name := cap_folder_name("My Project")
-	defer delete(name)
-	testing.expect_value(t, name, "My Project.cap")
-
-	unsafe_name := cap_folder_name("a/b:c")
-	defer delete(unsafe_name)
-	testing.expect_value(t, unsafe_name, "a_b_c.cap")
-
-	empty := cap_folder_name("")
-	defer delete(empty)
-	testing.expect(t, strings.has_suffix(empty, ".cap"), "an empty name still gets the extension")
-	testing.expect(t, len(empty) > len(".cap"), "an empty name falls back to the default name")
-}
-
-@(test)
-test_cap_directory_joins_and_rejects_an_empty_root :: proc(t: ^testing.T) {
-	_, ok := cap_directory("", "Project")
-	testing.expect(t, !ok, "an empty directory has no target")
-
-	path, joined := cap_directory("C:/Exports", "Project")
-	testing.expect(t, joined, "a directory and a name resolve")
-	testing.expect(t, strings.has_suffix(path, "Project.cap"), "the target keeps the .cap folder name")
 }
 
 @(test)

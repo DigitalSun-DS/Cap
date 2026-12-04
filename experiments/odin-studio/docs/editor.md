@@ -123,19 +123,22 @@ a plain running sum.
   at 8 media
   and 12 audio lanes, and undo/redo restores the track list and zoom regions, and
   clamps the active lane to a real media track.
+- **Attributes panel**: the right dock shows the selected target's parameters.
+  A selected zoom region shows its amount, glide/instant mode, start and end,
+  and a remove action; a selected clip with a Grade effect shows exposure,
+  contrast and saturation plus add/remove. The add-zoom action stays available
+  in the panel. Target precedence is zoom region, then clip effect, then empty.
 - **Zoom lane**: the band above the tracks, the same height as a track row,
-  shows output-time zoom regions. The add-zoom icon adds a 2 s region around the
-  playhead (clamped to the timeline),
-  the amount button cycles 1.5, 2, 3, 4 and 5× and shows the selected region's
-  amount, the glide/instant button switches the
-  spring entry for an instant cut, and the x button deletes the selected
-  region. Dragging a region's left or right handle retimes that edge; dragging
-  the body moves the whole span. The minimum span is 0.1 s and the span stays
-  inside the timeline. Regions are sorted by start and capped at 256 by the
-  model. The anchor is never picked by hand: `src/scene` derives it from the
-  recorded cursor samples of the program layer. A glide keeps the region active
-  for up to 0.75 s after its end while the spring decays; an instant region
-  stops at its end. The scrub overlay resolves the same crop at the scrub time.
+  shows output-time zoom regions. The panel adds a 2 s region around the
+  playhead (clamped to the timeline), edits its amount (1.5–5×), switches glide
+  or instant, retimes start/end and removes it. Dragging a region's left or
+  right handle retimes that edge; dragging the body moves the whole span. The
+  minimum span is 0.1 s and the span stays inside the timeline. Regions are
+  sorted by start and capped at 256 by the model. The anchor is never picked by
+  hand: `src/scene` derives it from the recorded cursor samples of the program
+  layer. A glide eases out over its final 0.3 s and reaches identity exactly at
+  the region end; an instant region stops at its end. The scrub overlay
+  resolves the same crop at the scrub time.
 - **Trim**: drag within 10 px of a selected or unselected clip edge. The handle
   writes the source range of the active track's clip; there is no gap and later
   clips move because output offsets are derived. The minimum source span is
@@ -290,7 +293,7 @@ preview decode cap.
 Preview audio is separate from the player's video path. `preview_audio.odin`
 opens a miniaudio playback device through the `src/audio_sink` port (48 kHz,
 stereo, signed 16-bit) and runs one FFmpeg graph per playback run, mixing up to
-three tracks: embedded source audio, the Cap microphone track and the Cap system
+three tracks: embedded source audio, the microphone track and the system audio
 track. Each track gets `atempo`, `adelay`, per-track gain and silence fill; the
 mix is `amix` + `apad` + `atrim`. A worker fills a two-second ring buffer per
 session and the device callback consumes the active one. The device position
@@ -418,155 +421,10 @@ means the default 1 (mute is a separate flag). A probe-pending source
 `track_clamp` still expands a clip shorter than `MIN_CLIP_SECONDS` on open.
 After an edit, a project that already has a path is autosaved in the background
 once it has been idle for two seconds; the status line stays quiet for autosaves
-unless a retry is still failing. A Cap import has no `.capodin.json` path, so it
-never autosaves over Cap files.
+unless a retry is still failing.
 
 This is an Odin-only schema. It is shaped like the Rust timeline
-(`recordingSegment`, `timescale`, `start`, `end`, derived output) but is not a
-Cap `project-config.json`.
-
-### Cap projects
-
-**Open project** also accepts a Rust Cap project directory:
-
-```text
-<project>/recording-meta.json
-<project>/project-config.json        (optional)
-<project>/content/segments/segment-0/display.mp4
-```
-
-The loader accepts the directory, its `recording-meta.json`, or its
-`project-config.json`; the file dialog selects one of the two JSON files.
-`cap_project_detect` only accepts a directory that actually contains
-`recording-meta.json`.
-
-`recording-meta.json` supplies the project name (`pretty_name`) and recording
-segments. The current multi-segment form reads each segment's `display` path and
-`fps`; the legacy `SingleSegment` form reads the top-level `display` as one
-segment. Instant recordings (top-level `fps`/`sample_rate` and no segments) are
-rejected.
-
-`project-config.json` supplies `timeline.segments`. Each entry maps
-positionally to `recording-meta.json` segments through `recordingSegment`, and
-its output duration is `(end - start) / timescale`. A missing, null, or invalid
-`timescale` reads as 1. Transitions are ignored, so clips load at their full
-ranges and play without transition shortening. If the config file, its
-`timeline`, or its `segments` list is missing or empty, one clip per recording
-segment is synthesized from 0 to the probed display duration at timescale 1.
-A segment whose duration cannot be probed is skipped; if no clips remain, the
-open fails.
-
-Media paths are project-relative with either slash style. An absolute path is
-used as-is when it exists; otherwise, if it contains `content/` or `content\`,
-the suffix from `content/` is re-rooted at the selected project. A missing
-display file fails the open with its resolved path. Each used display file is
-probed with FFmpeg for duration, size, fps and embedded audio. The metadata fps
-takes precedence when it is greater than zero, otherwise the probed fps is used.
-Display `start_time` is not applied; sources are read from 0. Identical display
-paths share one timeline source.
-
-Opening a Cap project is non-destructive. The timeline is replaced in memory
-and `project_path` stays empty, so **Save** prompts for a new `.capodin.json`
-instead of writing `recording-meta.json` or `project-config.json`. Transitions,
-camera, cursor, separate microphone/system audio, keyboard, zoom, text,
-fullscreen holds and the remaining Cap tracks are deliberately ignored. Export
-therefore uses display video and its embedded audio only; missing audio is
-filled with silence.
-
-```powershell
-.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
-```
-
-`--cap-project-test` loads the project and prints its name, source count, clip
-count and duration.
-
-### Writing Cap projects
-
-**Save Cap…** in the app bar opens a directory picker and writes:
-
-```text
-<chosen>/<sanitized project name>.cap/
-  recording-meta.json
-  project-config.json
-  content/segments/segment-0/display.mp4
-  content/segments/segment-1/display.mp4 ...
-```
-
-Only sources used by at least one clip are written. Recording segments are
-renumbered in source order, and every timeline clip is written with the new
-`recordingSegment`, its `speed` as `timescale`, and its exact source range as
-`start`/`end`; clip order is unchanged. Unused sources are dropped. Each
-segment directory gets its source media as `display.mp4`: a hardlink is tried
-first, then a full copy when the hardlink cannot be created (for example across
-volumes or filesystems). A hardlink shares storage with the original recording,
-so editing the original in place also changes the project. JSON is staged with
-a `.tmp` file and an atomic rename
-after the media is in place, so a failed write does not leave
-`recording-meta.json` pointing at missing media.
-
-`recording-meta.json` keeps the display metadata (`fps`, `start_time` 0) and
-adds `mic` only when the source has an embedded audio stream:
-
-```json
-{
-  "platform": "Windows",
-  "pretty_name": "Odin project",
-  "sharing": null,
-  "segments": [
-    {
-      "display": {
-        "path": "content/segments/segment-0/display.mp4",
-        "fps": 30,
-        "start_time": 0.0
-      },
-      "mic": {
-        "path": "content/segments/segment-0/display.mp4",
-        "start_time": 0.0
-      }
-    }
-  ],
-  "status": { "status": "Complete" }
-}
-```
-
-`project-config.json` writes the clip list and one empty alignment entry per
-recording segment:
-
-```json
-{
-  "timeline": {
-    "segments": [
-      { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 3.0 },
-      { "recordingSegment": 0, "timescale": 1.0, "start": 3.0, "end": 6.0, "name": "tail" }
-    ],
-    "zoomSegments": []
-  },
-  "clips": [
-    {
-      "index": 0,
-      "offsets": { "camera": 0.0, "mic": 0.0, "system_audio": 0.0 },
-      "offsetsAutoCalculated": true
-    }
-  ],
-  "clipAlignmentVersion": 1,
-  "screenMotionBlur": 1.0
-}
-```
-
-A clip name is written only when non-empty; a missing `name` is accepted by the
-loader and Cap. The display name is trimmed, path separators and
-`\ / : * ? " < > |` become `_`, and it is capped at 100 UTF-8 bytes (falling
-back to `Cap Odin project`). The writer refuses empty names, empty timelines,
-missing source media and a directory that already contains
-`recording-meta.json` or `project-config.json` before creating anything. A
-source without a probed fps is written as 30.
-
-Caveats: audio is not split out. A muxed recording points both `display.path`
-and `mic.path` at the same `display.mp4`, which Cap's readers accept but is
-off-spec. Camera, system audio, cursor, keyboard, `cursors`, `upload`,
-transitions, holds, zoom and the other Cap tracks are omitted. The writer
-produces display-only projects; opening one reproduces the same clip order,
-source ranges and durations (plus the embedded muxed audio).
+(`recordingSegment`, `timescale`, `start`, `end`, derived output).
 
 ## Export
 
@@ -686,7 +544,6 @@ placement and the probe-decided mix), the audio-only graph for normal,
 speed and missing-audio clips plus the track mix, the `atempo` chains and rate
 parsing, with no FFmpeg or GPU. The GPU rows (`export-gpu`, `export-parity`,
 `export-zoom`) need a D3D11 adapter and hardware H.264 encoder.
-`src/cap_project`,
 `src/settings` and `src/history` cover the format, persistence and undo/redo
 boundaries at tier 0. `--test <name>` runs one
 registered case in the app binary; `--list-tests --json` is the
@@ -697,12 +554,7 @@ without BUI. `--project-test` probes a real MP4, saves and reloads a project.
 round trip without opening a window. `--render-test` rasterizes the empty,
 timeline, zoom, trim and tracks scenes offscreen and compares them with
 `goldens/render/*.png`; `-UpdateGoldens` records a deliberate change.
-`--cap-project-test` loads a Cap project directory. `--cap-write-test` builds two
-clips from an MP4 (0–1 s and 2–3 s when it is long enough, otherwise two halves),
-writes and inspects a temporary Cap project,
-reloads it with `cap_project_load`, probes the placed media with ffprobe, prints
-the JSON, name, source count, clip count, duration and source-range survival, and
-removes the fixture. `--export-gpu-child` runs the GPU host for one saved
+`--export-gpu-child` runs the GPU host for one saved
 project and is driven by `export-ui`; `--render-frame <project> <png> <seconds>`
 writes one still from a saved project at the snapped export frame and is driven
 by both `export-ui` and direct headless use; `export-gpu`, `export-parity` and

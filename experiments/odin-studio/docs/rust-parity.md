@@ -21,12 +21,11 @@ The Odin app mirrors the important capture shape of the Rust app:
 
 The editor now has the Rust timeline's core shape: sources and source-range
 clips, output↔source mapping, trim, split, ripple delete, undo/redo, local
-project save/open, a display-only Cap project writer and an FFmpeg export. It
+project save/open and an FFmpeg export. It
 also has a worker-owned exact-frame decoder, an audio-mastered custom preview
 player at 60 fps with zero dropped frames, and a mixer for embedded audio plus
-Cap microphone/system tracks. The remaining gaps are transitions, multiple
-tracks, Cap transitions and per-track data, a compositor-based export and
-camera.
+microphone/system tracks. The remaining gaps are transitions, multiple
+tracks, per-track data, a compositor-based export and camera.
 
 ## Capture
 
@@ -56,18 +55,18 @@ camera.
 
 | Concern | Rust | Odin today | Status / decision |
 |---|---|---|---|
-| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed; Cap project import and display-only write | Core clip model matches; Cap projects open ignoring transitions, camera, cursor, separate audio and other tracks; Save writes `.capodin.json`; **Save Cap…** writes a new directory with remapped segments and placed media |
+| Project model | `project-config.json` + `recording-meta.json`; source-range clips, timescale, transitions, holds, 12 track types | `.capodin.json`; sources + ordered clips, source range, speed | Core clip model matches; Save writes `.capodin.json` |
 | Time model | Output time ↔ source time via `TimelineFrameMapping` | `timeline_at` output→source; playback maps video clock back | Matches for gapless clips; no transitions/holds |
 | Preview | Dedicated GPU compositor; per-track decoders; latest-wins render queue; paused preview at 0.65 scale | Custom BUI player node (`player.odin`): MF/DXVA sequential decode into a four-frame queue, GPU raster draw, worker-thread decode, audio-mastered smooth clock, BGRA8 slot textures on the shared device; `src/composite` adds a bounded two-reader pool and draws the visible upper media tracks bottom-to-top; unsupported sources are an error | Works for multi-clip, paused seek and two-layer composite; no zoom or transitions yet |
 | Playback | Wall-clock playback thread, 60 Hz, 4 decode-ahead tasks, 4-frame render cache, latest-wins | Custom BUI node; 60 fps target, four decode-ahead frames, audio-mastered smooth clock with large-jump snap, staged next reader at cuts; each slot draws a GPU texture (no CPU readback) | 59.9 fps and zero dropped frames over 60 s; 59.8 fps across a source-changing cut with a 33 ms max interval; p99 interval 21.1 ms before the GPU texture path; A/V lag ~3 ms ahead; decode p50/p95 1.0/1.9 ms at 720p vs Rust 3.0 ms at 1080p |
-| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + Cap mic + Cap system); audio is the master clock; ~10 ms error; contiguous and source-changing cuts prepared ahead | Separate tracks audible; source-changing cuts swap prebuffered sessions (cut audio 5.8–9.9 ms, video 10.0 ms) |
+| Audio preview | Persistent cpal output, video-master clock, 40 ms resync, progressive mix | miniaudio output fed by a multi-track FFmpeg PCM ring (embedded + mic + system); audio is the master clock; ~10 ms error; contiguous and source-changing cuts prepared ahead | Separate tracks audible; source-changing cuts swap prebuffered sessions (cut audio 5.8–9.9 ms, video 10.0 ms) |
 | Scrubbing | Watch channel + 33 ms presentation gate; pooled readers at strategic keyframes; frame cache; latest-wins | Warm MF/DXVA source reader at the drawn preview size (≤1280×720), one-sample look-ahead, cached BGRA8 textures, latest-wins, exact-frame overlay; no readback or software fallback | Bench drag p50/p95 5.00/6.68 ms on 1080p60 at the 1280×720 cap; region seeks 37–75 ms (median 67, first-seek setup included), matching Rust's 49 ms median (see `performance.md`) |
 | Timeline rendering | GPUI elements + canvas paths, culling, waveform cache, 100 Hz playhead invalidation | BUI custom raster node, ruler, clip bars, trim handles, playhead, drag, zoom | Minimal but responsive |
 | Editing | Trim, split, ripple delete, transitions, undo/redo (whole-project snapshots), snapping | Trim, split, ripple delete, undo/redo (whole-document snapshots) | Core edits done; no transitions/snapping; last-clip delete guard matches |
 | Speed | Per-clip timescale 0.25–8 with audio modes | Presets 0.25–8 in the timeline controls; preview drops frames above the display cadence and export re-times with `setpts`/`atempo` | UI works; no per-clip audio mode |
 | Timeline thumbnails | None (clip boxes + waveforms) | Exact-frame scrub overlay plus a low-resolution JPEG filmstrip from `src/thumbs`, shown at drag start (see [Scrub architecture](#scrub-architecture-in-odin)) | Filmstrip and exact-frame preview; parity or better |
 | Export | Offline renderer reuses the same compositor/decoders; audio thread; turbo chunks | FFmpeg `trim`/`setpts`/`concat` graph on a worker, consuming `scene.segments`; hardware H.264 + AAC with silence fill for sources without audio; `-progress` reporting, cancel via process kill, `partial` staging renamed on success | Works for cuts; not a compositor; a cancel leaves no file |
-| Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save; atomic Cap project write | No migrations; Cap writer is display-only and never updates the opened project |
+| Persistence | Atomic project save, migrations, debounced writes | Atomic `.capodin.json` save/open with 2 s debounced autosave; explicit Save | No migrations |
 | Crash recovery | Fragmented recording and recovery paths | Final MP4 only | Gap |
 
 ## Scrub architecture in Odin
@@ -150,5 +149,5 @@ Rust: `crates/recording/src/sources/screen_capture/windows.rs`,
 Odin: `src/recorder/capture.odin`, `src/recorder/wgc.odin`,
 `src/recorder/source.odin`, `src/recorder/session.odin`,
 `src/recorder/encoder.odin`, `src/area_select.odin`, `src/model/timeline.odin`,
-`src/cap_project/cap_project.odin`, `src/editor*.odin`, `src/export/export.odin`,
+`src/editor*.odin`, `src/export/export.odin`,
 `src/export_job.odin`, `src/thumbs/thumbs.odin`.

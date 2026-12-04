@@ -10,7 +10,7 @@ import "../harness"
 import "../testargs"
 
 test_paths :: proc() -> Paths {
-	return resolve_paths("C:/studio", "", "", "")
+	return resolve_paths("C:/studio", "", "")
 }
 
 test_args :: proc() -> testargs.Args {
@@ -30,12 +30,11 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.multi_track_project, "multi-track-project.capodin.json"), "the multi-track project is the default one")
 	testing.expect(t, filepath.dir(paths.multi_track_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the multi-track project shares the default directory")
 	testing.expect(t, paths.open_project == "", "no project is opened by default")
-	testing.expect(t, paths.cap_project == "", "no Cap project is opened by default")
 }
 
 @(test)
 test_fixture_override_moves_the_directory_files :: proc(t: ^testing.T) {
-	paths := resolve_paths("C:/studio", "C:/media/bars.mp4", "", "")
+	paths := resolve_paths("C:/studio", "C:/media/bars.mp4", "")
 	testing.expect(t, strings.has_suffix(paths.fixture, "bars.mp4"), "the override is the fixture")
 	testing.expect(t, paths.compare_fixture == paths.fixture, "a custom fixture is its own compare file")
 	testing.expect(t, strings.has_suffix(paths.tiny_fixture, "tiny-320x180-30.mp4"), "the tiny fixture keeps its name")
@@ -45,10 +44,9 @@ test_fixture_override_moves_the_directory_files :: proc(t: ^testing.T) {
 
 @(test)
 test_open_project_replaces_the_cut_project :: proc(t: ^testing.T) {
-	paths := resolve_paths("C:/studio", "", "C:/media/two-source.capodin.json", "C:/captures/project")
+	paths := resolve_paths("C:/studio", "", "C:/media/two-source.capodin.json")
 	testing.expect(t, strings.has_suffix(paths.open_project, "two-source.capodin.json"), "the open project is resolved")
 	testing.expect(t, paths.cut_project == paths.open_project, "the open project feeds cut_project")
-	testing.expect(t, strings.has_suffix(paths.cap_project, "project"), "the Cap project is resolved")
 }
 
 @(test)

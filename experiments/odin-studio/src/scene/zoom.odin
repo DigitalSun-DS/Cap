@@ -18,7 +18,7 @@ ZOOM_SPRING_HZ :: 2.0
 CLUSTER_WIDTH :: 0.5
 CLUSTER_HEIGHT :: 0.7
 ZOOM_EPSILON :: 1e-9
-ZOOM_TAIL_SECONDS :: 0.75
+ZOOM_RELEASE_SECONDS :: 0.3
 
 Zoom_Point :: struct {
 	x: f64,
@@ -346,9 +346,10 @@ zoom_timeline_destroy :: proc(zoom: ^Zoom_Timeline) {
 	zoom^ = {}
 }
 
-// The region that owns `output`: the latest-started region whose span or glide
-// tail still covers it. Regions are sorted by start after a clamp, but the scan
-// also tolerates an unsorted list so a caller can resolve a live edit.
+// The region that owns `output`: the latest-started region whose span covers
+// it, with the endpoint included. Regions are sorted by start after a clamp,
+// but the scan also tolerates an unsorted list so a caller can resolve a live
+// edit.
 zoom_region_at :: proc(timeline: ^model.Timeline, output: f64) -> (region: model.Zoom_Region, index: int, ok: bool) {
 	index = -1
 	if timeline == nil || !zoom_finite(output) {
@@ -359,11 +360,7 @@ zoom_region_at :: proc(timeline: ^model.Timeline, output: f64) -> (region: model
 		   candidate.end <= candidate.start || output < candidate.start - ZOOM_EPSILON {
 			continue
 		}
-		limit := candidate.end
-		if !candidate.instant {
-			limit += ZOOM_TAIL_SECONDS
-		}
-		if output > limit + ZOOM_EPSILON {
+		if output > candidate.end + ZOOM_EPSILON {
 			continue
 		}
 		if index >= 0 && candidate.start < region.start {
@@ -407,18 +404,25 @@ zoom_at :: proc(zoom: Zoom_Timeline, output: f64) -> Zoom_View {
 			view.scale = amount
 		}
 	} else {
-		view.scale = 1 +
-			(amount - 1) * zoom_spring(output - region.start)
-		if output > region.end {
-			view.scale -= (amount - 1) * zoom_spring(output - region.end)
+		release := min(ZOOM_RELEASE_SECONDS, 0.5 * (region.end - region.start))
+		release_start := region.end - release
+		out_progress := 0.0
+		if window := zoom_spring(release); release > 0 && window > 0 {
+			out_progress = clamp(zoom_spring(output - release_start) / window, 0, 1)
+		}
+		in_progress := clamp(zoom_spring(output - region.start) - out_progress, 0, 1)
+		view.scale = 1 + (amount - 1) * in_progress
+		if output >= region.end {
+			view.scale = 1
 		}
 	}
 	view.scale = clamp(view.scale, 1, amount)
 
 	if len(zoom.clusters) > 0 {
+		sample := min(output, region.end)
 		current := 0
 		for cluster, index in zoom.clusters {
-			if cluster.start <= output {
+			if cluster.start <= sample {
 				current = index
 			} else {
 				break
@@ -433,7 +437,7 @@ zoom_at :: proc(zoom: Zoom_Timeline, output: f64) -> Zoom_View {
 					x = zoom.clusters[index].centre.x - zoom.clusters[index - 1].centre.x,
 					y = zoom.clusters[index].centre.y - zoom.clusters[index - 1].centre.y,
 				}
-				progress := zoom_spring(output - zoom.clusters[index].start)
+				progress := zoom_spring(sample - zoom.clusters[index].start)
 				centre.x += delta.x * progress
 				centre.y += delta.y * progress
 			}

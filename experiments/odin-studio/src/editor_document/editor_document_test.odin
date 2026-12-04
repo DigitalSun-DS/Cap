@@ -5,6 +5,7 @@ import "core:time"
 
 import "../editor_core"
 import "../editor_state"
+import "../effect"
 import "../export"
 import "../model"
 
@@ -347,6 +348,111 @@ test_clear_is_double_call_safe :: proc(t: ^testing.T) {
 
 	clear(&doc)
 	testing.expect_value(t, clip_count(&doc), 0)
+}
+
+@(test)
+test_attribute_target_precedence_and_stale_indices :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	doc.selected = 0
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	testing.expect(t, model.clip_effect_add(&doc.timeline.tracks[0].clips[0], .Grade))
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Effect)
+
+	doc.playhead = 1
+	recorder: Recorder
+	defer delete(recorder.events)
+	_ = add_zoom(&doc, ports_for(&recorder))
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Zoom)
+
+	doc.zoom_selected = 5
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Effect)
+
+	doc.selected = 99
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	doc.selected = 0
+	doc.track = 99
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+}
+
+@(test)
+test_attribute_zoom_edits_coalesce_and_undo :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	doc.playhead = 1
+	_ = add_zoom(&doc, ports)
+	depth := len(doc.undo.items)
+
+	res := set_zoom_amount(&doc, 3.5, ports)
+	testing.expect(t, res.changed, "the amount edit changes the document")
+	testing.expect_value(t, doc.timeline.zoom_regions[0].amount, 3.5)
+	res = set_zoom_amount(&doc, 4, ports)
+	testing.expect(t, res.changed, "a second amount edit changes the document")
+	testing.expect_value(t, len(doc.undo.items), depth + 1)
+
+	res = set_zoom_instant(&doc, true, ports)
+	testing.expect(t, res.changed, "the instant edit changes the document")
+	testing.expect(t, doc.timeline.zoom_regions[0].instant, "the region is instant")
+	testing.expect_value(t, len(doc.undo.items), depth + 2)
+
+	res = set_zoom_start(&doc, 0.25, ports)
+	testing.expect(t, res.changed, "the start edit changes the document")
+	expect_near(t, doc.timeline.zoom_regions[0].start, 0.25, "the region start moves")
+
+	res = set_zoom_end(&doc, 2, ports)
+	testing.expect(t, res.changed, "the end edit changes the document")
+	expect_near(t, doc.timeline.zoom_regions[0].end, 2, "the region end moves")
+
+	res = undo(&doc, ports)
+	testing.expect(t, res.changed, "undo restores the end")
+	testing.expect(t, doc.timeline.zoom_regions[0].end != 2, "the end no longer matches the edit")
+}
+
+@(test)
+test_attribute_clip_effect_edits_and_undo :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	res := add_clip_effect(&doc, ports)
+	testing.expect(t, res.changed, "adding a grade changes the document")
+	testing.expect_value(t, res.message, "Grade added")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].effect.id == .Grade, "the clip has a grade")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Effect)
+
+	res = set_clip_effect_param(&doc, effect.GRADE_EXPOSURE_PARAM, 1.5, ports)
+	testing.expect(t, res.changed, "the exposure edit changes the document")
+	testing.expect_value(t, doc.timeline.tracks[0].clips[0].effect.params[effect.GRADE_EXPOSURE_PARAM], 1.5)
+
+	res = set_clip_effect_param(&doc, effect.GRADE_CONTRAST_PARAM, 100, ports)
+	testing.expect(t, res.changed, "an out-of-range contrast still resolves")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].effect.params[effect.GRADE_CONTRAST_PARAM],
+		effect.GRADE_CONTRAST_LIMIT,
+	)
+
+	res = remove_clip_effect(&doc, ports)
+	testing.expect(t, res.changed, "removing the grade changes the document")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].effect.id == .None, "the clip has no effect")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	res = undo(&doc, ports)
+	testing.expect(t, res.changed, "undo restores the grade")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].effect.id == .Grade, "the grade is back")
 }
 
 @(test)

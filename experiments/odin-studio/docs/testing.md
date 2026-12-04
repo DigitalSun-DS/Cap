@@ -62,8 +62,8 @@ run without BUI, MSVC, a GPU or a window.
   accumulating, and the same source is checked both without and with the suite
   surface. `src/bui` discards its `bui_core` foreign import on purpose:
   `bui_kit` links it and this subset binds no symbol from it.
-- Tier 1 is `src/headless` over BUI-free packages (`cap_project`,
-  `thumbs`, `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
+- Tier 1 is `src/headless` over BUI-free packages (`thumbs`,
+  `model`, `scene`, `media`, `media_ffmpeg`, `scrub`,
   `preview_audio_engine`); `build.ps1 -Headless` links no `src/lib`. Tier 1 now
   includes `decode-ffmpeg` (the FFmpeg source-port diagnostic against a
   fixture), `player-engine` (the player pump over that diagnostic source, with no
@@ -84,9 +84,7 @@ run without BUI, MSVC, a GPU or a window.
   host. Because the fixture's top layer fully covers the program layer, the
   render core legitimately draws one opaque layer; multi-layer composition
   truth is covered by `composite-pool`, `render-core` and the export-plan
-  tests, not by the encoded pixels. The `cap-project` row only runs with
-  `-CapProject <dir>` (a manual external fixture), while `cap-write` covers the
-  writer→reader round trip from the video fixture.
+  tests, not by the encoded pixels.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
   (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
@@ -367,7 +365,7 @@ things:
 
 `scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
 matches each row to the binary it built. `source` selects the media argument:
-`none`, `file`, `compare_file`, `cap_project`, `file_or_project`,
+`none`, `file`, `compare_file`, `file_or_project`,
 `cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
 cut sources are the source-changing regression for `player-cut` and
 `av-sync-cut`; a single-fixture run never crosses a source boundary. The
@@ -532,7 +530,7 @@ restores per-package isolation when a collision is suspected.
   run or verified by `-SkipBuild`.
 - `src/runplan` owns the run policy; `check.ps1` passes it facts.
   `tools/headless --check-plan` takes `--tier`, `--only`, `--fixture`,
-  `--open-project`, `--cap-project`, `--headless`, `--debug`, `--release` and
+  `--open-project`, `--headless`, `--debug`, `--release` and
   `--perf`, and prints `mode=`, `reason=`, `fixture=`, `compare_fixture=`,
   `tiny_fixture=`, `cut_project=`, `tiny_cut_project=`,
   `multi_track_project=`, `needs=` and one `require=` line per required
@@ -649,7 +647,6 @@ cap-studio.exe --run-suite --suite-tier 1 --only project,multi-track `
 | `--only a,b` | case-insensitive check names; a perf row is named after its base |
 | `--fixture <path>` | `file` source and the directory for the derived fixtures |
 | `--open-project <path>` | `file_or_project` and `cut_project` source |
-| `--cap-project <path>` | `cap_project` source and the `cap-project` row |
 | `--perf` | select `perf_scale` rows and pass `--perf` plus the perf gates |
 | `--skip-benchmarks` | drop the base `scrub` rows unless `--only` names one |
 | `--desktop-locked` | report `desktop` rows as failures without spawning them |

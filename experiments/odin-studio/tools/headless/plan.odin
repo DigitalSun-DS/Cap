@@ -19,7 +19,6 @@ Plan_Args :: struct {
 	only_count:   int,
 	fixture:      string,
 	open_project: string,
-	cap_project:  string,
 	headless:     bool,
 	debug:        bool,
 	release:      bool,
@@ -83,8 +82,6 @@ check_plan :: proc(args: []string) {
 			plan.fixture = plan_value(args, &index, argument)
 		case "--open-project":
 			plan.open_project = plan_value(args, &index, argument)
-		case "--cap-project":
-			plan.cap_project = plan_value(args, &index, argument)
 		case "--headless":
 			plan.headless = true
 		case "--debug":
@@ -127,7 +124,7 @@ check_plan :: proc(args: []string) {
 	if plan.fixture == "" {
 		plan.fixture = runplan.default_fixture(plan.tier)
 	}
-	paths := suite.resolve_paths(".", plan.fixture, plan.open_project, plan.cap_project)
+	paths := suite.resolve_paths(".", plan.fixture, plan.open_project)
 	fmt.printf("fixture=%s\n", paths.fixture)
 	fmt.printf("compare_fixture=%s\n", paths.compare_fixture)
 	fmt.printf("tiny_fixture=%s\n", paths.tiny_fixture)
@@ -177,7 +174,6 @@ check_bench :: proc(args: []string) {
 	root := "."
 	fixture := ""
 	open_project := ""
-	cap_project := ""
 	index := 0
 	for index < len(args) {
 		argument := args[index]
@@ -199,8 +195,6 @@ check_bench :: proc(args: []string) {
 			fixture = plan_value(args, &index, argument)
 		case "--open-project":
 			open_project = plan_value(args, &index, argument)
-		case "--cap-project":
-			cap_project = plan_value(args, &index, argument)
 		case:
 			plan_fail("unknown planner argument %s", argument)
 		}
@@ -210,7 +204,7 @@ check_bench :: proc(args: []string) {
 	}
 
 	args := testargs.defaults()
-	paths := suite.resolve_paths(root, fixture, open_project, cap_project)
+	paths := suite.resolve_paths(root, fixture, open_project)
 	plan, plan_err := suite.bench_plan(case_name, scale, &args, paths)
 	if plan_err != "" {
 		bench_fail("%s", plan_err)

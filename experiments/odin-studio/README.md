@@ -30,12 +30,8 @@ change the Rust desktop app; it adds a parallel implementation under
   exact-frame scrub texture cache (no CPU readback), preview audio for embedded
   tracks and audio tracks,
   zoom/Fit, Play/Pause, project save/open (`.capodin.json`, schema v4; v1-v3
-  migrate on load), opening Rust Cap
-  project directories (`recording-meta.json` plus an optional
-  `project-config.json`), and **Save Cap…**, which writes a new Cap-compatible
-  project directory. A finished recording loads automatically. A Cap project
-  opens without being written back; Save still prompts for a new
-  `.capodin.json`. Source-changing cuts stage the next reader and prebuffer the
+  migrate on load). A finished recording loads automatically. Source-changing
+  cuts stage the next reader and prebuffer the
   next audio session ahead of the boundary, so a prepared cut reopens neither
   side; preview follows the audio clock through play, pause and those cuts.
   The timeline has a ruler band with alignment guides and a playhead handle,
@@ -47,10 +43,11 @@ change the Rust desktop app; it adds a parallel implementation under
   File and track actions (open, save, export, add/remove track) sit in the app
   bar and the editing actions are grouped in one icon toolbar; every icon button
   has a tooltip. A zoom lane
-  above the tracks shows the output-time zoom regions; the add-zoom icon adds
-  one around the playhead, dragging an edge or the body retimes it, the amount
-  button cycles 1.5–5× and shows the selected region's amount, the glide/instant
-  button switches the entry, and the x button deletes it. Preview and the scrub
+  above the tracks shows the output-time zoom regions and an attributes dock
+  edits the selected target: a zoom region's amount (1.5–5×), glide/instant
+  mode, start/end and remove action, or a clip Grade effect's exposure,
+  contrast and saturation. The panel also adds a zoom around the playhead;
+  dragging a region edge or body retimes it. Preview and the scrub
   overlay both draw through the region's cursor-followed source crop. Editing
   targets one
   active media track (the first media track on
@@ -107,9 +104,10 @@ overlay, and another topmost window can cover it. Window resizes are scaled to
 the initial output size with DXGI cursors composited before the scale. The
 cursor is burned in; timestamped samples and clicks are also saved beside the
 recording for the zoom milestone. The click-derived region rule and the
-cursor-following anchor live in `src/scene`; the editor's zoom lane creates and
-edits regions manually (the add-zoom icon) and preview and the scrub overlay draw
-the resolved crop; export applies the same crop to the composed picture.
+cursor-following anchor live in `src/scene`; the editor's zoom lane and
+attributes panel create and edit regions manually, and preview and the scrub
+overlay draw the resolved crop; export applies the same crop to the composed
+picture.
 Auto-generation from clicks is not wired to a button yet. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
@@ -121,15 +119,9 @@ active lane has no clip at that time. Layers are transparent-free today: opacity
 comes from `scene` and is always 1 until transitions exist. The playhead and
 scrub span the program duration, not the active lane. Export renders the primary
 media track. Odin projects save
-as `.capodin.json` (v4; v1-v3 files migrate on load). Rust Cap project
-directories open without being written back; **Save Cap…** writes a new
-display-only Cap project directory with the timeline clips, remapped recording
-segments and hardlinked or copied media. It points each segment's `mic` at the
-same muxed `display.mp4`, ignores transitions, camera, cursor, keyboard,
-separate mic/system tracks and the other Cap tracks, and Save still writes
-`.capodin.json` unless Save Cap is used. Preview audio is audio-mastered and
-mixes the primary media track's embedded audio, any unmuted audio-track clips
-and Cap microphone and system tracks; contiguous
+as `.capodin.json` (v4; v1-v3 files migrate on load). Preview audio is
+audio-mastered and mixes the primary media track's embedded audio and any
+unmuted audio-track clips; contiguous
 same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a
 reader reopen. Preview video is a custom BUI node (`src/player.odin`):
@@ -210,7 +202,6 @@ odin test src/options      # CAP_* environment parsing and defaults
 odin test src/cli          # shared argument parsing and defaults
 odin test src/ffmpeg       # tool names and encoder probes
 odin test src/export       # render plan, audio graph, atempo, duration
-odin test src/cap_project  # Cap import/write, path remap, non-destructive write
 odin test src/settings     # settings persistence and CAP_SETTINGS_PATH
 odin test src/history      # undo/redo snapshots
 odin test src/recorder/queue # bounded capture queue eviction and release
@@ -295,8 +286,6 @@ powershell -NoProfile -File scripts\fixtures.ps1 -Verify
 .\.build\cap-studio.exe --thumbs-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --project-test --keep-project --open "C:\path\to\clip.mp4"
-.\.build\cap-studio.exe --cap-project-test --open "C:\path\to\cap-project"
-.\.build\cap-studio.exe --cap-write-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --edit-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-gpu-test --open "C:\path\to\clip.mp4"
 .\.build\cap-studio.exe --export-parity-test --open "C:\path\to\clip.mp4"
@@ -328,7 +317,6 @@ $env:CAP_DIAG="1"  # stage log, UI watchdog and hang dump under %APPDATA%\CapOdi
 .\.build\cap-studio.exe --open "C:\path\to\clip.mp4"
 Remove-Item Env:CAP_DIAG
 .\.build\cap-studio.exe --open-project "C:\path\to\project.capodin.json"
-.\.build\cap-studio.exe --open-project "C:\path\to\cap-project"
 .\.build\cap-studio.exe --encode-test
 .\.build\cap-studio.exe --mic-test
 .\.build\cap-studio.exe --mux-test
@@ -413,9 +401,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Fixture
 # reuse a verified binary and shorten the playback probes
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipBuild -PlayerSeconds 5 -AvSyncSeconds 5
 
-# Cap-project playback (player, seek and A/V checks)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -CapProject .\.build\cap-project-fixtures\a-two-clips
-
 # .capodin.json playback and export, with a target export bpp
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -OpenProject .\.build\fixtures\cut-project.capodin.json -ExportBpp 0.12
 
@@ -434,8 +419,7 @@ The MF scrub and decode-compare checks require DXVA. Preview and scrub are
 hardware-only now, so a software path is not a fallback but a failure; the
 `decode-ffmpeg`/`scrub-engine` rows exercise the PPM source as offline
 diagnostics. The A/V check needs a source with audio. Decode and
-scrub checks always use `-Fixture`; `-CapProject` feeds the player/seek/A/V
-checks and the Cap import check, while export uses `-OpenProject` or
+scrub checks always use `-Fixture`; export uses `-OpenProject` or
 `-Fixture`. `-SkipBuild` verifies the recorded build mode and that no `src`
 file is newer than the binary; it fails instead of silently testing a stale
 exe. The harness clears `CAP_EXPORT_BPP` around the checks; `-ExportBpp` sets it.
@@ -470,7 +454,7 @@ src/editor_timeline.odin    timeline draw/events, view math, speed, trim/edit/un
 src/editor_tracks.odin      multi-lane headers, track add/remove/reorder, clip drag/drop
 src/editor_transport.odin   play/pause/seek/scrub flow, audio handoff, playing tick
 src/editor_media.odin       media load/attach, thumbs, preview/scrub overlay and requests
-src/editor_project.odin     open/save/autosave (Cap and .capodin), probe and load
+src/editor_project.odin     open/save/autosave (.capodin), probe and load
 src/export_job.odin    background export worker and UI polling
 src/decode.odin        scrub BUI node, imbuf conversion and thread hooks
 src/preview_audio.odin miniaudio device adapter and app wrappers over preview_audio_engine
@@ -478,7 +462,7 @@ src/area_select.odin   full-screen layered area selector
 src/*_test.odin        app-scope windowless runners (commands, ui, export-ui, lifecycle, shot)
 src/harness/           registry-driven test tiers, gates, JSON results, --list-tests [--json]
 src/testargs/          shared CLI/test argument defaults and gate list
-src/project_io/        open kind, recording names, Cap folder targets, source metadata fill
+src/project_io/        recording names, project paths, source metadata fill
 src/cursor/            cursor samples/clicks, capture sampler policy and the sidecar format
 src/runplan/           build-mode selection, -Only validation, fixture needs, staleness
 src/suite/             --run-suite: row selection, child spawn, timeout and report
@@ -493,7 +477,7 @@ src/scrub_source/      MF scrub cell and its media.Source adapters
 src/recorder/          capture adapters and session; loop/, queue/, session_engine/,
                        session_state/, wav/, audio_align/ and pacing/ are the pure parts
 src/render.odin        offscreen raster capture and PNG I/O
-src/render_test.odin   fixed render scenes: empty, timeline, zoom, trim and tracks
+src/render_test.odin   fixed render scenes: empty, timeline, zoom, trim, tracks and effect-attributes
 goldens/render/        committed baseline PNGs for the render row
 tools/headless/        tier 0-1 entry point, no BUI or win32
 tools/bench/           BUI-free scrub benchmark entry point

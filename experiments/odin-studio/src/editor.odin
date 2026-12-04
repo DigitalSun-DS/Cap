@@ -70,13 +70,9 @@ Editor :: struct {
 	add_video_button: ^bui.BKNode,
 	add_audio_button: ^bui.BKNode,
 	remove_track_button: ^bui.BKNode,
-	zoom_add_button: ^bui.BKNode,
-	zoom_amount_button: ^bui.BKNode,
-	zoom_instant_button: ^bui.BKNode,
-	zoom_remove_button: ^bui.BKNode,
+	attributes:     Attribute_Controls,
 	open_project_button: ^bui.BKNode,
 	save_button:    ^bui.BKNode,
-	save_cap_button: ^bui.BKNode,
 	export_button:  ^bui.BKNode,
 	render_frame_button: ^bui.BKNode,
 
@@ -88,10 +84,6 @@ Editor :: struct {
 	move:           editor_state.Move_Session,
 	track_move:     editor_state.Track_Drag_Session,
 	zoom_drag:      editor_state.Zoom_Session,
-	zoom_label_valid: bool,
-	zoom_label_selected: int,
-	zoom_label_amount: f64,
-	zoom_label_instant: bool,
 	using scrub:    editor_state.Scrub_Session,
 	scrub_time:     f64,
 	scrub_zoom:     scene.Zoom_Cache,
@@ -214,7 +206,7 @@ editor_reset :: proc() {
 	editor.move = {}
 	editor.track_move = {}
 	editor.zoom_drag = {}
-	editor.zoom_label_valid = false
+	editor.attributes = {}
 	editor.scrub = {}
 	editor.scrub_texture = nil
 	editor.scrub_key = 0
@@ -303,5 +295,5 @@ editor_init :: proc() {
 	editor.scrub_zoom_src_min = 1
 	editor_update_play_button()
 	editor_update_labels()
-	editor_refresh_zoom_controls()
+	editor_refresh_attributes()
 }
