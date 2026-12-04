@@ -206,7 +206,7 @@ editor_reset :: proc() {
 	editor.move = {}
 	editor.track_move = {}
 	editor.zoom_drag = {}
-	editor.attributes = {}
+	editor.attributes.cache = {}
 	editor.scrub = {}
 	editor.scrub_texture = nil
 	editor.scrub_key = 0

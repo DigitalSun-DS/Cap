@@ -157,6 +157,28 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	ui_click(editor.attributes.zoom_remove)
 	_ = harness.test_require(len(editor.timeline.zoom_regions) == 0, "the panel removes the zoom region")
 
+	zoom_add := editor.attributes.zoom_add
+	editor_reset()
+	_ = harness.test_require(
+		editor.attributes.zoom_add == zoom_add,
+		"the panel keeps its widget handles across a document reset",
+	)
+	_ = model.timeline_add_source(&editor.timeline, "ui.mp4", 4, 1920, 1080, 30, .Present)
+	track = model.timeline_ensure_media_track(&editor.timeline)
+	editor.track = track
+	_ = model.track_add_clip(model.timeline_track(&editor.timeline, track), 0, 0, 4, 1, "UI")
+	editor.playhead = 1
+	editor_refresh_attributes()
+	ui_click(editor.attributes.zoom_add)
+	_ = harness.test_require(len(editor.timeline.zoom_regions) == 1, "the panel adds a zoom after a document reset")
+	_ = harness.test_require(editor.zoom_selected == 0, "the added zoom is selected")
+	_ = harness.test_require(
+		string(bui.get_str(editor.attributes.target_label, "text")) == "Zoom region",
+		"the panel shows the selected zoom's attributes",
+	)
+	ui_click(editor.attributes.zoom_remove)
+	_ = harness.test_require(len(editor.timeline.zoom_regions) == 0, "the panel removes a zoom after a document reset")
+
 	editor_reset()
 	refresh_sources()
 	harness.test_end()
