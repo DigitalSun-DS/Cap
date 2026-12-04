@@ -1,7 +1,7 @@
 ---
 description: Read-only map of an odin-studio area: files, interfaces, ownership, tests and cheapest checks
 mode: subagent
-model: opencode-go/hy4-flash
+model: subq/subq-savant-latest#low
 permissions:
   - action: edit
     resource: "*"

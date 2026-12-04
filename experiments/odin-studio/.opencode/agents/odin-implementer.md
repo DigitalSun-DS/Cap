@@ -1,7 +1,7 @@
 ---
 description: Implement one odin-studio slice while keeping decisions in packages and using the cheapest failing loop
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash#high
+model: subq/subq-savant-latest#high
 permissions:
   - action: shell
     resource: "git push*"

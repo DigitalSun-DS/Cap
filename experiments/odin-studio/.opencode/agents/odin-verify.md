@@ -1,7 +1,7 @@
 ---
 description: Run the odin-studio validation ladder and benchmarks, and report compact results
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash#high
+model: subq/subq-savant-latest#high
 permissions:
   - action: edit
     resource: "*"

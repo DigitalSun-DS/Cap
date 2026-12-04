@@ -1,7 +1,7 @@
 ---
 description: Read-only review of an odin-studio change set with severity-ranked findings
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash#high
+model: subq/subq-savant-latest#high
 permissions:
   - action: edit
     resource: "*"
