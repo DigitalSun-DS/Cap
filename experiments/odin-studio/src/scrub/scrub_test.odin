@@ -418,6 +418,9 @@ test_invalidate_forces_a_reopen :: proc(t: ^testing.T) {
 	release(&service)
 
 	invalidate_all(&service)
+	testing.expect(t, !step(&service), "the invalidated session is closed before the next request")
+	testing.expect(t, !stats(&service).has_session, "the invalidated session is no longer live")
+	testing.expect(t, live_sessions(&service) == 0, "the invalidated session is not counted")
 	request(&service, 0, "fake.mp4", 0, 30, 16)
 	testing.expect(t, step(&service), "the request after the invalidate is processed")
 	_, _, _, reopened := take(&service)

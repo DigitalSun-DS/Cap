@@ -104,8 +104,9 @@ Service :: struct {
 	session:      Session,
 	generation:   u64,
 	texture_key:  u64,
-	request:      Request,
-	has_request:  bool,
+	request:       Request,
+	has_request:   bool,
+	close_pending: bool,
 	last_key:      Key,
 	has_last_key:  bool,
 	opened_any:    bool,
@@ -128,6 +129,8 @@ is_running :: proc(service: ^Service) -> bool {
 }
 
 live_sessions :: proc(service: ^Service) -> int {
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
 	if service.session.active {
 		return 1
 	}
@@ -217,6 +220,8 @@ step :: proc(service: ^Service) -> bool {
 	generation: u64
 	has := false
 	sync.lock(&service.mutex)
+	close_pending := service.close_pending
+	service.close_pending = false
 	if service.has_request {
 		req_value = service.request
 		generation = service.generation
@@ -226,6 +231,9 @@ step :: proc(service: ^Service) -> bool {
 		has = true
 	}
 	sync.unlock(&service.mutex)
+	if close_pending {
+		close_session(service)
+	}
 	if !has {
 		return false
 	}
@@ -407,7 +415,7 @@ worker :: proc(t: ^thread.Thread) {
 
 	for !bool(sync.atomic_load(&service.stop)) {
 		sync.lock(&service.mutex)
-		for !service.has_request && !bool(sync.atomic_load(&service.stop)) {
+		for !service.has_request && !service.close_pending && !bool(sync.atomic_load(&service.stop)) {
 			sync.cond_wait(&service.request_cond, &service.mutex)
 		}
 		stopped := bool(sync.atomic_load(&service.stop))
@@ -608,9 +616,14 @@ close_session :: proc(service: ^Service) {
 }
 
 stop_session_locked :: proc(service: ^Service) {
-	if service.session.active && !service.session.killed {
+	if !service.session.active {
+		return
+	}
+	if !service.session.killed {
 		service.session.killed = true
 	}
+	service.close_pending = true
+	sync.cond_broadcast(&service.request_cond)
 }
 
 Deliver_Result :: enum {
