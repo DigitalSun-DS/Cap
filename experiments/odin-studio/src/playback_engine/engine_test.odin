@@ -553,3 +553,36 @@ test_texture_frames_present_without_argb :: proc(t: ^testing.T) {
 	testing.expect(t, active.textured == 1, "the frame was read through the texture port")
 	testing.expect(t, active.reads == 1, "the frame was decoded once")
 }
+
+@(test)
+test_percentile_sorts_without_mutating_the_input :: proc(t: ^testing.T) {
+	values := []f64{5, 1, 4, 2, 3}
+	testing.expectf(t, percentile(values, 0.5) == 3, "median %v", percentile(values, 0.5))
+	testing.expectf(t, percentile(values, 0) == 1, "min %v", percentile(values, 0))
+	testing.expectf(t, percentile(values, 1) == 5, "max %v", percentile(values, 1))
+	testing.expect(t, values[0] == 5 && values[4] == 3, "the input order is unchanged")
+}
+
+@(test)
+test_stats_reads_quantiles_and_caps_samples :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	reset_stats(&engine)
+	for value in ([]f64{10, 30, 20}) {
+		record_decode(&engine, value)
+	}
+	result := stats(&engine)
+	testing.expectf(t, result.decode[0] == 20, "median %v", result.decode[0])
+	testing.expectf(t, result.decode[3] == 30, "max %v", result.decode[3])
+	testing.expectf(t, engine.stat_decode[0] == 10, "the samples keep their order %v", engine.stat_decode[0])
+
+	for _ in 0 ..< STAT_SAMPLE_CAP + 10 {
+		stat_append(&engine.stat_decode, 1)
+	}
+	testing.expectf(t, len(engine.stat_decode) == STAT_SAMPLE_CAP, "capped at %d, got %d", STAT_SAMPLE_CAP, len(engine.stat_decode))
+}

@@ -1,6 +1,7 @@
 package playback_engine
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -14,6 +15,7 @@ import "../preview_policy"
 SUITE_PATH :: "src/playback_engine"
 
 SLOTS :: player_state.SLOTS
+STAT_SAMPLE_CAP :: 8192
 
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
@@ -539,13 +541,13 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	engine.stat_frames += 1
 
 	if engine.has_present && engine.stats_active {
-		append(&engine.stat_interval, (now - engine.last_present) * 1000)
+		stat_append(&engine.stat_interval, (now - engine.last_present) * 1000)
 	}
 	engine.last_present = now
 	engine.has_present = true
 	lag := (engine.clock - slot.pts) * 1000
 	if engine.stats_active {
-		append(&engine.stat_lag, lag)
+		stat_append(&engine.stat_lag, lag)
 	}
 	if lag > engine.config.late_seconds * 1000 {
 		engine.stat_late += 1
@@ -1260,7 +1262,22 @@ record_decode :: proc(engine: ^Engine, ms: f64) {
 	if !engine.stats_active {
 		return
 	}
-	append(&engine.stat_decode, ms)
+	stat_append(&engine.stat_decode, ms)
+}
+
+stat_append :: proc(series: ^[dynamic]f64, value: f64) {
+	if len(series^) < STAT_SAMPLE_CAP {
+		append(series, value)
+	}
+}
+
+@(private="package")
+percentile_sorted :: proc(sorted: []f64, fraction: f64) -> f64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	index := int(fraction * f64(len(sorted) - 1) + 0.5)
+	return sorted[clamp(index, 0, len(sorted) - 1)]
 }
 
 @(private="package")
@@ -1268,44 +1285,51 @@ percentile :: proc(values: []f64, fraction: f64) -> f64 {
 	if len(values) == 0 {
 		return 0
 	}
-	copied := make([]f64, len(values))
-	defer delete(copied)
+	copied := make([]f64, len(values), context.temp_allocator)
+	defer delete(copied, context.temp_allocator)
 	copy(copied, values)
-	for i in 1 ..< len(copied) {
-		value := copied[i]
-		j := i - 1
-		for j >= 0 && copied[j] > value {
-			copied[j + 1] = copied[j]
-			j -= 1
-		}
-		copied[j + 1] = value
-	}
-	index := int(fraction * f64(len(copied) - 1) + 0.5)
-	return copied[clamp(index, 0, len(copied) - 1)]
+	slice.sort(copied)
+	return percentile_sorted(copied, fraction)
 }
 
 stats :: proc(engine: ^Engine) -> Stats {
 	sync.lock(&engine.mutex)
-	defer sync.unlock(&engine.mutex)
 	result: Stats
 	result.frames = engine.stat_frames
 	result.drops = engine.stat_drops
 	result.seeks = engine.stat_seeks
 	result.late = engine.stat_late
 	result.queue_max = engine.stat_queue_max
+	decode_samples := make([]f64, len(engine.stat_decode), context.temp_allocator)
+	copy(decode_samples, engine.stat_decode[:])
+	interval_samples := make([]f64, len(engine.stat_interval), context.temp_allocator)
+	copy(interval_samples, engine.stat_interval[:])
+	lag_samples := make([]f64, len(engine.stat_lag), context.temp_allocator)
+	copy(lag_samples, engine.stat_lag[:])
+	sync.unlock(&engine.mutex)
+	defer delete(decode_samples, context.temp_allocator)
+	defer delete(interval_samples, context.temp_allocator)
+	defer delete(lag_samples, context.temp_allocator)
+	slice.sort(decode_samples)
+	slice.sort(interval_samples)
+	slice.sort(lag_samples)
 	for index in 0 ..< 4 {
 		fraction := index == 0 ? 0.50 : (index == 1 ? 0.95 : (index == 2 ? 0.99 : 1.0))
-		result.decode[index] = percentile(engine.stat_decode[:], fraction)
-		result.interval[index] = percentile(engine.stat_interval[:], fraction)
-		result.lag[index] = percentile(engine.stat_lag[:], fraction)
+		result.decode[index] = percentile_sorted(decode_samples, fraction)
+		result.interval[index] = percentile_sorted(interval_samples, fraction)
+		result.lag[index] = percentile_sorted(lag_samples, fraction)
 	}
 	return result
 }
 
 interval_percentile :: proc(engine: ^Engine, fraction: f64) -> f64 {
 	sync.lock(&engine.mutex)
-	defer sync.unlock(&engine.mutex)
-	return percentile(engine.stat_interval[:], fraction)
+	samples := make([]f64, len(engine.stat_interval), context.temp_allocator)
+	copy(samples, engine.stat_interval[:])
+	sync.unlock(&engine.mutex)
+	defer delete(samples, context.temp_allocator)
+	slice.sort(samples)
+	return percentile_sorted(samples, fraction)
 }
 
 frames_per_second :: proc(engine: ^Engine) -> f64 {
