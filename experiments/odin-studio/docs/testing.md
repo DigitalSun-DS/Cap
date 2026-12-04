@@ -137,10 +137,15 @@ run without BUI, MSVC, a GPU or a window.
   the discrete adapter, requires a hardware H.264 encoder there, exports the
   tiny fixture through the render core → NV12 → SinkWriter into a staged MP4,
   muxes the fixture's audio through the FFmpeg audio mix into the AAC stream,
-  and gates `frames>=55`, `duration_s>=1.9`, `rmse=0.06`, `out_luma>=0.02`,
-  `audio_db>=-40`, `audio_s>=1.9` and `cancel_clean>=1`. The content check
-  decodes the output at full size and compares it with the source at 1.0 s;
-  the audio level is decoded from the output, so a silently dropped stream
+  and gates `frames>=55`, `duration_s>=1.9`, `rmse=0.06`, `zoom_rmse=0.08`,
+  `zoom_src_min=0.3`, `out_luma>=0.02`, `audio_db>=-40`, `audio_s>=1.9` and
+  `cancel_clean>=1`. The content check decodes the output at full size and
+  compares it with the source at 1.0 s, then decodes the 2x zoom requested at
+  1.5 s and compares the preview-resolved crop against the same rect of the
+  source. `zoom_src_min` is the resolved viewport area (a maximum gate, 0.25 at
+  2x) that proves the row exercised an active zoom; `zoom_rmse` is the check
+  that the exported pixels match the preview-resolved crop. The audio level is
+  decoded from the output, so a silently dropped stream
   fails the row instead of only shrinking the file; `audio_frames` reports the
   PCM frames written to the encoder. `cancel_clean` runs a pre-cancelled
   control and requires neither a destination nor a `.partial` file;

@@ -1218,12 +1218,16 @@ Slices:
     `render.build`/`render_gpu.render_frame`, `mf.nv12_target_convert`,
     `mf.writer_write_video` with the exact rational PTS, `<output>.partial.mp4`
     staging + rename, per-frame cancel/progress, and readers/textures closed
-    before the device. Zoom regions are rejected explicitly until Slice E and
-    no audio stream is written yet. The windowless `export-gpu` row exports the
-    tiny fixture and gates `frames>=55;duration_s>=1.9;rmse=0.06;out_luma>=0.02;
-    cancel_clean>=1`: measured `frames=60`, `duration_s=2`, `rmse=0.049`,
-    `out_luma=0.485`, `file_bytes=806717`, `mf_users=0`, `staged_clean=1`, and a
-    pre-cancelled control leaves neither the destination nor a staging file.
+    before the device. Zoom regions resolve through the preview plan
+    (`scene.zoom_view_for`) and the render-core `.Crop` pass. The windowless
+    `export-gpu` row exports the tiny fixture and gates
+    `frames>=55;duration_s>=1.9;rmse=0.06;zoom_rmse=0.08;zoom_src_min=0.3;
+    out_luma>=0.02;cancel_clean>=1`: measured `frames=60`, `duration_s=2`,
+    `rmse=0.049`, `zoom_rmse=0.039`, `zoom_src_min=0.25`, `out_luma=0.485`,
+    `file_bytes=806717`, `mf_users=0`, `staged_clean=1`, and a pre-cancelled
+    control leaves neither the destination nor a staging file. An ignored zoom
+    measured `zoom_rmse=0.511`, so the row fails instead of accepting the
+    uncropped picture.
     `NV12_RING` is 32 because the unthrottled SinkWriter keeps submitted
     textures (ring 8 corrupted frames after 8 in flight); a throttled or
     fragmented drain is the follow-up. Validation: `odin test src/export`

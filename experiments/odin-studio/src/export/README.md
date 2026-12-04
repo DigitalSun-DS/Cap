@@ -175,8 +175,8 @@ without FFmpeg, a window, or the capture stack.
 - A clip end may overrun the reported source duration by up to 50 ms to absorb
   container and frame rounding; larger overruns are rejected.
 - Output is H.264 MP4 with AAC audio (silent for sources without audio). Upper
-  media layers are overlaid in track order; zoom regions are not rendered yet,
-  and there are no transitions, effects, or per-clip frame rates.
+  media layers are overlaid in track order; zoom regions crop the composed
+  picture, and there are no transitions, effects, or per-clip frame rates.
 - Each upper layer segment is its own input, so the input count grows with the
   number of visible tracks and clips. Everything is still decoded, including the
   program track a fully opaque top layer covers; the program is the base and

@@ -61,9 +61,6 @@ run :: proc(
 	if timeline == nil || len(timeline.tracks) == 0 || len(timeline.sources) == 0 {
 		return {}, false, fmt.aprintf("the timeline is empty")
 	}
-	if len(timeline.zoom_regions) > 0 {
-		return {}, false, fmt.aprintf("zoom regions are not yet supported by the GPU export host")
-	}
 	program_track := export.first_visible_media_track(timeline)
 	if program_track < 0 {
 		return {}, false, fmt.aprintf("the timeline has no visible media track")
@@ -254,12 +251,17 @@ run :: proc(
 	render_sources: [scene.MAX_LAYERS]render.Source
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
 
+	zoom_cache: scene.Zoom_Cache
+	defer scene.zoom_cache_destroy(&zoom_cache)
+
 	for index in 0 ..< count {
 		if export.control_cancelled(control) {
 			return {}, false, fmt.aprintf("export cancelled")
 		}
 		moment := export.frame_time(index, fps_n, fps_d)
 		frame, _ := scene.frame_at(timeline, moment)
+		program, has_program := scene.layer_for_track(frame, plan.program_track)
+		zoom := scene.zoom_view_for(timeline, frame, program, has_program, moment, &zoom_cache)
 		for layer_index in 0 ..< frame.count {
 			layer := frame.layers[layer_index]
 			source := timeline.sources[layer.source]
@@ -298,7 +300,7 @@ run :: proc(
 			{
 				frame = frame,
 				sources = render_sources[:frame.count],
-				zoom = scene.Zoom_View{},
+				zoom = zoom,
 				width = width,
 				height = height,
 				background = [4]f32{0, 0, 0, 1},

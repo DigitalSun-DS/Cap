@@ -174,14 +174,15 @@ Zoom is one draw transform, not a second renderer. `src/scene/zoom_cache` owns
 the region-to-timeline cache: `zoom_cache_resolve` finds the region that owns an
 output time, keeps one `zoom_timeline_build` per draw layer and region, and
 returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
-returns identity when no region or layer owns the time. Both draws use it.
-`player.odin` resolves at the published output time before its draw and passes
-the view to `render.build`, whose single Crop pass crops the composed picture;
-the scrub overlay (`editor_media.scrub_frame_draw`) resolves at
-`editor.scrub_time` over the same preview layer its decode request used and
-passes `scene.zoom_source_rect(view, w, h)` as the `src` argument of its
-`BUI_raster_image` call. Preview and scrub therefore sample the same crop with
-no CPU resample and no extra texture. The
+returns identity when no region or layer owns the time. Preview, scrub and the
+GPU export host use it. `player.odin` resolves at the published output time
+before its draw and passes the view to `render.build`, whose single Crop pass
+crops the composed picture; the scrub overlay (`editor_media.scrub_frame_draw`)
+resolves at `editor.scrub_time` over the same preview layer its decode request
+used and passes `scene.zoom_source_rect(view, w, h)` as the `src` argument of
+its `BUI_raster_image` call. The GPU export host resolves the same view at each
+export output time and passes it to `render.build`. Preview and scrub therefore
+sample the same crop with no CPU resample and no extra texture. The
 cache key is the draw layer (track/clip/source), the clip's output start,
 source range and speed, plus the region value; a rebuild re-anchors the clusters
 after any edit that moves them. `editor_reset` destroys both caches (`player_clear`

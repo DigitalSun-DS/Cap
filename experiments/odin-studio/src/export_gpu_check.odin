@@ -13,6 +13,7 @@ import "headless"
 import "mf"
 import "model"
 import "ppm"
+import "scene"
 import "testargs"
 
 export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
@@ -31,6 +32,10 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		harness.test_abort("the fixture has no video")
 		return .Done
 	}
+	if duration < 1.8 {
+		harness.test_abort("the fixture must be at least 1.8 s for the zoom sample")
+		return .Done
+	}
 
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
@@ -45,6 +50,14 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	)
 	track := model.timeline_add_track(&timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(&timeline, track), source, 0, duration, 1)
+	program_track := export.first_visible_media_track(&timeline)
+	if _, zoom_added := model.timeline_zoom_add(
+		&timeline,
+		model.Zoom_Region{start = 1.2, end = 1.8, amount = 2, instant = true},
+	); !zoom_added {
+		harness.test_abort("could not add the zoom region")
+		return .Done
+	}
 
 	output := harness.test_path("export-gpu.mp4")
 	defer delete(output)
@@ -130,14 +143,18 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	_ = harness.test_require(live_cancel_clean, "the live-cancelled export left a file behind")
 	_ = harness.test_require(after_live_cancel == after_normal, "the live-cancelled export released its Media Foundation user")
 
-	measured_duration, rmse, out_luma, verified, verify_err := export_gpu_verify(
+	measured_duration, rmse, out_luma, zoom_rmse, zoom_src_min, verified, verify_err := export_gpu_verify(
 		output,
 		args.open_path,
 		result.width,
+		&timeline,
+		program_track,
 	)
 	harness.test_metric("duration_s", measured_duration)
 	harness.test_metric("rmse", rmse)
 	harness.test_metric("out_luma", out_luma)
+	harness.test_metric("zoom_rmse", zoom_rmse)
+	harness.test_metric("zoom_src_min", zoom_src_min)
 	if !verified {
 		harness.test_fail("verify: %s", verify_err)
 		if verify_err != "" {
@@ -151,11 +168,13 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		harness.test_fail("the export has no decodable audio stream")
 	}
 	fmt.printf(
-		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f audio_db=%.2f audio_s=%.2f cancel_clean=%v bytes=%d\n",
+		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f zoom_rmse=%.4f zoom_src_min=%.3f audio_db=%.2f audio_s=%.2f cancel_clean=%v bytes=%d\n",
 		result.frames,
 		measured_duration,
 		rmse,
 		out_luma,
+		zoom_rmse,
+		zoom_src_min,
 		audio_db,
 		audio_s,
 		cancel_clean,
@@ -179,9 +198,17 @@ cancel_after_first_frame :: proc(t: ^thread.Thread) {
 	export.control_cancel(control)
 }
 
-export_gpu_verify :: proc(output, source_path: string, width: u32) -> (	duration: f64,
+export_gpu_verify :: proc(
+	output, source_path: string,
+	width: u32,
+	timeline: ^model.Timeline,
+	program_track: int,
+) -> (
+	duration: f64,
 	rmse: f64,
 	out_luma: f64,
+	zoom_rmse: f64,
+	zoom_src_min: f64,
 	ok: bool,
 	err: string,
 ) {
@@ -190,14 +217,14 @@ export_gpu_verify :: proc(output, source_path: string, width: u32) -> (	duration
 		if init_err == "" {
 			init_err = fmt.aprintf("the verification decoder is unavailable")
 		}
-		return 0, 1, 0, false, init_err
+		return 0, 1, 0, 1, 1, false, init_err
 	}
 	defer mf.thread_shutdown()
 
 	out_reader: mf.Reader
 	opened, open_err := mf.open(&out_reader, output, width)
 	if !opened {
-		return 0, 1, 0, false, fmt.aprintf("%s", open_err)
+		return 0, 1, 0, 1, 1, false, fmt.aprintf("%s", open_err)
 	}
 	defer mf.close(&out_reader)
 	out_info := mf.info(&out_reader)
@@ -205,25 +232,25 @@ export_gpu_verify :: proc(output, source_path: string, width: u32) -> (	duration
 	out_w := int(out_info.Out_W)
 	out_h := int(out_info.Out_H)
 	if out_w <= 0 || out_h <= 0 {
-		return duration, 1, 0, false, fmt.aprintf("the export has no video size")
+		return duration, 1, 0, 1, 1, false, fmt.aprintf("the export has no video size")
 	}
 	out_pixels := make([]u32, out_w * out_h)
 	defer delete(out_pixels)
 	out_pts, _, read := mf.read_frame_argb(&out_reader, 1.0, out_pixels)
 	if !read {
-		return duration, 1, 0, false, fmt.aprintf("could not decode the export at 1.0s")
+		return duration, 1, 0, 1, 1, false, fmt.aprintf("could not decode the export at 1.0s")
 	}
 	out_luma = export_gpu_mean_luma(out_pixels)
 
 	src_reader: mf.Reader
 	src_opened, src_err := mf.open(&src_reader, source_path, width)
 	if !src_opened {
-		return duration, 1, out_luma, false, fmt.aprintf("%s", src_err)
+		return duration, 1, out_luma, 1, 1, false, fmt.aprintf("%s", src_err)
 	}
 	defer mf.close(&src_reader)
 	src_info := mf.info(&src_reader)
 	if src_info.Out_W != out_info.Out_W || src_info.Out_H != out_info.Out_H {
-		return duration, 1, out_luma, false, fmt.aprintf(
+		return duration, 1, out_luma, 1, 1, false, fmt.aprintf(
 			"the output is %dx%d but the source decodes to %dx%d",
 			out_info.Out_W,
 			out_info.Out_H,
@@ -235,10 +262,47 @@ export_gpu_verify :: proc(output, source_path: string, width: u32) -> (	duration
 	defer delete(src_pixels)
 	source_time := f64(out_pts) / 1e7
 	if _, _, src_read := mf.read_frame_argb(&src_reader, source_time, src_pixels); !src_read {
-		return duration, 1, out_luma, false, fmt.aprintf("could not decode the source at the output frame time")
+		return duration, 1, out_luma, 1, 1, false, fmt.aprintf("could not decode the source at the output frame time")
+	}
+	rmse = ppm.argb_rmse(out_pixels, src_pixels)
+
+	zoom_out_pixels := make([]u32, out_w * out_h)
+	defer delete(zoom_out_pixels)
+	zoom_pts, _, zoom_read := mf.read_frame_argb(&out_reader, 1.5, zoom_out_pixels)
+	if !zoom_read {
+		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("could not decode the export at 1.5s")
+	}
+	zoom_time := f64(zoom_pts) / 1e7
+	zoom_src_pixels := make([]u32, out_w * out_h)
+	defer delete(zoom_src_pixels)
+	if _, _, zoom_src_read := mf.read_frame_argb(&src_reader, zoom_time, zoom_src_pixels); !zoom_src_read {
+		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("could not decode the source at 1.5s")
 	}
 
-	return duration, ppm.argb_rmse(out_pixels, src_pixels), out_luma, true, ""
+	frame, frame_ok := scene.frame_at(timeline, zoom_time)
+	if !frame_ok {
+		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("the timeline has no frame at the zoom sample")
+	}
+	program, has_program := scene.layer_for_track(frame, program_track)
+	cache: scene.Zoom_Cache
+	defer scene.zoom_cache_destroy(&cache)
+	view := scene.zoom_view_for(timeline, frame, program, has_program, zoom_time, &cache)
+	zoom_src_min = f64(view.viewport.width) * f64(view.viewport.height)
+	rect := scene.zoom_source_rect(view, out_w, out_h)
+
+	expected := make([]u32, out_w * out_h)
+	defer delete(expected)
+	if !ppm.argb_resample_crop(
+		expected,
+		zoom_src_pixels,
+		out_w,
+		out_h,
+		[4]int{int(rect[0] + 0.5), int(rect[1] + 0.5), int(rect[2] + 0.5), int(rect[3] + 0.5)},
+	) {
+		return duration, rmse, out_luma, 1, zoom_src_min, false, fmt.aprintf("could not sample the source through the zoom rect")
+	}
+	zoom_rmse = ppm.argb_rmse_blocks(zoom_out_pixels, expected, out_w, out_h, 4)
+	return duration, rmse, out_luma, zoom_rmse, zoom_src_min, true, ""
 }
 
 export_gpu_mean_luma :: proc(pixels: []u32) -> f64 {
