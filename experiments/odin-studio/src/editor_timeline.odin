@@ -687,7 +687,8 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_show_time(editor_duration(), true)
 	case .Step_Backward, .Step_Forward:
 		editor_pause()
-		editor_show_time(clamp(editor.playhead + action.step, 0, editor_duration()), true)
+		target := editor_state.step_target(editor.playhead, editor_frame_rate(), action)
+		editor_show_time(clamp(target, 0, editor_duration()), true)
 	case .Pause:
 		diag_log("hotkey pause")
 		editor_pause()

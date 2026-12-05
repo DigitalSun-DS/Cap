@@ -3,6 +3,7 @@ package editor_state
 import "core:math"
 
 import "../model"
+import "../preview_policy"
 
 Input_Kind :: enum u8 {
 	Press,
@@ -89,6 +90,7 @@ Action :: struct {
 	time:    f64,
 	factor:  f64,
 	step:    f64,
+	frames:  int,
 	handled: bool,
 }
 
@@ -300,15 +302,34 @@ key_action :: proc(event: Input_Event) -> Action {
 	case "Left":
 		return {
 			kind = .Step_Backward,
-			step = shift ? -1.0 : -1.0 / 30.0,
+			step = shift ? -1.0 : 0,
+			frames = shift ? 0 : -1,
 			handled = true,
 		}
 	case "Right":
 		return {
 			kind = .Step_Forward,
-			step = shift ? 1.0 : 1.0 / 30.0,
+			step = shift ? 1.0 : 0,
+			frames = shift ? 0 : 1,
 			handled = true,
 		}
 	}
 	return {}
+}
+
+// The target sits mid-frame so the displayed frame index moves by exactly
+// `frames` at any rate, including from an existing mid-frame playhead.
+frame_step_time :: proc(at, fps: f64, frames: int) -> f64 {
+	index := preview_policy.frame_index(at, fps) + frames
+	if index < 0 {
+		return 0
+	}
+	return (f64(index) + 0.5) / preview_policy.rate(fps)
+}
+
+step_target :: proc(at, fps: f64, action: Action) -> f64 {
+	if action.frames != 0 {
+		return frame_step_time(at, fps, action.frames)
+	}
+	return at + action.step
 }

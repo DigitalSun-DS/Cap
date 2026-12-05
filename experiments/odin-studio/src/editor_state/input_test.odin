@@ -4,6 +4,7 @@ import "core:testing"
 import "core:strings"
 
 import "../model"
+import "../preview_policy"
 
 timeline_x :: proc(view: View, seconds: f64, width: f32) -> f32 {
 	return x_at(view, seconds, width - TIMELINE_INSET * 2) + TIMELINE_INSET
@@ -371,21 +372,41 @@ test_action_keys_navigation :: proc(t: ^testing.T) {
 
 	back := timeline_action(&timeline, layout, view, .None, key_event("Left"), width)
 	expect_action(t, back, .Step_Backward, true, "Left")
-	expect_near(t, back.step, -1.0 / 30.0, "Left step")
+	expect_near(t, back.step, 0, "Left seconds")
+	testing.expect_value(t, back.frames, -1)
 
 	back_second := timeline_action(&timeline, layout, view, .None, key_event("Left", Input_Mods{.Shift}), width)
 	expect_action(t, back_second, .Step_Backward, true, "shift Left")
 	expect_near(t, back_second.step, -1.0, "shift Left step")
+	testing.expect_value(t, back_second.frames, 0)
 
 	forward := timeline_action(&timeline, layout, view, .None, key_event("Right"), width)
 	expect_action(t, forward, .Step_Forward, true, "Right")
-	expect_near(t, forward.step, 1.0 / 30.0, "Right step")
+	expect_near(t, forward.step, 0, "Right seconds")
+	testing.expect_value(t, forward.frames, 1)
 
 	forward_second := timeline_action(&timeline, layout, view, .None, key_event("Right", Input_Mods{.Shift}), width)
 	expect_action(t, forward_second, .Step_Forward, true, "shift Right")
 	expect_near(t, forward_second.step, 1.0, "shift Right step")
+	testing.expect_value(t, forward_second.frames, 0)
 
 	expect_action(t, timeline_action(&timeline, layout, view, .None, key_event(""), width), .None, false, "empty key")
+}
+
+@(test)
+test_frame_step_moves_exactly_one_frame :: proc(t: ^testing.T) {
+	for fps in ([]f64{24, 30, 60, 120}) {
+		at := 1.0
+		index := preview_policy.frame_index(at, fps)
+
+		forward := step_target(at, fps, Action{kind = .Step_Forward, frames = 1})
+		testing.expect_value(t, preview_policy.frame_index(forward, fps), index + 1)
+
+		backward := step_target(at, fps, Action{kind = .Step_Backward, frames = -1})
+		testing.expect_value(t, preview_policy.frame_index(backward, fps), index - 1)
+	}
+	testing.expect_value(t, step_target(0, 60, Action{frames = -1}), 0)
+	expect_near(t, step_target(1.0, 60, Action{step = 1.0}), 2.0, "shift keeps seconds")
 }
 
 @(test)
