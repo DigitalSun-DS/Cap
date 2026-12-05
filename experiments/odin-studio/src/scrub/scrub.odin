@@ -666,7 +666,11 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		width := service.session.width
 		height := service.session.height
 		sync.unlock(&service.mutex)
-		if superseded || killed || buffer == nil {
+		if superseded {
+			mark_cached_ready(service, req, last)
+			return .Done
+		}
+		if killed || buffer == nil {
 			return .Done
 		}
 
@@ -759,7 +763,11 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 		height := service.session.height
 		hardware := service.session.hardware
 		sync.unlock(&service.mutex)
-		if superseded || killed || buffer == nil {
+		if superseded {
+			mark_cached_ready(service, req, last)
+			return .Done
+		}
+		if killed || buffer == nil {
 			return .Done
 		}
 
@@ -843,7 +851,11 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		height := service.session.height
 		hardware := service.session.hardware
 		sync.unlock(&service.mutex)
-		if superseded || killed || width <= 0 || height <= 0 {
+		if superseded {
+			mark_cached_ready(service, req, last)
+			return .Done
+		}
+		if killed || width <= 0 || height <= 0 {
 			return .Done
 		}
 
@@ -946,8 +958,16 @@ mark_cached_ready :: proc(service: ^Service, req: Request, label: int) {
 mark_ready :: proc(service: ^Service, req: Request, entry: ^Entry) {
 	service.ready_key = entry.key
 	service.ready_at = req.at
+	if entry.key.frame != req.frame {
+		service.ready_at = frame_time(entry.key.frame, req.fps)
+	}
 	service.ready = true
 	sync.cond_signal(&service.ready_cond)
+}
+
+// Mid-frame so `preview_policy.frame_index` maps it back to `frame` despite truncation.
+frame_time :: proc(frame: int, fps: f64) -> f64 {
+	return (f64(frame) + 0.5) / preview_policy.rate(fps)
 }
 
 cache_find :: proc(service: ^Service, source, frame: int) -> ^Entry {

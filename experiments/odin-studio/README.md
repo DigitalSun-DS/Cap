@@ -35,7 +35,8 @@ change the Rust desktop app; it adds a parallel implementation under
   next audio session ahead of the boundary, so a prepared cut reopens neither
   side; preview follows the audio clock through play, pause and those cuts.
   The timeline has a ruler band with alignment guides and a playhead handle,
-  then the zoom lane and one row per track, all the same height. Each track
+  then the zoom lane and one row per track, all the same height. The transport
+  clock shows the playhead time with its frame number. Each track
   header carries a type icon and icon buttons for hide/mute, lock and audio
   gain; drag a clip to reorder it or drop it on another media lane, and drag
   header labels to reorder tracks. Click a header to select it (a media label

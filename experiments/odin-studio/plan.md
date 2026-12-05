@@ -1469,6 +1469,18 @@ playable file, and the record row has a committed gate.
   `src/ui_style.odin`; render goldens regenerated. Validation: tier 0 (812
   tests), `render` 0 % delta on all five scenes, `shot` cpu 3.328 s (−20.5 %) and
   p95 78.6 ms (−17.0 %), `player` cpu 1.016 s (−38.7 %), 59.43 fps, 0 drops.
+- Done (2026-12-04): the transport clock shows the playhead frame number
+  beside the time (`time_frame_short`/`editor_frame_rate`, rate from the layer
+  at the playhead), and a scrub decode superseded mid-drag is still delivered
+  with the frame it actually decoded (`mark_cached_ready` on supersede in all
+  three delivery paths; `ready_at` describes the shown frame; the bench accepts
+  a one-frame decoder overshoot). Goldens regenerated. Validation:
+  `odin test src/scrub` 25 tests; `check.ps1 -Only
+  "scrub,render,commands,ui,shot"` PASS; `scrub` bench PASS (drag p95 −1.8 %,
+  seek median −17.4 %, first seek −65.7 %); `shot` bench PASS (p95 −17.2 %,
+  cpu +7.1 %). Handoff: `affected.ps1` ran before the first edit; orientation
+  and the scrub unit-test pass ran in subagents, the affected rows and
+  benches in the root.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

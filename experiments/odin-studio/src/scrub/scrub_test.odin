@@ -4,6 +4,7 @@ import "core:math"
 import "core:testing"
 
 import "../media"
+import "../preview_policy"
 
 Fake :: struct {
 	opened:      int,
@@ -28,6 +29,9 @@ Fake :: struct {
 	textures_freed: int,
 	label:       int,
 	open_err:    media.Error,
+	service:           ^Service,
+	supersede_on_read: bool,
+	supersede_at:      f64,
 }
 
 Fake_Texture :: struct {
@@ -111,13 +115,25 @@ fake_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	if fake.fail_read || (fake.end > 0 && fake.label >= fake.end) || len(dst) < width * height {
 		return 0, 0, false
 	}
-	for index in 0 ..< width * height {
-		dst[index] = 0xFF00_0000 | u32(fake.label)
+	label := fake.label
+	if fake.supersede_on_read {
+		label = fake_supersede_read(fake, label)
 	}
-	pts = i64(math.round(f64(fake.label) / fake.rate * 1e7))
+	for index in 0 ..< width * height {
+		dst[index] = 0xFF00_0000 | u32(label)
+	}
+	pts = i64(math.round(f64(label) / fake.rate * 1e7))
 	dur = i64(1e7 / fake.rate)
-	fake.label += 1
+	fake.label = label + 1
 	return pts, dur, true
+}
+
+fake_supersede_read :: proc(fake: ^Fake, label: int) -> int {
+	fake.supersede_on_read = false
+	if fake.service != nil {
+		request(fake.service, 0, "fake.mp4", fake.supersede_at, 30, 16)
+	}
+	return max(label - 1, 0)
 }
 
 fake_eof :: proc(data: rawptr) -> bool {
@@ -146,6 +162,9 @@ fake_read_at_texture :: proc(
 		return 0, 0, false
 	}
 	label := int(max(seconds, 0) * fake.rate)
+	if fake.supersede_on_read {
+		label = fake_supersede_read(fake, label)
+	}
 	tex := cast(^Fake_Texture)texture
 	if tex == nil {
 		return 0, 0, false
@@ -615,4 +634,76 @@ test_take_source_replace_moves_the_texture_pin :: proc(t: ^testing.T) {
 	testing.expectf(t, second.key != first.key, "keys %d and %d", first.key, second.key)
 	testing.expect(t, second.texture != nil, "the replacement carries a texture")
 	release(&service)
+}
+
+Supersede_Mode :: enum {
+	Sequential,
+	Read_At,
+	Texture,
+}
+
+run_superseded_read_case :: proc(t: ^testing.T, mode: Supersede_Mode) {
+	fake := make_fake(mode != .Sequential)
+	fake.use_read_at = mode == .Read_At
+	fake.use_texture = mode == .Texture
+	fake.supersede_on_read = true
+	fake.supersede_at = 30.0 / 30.0
+	service: Service
+	fake.service = &service
+	hooks := Hooks{}
+	if mode == .Texture {
+		hooks = Hooks {
+			texture_create  = fake_texture_create,
+			texture_destroy = fake_texture_destroy,
+		}
+	}
+	init(&service, fake_source(&fake), hooks)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 10.0 / 30.0, 30, 16)
+	testing.expectf(t, step(&service), "%v: the superseded request is processed", mode)
+	frame, _, at, ok := take(&service)
+	if !testing.expectf(t, ok, "%v: the decoded frame is ready", mode) {
+		return
+	}
+	if mode == .Texture {
+		tex := cast(^Fake_Texture)frame.texture
+		testing.expectf(t, tex != nil && tex.label == 9, "%v: texture label", mode)
+	} else {
+		testing.expectf(t, frame.pixels[0] == 0xFF00_0009, "%v: pixel %#x", mode, frame.pixels[0])
+	}
+	testing.expectf(
+		t,
+		preview_policy.frame_index(at, 30) == 9,
+		"%v: time %.4f describes frame 9",
+		mode,
+		at,
+	)
+	release(&service)
+
+	testing.expectf(t, step(&service), "%v: the newest request is processed", mode)
+	newest, _, newest_at, newest_ok := take(&service)
+	if !testing.expectf(t, newest_ok, "%v: the newest frame is ready", mode) {
+		return
+	}
+	if mode == .Texture {
+		tex := cast(^Fake_Texture)newest.texture
+		testing.expectf(t, tex != nil && tex.label == 30, "%v: newest texture label", mode)
+	} else {
+		testing.expectf(t, newest.pixels[0] == 0xFF00_001E, "%v: newest pixel %#x", mode, newest.pixels[0])
+	}
+	testing.expectf(
+		t,
+		preview_policy.frame_index(newest_at, 30) == 30,
+		"%v: newest time %.4f describes frame 30",
+		mode,
+		newest_at,
+	)
+}
+
+@(test)
+test_superseded_read_delivers_its_decoded_frame :: proc(t: ^testing.T) {
+	for mode in Supersede_Mode {
+		run_superseded_read_case(t, mode)
+	}
 }

@@ -83,7 +83,9 @@ wait_frame :: proc(
 			break
 		}
 		taken, source, ready_at, ready := scrub.take(service)
-		if ready && source == 0 && abs(ready_at - expected) <= 0.75 / fps {
+		// MF may return the first sample after the target; one frame of overshoot is still that seek.
+		ready_frame := preview_policy.frame_index(ready_at, fps)
+		if ready && source == 0 && ready_frame >= frame && ready_frame <= frame + 1 {
 			elapsed := time.duration_milliseconds(time.since(started))
 			size = {taken.width, taken.height}
 			scrub.release(service)

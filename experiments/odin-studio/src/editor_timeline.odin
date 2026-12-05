@@ -12,6 +12,8 @@ import "editor_core"
 import "editor_document"
 import "editor_state"
 import "model"
+import "preview_policy"
+import "scene"
 import "thumbs"
 
 theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
@@ -34,6 +36,12 @@ time_short :: proc(seconds: f64, buf: []u8) -> string {
 		total = 0
 	}
 	return fmt.bprintf(buf, "%02d:%02d", total / 60, total % 60)
+}
+
+time_frame_short :: proc(seconds: f64, fps: f64, buf: []u8) -> string {
+	frame := preview_policy.frame_index(seconds, fps)
+	total := max(int(f64(frame) / preview_policy.rate(fps)), 0)
+	return fmt.bprintf(buf, "%02d:%02d f%d", total / 60, total % 60, frame)
 }
 
 ruler_label :: proc(seconds: f64, tenths: bool, buf: []u8) -> string {
@@ -136,13 +144,25 @@ editor_set_speed :: proc(preset: int) {
 	set_status("Clip speed set to %s", SPEED_LABELS[index])
 }
 
+editor_frame_rate :: proc() -> f64 {
+	fps := 30.0
+	if frame, ok := scene.frame_at(&editor.timeline, editor.playhead); ok {
+		if layer, has_layer := editor_preview_layer(frame); has_layer {
+			if layer.source >= 0 && layer.source < len(editor.timeline.sources) {
+				fps = f64(editor.timeline.sources[layer.source].fps)
+			}
+		}
+	}
+	return preview_policy.rate(fps)
+}
+
 editor_update_labels :: proc() {
 	if editor.time_label == nil {
 		return
 	}
 	current := editor_display_time()
 	buf: [32]u8
-	time_text := time_short(current, buf[:len(buf) - 1])
+	time_text := time_frame_short(current, editor_frame_rate(), buf[:len(buf) - 1])
 	buf[len(time_text)] = 0
 	bui.set_str(editor.time_label, "text", cstring(&buf[0]))
 
