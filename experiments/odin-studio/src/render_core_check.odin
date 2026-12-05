@@ -102,6 +102,71 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	render_gpu.destroy_source(device, red)
 	render_gpu.destroy_source(device, blue)
 
+	// A same-size draw must be a bit-exact copy. A one-pixel checkerboard turns
+	// any half-texel offset or extra resample into gray, so the check cannot be
+	// fooled by a small rounding difference.
+	{
+		pattern_w, pattern_h := 64, 64
+		pattern := make([]u8, pattern_w * pattern_h * 4)
+		defer delete(pattern)
+		for y in 0 ..< pattern_h {
+			for x in 0 ..< pattern_w {
+				value := u8((x + y) % 2 == 0 ? 255 : 0)
+				at := (y * pattern_w + x) * 4
+				pattern[at + 0] = value
+				pattern[at + 1] = value
+				pattern[at + 2] = value
+				pattern[at + 3] = 255
+			}
+		}
+		sharp_source, sharp_ok := render_gpu.create_source(device, pattern_w, pattern_h, pattern)
+		if sharp_ok {
+			sharp_frame: scene.Frame
+			sharp_frame.count = 1
+			sharp_frame.layers[0].opacity = 1
+			graph, built := render.build(
+				{
+					frame = sharp_frame,
+					sources = []render.Source{{width = pattern_w, height = pattern_h, valid = true, opaque = true}},
+					width = pattern_w,
+					height = pattern_h,
+				},
+			)
+			if built {
+				target, rendered := render_gpu.render_frame(device, graph, []render_gpu.Source{sharp_source})
+				if rendered {
+					pixels, read := render_gpu.read_rgba(device, target)
+					if read {
+						worst := 0
+						for y in 0 ..< pattern_h {
+							for x in 0 ..< pattern_w {
+								expected := (x + y) % 2 == 0 ? 255 : 0
+								got := pixel_at(pixels, pattern_w, x, y)
+								worst = max(worst, abs(int(got.r) - expected), abs(int(got.g) - expected))
+							}
+						}
+						_ = harness.test_require(
+							worst == 0,
+							"a same-size draw is a bit-exact copy (worst delta %d)",
+							worst,
+						)
+						delete(pixels)
+					} else {
+						_ = harness.test_fail("the sharp target did not read back")
+					}
+					render_gpu.release(device, target)
+				} else {
+					_ = harness.test_fail("the sharp frame did not render")
+				}
+			} else {
+				_ = harness.test_fail("the sharp graph did not build")
+			}
+			render_gpu.destroy_source(device, sharp_source)
+		} else {
+			_ = harness.test_fail("the sharp source did not upload")
+		}
+	}
+
 	zoom_pixels := zoom_source_rgba(320, 180)
 	zoom_source, zoom_ok := render_gpu.create_source(device, 320, 180, zoom_pixels)
 	delete(zoom_pixels)

@@ -121,7 +121,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "shot-zoom", timeout = "60", preferred = true, gates = "drag_accepted>=5;drag_latency_p95_ms=300;scrub_zoom_draws>=1;scrub_zoom_src_min=0.9", perf_gates = "drag_accepted>=30;drag_latency_p95_ms=200", bench_runner = .App},
 	{name = "smoke", window = true, desktop = true, preferred = true, timeout = "{SmokeTimeoutSeconds}", perf_gates = "gpu>=1"},
 	{name = "render", preferred = true, timeout = "60"},
-	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7", bench_runner = .App},
+	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7;?gradient_ratio_min>=0.6", bench_runner = .App},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "composite-pool", preferred = true, timeout = "60", gates = "layers>=2;valid>=2;reads_after>=4;key_swaps>=2;distinct>=2;zoom_scale>=1.5;zoom_travel>=0.1;readers=0", bench_runner = .App},
 	{name = "render-core", preferred = true, timeout = "60", gates = "layers>=2;invalid_layers=0;passes>=6;draws>=4;fills>=1;crops>=1;effects>=1;pool_reuses>=1;render_core_layers_pct=0.35;render_core_zoom_pct=0.35;render_core_fill_pct=0.35;render_core_grade_pct=0.35"},

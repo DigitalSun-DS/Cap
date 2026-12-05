@@ -85,6 +85,7 @@ $appRows = [ordered]@{
     "player" = @("player", "player-multi", "player-zoom", "player-cut", "player-seek")
     "decode" = @("decode", "decode-compare", "scrub")
     "decode_compare" = @("decode-compare")
+    "sharpness" = @("decode")
     "composite_check" = @("composite-pool")
     "bench" = @("scrub")
     "preview_audio" = @("audio")

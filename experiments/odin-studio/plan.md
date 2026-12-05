@@ -246,10 +246,13 @@ scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
 - Preview quality is a persisted setting (Quarter/Half/Full of the source,
   capped to the drawn pane): playback and composite readers size to the quality
   scale, never upscale a smaller source, and re-target when the drawn pane
-  resizes by a quarter. The aspect-fit preview rect snaps to whole pixels, and
-  the window is sized in logical units so BUI applies the display scale once.
-  Arrow keys step exactly one frame at the preview rate; Shift keeps the
-  one-second step.
+  resizes (the composite pool uses a coarser step than the program layer). The
+  aspect-fit preview rect snaps to whole pixels, and the window is sized in
+  logical units so BUI applies the display scale once. The decode row sweeps a
+  test pattern at four pane widths, writes the frames as PNGs and gates MF's
+  gradient energy against the FFmpeg resample; render-core requires a same-size
+  draw to be a bit-exact copy of a checkerboard. Arrow keys step exactly one
+  frame at the preview rate; Shift keeps the one-second step.
 
 ## Roadmap
 

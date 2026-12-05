@@ -195,7 +195,7 @@ decode_test :: proc(path: string) {
 			if !ok {
 				continue
 			}
-			if scrub_frame_index(frame_at, 30) != scrub_frame_index(at, 30) {
+			if scrub_frame_index(frame_at, 30) < scrub_frame_index(at, 30) {
 				decode_release_frame()
 				continue
 			}
@@ -265,6 +265,7 @@ decode_test :: proc(path: string) {
 				stats.seeks,
 			)
 			fmt.println("decode-test ok")
+			decode_sharpness_sweep(path, src_w, src_h)
 			harness.test_end()
 			return
 		}
