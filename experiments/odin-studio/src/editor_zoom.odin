@@ -71,7 +71,7 @@ editor_drag_zoom :: proc(x: f32) {
 		editor_layout(),
 		x,
 		timeline_node_width(),
-		editor_duration(),
+		&editor.timeline,
 	) {
 		return
 	}
@@ -81,10 +81,13 @@ editor_drag_zoom :: proc(x: f32) {
 		editor.zoom_drag.start,
 		editor.zoom_drag.end,
 	)
-	if !ok {
+	if !ok || moved < 0 || moved >= len(editor.timeline.zoom_regions) {
 		return
 	}
+	region := editor.timeline.zoom_regions[moved]
 	editor.zoom_drag.index = moved
+	editor.zoom_drag.start = region.start
+	editor.zoom_drag.end = region.end
 	editor.zoom_selected = moved
 	editor_zoom_changed()
 	editor_update_labels()

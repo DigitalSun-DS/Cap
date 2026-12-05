@@ -58,14 +58,61 @@ zoom_begin :: proc(index, edge: int, time: f64, region: model.Zoom_Region) -> Zo
 	}
 }
 
+zoom_body_span :: proc(
+	regions: []model.Zoom_Region,
+	index: int,
+	desired_start, span, duration: f64,
+) -> (start, end: f64) {
+	start = desired_start
+	end = start + span
+	if index < 0 || index >= len(regions) {
+		return
+	}
+	centre := desired_start + span * 0.5
+	if index + 1 < len(regions) && end > regions[index + 1].start {
+		next := regions[index + 1]
+		if centre > (next.start + next.end) * 0.5 {
+			limit := duration
+			if index + 2 < len(regions) {
+				limit = regions[index + 2].start
+			}
+			if next.end + span <= limit {
+				start = next.end
+				end = next.end + span
+				return
+			}
+		}
+		start = next.start - span
+		end = next.start
+		return
+	}
+	if index > 0 && start < regions[index - 1].end {
+		prev := regions[index - 1]
+		if centre < (prev.start + prev.end) * 0.5 {
+			limit := 0.0
+			if index - 2 >= 0 {
+				limit = regions[index - 2].end
+			}
+			if prev.start - span >= limit {
+				start = prev.start - span
+				end = prev.start
+				return
+			}
+		}
+		start = prev.end
+		end = prev.end + span
+	}
+	return
+}
+
 zoom_update :: proc(
 	session: ^Zoom_Session,
 	view: View,
 	layout: Layout,
 	x, width: f32,
-	duration: f64,
+	timeline: ^model.Timeline,
 ) -> bool {
-	if session == nil || !session.active || width <= 0 {
+	if session == nil || !session.active || width <= 0 || timeline == nil {
 		return false
 	}
 	time := time_at(view, x - layout.header_width, width - layout.header_width)
@@ -73,18 +120,25 @@ zoom_update :: proc(
 	if math.abs(delta) < ZOOM_DELTA_EPSILON {
 		delta = 0
 	}
+	duration := model.timeline_duration(timeline)
 	start := session.origin_start
 	end := session.origin_end
 	switch session.edge {
 	case -1:
 		start = clamp(session.origin_start + delta, 0, session.origin_end - model.MIN_ZOOM_SECONDS)
+		if session.index > 0 && session.index < len(timeline.zoom_regions) {
+			start = max(start, timeline.zoom_regions[session.index - 1].end)
+		}
 	case 1:
 		limit := max(duration, session.origin_start + model.MIN_ZOOM_SECONDS)
 		end = clamp(session.origin_end + delta, session.origin_start + model.MIN_ZOOM_SECONDS, limit)
+		if session.index >= 0 && session.index + 1 < len(timeline.zoom_regions) {
+			end = min(end, timeline.zoom_regions[session.index + 1].start)
+		}
 	case:
 		span := session.origin_end - session.origin_start
-		start = clamp(session.origin_start + delta, 0, max(duration - span, 0))
-		end = start + span
+		desired := clamp(session.origin_start + delta, 0, max(duration - span, 0))
+		start, end = zoom_body_span(timeline.zoom_regions[:], session.index, desired, span, duration)
 	}
 	if start != session.start || end != session.end {
 		session.moved = true
