@@ -731,6 +731,27 @@ player_zoom_changed :: proc() {
 	}
 }
 
+// The scrub drops the zoom while its overlay covers the preview, so the release
+// resolves the region at the playhead synchronously: a frame request alone
+// would reveal one unzoomed player frame before the redraw.
+player_zoom_refresh :: proc() {
+	if !player.initialized || player.node == nil {
+		return
+	}
+	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
+	if !ok {
+		player_drop_zoom()
+		bui.BK_node_invalidate(player.node)
+		return
+	}
+	program_track := -1
+	if program, has_program := editor_player_layer(); has_program {
+		program_track = program.track
+	}
+	player_resolve_zoom(frame, editor.playhead, program_track)
+	bui.BK_node_invalidate(player.node)
+}
+
 player_node_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	context = runtime.default_context()
 	player.frame_calls += 1

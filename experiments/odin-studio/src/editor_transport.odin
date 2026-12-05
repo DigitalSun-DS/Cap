@@ -198,7 +198,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 		return true
 	case .Show:
 		editor_show_video()
-		player_zoom_changed()
+		player_zoom_refresh()
 		return false
 	}
 	return false

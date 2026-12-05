@@ -285,7 +285,8 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    whose image has not decoded yet cannot expose the gray panel background;
    once the exact frame is ready the player is hidden under the overlay. The
    scrub drops the player zoom while the overlay is up, so the release
-   re-resolves it (`player_zoom_changed`) before the overlay is hidden.
+   re-resolves it synchronously (`player_zoom_refresh`) before the overlay is
+   hidden; a frame request alone would reveal one unzoomed frame first.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws
