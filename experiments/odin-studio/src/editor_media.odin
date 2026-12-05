@@ -240,13 +240,19 @@ editor_show_video :: proc() {
 	}
 }
 
-editor_show_scrub :: proc() {
-	editor_state.scrub_show(&editor.scrub)
+editor_scrub_hide_video :: proc() {
 	if editor.preview != nil {
 		bui.BK_geom_set_manager(editor.preview, bui.BK_GEOM_NONE)
 	}
 	if player.node != nil {
 		bui.BK_geom_set_manager(player.node, bui.BK_GEOM_NONE)
+	}
+}
+
+editor_show_scrub :: proc() {
+	editor_state.scrub_show(&editor.scrub)
+	if editor.scrub_texture != nil {
+		editor_scrub_hide_video()
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_PLACE)
