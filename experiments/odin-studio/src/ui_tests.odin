@@ -8,7 +8,9 @@ import "core:time"
 import "bui"
 import "editor_state"
 import "harness"
+import "preview_policy"
 import "proc_metrics"
+import "scene"
 import "scrub_bench"
 import "testargs"
 
@@ -216,32 +218,73 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			time.sleep(5 * time.Millisecond)
 		}
 
-		// A scrub drops the player zoom while its overlay is up; releasing it
-		// must re-resolve the region under the playhead.
-		editor.playhead = 2
+		fps := 30.0
+		if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
+			fps = f64(editor.timeline.sources[editor.active_source].fps)
+		}
+		rate := preview_policy.rate(fps)
+		frame := 1 / rate
+		probe_time := editor_duration() * 0.5
+		found_probe := false
+		for attempt in 0 ..< 64 {
+			if found_probe {
+				break
+			}
+			base := f64(attempt) * frame
+			candidates := [2]f64 {
+				min(probe_time + base, max(editor_duration() - frame, 0)),
+				max(probe_time - base, 0),
+			}
+			for candidate in candidates {
+				target := candidate + 0.75 * frame
+				probed, ok := scene.frame_at(&editor.timeline, target)
+				if !ok {
+					continue
+				}
+				if _, has := editor_preview_layer(probed); has {
+					probe_time = target
+					found_probe = true
+					break
+				}
+			}
+		}
+		editor.playhead = probe_time
 		editor_add_zoom()
 		editor_show_time(editor.playhead, true)
 		zoom_deadline := time.now()
-		for !player_has_frame() && time.since(zoom_deadline) < 2 * time.Second {
+		for (player_seek_pending() || !player_has_frame()) &&
+		    time.since(zoom_deadline) < 2 * time.Second {
 			player_update()
-			time.sleep(10 * time.Millisecond)
-		}
-		for _ in 0 ..< 5 {
-			player_update()
-			timeline_frame(nil, editor.timeline_node)
+			time.sleep(5 * time.Millisecond)
 		}
 		editor.timeline_draw_w = 1000
 		layout := editor_layout()
 		width := timeline_node_width()
 		track_w := width - layout.header_width - editor_state.TIMELINE_INSET * 2
 		left := layout.header_width + editor_state.TIMELINE_INSET
-		scrub_x := left + editor_state.x_at(editor_view(), 2, track_w)
+		scrub_x := left + editor_state.x_at(editor_view(), probe_time, track_w)
 		editor_begin_scrub(scrub_x)
 		editor_scrub_to(scrub_x)
-		for _ in 0 ..< 5 {
+		scrub_layer_time := f64(0)
+		has_scrub_layer := false
+		if probed, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
+			if layer, has := editor_preview_layer(probed); has {
+				scrub_layer_time = layer.source_time
+				has_scrub_layer = true
+			}
+		}
+		exact_deadline := time.now()
+		had_exact := false
+		for time.since(exact_deadline) < 2 * time.Second {
 			player_update()
 			timeline_frame(nil, editor.timeline_node)
+			if has_scrub_layer && editor_scrub_exact_current(scrub_layer_time) {
+				had_exact = true
+				break
+			}
+			time.sleep(2 * time.Millisecond)
 		}
+		overlay_time := editor.scrub_exact_time
 		editor_end_scrub()
 		for _ in 0 ..< 100 {
 			player_update()
@@ -251,8 +294,17 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			}
 			time.sleep(5 * time.Millisecond)
 		}
-		player_update()
+		at_hide := player_presented_time()
 		editor.timeline_draw_w = 0
+		_ = harness.test_require(had_exact, "the scrub overlay produced an exact frame")
+		if had_exact {
+			same_frame := at_hide <= overlay_time + 0.001 && overlay_time < at_hide + frame
+			harness.test_metric("release_frame_delta", (at_hide - overlay_time) * rate)
+			_ = harness.test_require(
+				same_frame,
+				"the release presents the frame the scrub overlay showed",
+			)
+		}
 		harness.test_metric("scrub_zoom_after", player.zoom_active ? 1 : 0)
 		_ = harness.test_require(
 			player.zoom_active,

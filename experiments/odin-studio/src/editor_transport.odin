@@ -8,6 +8,7 @@ import "bui"
 import "editor_core"
 import "editor_state"
 import "model"
+import "preview_policy"
 import "project_io"
 import "scene"
 
@@ -178,9 +179,14 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 	if !editor.scrub_release {
 		return false
 	}
-	fps := 30.0
-	if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
-		fps = f64(editor.timeline.sources[editor.active_source].fps)
+	frame_seconds := player_frame_seconds()
+	if frame_seconds <= 0 {
+		frame_seconds = 1 / 30
+		if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
+			frame_seconds = 1 / preview_policy.rate(
+				f64(editor.timeline.sources[editor.active_source].fps),
+			)
+		}
 	}
 	switch editor_state.scrub_settle(
 		&editor.scrub,
@@ -188,7 +194,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 		editor.transport.playing,
 		player_has_frame(),
 		player_presented_time(),
-		fps,
+		frame_seconds,
 		player_error(),
 	) {
 	case .Inactive:

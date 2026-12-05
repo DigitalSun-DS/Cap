@@ -5,7 +5,7 @@ import "core:time"
 import "../preview_policy"
 
 SCRUB_RELEASE_LIMIT :: 250 * time.Millisecond
-SCRUB_MIN_TOLERANCE :: 0.01
+SCRUB_SETTLE_EPSILON :: 0.001
 
 Scrub_Session :: struct {
 	scrubbing:          bool,
@@ -91,7 +91,7 @@ scrub_settle :: proc(
 	session: ^Scrub_Session,
 	now: time.Time,
 	playing, presented_valid: bool,
-	presented_time, fps: f64,
+	presented_time, frame_seconds: f64,
 	errored: bool,
 ) -> Scrub_Settle {
 	if !session.scrub_release {
@@ -101,8 +101,13 @@ scrub_settle :: proc(
 		session.scrub_release = false
 		return .Show
 	}
-	tolerance := max(1.0 / preview_policy.rate(fps), SCRUB_MIN_TOLERANCE)
-	arrived := presented_valid && abs(presented_time - session.scrub_release_time) <= tolerance
+	frame := frame_seconds > 0 ? frame_seconds : 1 / 30
+	// The presented frame must contain the release time. The epsilon only
+	// absorbs timeline-to-source rounding at a frame boundary; it never lets
+	// the next frame settle a release that belongs to this one.
+	arrived := presented_valid &&
+		presented_time <= session.scrub_release_time + SCRUB_SETTLE_EPSILON &&
+		session.scrub_release_time < presented_time + frame
 	late := time.diff(session.scrub_release_at, now) > SCRUB_RELEASE_LIMIT
 	if arrived || errored || late {
 		session.scrub_release = false

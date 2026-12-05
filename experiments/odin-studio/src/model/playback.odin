@@ -32,6 +32,12 @@ Playback_Selection :: struct {
 	dropped: int,
 }
 
+Playback_Frame :: struct {
+	pts:      f64,
+	duration: f64,
+	valid:    bool,
+}
+
 playback_clock_step :: proc(
 	clock: ^Playback_Clock,
 	delta_seconds: f64,
@@ -58,15 +64,16 @@ playback_select :: proc(
 	clock: f64,
 	playing: bool,
 	frame_seconds: f64,
-	presented_valid: bool,
+	presented: Playback_Frame,
 	config: Playback_Config,
+	durations: []f64 = nil,
 ) -> Playback_Selection {
 	result := Playback_Selection{chosen = -1}
-	if len(pts) == 0 {
-		return result
-	}
-	frame := max(frame_seconds, config.min_frame_seconds)
 	if playing {
+		if len(pts) == 0 {
+			return result
+		}
+		frame := max(frame_seconds, config.min_frame_seconds)
 		stale := clock - frame * config.stale_frames
 		for result.dropped < len(pts) && pts[result.dropped] < stale {
 			result.dropped += 1
@@ -77,20 +84,38 @@ playback_select :: proc(
 				result.chosen = index - result.dropped
 			}
 		}
-		if result.chosen < 0 && !presented_valid && result.dropped < len(pts) {
+		if result.chosen < 0 && !presented.valid && result.dropped < len(pts) {
 			result.chosen = 0
 		}
-	} else {
-		best := f64(1e30)
-		for index in result.dropped ..< len(pts) {
-			distance := abs(pts[index] - clock)
-			if distance < best {
-				best = distance
-				result.chosen = index - result.dropped
-			}
+		return result
+	}
+	if presented.valid && frame_contains(presented.pts, presented.duration, clock) {
+		// The presented frame already shows the clock. Everything queued is
+		// prefetched ahead of it and must not advance one frame per update.
+		result.dropped = len(pts)
+		return result
+	}
+	if len(pts) == 0 {
+		return result
+	}
+	best := f64(1e30)
+	for index in result.dropped ..< len(pts) {
+		if durations != nil && index < len(durations) &&
+		   frame_contains(pts[index], durations[index], clock) {
+			result.chosen = index - result.dropped
+			return result
+		}
+		distance := abs(pts[index] - clock)
+		if distance < best {
+			best = distance
+			result.chosen = index - result.dropped
 		}
 	}
 	return result
+}
+
+frame_contains :: proc(pts, duration, at: f64) -> bool {
+	return duration > 0 && at >= pts && at < pts + duration
 }
 
 playback_is_late :: proc(clock, newest, frame_seconds: f64, config: Playback_Config) -> bool {

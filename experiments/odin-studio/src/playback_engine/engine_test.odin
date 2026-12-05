@@ -232,7 +232,7 @@ test_selection_drops_late_frames :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_skip_until_discards_the_preseek_frame :: proc(t: ^testing.T) {
+test_seek_discards_the_preseek_frame :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()
 	defer delete(active.frames)
@@ -249,6 +249,93 @@ test_skip_until_discards_the_preseek_frame :: proc(t: ^testing.T) {
 	testing.expect(t, engine.queue.len == 1, "the frame at the target is queued")
 	_ = update(&engine, 1.0, "a.mp4", 1.0, 1, false)
 	testing.expect(t, abs(presented_time(&engine) - 1.0) < 1e-6, "the target frame presents")
+}
+
+@(test)
+test_seek_keeps_the_frame_containing_the_target :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(1.0), frame(1.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	show(&engine, "a.mp4", 1.02, 320, 180)
+	_ = pump(&engine, false)
+	testing.expect(t, engine.queue.len == 1, "the frame containing the target is queued")
+	if engine.queue.len == 1 {
+		slot_index, _ := player_state.oldest(&engine.queue)
+		testing.expect(
+			t,
+			abs(engine.slots[slot_index].pts - 1.0) < 1e-6,
+			"a target in the second half of a frame keeps that frame",
+		)
+	}
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	testing.expect(
+		t,
+		abs(presented_time(&engine) - 1.0) < 1e-6,
+		"the paused selection presents the frame containing the target, not its neighbour",
+	)
+	testing.expect(t, engine.queue.len == 0, "the prefetch ahead of the presented frame is dropped")
+	testing.expect(
+		t,
+		engine.queue.free_len == SLOTS - 1,
+		"the dropped slots return to the free list",
+	)
+}
+
+@(test)
+test_paused_selection_does_not_advance_through_prefetch :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033), frame(0.066))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	testing.expect(t, abs(presented_time(&engine) - 0) < 1e-6, "the frame at the clock presents")
+	testing.expect(t, engine.queue.len == 1, "one frame is prefetched ahead")
+
+	show(&engine, "a.mp4", 0.01, 320, 180)
+	_ = update(&engine, 0.1, "a.mp4", 0.01, 1, false)
+	testing.expect(
+		t,
+		abs(presented_time(&engine) - 0) < 1e-6,
+		"a paused update keeps the presented frame instead of advancing to the prefetch",
+	)
+	testing.expect(t, engine.queue.len == 0, "the prefetch ahead of the paused clock is dropped")
+}
+
+@(test)
+test_show_seeks_unless_the_presented_frame_contains_the_target :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320, 180)
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	seeks := active.seeks
+
+	show(&engine, "a.mp4", 0.02, 320, 180)
+	_ = pump(&engine, false)
+	testing.expect(t, active.seeks == seeks, "a target inside the presented frame does not seek")
+
+	show(&engine, "a.mp4", 0.034, 320, 180)
+	_ = pump(&engine, false)
+	testing.expect(t, active.seeks == seeks + 1, "a target outside the presented frame seeks")
 }
 
 @(test)

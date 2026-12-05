@@ -77,28 +77,33 @@ test_scrub_end_holds_the_overlay_only_while_paused :: proc(t: ^testing.T) {
 test_scrub_settle_waits_for_the_presented_frame :: proc(t: ^testing.T) {
 	session, now := released_scrub(2)
 
-	early := scrub_settle(&session, now, false, true, 2.05, 30, false)
+	frame := 1.0 / 30
+	early := scrub_settle(&session, now, false, true, 2.05, frame, false)
 	testing.expect(t, early == .Wait, "a frame beyond one source frame keeps waiting")
 	testing.expect(t, session.scrub_release, "the release stays pending while waiting")
 
-	arrived := scrub_settle(&session, now, false, true, 2.02, 30, false)
-	testing.expect(t, arrived == .Show, "a frame within one source frame shows the video")
+	next := scrub_settle(&session, now, false, true, 2 + frame, frame, false)
+	testing.expect(t, next == .Wait, "the next frame does not settle a release inside the previous frame")
+
+	arrived := scrub_settle(&session, now, false, true, 2.0, frame, false)
+	testing.expect(t, arrived == .Show, "a frame containing the release time shows the video")
 	testing.expect(t, !session.scrub_release, "the settled release is cleared")
 }
 
 @(test)
 test_scrub_settle_falls_back_to_errors_and_the_bound :: proc(t: ^testing.T) {
 	errored, now := released_scrub(2)
-	testing.expect(t, scrub_settle(&errored, now, false, false, 0, 30, true) == .Show, "a player error shows the video")
+	frame := 1.0 / 30
+	testing.expect(t, scrub_settle(&errored, now, false, false, 0, frame, true) == .Show, "a player error shows the video")
 
 	late, _ := released_scrub(2)
 	bound := time.unix(0, i64(SCRUB_RELEASE_LIMIT))
-	testing.expect(t, scrub_settle(&late, bound, false, false, 0, 30, false) == .Wait, "the bound is not reached at exactly 250 ms")
-	testing.expect(t, scrub_settle(&late, time.unix(0, i64(SCRUB_RELEASE_LIMIT) + 1), false, false, 0, 30, false) == .Show, "the bound settles the release")
+	testing.expect(t, scrub_settle(&late, bound, false, false, 0, frame, false) == .Wait, "the bound is not reached at exactly 250 ms")
+	testing.expect(t, scrub_settle(&late, time.unix(0, i64(SCRUB_RELEASE_LIMIT) + 1), false, false, 0, frame, false) == .Show, "the bound settles the release")
 	testing.expect(t, !late.scrub_release, "the timed out release is cleared")
 
 	playing, playing_now := released_scrub(2)
-	testing.expect(t, scrub_settle(&playing, playing_now, true, false, 0, 30, false) == .Show, "resumed playback shows the video immediately")
+	testing.expect(t, scrub_settle(&playing, playing_now, true, false, 0, frame, false) == .Show, "resumed playback shows the video immediately")
 	testing.expect(t, !playing.scrub_release, "playback clears the release")
 }
 
@@ -111,7 +116,7 @@ test_scrub_end_without_an_overlay_releases_nothing :: proc(t: ^testing.T) {
 	testing.expect(t, !end.hold, "an unseen overlay is not held")
 	testing.expect(t, !end.resume, "a paused drag does not resume")
 	testing.expect(t, !session.scrub_release, "no release is recorded")
-	testing.expect(t, scrub_settle(&session, time.unix(0, 0), false, true, 4, 30, false) == .Inactive, "there is nothing to settle")
+	testing.expect(t, scrub_settle(&session, time.unix(0, 0), false, true, 4, 1.0 / 30, false) == .Inactive, "there is nothing to settle")
 }
 
 @(test)
@@ -119,7 +124,7 @@ test_scrub_session_starts_inactive_and_ignores_repeats :: proc(t: ^testing.T) {
 	session: Scrub_Session
 	testing.expect(t, !session.scrubbing, "the session starts inactive")
 	testing.expect(t, scrub_end(&session, time.unix(0, 0), 0) == Scrub_End{}, "ending an inactive session does nothing")
-	testing.expect(t, scrub_settle(&session, time.unix(0, 0), false, true, 0, 30, false) == .Inactive, "an inactive session settles nothing")
+	testing.expect(t, scrub_settle(&session, time.unix(0, 0), false, true, 0, 1.0 / 30, false) == .Inactive, "an inactive session settles nothing")
 
 	_ = scrub_begin(&session, false)
 	scrub_show(&session)

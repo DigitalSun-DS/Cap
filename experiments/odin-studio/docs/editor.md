@@ -284,9 +284,14 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    overlay has a frame (`editor_scrub_frame_ready`), so a filmstrip placeholder
    whose image has not decoded yet cannot expose the gray panel background;
    once the exact frame is ready the player is hidden under the overlay. The
-   scrub drops the player zoom while the overlay is up, so the release
-   re-resolves it synchronously (`player_zoom_refresh`) before the overlay is
-   hidden; a frame request alone would reveal one unzoomed frame first.
+   release presents the same frame the overlay showed: a seek skips a frame only
+   when it ends at or before the target, a paused selection presents the frame
+   containing the clock (not the nearest boundary) and drops the prefetch behind
+   it instead of advancing through it, and the settle requires the presented
+   frame to contain the release time. The scrub drops
+   the player zoom while the overlay is up, so the release re-resolves it
+   synchronously (`player_zoom_refresh`) before the overlay is hidden; a frame
+   request alone would reveal one unzoomed frame first.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws

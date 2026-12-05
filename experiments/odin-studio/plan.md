@@ -1481,6 +1481,33 @@ playable file, and the record row has a committed gate.
   cpu +7.1 %). Handoff: `affected.ps1` ran before the first edit; orientation
   and the scrub unit-test pass ran in subagents, the affected rows and
   benches in the root.
+- Done (2026-12-05): a timeline click and release now show the same frame. The
+  player seek keeps the frame containing the target (a frame is skipped only
+  when it ends at or before the target), a paused selection presents the frame
+  containing the clock (not the nearest boundary) once and drops the prefetch
+  behind it instead of advancing one frame per update, `player_show` seeks
+  unless the presented frame contains the target, and the scrub settle requires
+  the presented frame to contain the release time. The `shot` row probes the
+  second half of a frame and gates the released frame against the overlay's
+  frame (`release_frame_delta` reports the offset in frames). The paused
+  selection is the reproduced defect:
+  `test_seek_keeps_the_frame_containing_the_target` presents the neighbour
+  without the containment preference and the containing frame with it;
+  `test_paused_selection_does_not_advance_through_prefetch` fails without the
+  keep-presented branch and passes with it. Validation:
+  tier 0 (885 tests); `quick.ps1` PASS (shot on the 320x180 fixture,
+  `release_frame_delta=-0.75`); the user's 15.5 s 1080p60 capture project
+  (`capture-20261204-041842-237.capodin.json`, frames 650-660) PASS with
+  `release_frame_delta=-0.75`; `check.ps1 -Only shot` PASS on the 1080p60
+  fixture; `shot` bench PASS (p95 −17.1 %, cpu −3.7 %, drag_accepted 60; one
+  earlier repeat set flagged drag_accepted=57, which the rerun showed as
+  noise); the `player` and `player-cut` benches were skipped on the locked
+  desktop. `shot-zoom` fails in this environment at HEAD as well
+  (`scrub_zoom_draws=0`), so it is not caused by this change. Handoff:
+  orientation and all edits ran in the root; `affected.ps1` ran after the first
+  unit-test edit, not before it. The earlier `release_frame_delta=0` gate
+  compared truncated frame indices, which aliases at frame boundaries; it now
+  compares the frame intervals.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

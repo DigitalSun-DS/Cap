@@ -16,6 +16,7 @@ SUITE_PATH :: "src/playback_engine"
 
 SLOTS :: player_state.SLOTS
 STAT_SAMPLE_CAP :: 8192
+NO_SEEK_TARGET :: f64(-1e30)
 
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
@@ -132,7 +133,7 @@ Engine :: struct {
 	stat_late:      u64,
 	stats_active:   bool,
 	read_failures:  int,
-	skip_until:     f64,
+	seek_target:    f64,
 	stat_decode:    [dynamic]f64,
 	stat_interval:  [dynamic]f64,
 	stat_lag:       [dynamic]f64,
@@ -487,7 +488,8 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int)
 			engine.out_w = preview_policy.width_for(src_w, src_h, engine.preview_width)
 		}
 	} else if engine.presented_stale ||
-	   abs(source_time - engine.presented_pts) > max(engine.frame_duration, 0.002) {
+	   !engine.presented_valid ||
+	   !model.frame_contains(engine.presented_pts, engine.frame_duration, source_time) {
 		request_seek_locked(engine, source_time)
 	}
 	sync.cond_broadcast(&engine.cond)
@@ -509,17 +511,27 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 		return false
 	}
 	pts: [SLOTS]f64
+	durations: [SLOTS]f64
 	for index in 0 ..< engine.queue.len {
 		slot_index := engine.queue.order[(engine.queue.head + index) % SLOTS]
-		pts[index] = engine.slots[slot_index].pts
+		slot := &engine.slots[slot_index]
+		pts[index] = slot.pts
+		if !engine.playing {
+			durations[index] = slot.dur > 0 ? slot.dur : 1 / max(engine.fps, f64(1))
+		}
 	}
 	selection := model.playback_select(
 		pts[:engine.queue.len],
 		engine.clock,
 		engine.playing,
 		engine.frame_duration,
-		engine.presented_valid,
+		{
+			pts = engine.presented_pts,
+			duration = engine.frame_duration,
+			valid = engine.presented_valid,
+		},
 		engine.config,
+		!engine.playing ? durations[:engine.queue.len] : nil,
 	)
 	index, drained, applied := player_state.apply_selection(
 		&engine.queue,
@@ -530,6 +542,18 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	if !applied {
 		return false
 	}
+	if !engine.playing {
+		// A paused selection presents the frame at the clock; the prefetched
+		// frames ahead of it must not be presented one per update.
+		for engine.queue.len > 0 {
+			queued, found := player_state.pop_oldest(&engine.queue)
+			if !found {
+				break
+			}
+			_ = player_state.release(&engine.queue, queued)
+			engine.stat_drops += 1
+		}
+	}
 	slot := &engine.slots[index]
 	engine.present_seq += 1
 	slot.seq = engine.present_seq
@@ -537,7 +561,7 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	engine.presented_valid = true
 	engine.presented_stale = false
 	engine.seek_pending = false
-	engine.frame_duration = slot.dur > 0 ? slot.dur : 1.0 / 60.0
+	engine.frame_duration = slot.dur > 0 ? slot.dur : 1 / max(engine.fps, f64(1))
 	engine.stat_frames += 1
 
 	if engine.has_present && engine.stats_active {
@@ -850,7 +874,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 			engine.staged_ready = false
 			engine.staged_pts = 0
 			engine.staged_dur = 0
-			engine.skip_until = -1e30
+			engine.seek_target = NO_SEEK_TARGET
 			engine.seek_pending = false
 			engine.source_open = true
 			engine.source_error = false
@@ -969,15 +993,14 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	if open_requested || seek_requested {
 		if !seek_reader(engine, max(target - engine.config.start_backoff, 0)) {
 			sync.lock(&engine.mutex)
-			engine.skip_until = -1e30
+			engine.seek_target = NO_SEEK_TARGET
 			engine.seek_pending = false
 			_ = player_state.release(&engine.queue, slot_index)
 			sync.unlock(&engine.mutex)
 			return .Failed
 		}
-		half_frame := 0.5 / max(engine.fps, f64(1))
 		sync.lock(&engine.mutex)
-		engine.skip_until = target - min(engine.config.start_backoff, half_frame)
+		engine.seek_target = target
 		sync.unlock(&engine.mutex)
 	}
 
@@ -1021,12 +1044,14 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	pts_seconds := f64(pts) / 1e7
 	info := reader_info(engine)
 	sync.lock(&engine.mutex)
-	if pts_seconds < engine.skip_until {
+	frame_seconds := dur > 0 ? f64(dur) / 1e7 : 1 / max(engine.fps, f64(1))
+	if engine.seek_target != NO_SEEK_TARGET &&
+	   pts_seconds + frame_seconds <= engine.seek_target {
 		_ = player_state.release(&engine.queue, slot_index)
 		sync.unlock(&engine.mutex)
 		return .Skipped
 	}
-	engine.skip_until = -1e30
+	engine.seek_target = NO_SEEK_TARGET
 	if engine.generation != gen {
 		_ = player_state.release(&engine.queue, slot_index)
 		sync.unlock(&engine.mutex)
@@ -1120,8 +1145,6 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 	fps := info.fps > 0 ? info.fps : 30
 	resize(&old_argb, out_w * out_h)
 	seek_ok := staged.seek(staged.data, max(target - engine.config.start_backoff, 0))
-	half_frame := 0.5 / max(fps, f64(1))
-	skip_until := target - min(engine.config.start_backoff, half_frame)
 	frame_pts := 0.0
 	frame_dur := 0.0
 	frame_ok := false
@@ -1132,7 +1155,8 @@ stage_pump :: proc(engine: ^Engine, blocking: bool) -> bool {
 				break
 			}
 			seconds := f64(pts) / 1e7
-			if seconds < skip_until {
+			frame_seconds := dur > 0 ? f64(dur) / 1e7 : 1 / max(fps, f64(1))
+			if seconds + frame_seconds <= target {
 				continue
 			}
 			frame_pts = seconds
