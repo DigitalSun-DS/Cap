@@ -109,7 +109,7 @@ function Save-BuiLibCache {
 
 function Get-SourceHashes {
     param([string[]]$Paths)
-    $files = Get-ChildItem -Recurse -File -Filter *.odin -Path $Paths | Sort-Object FullName
+    $files = Get-ChildItem -Recurse -File -Path $Paths -Include *.odin,*.svg | Sort-Object FullName
     return @($files | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
 }
 
@@ -304,7 +304,7 @@ try {
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.mode") -Value $buildMode -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.defines") -Value $buildDefines -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildkey") -Value $cacheKey -Encoding ASCII
-    $hashLines = Get-SourceHashes @((Join-Path $studio "src"))
+    $hashLines = Get-SourceHashes @((Join-Path $studio "src"), (Join-Path $studio "assets"))
     Set-Content -LiteralPath (Join-Path $outDir "cap-studio.buildinfo") -Value ($hashLines -join "`n") -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $outDir "odin.version") -Value $odinVersion -Encoding ASCII
 }

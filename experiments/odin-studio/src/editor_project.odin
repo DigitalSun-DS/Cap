@@ -12,7 +12,8 @@ import "model"
 import "project_io"
 
 editor_load_recording :: proc(path: string, name: string = "") {
-	editor_unload()
+	// Probe before unloading: a slow or failing probe must not discard the
+	// document that is currently open.
 	audio_state: model.Audio_State
 	duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(path)
 	if probe_err != "" {
@@ -24,6 +25,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 	} else {
 		audio_state = model.audio_state_from_probe(has_audio)
 	}
+	editor_unload()
 	source_index := model.timeline_add_source(
 		&editor.timeline,
 		path,
@@ -156,6 +158,7 @@ editor_autosave_tick :: proc() {
 		time.time_to_unix_nano(time.now()),
 		editor.dirty,
 		false,
+		editor_editing(),
 		editor.project_path != "",
 	) {
 		return

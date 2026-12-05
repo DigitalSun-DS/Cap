@@ -468,41 +468,42 @@ test_autosave_due_requires_dirty_path_and_idle_save :: proc(t: ^testing.T) {
 	last := i64(1_000_000_000)
 	due := i64(3_000_000_000)
 
-	testing.expect(t, !autosave_due(last, due, false, false, true), "a clean project is not due")
-	testing.expect(t, !autosave_due(last, due, true, true, true), "a saving project is not due")
-	testing.expect(t, !autosave_due(last, due, true, false, false), "a pathless project is not due")
-	testing.expect(t, autosave_due(last, due, true, false, true), "a dirty idle project is due")
+	testing.expect(t, !autosave_due(last, due, false, false, false, true), "a clean project is not due")
+	testing.expect(t, !autosave_due(last, due, true, true, false, true), "a saving project is not due")
+	testing.expect(t, !autosave_due(last, due, true, false, true, true), "an editing project is not due")
+	testing.expect(t, !autosave_due(last, due, true, false, false, false), "a pathless project is not due")
+	testing.expect(t, autosave_due(last, due, true, false, false, true), "a dirty idle project is due")
 }
 
 @(test)
 test_autosave_due_boundary :: proc(t: ^testing.T) {
 	last := i64(1_000_000_000)
 
-	testing.expect(t, !autosave_due(last, last, true, false, true), "no elapsed time is not due")
+	testing.expect(t, !autosave_due(last, last, true, false, false, true), "no elapsed time is not due")
 	testing.expect(
 		t,
-		!autosave_due(last, last + 1_999_999_999, true, false, true),
+		!autosave_due(last, last + 1_999_999_999, true, false, false, true),
 		"just under two seconds is not due",
 	)
 	testing.expect(
 		t,
-		autosave_due(last, last + 2_000_000_000, true, false, true),
+		autosave_due(last, last + 2_000_000_000, true, false, false, true),
 		"exactly two seconds is due",
 	)
 	testing.expect(
 		t,
-		autosave_due(last, last + 5_000_000_000, true, false, true),
+		autosave_due(last, last + 5_000_000_000, true, false, false, true),
 		"after two seconds is due",
 	)
 }
 
 @(test)
 test_autosave_due_ignores_zero_last_edit :: proc(t: ^testing.T) {
-	testing.expect(t, !autosave_due(0, 9_000_000_000, true, false, true), "a zero edit time is not due")
-	testing.expect(t, !autosave_due(0, 9_000_000_000, true, false, false), "a zero edit stays not due")
+	testing.expect(t, !autosave_due(0, 9_000_000_000, true, false, false, true), "a zero edit time is not due")
+	testing.expect(t, !autosave_due(0, 9_000_000_000, true, false, false, false), "a zero edit stays not due")
 	testing.expect(
 		t,
-		autosave_due(1_000_000_000, 3_000_000_000, true, false, true),
+		autosave_due(1_000_000_000, 3_000_000_000, true, false, false, true),
 		"a real edit time can be due",
 	)
 }

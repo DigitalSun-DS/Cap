@@ -35,6 +35,24 @@ test_build_draws_layers_bottom_to_top :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_opaque_index_starts_at_the_topmost_full_layer :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 3
+	frame.layers[0].opacity = 1
+	frame.layers[1].opacity = 1
+	frame.layers[2].opacity = 0.5
+	testing.expect_value(t, opaque_index(frame), 1)
+
+	frame.layers[2].opacity = 1
+	testing.expect_value(t, opaque_index(frame), 2)
+
+	frame.layers[1].opacity = 0.5
+	frame.layers[2].opacity = 0.5
+	testing.expect_value(t, opaque_index(frame), 0)
+	testing.expect_value(t, opaque_index({}), 0)
+}
+
+@(test)
 test_build_starts_at_the_topmost_opaque_layer :: proc(t: ^testing.T) {
 	frame: scene.Frame
 	frame.count = 3

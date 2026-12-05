@@ -860,9 +860,11 @@ if ($canRun -and -not $script:modelOnly) {
         $hashSources = @((Join-Path $studio "src"))
         if ($Headless) {
             $hashSources += (Join-Path $studio "tools/headless")
+        } else {
+            $hashSources += (Join-Path $studio "assets")
         }
         $currentHashes = @(
-            Get-ChildItem -Recurse -File -Filter *.odin -Path $hashSources |
+            Get-ChildItem -Recurse -File -Path $hashSources -Include *.odin,*.svg |
                 Sort-Object FullName |
                 ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
         )
@@ -883,7 +885,7 @@ if ($canRun -and -not $script:modelOnly) {
             }
             $keyMatches = ($probeExit -eq 0 -and $currentKey -ne "" -and $recordedKey -eq $currentKey)
         }
-        $newestSource = Get-ChildItem -Recurse -File -Filter *.odin -Path $hashSources |
+        $newestSource = Get-ChildItem -Recurse -File -Path $hashSources -Include *.odin,*.svg |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
         $newestName = ""

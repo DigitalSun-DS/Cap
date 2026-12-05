@@ -159,6 +159,17 @@ editor_active_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
 	return scene.layer_for_track(frame, editor.track)
 }
 
+// A document edit is open between pointer-down and commit/cancel. Autosave and
+// any other reader of the document must wait for the session to settle.
+editor_editing :: proc() -> bool {
+	return editor.trim.mode != .None ||
+		editor.move.active ||
+		editor.track_move.active ||
+		editor.zoom_drag.active ||
+		editor.drag_mode != .None ||
+		editor.document.attribute_edit.open
+}
+
 editor_preview_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
 	if layer, ok := editor_active_layer(frame); ok {
 		return layer, true

@@ -1456,6 +1456,43 @@ and export at the same resolution/sample count, the preview GPU can be chosen
 and rebuilt safely, the inner loop renders one frame in well under a second, and
 no CPU/software video path remains in preview or export.
 
+### 4.6 Architecture review follow-ups
+
+From the 2026-12-05 architecture review; media runtime, editor/persistence and
+the verification ladder were reviewed in parallel subagents.
+
+- Done: autosave defers while an edit session is open. `editor_editing` reports
+  an open trim/move/track/zoom/attribute session and `job.autosave_due` takes
+  that fact, so a timer tick can no longer save an uncommitted trim and clear
+  `dirty` before the drag is cancelled.
+- Done: `editor_load_recording` probes before `editor_unload`, so a slow or
+  failing probe no longer discards the open document.
+- Done: the `-SkipBuild` fingerprint covers `assets/*.svg`, which
+  `src/icon_assets.odin` embeds with `#load`.
+- Done: export decodes from `render.opaque_index`, the topmost fully opaque
+  layer, so layers an opaque layer covers are never decoded.
+- Validation: `odin test src/job` 25/25, `src/render` 44/44; tier 0 PASS (919
+  tests, both vet lanes); the 7-row affected set PASS (`lifecycle`
+  handles 310→445, handle_delta 135, live_leaks=0; `export-gpu` frames=60,
+  rmse=0.049; `export-parity` parity_rmse=0.049; `export-zoom` rmse=0.043);
+  `render,ui` PASS; the `shot` bench compares green (cpu_s +17.2%,
+  drag_latency_median +28.7%, all within tolerance; drag_accepted 60).
+- Next: one frame contract for preview, exact scrub and export. Exact scrub
+  still draws one decoded texture instead of the composed frame (so a grade and
+  upper layers disappear), playback anchors zoom on the selected edit track
+  while export uses the first visible media track, and export builds the zoom
+  intermediate at output size, which the parity row mirrors. Decide the
+  program/anchor rule once, give the composite pool a layer key instead of a
+  track key, and add a mixed-resolution player-vs-export check. Recommended
+  before F2.
+- Next: bound export readers by concurrent frame demand (they open per source
+  and stay open for the run) and pin composite slot textures while the UI
+  samples them.
+- Handle gate: the lifecycle row reports `handles_start`/`handles_end` but gates
+  only `live_leaks`. The installed `dev-2025-12-nightly` leaks the
+  `CreateProcessW` thread handle; `dev-2026-12` closes it. Upgrade, then gate
+  handle growth after warmup.
+
 ### 5. Capture polish
 
 - Done: capture is hardware-only. `encoder_pick_capture` accepts NVENC, Quick

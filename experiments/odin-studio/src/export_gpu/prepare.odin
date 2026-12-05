@@ -147,7 +147,7 @@ render_output_frame :: proc(
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
 	render_sources: [scene.MAX_LAYERS]render.Source
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
-	for layer_index in 0 ..< count {
+	for layer_index in render.opaque_index(frame) ..< count {
 		layer := frame.layers[layer_index]
 		source := timeline.sources[layer.source]
 		info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)

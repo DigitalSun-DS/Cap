@@ -195,8 +195,8 @@ port_cancelled :: proc(port: ^Port) -> bool {
 	return port.cancelled(port.ctx, port.control)
 }
 
-autosave_due :: proc(last_edit_ns, now_ns: i64, dirty, saving, has_path: bool) -> bool {
-	if !dirty || saving || !has_path || last_edit_ns == 0 {
+autosave_due :: proc(last_edit_ns, now_ns: i64, dirty, saving, editing, has_path: bool) -> bool {
+	if !dirty || saving || editing || !has_path || last_edit_ns == 0 {
 		return false
 	}
 	delta := now_ns - last_edit_ns

@@ -182,6 +182,18 @@ append_pass :: proc(graph: ^Graph, pass: Pass) {
 	graph.count += 1
 }
 
+// The topmost layer that fully covers everything below it, from metadata only.
+// Export uses it to avoid decoding layers the draw plan will never read.
+opaque_index :: proc(frame: scene.Frame) -> int {
+	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	for index := count - 1; index >= 0; index -= 1 {
+		if frame.layers[index].opacity >= 1 {
+			return index
+		}
+	}
+	return 0
+}
+
 opaque_start :: proc(frame: scene.Frame, sources: []Source, count: int) -> int {
 	for index := count - 1; index >= 0; index -= 1 {
 		if !source_valid(sources, index) || !source_opaque(sources, index) {
