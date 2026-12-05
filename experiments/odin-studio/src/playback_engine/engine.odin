@@ -75,10 +75,11 @@ Engine :: struct {
 	cond:       sync.Cond,
 	stage_cond: sync.Cond,
 
-	config:        model.Playback_Config,
-	preview_width: int,
-	stage_enabled: bool,
-	hooks:         Hooks,
+	config:         model.Playback_Config,
+	preview_width:  int,
+	preview_height: int,
+	stage_enabled:  bool,
+	hooks:          Hooks,
 
 	worker_thread: ^thread.Thread,
 	stage_thread:  ^thread.Thread,
@@ -162,6 +163,7 @@ init :: proc(
 	engine: ^Engine,
 	config: model.Playback_Config,
 	preview_width: int,
+	preview_height: int,
 	stage: bool,
 	active: Reader,
 	staged: Reader,
@@ -169,6 +171,7 @@ init :: proc(
 ) {
 	engine.config = config
 	engine.preview_width = preview_width
+	engine.preview_height = preview_height
 	engine.stage_enabled = stage
 	engine.hooks = hooks
 	engine.reader = active
@@ -391,7 +394,7 @@ play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w,
 	path_changed := engine.target_path != path
 	if path_changed {
 		request_open_locked(engine, path, source_time, speed)
-		engine.out_w = preview_policy.width_for(src_w, src_h, engine.preview_width)
+		engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 	} else if !engine.source_open {
 		engine.request_target = source_time
 		engine.request_speed = speed
@@ -400,7 +403,7 @@ play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w,
 			engine.seek_pending = true
 		} else if !engine.request_open {
 			request_open_locked(engine, path, source_time, speed)
-			engine.out_w = preview_policy.width_for(src_w, src_h, engine.preview_width)
+			engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 		}
 	} else {
 		request_seek_locked(engine, source_time)
@@ -477,7 +480,7 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int)
 	path_changed := engine.target_path != path
 	if path_changed {
 		request_open_locked(engine, path, source_time, 1)
-		engine.out_w = preview_policy.width_for(src_w, src_h, engine.preview_width)
+		engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 	} else if !engine.source_open {
 		engine.request_target = source_time
 		if engine.opening {
@@ -485,7 +488,7 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int)
 			engine.seek_pending = true
 		} else if !engine.request_open {
 			request_open_locked(engine, path, source_time, 1)
-			engine.out_w = preview_policy.width_for(src_w, src_h, engine.preview_width)
+			engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 		}
 	} else if engine.presented_stale ||
 	   !engine.presented_valid ||
@@ -715,7 +718,7 @@ stage :: proc(engine: ^Engine, path: string, target: f64, src_w, src_h: int) {
 	if !engine.stage_enabled || path == "" {
 		return
 	}
-	width := preview_policy.width_for(src_w, src_h, engine.preview_width)
+	width := preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 	sync.lock(&engine.mutex)
 	if player_state.stage_matches(
 		engine.staged_ready,
@@ -784,7 +787,7 @@ switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, s
 		delete(engine.request_switch_path)
 	}
 	engine.request_switch_path = strings.clone(path)
-	engine.request_switch_width = preview_policy.width_for(src_w, src_h, engine.preview_width)
+	engine.request_switch_width = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
 	engine.request_switch = true
 	engine.request_open = false
 	engine.request_seek = false

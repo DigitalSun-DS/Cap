@@ -50,6 +50,37 @@ test_width_for_cap_zero :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_width_for_never_upscales :: proc(t: ^testing.T) {
+	expect_equal(t, width_for(640, 360, 0), 640, "a small source keeps its width")
+	expect_equal(t, width_for(320, 180, 1280), 320, "a cap above the source does not upscale")
+}
+
+@(test)
+test_quality_presets :: proc(t: ^testing.T) {
+	expect_equal(
+		t,
+		width_for_height(1920, 1080, quality_width(.Auto), quality_height(.Auto)),
+		1280,
+		"auto stays at 720p",
+	)
+	expect_equal(
+		t,
+		width_for_height(1920, 1080, quality_width(.High), quality_height(.High)),
+		1920,
+		"high reaches 1080p",
+	)
+	expect_equal(
+		t,
+		width_for_height(3840, 2160, quality_width(.Ultra), quality_height(.Ultra)),
+		2560,
+		"ultra reaches 1440p",
+	)
+	expect_equal(t, quality_index(quality_from_name("high")), 1, "a name maps to its preset")
+	expect_equal(t, quality_index(quality_from_name("nonsense")), 0, "an unknown name falls back to auto")
+	expect_equal(t, quality_index(quality_from_index(7)), 2, "an oversized index clamps")
+}
+
+@(test)
 test_scrub_width_no_box :: proc(t: ^testing.T) {
 	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0), width_for(1920, 1080, 0), "no box uses the preview width")
 	expect_equal(t, scrub_width(1080, 1920, 640, 0, 0), width_for(1080, 1920, 640), "a zero box width keeps the preview width")

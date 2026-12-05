@@ -93,8 +93,9 @@ by the 1280x720 preview cap above. Raising the scrub frame to the preview cap
 cost more per frame while the old readback dominated, but it stayed under the
 60 Hz request interval while the editor holds the previous frame. Scrub frames
 are now sized to the drawn preview box, so the common window decodes narrower
-than the benchmark. `CAP_PREVIEW_WIDTH` overrides the 1280x720 cap for
-measurement.
+than the benchmark. `CAP_PREVIEW_WIDTH` overrides the width cap for
+measurement; the Preview quality setting selects the playback height cap
+(720p/1080p/1440p), while scrub stays at the 720p cap.
 
 ### Drag preview cadence
 

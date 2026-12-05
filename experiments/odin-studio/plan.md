@@ -243,6 +243,10 @@ scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
   environment errors; there is no software preview fallback.
 - The Odin `os2` process API leaks one `CreateProcessW` thread handle per child;
   the `lifecycle` row gates application-owned resources, not total handles.
+- Preview quality is a persisted setting (Auto 720p / High 1080p / Ultra 1440p):
+  playback and composite readers size to the quality cap and never upscale a
+  smaller source. Arrow keys step exactly one frame at the preview rate; Shift
+  keeps the one-second step.
 
 ## Roadmap
 

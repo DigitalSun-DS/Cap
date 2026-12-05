@@ -23,6 +23,7 @@ import "harness"
 import "mf"
 import "model"
 import "options"
+import "preview_policy"
 import "project_io"
 import "recorder"
 import "render"
@@ -54,6 +55,7 @@ App :: struct {
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
 	preview_gpu:    ^bui.BKNode,
+	preview_quality: ^bui.BKNode,
 	source_dropdown: ^bui.BKNode,
 	source_refresh: ^bui.BKNode,
 	area_button:    ^bui.BKNode,
@@ -75,6 +77,7 @@ headless_playback: bool
 quality_items := capture_options.QUALITY_LABELS
 fps_items := capture_options.FPS_LABELS
 preview_gpu_items := [?]cstring{"Auto", "Integrated", "Discrete"}
+preview_quality_items := [?]cstring{"Auto (720p)", "High (1080p)", "Ultra (1440p)"}
 
 preview_gpu_index :: proc(preference: render.Preference) -> int {
 	#partial switch preference {
@@ -273,6 +276,12 @@ build_capture :: proc() -> ^bui.BKNode {
 		preview_gpu_index(render.preference_from_name(settings.app_settings.preview_gpu)),
 	)
 	bui.add(body, app.preview_gpu)
+	app.preview_quality = dropdown(
+		"Preview quality",
+		preview_quality_items[:],
+		preview_policy.quality_index(preview_policy.quality_from_name(settings.app_settings.preview_quality)),
+	)
+	bui.add(body, app.preview_quality)
 
 	bui.add(body, bui.node("separator"))
 
@@ -1114,6 +1123,11 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		preference := preview_gpu_preference(index)
 		_ = settings.settings_set_preview_gpu(render.preference_name(preference))
 		set_status("Preview GPU: %s — applies on restart", string(preview_gpu_items[index]))
+	} else if node == app.preview_quality {
+		index := clamp(int(value), 0, len(preview_quality_items) - 1)
+		quality := preview_policy.quality_from_index(index)
+		_ = settings.settings_set_preview_quality(preview_policy.quality_name(quality))
+		set_status("Preview quality: %s — applies on restart", string(preview_quality_items[index]))
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.system_audio_toggle {
@@ -1457,9 +1471,17 @@ main :: proc() {
 	settings.configure(opts.settings_path)
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
-	player_configure(opts.playback, opts.preview_width, opts.player_stage, opts.cut_timing)
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
+	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)
+	preview_width := opts.preview_width > 0 ? opts.preview_width : preview_policy.quality_width(quality)
+	player_configure(
+		opts.playback,
+		preview_width,
+		preview_policy.quality_height(quality),
+		opts.player_stage,
+		opts.cut_timing,
+	)
 	audio_devices_install()
 	defer audio_shutdown()
 

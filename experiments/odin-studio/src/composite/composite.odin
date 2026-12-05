@@ -112,8 +112,9 @@ Service :: struct {
 	running: b32,
 	stop:    b32,
 
-	preview_width: int,
-	hooks:         Hooks,
+	preview_width:  int,
+	preview_height: int,
+	hooks:          Hooks,
 	slots:         [FOLLOWERS]Slot,
 	next_key:      u64,
 	retired:       [RETIRE_CAPACITY]Retired,
@@ -129,10 +130,12 @@ Service :: struct {
 init :: proc(
 	service: ^Service,
 	preview_width: int,
+	preview_height: int,
 	readers: [FOLLOWERS]media.Source,
 	hooks: Hooks,
 ) {
 	service.preview_width = preview_width
+	service.preview_height = preview_height
 	service.hooks = hooks
 	for index in 0 ..< FOLLOWERS {
 		service.slots[index].reader = readers[index]
@@ -577,7 +580,7 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) ->
 	if path == "" || slot.reader.open == nil || slot.reader.read_at_texture == nil {
 		return false
 	}
-	width := preview_policy.width_for(cover.src_w, cover.src_h, service.preview_width)
+	width := preview_policy.width_for_height(cover.src_w, cover.src_h, service.preview_width, service.preview_height)
 	opened, open_err := slot.reader.open(slot.reader.data, path, u32(max(width, 2)))
 	if !opened {
 		if text := media.error_text(&open_err); text != "" {

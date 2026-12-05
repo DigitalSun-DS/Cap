@@ -465,7 +465,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `player_state` | player queue selection, draining and stage matching |
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
-| `preview_policy` | preview sizing, rate and frame index |
+| `preview_policy` | preview sizing (quality caps), rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
 | `project_io` | recording names, project paths and source metadata fill |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |

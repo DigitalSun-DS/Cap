@@ -52,6 +52,7 @@ run_composite_test :: proc(project_path: string) {
 	composite.init(
 		&service,
 		preview_width_cap,
+		preview_height_cap,
 		readers,
 		{
 			thread_init = mf_thread_init,

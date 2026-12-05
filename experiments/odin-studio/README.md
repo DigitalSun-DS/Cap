@@ -126,7 +126,8 @@ unmuted audio-track clips; contiguous
 same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a
 reader reopen. Preview video is a custom BUI node (`src/player.odin`):
-MF/DXVA sequential decode at up to 1280x720, four decode-ahead frames, and a
+MF/DXVA sequential decode at up to 1280x720 by default (Preview quality:
+Auto 720p / High 1080p / Ultra 1440p), four decode-ahead frames, and a
 smooth audio-mastered clock that corrects toward the audio device position. The
 upper media tracks come from `src/composite`: bounded decoder pool of two extra
 MF readers, each with its own double-buffered GPU texture, driven to the output
@@ -147,9 +148,9 @@ Preview GPU setting (Auto/Integrated/Discrete) resolves the adapter at startup:
 Auto keeps the display adapter default, and an explicit class that is
 unavailable is a startup error. The choice applies at process start.
 `CAP_PLAYER_STAGE=0` disables
-the second staged reader for diagnosis. Output/mic/system devices and the
-Preview GPU choice are enumerated and persisted in
-`%APPDATA%\CapOdin\settings.json`.
+the second staged reader for diagnosis. Output/mic/system devices, the
+Preview GPU choice and the Preview quality choice are enumerated and persisted
+in `%APPDATA%\CapOdin\settings.json`.
 Exact-frame scrubbing is hardware-only: one warm Media Foundation source
 reader per source with DXVA decode at the drawn preview size (up to 1280x720),
 decoding the requested frame into a BGRA8 texture on the shared D3D11 device.

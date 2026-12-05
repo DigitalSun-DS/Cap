@@ -12,12 +12,14 @@ import "../jsonfile"
 SUITE_PATH :: "src/settings"
 
 DEFAULT_PREVIEW_GPU :: "auto"
+DEFAULT_PREVIEW_QUALITY :: "auto"
 
 App_Settings :: struct {
-	output_device: string `json:"outputDevice"`,
-	mic_device:    string `json:"micDevice"`,
-	system_device: string `json:"systemDevice"`,
-	preview_gpu:   string `json:"previewGpu"`,
+	output_device:   string `json:"outputDevice"`,
+	mic_device:      string `json:"micDevice"`,
+	system_device:   string `json:"systemDevice"`,
+	preview_gpu:     string `json:"previewGpu"`,
+	preview_quality: string `json:"previewQuality"`,
 }
 
 app_settings: App_Settings
@@ -69,12 +71,18 @@ settings_destroy :: proc() {
 	if app_settings.preview_gpu != "" {
 		delete(app_settings.preview_gpu)
 	}
+	if app_settings.preview_quality != "" {
+		delete(app_settings.preview_quality)
+	}
 	app_settings = {}
 }
 
 settings_load :: proc() {
 	if app_settings.preview_gpu == "" {
 		settings_replace(&app_settings.preview_gpu, DEFAULT_PREVIEW_GPU)
+	}
+	if app_settings.preview_quality == "" {
+		settings_replace(&app_settings.preview_quality, DEFAULT_PREVIEW_QUALITY)
 	}
 	path := settings_path()
 	defer delete(path)
@@ -96,6 +104,11 @@ settings_load :: proc() {
 		settings_replace(&app_settings.preview_gpu, DEFAULT_PREVIEW_GPU)
 	} else {
 		settings_replace(&app_settings.preview_gpu, loaded.preview_gpu)
+	}
+	if loaded.preview_quality == "" {
+		settings_replace(&app_settings.preview_quality, DEFAULT_PREVIEW_QUALITY)
+	} else {
+		settings_replace(&app_settings.preview_quality, loaded.preview_quality)
 	}
 }
 
@@ -140,5 +153,10 @@ settings_set_system :: proc(name: string) -> bool {
 
 settings_set_preview_gpu :: proc(value: string) -> bool {
 	settings_replace(&app_settings.preview_gpu, value)
+	return settings_save()
+}
+
+settings_set_preview_quality :: proc(value: string) -> bool {
+	settings_replace(&app_settings.preview_quality, value)
 	return settings_save()
 }

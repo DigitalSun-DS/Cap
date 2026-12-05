@@ -22,11 +22,13 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 	testing.expect(t, app_settings.output_device == "", "a missing file loads nothing")
 	testing.expect(t, app_settings.mic_device == "", "a missing file keeps the mic empty")
 	testing.expect(t, app_settings.preview_gpu == DEFAULT_PREVIEW_GPU, "a missing file keeps the preview GPU auto")
+	testing.expect(t, app_settings.preview_quality == DEFAULT_PREVIEW_QUALITY, "a missing file keeps the preview quality auto")
 
 	testing.expect(t, settings_set_output("Speakers"), "the output device saves")
 	testing.expect(t, settings_set_mic("Microphone"), "the mic device saves")
 	testing.expect(t, settings_set_system("Loopback"), "the system device saves")
 	testing.expect(t, settings_set_preview_gpu("discrete"), "the preview GPU saves")
+	testing.expect(t, settings_set_preview_quality("high"), "the preview quality saves")
 	testing.expect(t, os.is_file(path), "the settings file exists")
 
 	settings_destroy()
@@ -35,18 +37,21 @@ test_settings_persist_and_survive_bad_files :: proc(t: ^testing.T) {
 	testing.expect(t, app_settings.mic_device == "Microphone", "the mic device reloads")
 	testing.expect(t, app_settings.system_device == "Loopback", "the system device reloads")
 	testing.expect(t, app_settings.preview_gpu == "discrete", "the preview GPU reloads")
+	testing.expect(t, app_settings.preview_quality == "high", "the preview quality reloads")
 
 	_ = os.write_entire_file(path, transmute([]u8)string("{not json"))
 	settings_destroy()
 	settings_load()
 	testing.expect(t, app_settings.system_device == "", "a broken file loads nothing")
 	testing.expect(t, app_settings.preview_gpu == DEFAULT_PREVIEW_GPU, "a broken file keeps the preview GPU auto")
+	testing.expect(t, app_settings.preview_quality == DEFAULT_PREVIEW_QUALITY, "a broken file keeps the preview quality auto")
 
 	_ = os.write_entire_file(path, transmute([]u8)string(`{"outputDevice":"Speakers"}`))
 	settings_destroy()
 	settings_load()
 	testing.expect(t, app_settings.output_device == "Speakers", "a provided field loads")
 	testing.expect(t, app_settings.preview_gpu == DEFAULT_PREVIEW_GPU, "an omitted preview GPU defaults to auto")
+	testing.expect(t, app_settings.preview_quality == DEFAULT_PREVIEW_QUALITY, "an omitted preview quality defaults to auto")
 
 	got := settings_path()
 	defer delete(got)

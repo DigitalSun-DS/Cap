@@ -20,6 +20,7 @@ import "scene"
 
 playback_config := model.DEFAULT_PLAYBACK_CONFIG
 preview_width_cap: int
+preview_height_cap: int
 cut_timing_enabled: bool
 cut_timing_known: bool
 cut_timing_origin: time.Tick
@@ -27,9 +28,16 @@ cut_timing_origin_set: bool
 player_stage_enabled: bool = true
 player_error_shown: bool
 
-player_configure :: proc(playback: model.Playback_Config, preview_width: int, stage: bool, cut_timing: bool) {
+player_configure :: proc(
+	playback: model.Playback_Config,
+	preview_width: int,
+	preview_height: int,
+	stage: bool,
+	cut_timing: bool,
+) {
 	playback_config = playback
 	preview_width_cap = preview_width
+	preview_height_cap = preview_height
 	player_stage_enabled = stage
 	cut_timing_enabled = cut_timing
 	cut_timing_known = true
@@ -266,6 +274,7 @@ player_init :: proc(win: ^bui.BKWindow) {
 		&player.engine,
 		playback_config,
 		preview_width_cap,
+		preview_height_cap,
 		player_stage_enabled,
 		player.reader_cells[0].reader,
 		player.reader_cells[1].reader,
@@ -286,6 +295,7 @@ player_init :: proc(win: ^bui.BKWindow) {
 	composite.init(
 		&player.compositor,
 		preview_width_cap,
+		preview_height_cap,
 		readers,
 		{
 			thread_init = mf_thread_init,

@@ -174,6 +174,7 @@ make_service :: proc(first, second: ^Fake, textures: ^Texture_Fakes) -> Service 
 	init(
 		&service,
 		1280,
+		720,
 		{fake_source(first), fake_source(second)},
 		{
 			user = rawptr(textures),

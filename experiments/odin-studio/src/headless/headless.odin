@@ -12,6 +12,7 @@ import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
 import "../preview_audio_engine"
+import "../preview_policy"
 import "../scrub"
 import "../thumbs"
 
@@ -181,6 +182,7 @@ run_player_engine :: proc(path: string) {
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
 		320,
+		preview_policy.PREVIEW_MAX_HEIGHT,
 		false,
 		media.source(&fallback),
 		{},
@@ -228,6 +230,7 @@ run_player_engine :: proc(path: string) {
 		&late_engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
 		320,
+		preview_policy.PREVIEW_MAX_HEIGHT,
 		false,
 		media.source(&late_fallback),
 		{},
