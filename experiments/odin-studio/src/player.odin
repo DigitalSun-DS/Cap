@@ -749,7 +749,7 @@ player_node_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
 	context = runtime.default_context()
 	player.draw_calls += 1
-	if editor.scrub_shown {
+	if editor_scrub_frame_ready() {
 		return
 	}
 	rect: [4]c.int

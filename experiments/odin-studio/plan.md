@@ -180,8 +180,8 @@ Consequences:
   a scrolled view cannot draw over the track headers. Clip and zoom-region
   selection is exclusive through `editor_document.select_clip`/`select_zoom`, so
   only one timeline item carries the focus border. Starting a scrub keeps the
-  video visible until an exact frame is ready, so clicking the ruler no longer
-  flashes the empty preview background.
+  player drawing until the exact overlay frame is ready, so clicking the ruler
+  no longer flashes the gray preview background.
 
 ### Performance
 

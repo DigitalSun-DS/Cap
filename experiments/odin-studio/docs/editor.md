@@ -281,9 +281,10 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    node (that swap was the flicker);
 5. on release the overlay holds the last exact frame until the player presents
    the seeked frame (250 ms bound), so the pre-drag player frame cannot flash
-   before the final position. While the overlay is visible the player node is
-   hidden, so a scrub cannot show a small stale player frame at the top-left
-   behind the overlay.
+   before the final position. The player node stays drawn until the exact
+   overlay has a frame (`editor_scrub_frame_ready`), so a filmstrip placeholder
+   whose image has not decoded yet cannot expose the gray panel background;
+   once the exact frame is ready the player is hidden under the overlay.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws

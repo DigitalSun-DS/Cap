@@ -128,9 +128,13 @@ editor_active_thumbs :: proc() -> ^thumbs.Thumb_Set {
 	return &media.filmstrip
 }
 
+editor_scrub_frame_ready :: proc() -> bool {
+	return editor.scrub_shown && editor.scrub_texture != nil && editor.scrub_key != 0
+}
+
 scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _: [^]c.int) {
 	context = runtime.default_context()
-	if !editor.scrub_shown || editor.scrub_texture == nil || editor.scrub_key == 0 {
+	if !editor_scrub_frame_ready() {
 		return
 	}
 	width := c.int(editor.scrub_frame_w)
@@ -251,7 +255,7 @@ editor_scrub_hide_video :: proc() {
 
 editor_show_scrub :: proc() {
 	editor_state.scrub_show(&editor.scrub)
-	if editor.scrub_texture != nil {
+	if editor_scrub_frame_ready() {
 		editor_scrub_hide_video()
 	}
 	if editor.scrub_image != nil {
