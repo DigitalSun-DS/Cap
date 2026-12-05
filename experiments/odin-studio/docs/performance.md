@@ -95,8 +95,8 @@ cost more per frame while the old readback dominated, but it stayed under the
 are now sized to the drawn preview box, so the common window decodes narrower
 than the benchmark. `CAP_PREVIEW_WIDTH` overrides the width cap for
 measurement; the Preview quality setting scales playback decode from the source
-(quarter/half/full) and the drawn pane caps it, while scrub stays at the 720p
-cap.
+(quarter/half/full), the drawn pane caps it and re-targets it after a
+quarter-width resize, while scrub stays at the 720p cap.
 
 ### Drag preview cadence
 

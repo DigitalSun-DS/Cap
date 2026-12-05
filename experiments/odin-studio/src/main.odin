@@ -1404,23 +1404,6 @@ shutdown_app_window :: proc() {
 	settings.settings_destroy()
 }
 
-LOGPIXELSX :: 88
-
-display_scale :: proc() -> f32 {
-	dc := win32.GetDC(nil)
-	if dc == nil {
-		return 1
-	}
-	defer {
-		_ = win32.ReleaseDC(nil, dc)
-	}
-	dpi := win32.GetDeviceCaps(dc, LOGPIXELSX)
-	if dpi <= 0 {
-		return 1
-	}
-	return f32(dpi) / 96.0
-}
-
 apply_preview_gpu_preference :: proc(explicit_adapter: int) -> bool {
 	if explicit_adapter >= 0 {
 		return true
@@ -1661,11 +1644,7 @@ main :: proc() {
 		return
 	}
 	bui.BUI_gpu_set_device(mf.device_handle(), mf.context_handle())
-	scale := display_scale()
-	bui.BK_set_scale(scale)
-	width := c.int(f32(APP_WIDTH) * scale)
-	height := c.int(f32(APP_HEIGHT) * scale)
-	app.win = bui.BK_window_new(app.ctx, APP_TITLE, width, height)
+	app.win = bui.BK_window_new(app.ctx, APP_TITLE, APP_WIDTH, APP_HEIGHT)
 	player.win = app.win
 	callbacks := bui.BKWindowCallbacks {
 		on_timer = on_timer,

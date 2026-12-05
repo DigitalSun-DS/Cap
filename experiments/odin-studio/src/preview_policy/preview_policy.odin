@@ -64,6 +64,36 @@ preview_width :: proc(src_w, src_h, cap, box_w, box_h: int, quality: Quality) ->
 	return max(width &~ 1, 2)
 }
 
+// A resize reopens the reader only after a fraction (1/divisor) of the width
+// changes, so a window drag cannot reopen every layer on every frame.
+width_step :: proc(current, wanted: int, divisor := 4) -> bool {
+	if current <= 0 || wanted <= 0 {
+		return current != wanted
+	}
+	diff := current > wanted ? current - wanted : wanted - current
+	return diff * max(divisor, 1) >= max(current, wanted)
+}
+
+// Aspect-fits a source into a box and snaps the destination to whole pixels:
+// a fractional offset samples between texels and softens the frame even at 1:1.
+contain_rect :: proc(x, y, w, h: f32, src_w, src_h: int) -> (dx, dy, dw, dh: f32) {
+	if w <= 0 || h <= 0 || src_w <= 0 || src_h <= 0 {
+		return
+	}
+	aspect := f32(src_w) / f32(src_h)
+	dw = w
+	dh = w / aspect
+	if dh > h {
+		dh = h
+		dw = h * aspect
+	}
+	dw = f32(max(int(dw + 0.5), 1))
+	dh = f32(max(int(dh + 0.5), 1))
+	dx = f32(int(x + (w - dw) * 0.5 + 0.5))
+	dy = f32(int(y + (h - dh) * 0.5 + 0.5))
+	return
+}
+
 width_for :: proc(src_w, src_h, cap: int) -> int {
 	return width_for_height(src_w, src_h, cap, PREVIEW_MAX_HEIGHT)
 }

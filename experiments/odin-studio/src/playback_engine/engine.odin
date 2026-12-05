@@ -501,6 +501,26 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 	stage_cancel(engine)
 }
 
+// Re-opens the current source at a new preview width when the drawn pane
+// changed enough to matter. Position and speed carry over, so a window resize
+// cannot leave the preview upscaling an old decode.
+resize_width :: proc(engine: ^Engine, out_w: int) -> bool {
+	sync.lock(&engine.mutex)
+	defer sync.unlock(&engine.mutex)
+	if out_w <= 0 || engine.target_path == "" ||
+	   !preview_policy.width_step(engine.requested_w, out_w, 8) {
+		return false
+	}
+	path := strings.clone(engine.target_path)
+	defer delete(path)
+	engine.requested_w = out_w
+	engine.out_w = out_w
+	speed := engine.request_speed > 0 ? engine.request_speed : 1
+	request_open_locked(engine, path, engine.clock, speed)
+	sync.cond_broadcast(&engine.cond)
+	return true
+}
+
 // ---------------------------------------------------------------------------
 // Selection
 

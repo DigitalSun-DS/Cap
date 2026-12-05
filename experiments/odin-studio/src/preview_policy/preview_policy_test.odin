@@ -109,6 +109,65 @@ test_scrub_width_invalid_dimensions :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_width_step :: proc(t: ^testing.T) {
+	expect_bool(t, width_step(0, 640), true, "the first request steps")
+	expect_bool(t, width_step(320, 320), false, "the same width does not step")
+	expect_bool(t, width_step(320, 380), false, "a small growth does not step")
+	expect_bool(t, width_step(320, 440), true, "a quarter growth steps")
+	expect_bool(t, width_step(1280, 1100), false, "a small shrink does not step")
+	expect_bool(t, width_step(1280, 960), true, "a quarter shrink steps")
+	expect_bool(t, width_step(640, 0), true, "a zero request steps")
+	expect_bool(t, width_step(1280, 1400, 8), false, "the fine step ignores a small growth")
+	expect_bool(t, width_step(1280, 1500, 8), true, "the fine step catches a moderate growth")
+}
+
+@(test)
+test_contain_rect_exact_fit :: proc(t: ^testing.T) {
+	x, y, w, h := contain_rect(0, 0, 1920, 1080, 1920, 1080)
+	expect_near(t, f64(x), 0, "an exact fit starts at x")
+	expect_near(t, f64(y), 0, "an exact fit starts at y")
+	expect_near(t, f64(w), 1920, "an exact fit keeps the width")
+	expect_near(t, f64(h), 1080, "an exact fit keeps the height")
+}
+
+@(test)
+test_contain_rect_letterbox :: proc(t: ^testing.T) {
+	x, y, w, h := contain_rect(10, 20, 800, 400, 1920, 1080)
+	expect_near(t, f64(w), 711, "a wide source is width-capped by the box height")
+	expect_near(t, f64(h), 400, "a wide source fills the box height")
+	expect_near(t, f64(x), 55, "the horizontal remainder is centered")
+	expect_near(t, f64(y), 20, "no vertical remainder")
+}
+
+@(test)
+test_contain_rect_pillarbox :: proc(t: ^testing.T) {
+	x, y, w, h := contain_rect(0, 0, 800, 800, 1920, 1080)
+	expect_near(t, f64(x), 0, "no horizontal remainder")
+	expect_near(t, f64(y), 175, "the vertical remainder is centered")
+	expect_near(t, f64(w), 800, "a wide source fills the box width")
+	expect_near(t, f64(h), 450, "the height follows the aspect")
+}
+
+@(test)
+test_contain_rect_snaps_to_pixels :: proc(t: ^testing.T) {
+	_, y, _, h := contain_rect(0, 0, 742, 419, 742, 418)
+	expect_near(t, f64(y), 1, "a half-pixel offset snaps to a whole pixel")
+	expect_near(t, f64(h), 418, "a 1:1 source keeps its height")
+	x, _, w, _ := contain_rect(0, 0, 741, 418, 742, 418)
+	expect_near(t, f64(x), 0, "a one-pixel difference keeps the origin")
+	expect_near(t, f64(w), 741, "the drawn width follows the box")
+}
+
+@(test)
+test_contain_rect_invalid :: proc(t: ^testing.T) {
+	x, y, w, h := contain_rect(0, 0, 800, 400, 0, 1080)
+	expect_near(t, f64(x), 0, "a zero source width has no origin")
+	expect_near(t, f64(y), 0, "a zero source width has no origin")
+	expect_near(t, f64(w), 0, "a zero source width has no width")
+	expect_near(t, f64(h), 0, "a zero source width has no height")
+}
+
+@(test)
 test_rate :: proc(t: ^testing.T) {
 	expect_near(t, rate(math.nan_f64()), 30, "nan fps falls back to 30")
 	expect_near(t, rate(math.inf_f64(1)), 30, "infinite fps falls back to 30")

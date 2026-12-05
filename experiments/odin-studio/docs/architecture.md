@@ -285,7 +285,7 @@ describes behaviour, caps and the design trade-offs behind them.
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11
   device plus `IMFDXGIDeviceManager` enables DXVA; the reader outputs RGB32 at
-  the drawn preview width (up to 1280x720) and the worker decodes each requested
+  the drawn preview width and the worker decodes each requested
   target frame into a cached BGRA8 texture on the same device.
   A one-sample look-ahead keeps the next frame decoded; `src/scrub` caches the
   textures by source and frame within a 64 MB budget, and the overlay draws the

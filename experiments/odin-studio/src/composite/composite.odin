@@ -231,7 +231,7 @@ update :: proc(service: ^Service, covers: []Cover) {
 		retarget := !slot.wanted || slot.cover.track != cover.track ||
 			slot.cover.source != cover.source || path_changed
 		resized := !retarget && cover.out_w > 0 && slot.request_w > 0 &&
-			width_step(slot.request_w, cover.out_w)
+			preview_policy.width_step(slot.request_w, cover.out_w)
 		target := retarget || resized || slot.cover_frame != frame
 		if path_changed {
 			if slot.request_path != "" {
@@ -493,16 +493,6 @@ due_locked :: proc(slot: ^Slot) -> bool {
 	return !slot.valid || !slot.opened || slot.open_source != slot.cover.source ||
 		slot.open_path != slot.request_path || slot.presented_frame != slot.cover_frame ||
 		(slot.request_w > 0 && slot.width != slot.request_w)
-}
-
-// A resize only reopens the reader after a quarter of the width changes, so a
-// window drag cannot reopen every layer on every frame.
-width_step :: proc(current, wanted: int) -> bool {
-	if current <= 0 || wanted <= 0 {
-		return current != wanted
-	}
-	diff := current > wanted ? current - wanted : wanted - current
-	return diff * 4 >= max(current, wanted)
 }
 
 // Decodes one covered layer's frame for its current target. The newest frame

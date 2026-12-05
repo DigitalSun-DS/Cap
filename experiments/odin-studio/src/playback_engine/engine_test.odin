@@ -472,6 +472,28 @@ test_open_failure_clears_the_seek :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_resize_reopens_at_the_new_width :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	_ = pump(&engine, false)
+	testing.expect(t, active.opened == 1 && active.last_w == 320, "the first open uses the requested width")
+
+	testing.expect(t, !resize_width(&engine, 340), "a small pane change keeps the open reader")
+	testing.expect(t, resize_width(&engine, 640), "a large pane change requests a reopen")
+	_ = pump(&engine, false)
+	testing.expect(t, active.opened == 2 && active.last_w == 640, "the reader reopened at the new width")
+	testing.expect(t, engine.target_path == "a.mp4", "the target path survives the reopen")
+	testing.expect(t, !resize_width(&engine, 641), "the new width is remembered")
+}
+
+@(test)
 test_read_failures_end_the_source :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()

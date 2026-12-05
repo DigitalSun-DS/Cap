@@ -245,8 +245,11 @@ scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
   the `lifecycle` row gates application-owned resources, not total handles.
 - Preview quality is a persisted setting (Quarter/Half/Full of the source,
   capped to the drawn pane): playback and composite readers size to the quality
-  scale and never upscale a smaller source. Arrow keys step exactly one frame at
-  the preview rate; Shift keeps the one-second step.
+  scale, never upscale a smaller source, and re-target when the drawn pane
+  resizes by a quarter. The aspect-fit preview rect snaps to whole pixels, and
+  the window is sized in logical units so BUI applies the display scale once.
+  Arrow keys step exactly one frame at the preview rate; Shift keeps the
+  one-second step.
 
 ## Roadmap
 

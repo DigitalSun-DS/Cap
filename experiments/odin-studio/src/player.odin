@@ -658,6 +658,14 @@ player_update :: proc() {
 		player.program_valid = false
 		selected = playback_engine.update(&player.engine, now, "", 0, 1, false)
 	}
+	if !editor.scrubbing && !editor.scrub_shown {
+		if layer, has_layer := editor_player_layer(); has_layer {
+			source := &editor.timeline.sources[layer.source]
+			if playback_engine.resize_width(&player.engine, player_preview_width(int(source.width), int(source.height))) {
+				preview_quality_active = preview_quality
+			}
+		}
+	}
 	player_publish_composite(playing)
 	if selected && player.node != nil {
 		bui.BK_node_invalidate(player.node)
@@ -1003,19 +1011,19 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 }
 
 player_draw_pixmap :: proc(r: ^bui.BuiRaster, rect: [4]c.int, pixmap: ^bui.BuiPixmap, opacity: f32) {
-	w := f32(rect[2])
-	h := f32(rect[3])
-	if w <= 0 || h <= 0 || pixmap.w <= 0 || pixmap.h <= 0 {
+	if rect[2] <= 0 || rect[3] <= 0 || pixmap.w <= 0 || pixmap.h <= 0 {
 		return
 	}
-	aspect := f32(pixmap.w) / f32(pixmap.h)
-	draw_w := w
-	draw_h := w / aspect
-	if draw_h > h {
-		draw_h = h
-		draw_w = h * aspect
+	x, y, w, h := preview_policy.contain_rect(
+		f32(rect[0]),
+		f32(rect[1]),
+		f32(rect[2]),
+		f32(rect[3]),
+		int(pixmap.w),
+		int(pixmap.h),
+	)
+	if w <= 0 || h <= 0 {
+		return
 	}
-	x := f32(rect[0]) + (w - draw_w) * 0.5
-	y := f32(rect[1]) + (h - draw_h) * 0.5
-	bui.BUI_raster_image(r, x, y, draw_w, draw_h, pixmap, nil, opacity, 0)
+	bui.BUI_raster_image(r, x, y, w, h, pixmap, nil, opacity, 0)
 }

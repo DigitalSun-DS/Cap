@@ -152,12 +152,16 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
 
-	aspect := f32(width) / f32(height)
-	draw_w := w
-	draw_h := w / aspect
-	if draw_h > h {
-		draw_h = h
-		draw_w = h * aspect
+	draw_x, draw_y, draw_w, draw_h := preview_policy.contain_rect(
+		f32(rect[0]),
+		f32(rect[1]),
+		w,
+		h,
+		int(width),
+		int(height),
+	)
+	if draw_w <= 0 || draw_h <= 0 {
+		return
 	}
 	pixmap := bui.BuiPixmap {
 		px = cast([^]u32)editor.scrub_texture,
@@ -192,8 +196,8 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	}
 	bui.BUI_raster_image(
 		r,
-		f32(rect[0]) + (w - draw_w) * 0.5,
-		f32(rect[1]) + (h - draw_h) * 0.5,
+		draw_x,
+		draw_y,
 		draw_w,
 		draw_h,
 		&pixmap,
