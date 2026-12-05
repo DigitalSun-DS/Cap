@@ -9,6 +9,9 @@ import "model"
 
 editor_zoom_changed :: proc() {
 	player_zoom_changed()
+	if editor.scrub_shown {
+		editor_request_scrub_frame()
+	}
 	editor_invalidate_timeline()
 }
 

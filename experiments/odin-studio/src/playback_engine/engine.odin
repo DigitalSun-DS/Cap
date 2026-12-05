@@ -53,6 +53,7 @@ Stats :: struct {
 	frames:    u64,
 	drops:     u64,
 	seeks:     u64,
+	resizes:   int,
 	late:      u64,
 	queue_max: int,
 	decode:    [4]f64,
@@ -130,6 +131,7 @@ Engine :: struct {
 	stat_frames:    u64,
 	stat_drops:     u64,
 	stat_seeks:     u64,
+	stat_resizes:   int,
 	stat_late:      u64,
 	stats_active:   bool,
 	read_failures:  int,
@@ -365,10 +367,10 @@ request_open_locked :: proc(engine: ^Engine, path: string, target: f64, speed: f
 	engine.opening = false
 	if drop_presented {
 		engine.presented_valid = false
-		engine.presented_stale = true
 		release_presenting_locked(engine)
-		clear_locked(engine)
 	}
+	engine.presented_stale = true
+	clear_locked(engine)
 }
 
 request_seek_locked :: proc(engine: ^Engine, target: f64) {
@@ -480,7 +482,7 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 	path_changed := engine.target_path != path
 	resized := out_w > 0 && engine.requested_w > 0 && out_w != engine.requested_w
 	if path_changed || resized {
-		request_open_locked(engine, path, source_time, 1)
+		request_open_locked(engine, path, source_time, 1, path_changed)
 		engine.out_w = out_w
 		engine.requested_w = out_w
 	} else if !engine.source_open {
@@ -506,17 +508,23 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 // Re-opens the current source at a new preview width when the drawn pane
 // changed enough to matter. Position and speed carry over, so a window resize
 // cannot leave the preview upscaling an old decode.
-resize_width :: proc(engine: ^Engine, out_w: int) -> bool {
+resize_width :: proc(engine: ^Engine, out_w: int, force := false) -> bool {
 	sync.lock(&engine.mutex)
 	defer sync.unlock(&engine.mutex)
-	if out_w <= 0 || engine.target_path == "" ||
-	   !preview_policy.width_step(engine.requested_w, out_w, 8) {
+	if out_w <= 0 || engine.target_path == "" || engine.request_switch {
+		return false
+	}
+	if force {
+		if out_w == engine.requested_w {
+			return false
+		}
+	} else if !preview_policy.width_step(engine.requested_w, out_w, 8) {
 		return false
 	}
 	path := strings.clone(engine.target_path)
 	defer delete(path)
 	engine.requested_w = out_w
-	engine.out_w = out_w
+	engine.stat_resizes += 1
 	speed := engine.request_speed > 0 ? engine.request_speed : 1
 	request_open_locked(engine, path, engine.clock, speed, false)
 	sync.cond_broadcast(&engine.cond)
@@ -554,7 +562,7 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 		{
 			pts = engine.presented_pts,
 			duration = engine.frame_duration,
-			valid = engine.presented_valid,
+			valid = engine.presented_valid && !engine.presented_stale,
 		},
 		engine.config,
 		!engine.playing ? durations[:engine.queue.len] : nil,
@@ -566,6 +574,9 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	)
 	engine.stat_drops += u64(drained)
 	if !applied {
+		if !engine.playing && engine.presented_valid && !engine.presented_stale && drained > 0 {
+			engine.seek_pending = false
+		}
 		return false
 	}
 	if !engine.playing {
@@ -816,6 +827,7 @@ switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, o
 	engine.request_switch_path = strings.clone(path)
 	engine.request_switch_width = out_w
 	engine.request_switch = true
+	engine.requested_w = out_w
 	engine.request_open = false
 	engine.request_seek = false
 	engine.request_target = source_time
@@ -881,6 +893,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 			}
 			engine.out_w = engine.staged_out_w
 			engine.out_h = engine.staged_out_h
+			engine.requested_w = engine.staged_out_w
 			engine.fps = engine.staged_fps
 			for index in 0 ..< SLOTS {
 				if index == engine.queue.presenting {
@@ -929,7 +942,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 			engine.target_path = strings.clone(switch_path)
 		}
 		engine.request_path = switch_path
-		engine.out_w = engine.request_switch_width
+		engine.requested_w = engine.request_switch_width
 		sync.cond_broadcast(&engine.cond)
 		sync.unlock(&engine.mutex)
 		return .Idle
@@ -939,7 +952,7 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	open_requested := engine.request_open
 	seek_requested := engine.request_seek
 	target := engine.request_target
-	width := engine.out_w
+	width := engine.requested_w > 0 ? engine.requested_w : engine.out_w
 	path: string
 	if open_requested {
 		path = engine.request_path
@@ -1034,8 +1047,12 @@ pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 		sync.unlock(&engine.mutex)
 	}
 
+	sync.lock(&engine.mutex)
+	preview_w := engine.out_w
+	preview_h := engine.out_h
+	sync.unlock(&engine.mutex)
 	read_start := time.tick_now()
-	prepare_slot_texture(engine, &engine.slots[slot_index])
+	prepare_slot_texture(engine, &engine.slots[slot_index], preview_w, preview_h)
 	pts, dur, read_ok := read_reader(engine, &engine.slots[slot_index])
 	elapsed_ms := time.duration_milliseconds(time.tick_since(read_start))
 	if !read_ok {
@@ -1268,11 +1285,11 @@ read_reader :: proc(engine: ^Engine, slot: ^Slot) -> (pts, dur: i64, ok: bool) {
 	return engine.reader.read(engine.reader.data, slot.argb[:])
 }
 
-prepare_slot_texture :: proc(engine: ^Engine, slot: ^Slot) {
+prepare_slot_texture :: proc(engine: ^Engine, slot: ^Slot, out_w, out_h: int) {
 	if engine.hooks.texture_create == nil {
 		return
 	}
-	if slot.texture != nil && slot.texture_w == engine.out_w && slot.texture_h == engine.out_h {
+	if slot.texture != nil && slot.texture_w == out_w && slot.texture_h == out_h {
 		return
 	}
 	if slot.texture != nil {
@@ -1281,15 +1298,15 @@ prepare_slot_texture :: proc(engine: ^Engine, slot: ^Slot) {
 		}
 		slot.texture = nil
 	}
-	slot.texture = engine.hooks.texture_create(engine.out_w, engine.out_h)
+	slot.texture = engine.hooks.texture_create(out_w, out_h)
 	slot.texture_valid = false
 	if slot.texture == nil {
 		return
 	}
 	engine.texture_next_key += 1
 	slot.texture_key = engine.texture_next_key
-	slot.texture_w = engine.out_w
-	slot.texture_h = engine.out_h
+	slot.texture_w = out_w
+	slot.texture_h = out_h
 }
 
 // ---------------------------------------------------------------------------
@@ -1301,6 +1318,7 @@ reset_stats :: proc(engine: ^Engine) {
 	engine.stat_frames = 0
 	engine.stat_drops = 0
 	engine.stat_seeks = 0
+	engine.stat_resizes = 0
 	engine.stat_late = 0
 	engine.stat_queue_max = 0
 	engine.has_present = false
@@ -1352,6 +1370,7 @@ stats :: proc(engine: ^Engine) -> Stats {
 	result.frames = engine.stat_frames
 	result.drops = engine.stat_drops
 	result.seeks = engine.stat_seeks
+	result.resizes = engine.stat_resizes
 	result.late = engine.stat_late
 	result.queue_max = engine.stat_queue_max
 	decode_samples := make([]f64, len(engine.stat_decode), context.temp_allocator)

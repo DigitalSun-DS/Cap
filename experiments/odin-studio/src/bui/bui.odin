@@ -96,6 +96,8 @@ BUI_PIXMAP_NV12_BT601 :: 1
 BUI_PIXMAP_NV12_BT709 :: 2
 BUI_PIXMAP_TEXTURE :: 3
 
+BUI_IMAGE_NEAREST :: 1 << 0
+
 BKHost :: struct {
 	data:          rawptr,
 	request:       proc "c" (data: rawptr),

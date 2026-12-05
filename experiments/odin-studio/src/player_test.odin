@@ -305,6 +305,7 @@ player_test_tick :: proc(win: ^bui.BKWindow) -> bool {
 		harness.test_metric("composite_reads_per_frame", f64(composite_reads) / max(presented, 1))
 		harness.test_metric("drops", dropped)
 		harness.test_metric("drop_pct", drop_pct)
+		harness.test_metric("resize_reopens", f64(stats.resizes))
 		harness.test_metric("interval_p50_ms", stats.interval[0])
 		harness.test_metric("interval_p99_ms", stats.interval[2])
 		harness.test_metric("interval_max_ms", stats.interval[3])

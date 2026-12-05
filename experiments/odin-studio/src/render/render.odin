@@ -51,20 +51,28 @@ Graph :: struct {
 	output:         int,
 	width:          int,
 	height:         int,
+	target_width:   [MAX_TARGETS]int,
+	target_height:  [MAX_TARGETS]int,
 	invalid_layers: int,
 }
 
 Build :: struct {
-	frame:      scene.Frame,
-	sources:    []Source,
-	zoom:       scene.Zoom_View,
-	width:      int,
-	height:     int,
-	background: [4]f32,
+	frame:            scene.Frame,
+	sources:          []Source,
+	zoom:             scene.Zoom_View,
+	width:            int,
+	height:           int,
+	composite_width:  int,
+	composite_height: int,
+	background:       [4]f32,
 }
 
 build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 	if input.width <= 0 || input.height <= 0 {
+		return {}, false
+	}
+	if (input.composite_width != 0 || input.composite_height != 0) &&
+	   (input.composite_width <= 0 || input.composite_height <= 0) {
 		return {}, false
 	}
 	graph = {
@@ -73,6 +81,8 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		width   = input.width,
 		height  = input.height,
 	}
+	graph.target_width[0] = input.width
+	graph.target_height[0] = input.height
 	background := input.background
 	if background[3] <= 0 {
 		background[3] = 1
@@ -146,6 +156,16 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		)
 		graph.targets = 2
 		graph.output = 1
+		graph.target_width[0] = input.width
+		graph.target_height[0] = input.height
+		if input.composite_width > 0 {
+			graph.target_width[0] = input.composite_width
+		}
+		if input.composite_height > 0 {
+			graph.target_height[0] = input.composite_height
+		}
+		graph.target_width[1] = input.width
+		graph.target_height[1] = input.height
 	}
 
 	if _, valid := validate(graph); !valid {
@@ -221,6 +241,15 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 	}
 	if graph.output < 0 || graph.output >= graph.targets {
 		return "graph output is out of range", false
+	}
+	for index in 0 ..< graph.targets {
+		if graph.target_width[index] <= 0 || graph.target_height[index] <= 0 {
+			return "target has no size", false
+		}
+	}
+	if graph.target_width[graph.output] != graph.width ||
+	   graph.target_height[graph.output] != graph.height {
+		return "graph output size does not match the output target", false
 	}
 	cropped := false
 	for index in 0 ..< graph.count {

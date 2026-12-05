@@ -373,6 +373,23 @@ zoom_region_at :: proc(timeline: ^model.Timeline, output: f64) -> (region: model
 	return
 }
 
+timeline_max_zoom :: proc(timeline: ^model.Timeline) -> f64 {
+	if timeline == nil {
+		return 1
+	}
+	best := 1.0
+	for region in timeline.zoom_regions {
+		if !zoom_finite(region.start) || !zoom_finite(region.end) || region.end <= region.start {
+			continue
+		}
+		amount := model.zoom_amount(region.amount)
+		if amount > best {
+			best = amount
+		}
+	}
+	return best
+}
+
 // The part of a frame a zoomed draw samples, in pixels. Identity is the full
 // frame, so callers can pass the result to every draw unconditionally.
 zoom_source_rect :: proc(view: Zoom_View, width, height: int) -> [4]f32 {

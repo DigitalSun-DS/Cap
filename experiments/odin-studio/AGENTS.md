@@ -376,6 +376,24 @@ machine that cannot run it gets a clear error, not a slower mode.
 - The `render` scenes rasterize the app offscreen. A layout change updates
   `goldens/render/*.png` with `check.ps1 -Only render -UpdateGoldens` and commits
   the PNGs; never hand-edit a golden.
+- Effects are GPU-only; never reopen a decoder for a time-varying parameter.
+  Size preview and scrub decoders once from static timeline bounds
+  (`scene.timeline_max_zoom` + `preview_policy.zoom_ceiling_width`), never from
+  a live spring or per-frame animation.
+- Preview outputs at exact drawn pixel dimensions (`preview_policy.preview_target_size`).
+  Keep intermediate composite targets at decoded source resolution
+  (`composite_width`/`composite_height`) and output the final pass at the exact
+  `contain_rect` size so BUI blits 1:1 (`BUI_IMAGE_NEAREST`) with no
+  upscale-then-downscale double-blur.
+- Placeholder frames on reopen must yield in `select_locked`. Any reopen with
+  `drop_presented = false` must set `presented_stale = true` and drain queued
+  frames, and `select_locked` must pass `valid = presented_valid && !presented_stale`
+  to `model.playback_select` so a same-timestamp upgraded frame replaces the
+  placeholder and clears `seek_pending`.
+- Gate new visual effects on real-resolution (>=1080p) playback and zero
+  mid-playback decoder reopens (`resize_reopens=0`), not only `320x180`
+  fixtures; small fixtures hide decoder reopens, VRAM churn and minification
+  aliasing.
 
 ## Performance Tuning
 

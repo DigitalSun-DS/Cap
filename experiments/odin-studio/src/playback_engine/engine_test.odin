@@ -489,13 +489,62 @@ test_resize_reopens_at_the_new_width :: proc(t: ^testing.T) {
 	testing.expect(t, active.opened == 1 && active.last_w == 320, "the first open uses the requested width")
 
 	testing.expect(t, !resize_width(&engine, 340), "a small pane change keeps the open reader")
+	testing.expect(t, stats(&engine).resizes == 0, "a kept reader does not count a resize")
 	testing.expect(t, resize_width(&engine, 640), "a large pane change requests a reopen")
+	testing.expect(t, stats(&engine).resizes == 1, "the reopen counts a resize")
 	_, _, _, _, kept_ok := presented(&engine)
 	testing.expect(t, kept_ok, "the presented frame survives the reopen")
 	_ = pump(&engine, false)
 	testing.expect(t, active.opened == 2 && active.last_w == 640, "the reader reopened at the new width")
 	testing.expect(t, engine.target_path == "a.mp4", "the target path survives the reopen")
 	testing.expect(t, !resize_width(&engine, 641), "the new width is remembered")
+	testing.expect(t, stats(&engine).resizes == 1, "a remembered width does not count another resize")
+}
+
+@(test)
+test_resize_width_force_reopens_within_the_deadband :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	_ = pump(&engine, false)
+	testing.expect(t, active.opened == 1 && active.last_w == 320, "the first open uses the requested width")
+
+	testing.expect(t, !resize_width(&engine, 340), "a small change is ignored without force")
+	testing.expect(t, resize_width(&engine, 340, true), "force reopens within the deadband")
+	_ = pump(&engine, false)
+	testing.expect(t, active.opened == 2 && active.last_w == 340, "the reader reopened at the forced width")
+	testing.expect(t, !resize_width(&engine, 340, true), "force ignores an identical width")
+	testing.expect(t, !resize_width(&engine, 0, true), "a zero width is rejected")
+	testing.expect(t, stats(&engine).resizes == 1, "rejected resizes do not count")
+}
+
+@(test)
+test_show_retargets_width_without_dropping_the_presented_frame :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	append(&active.frames, frame(0), frame(0.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	testing.expect(t, presented_valid(&engine), "the first frame presents")
+
+	show(&engine, "a.mp4", 0, 640)
+	testing.expect(t, presented_valid(&engine), "a width-only retarget keeps the presented frame")
+	testing.expect(t, presented_stale(&engine), "the presented frame is marked stale until the new width arrives")
+
+	show(&engine, "b.mp4", 0, 640)
+	testing.expect(t, !presented_valid(&engine), "a path change drops the presented frame")
 }
 
 @(test)
@@ -718,4 +767,99 @@ test_stats_reads_quantiles_and_caps_samples :: proc(t: ^testing.T) {
 		stat_append(&engine.stat_decode, 1)
 	}
 	testing.expectf(t, len(engine.stat_decode) == STAT_SAMPLE_CAP, "capped at %d, got %d", STAT_SAMPLE_CAP, len(engine.stat_decode))
+}
+
+@(test)
+test_switch_to_updates_requested_width_and_blocks_resize :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	staged.info = {out_w = 640, out_h = 360, fps = 30}
+	append(&active.frames, frame(0), frame(0.033))
+	append(&staged.frames, frame(2.0), frame(2.033))
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	_ = pump(&engine, false)
+	stage(&engine, "b.mp4", 2.0, 640)
+	_ = stage_pump(&engine, false)
+	testing.expect(t, switch_to(&engine, "b.mp4", 2.0, 1, 640), "the switch is accepted")
+	testing.expect_value(t, engine.requested_w, 640)
+	testing.expect(t, engine.request_switch, "the switch is pending")
+	testing.expect(t, !resize_width(&engine, 700, true), "a resize cannot cancel a pending switch")
+	testing.expect(t, engine.request_switch, "the pending switch survives the resize")
+}
+
+@(test)
+test_show_width_retarget_clears_stale_queue :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 8 {
+		append(&active.frames, frame(f64(index) / 10, 0.1))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0.2, 1, 320)
+	for _ in 0 ..< 2 {
+		_ = pump(&engine, false)
+	}
+	testing.expect(t, select(&engine, 0), "a frame presents")
+	presented_before := presented_time(&engine)
+	for _ in 0 ..< 2 {
+		_ = pump(&engine, false)
+	}
+	testing.expect(t, engine.queue.len > 0, "future frames are queued")
+	testing.expect(t, presented_valid(&engine), "the frame is presented")
+
+	show(&engine, "a.mp4", 0.0, 640)
+	testing.expect(t, presented_valid(&engine), "a width retarget keeps the presented frame")
+	testing.expectf(t, engine.queue.len == 0, "queued frames %d", engine.queue.len)
+	testing.expect(t, abs(presented_time(&engine) - presented_before) < 1e-6, "the presented frame is unchanged")
+
+	_ = update(&engine, 0.1, "a.mp4", 0.0, 1, false)
+	testing.expect(t, !select(&engine, 0.2), "no stale future frame is selectable")
+	testing.expect(t, abs(presented_time(&engine) - presented_before) < 1e-6, "select cannot jump to a stale frame")
+}
+
+@(test)
+test_paused_resize_replaces_same_timestamp_presented_frame :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 8 {
+		append(&active.frames, frame(1.0 + f64(index) / 30))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	show(&engine, "a.mp4", 1.0, 320)
+	_ = pump(&engine, false)
+	testing.expect(t, update(&engine, 0.0, "a.mp4", 1.0, 1, false), "the paused frame presents")
+	_, w0, h0, _, ok0 := presented(&engine)
+	testing.expect(t, ok0 && w0 == 320 && h0 == 180, "the first frame is 320x180")
+	testing.expect(t, presented_valid(&engine), "the first frame is valid")
+	testing.expect(t, !presented_stale(&engine), "the first frame is not stale")
+	testing.expect(t, !seek_pending(&engine), "the first frame has no pending seek")
+
+	testing.expect(t, resize_width(&engine, 640, true), "the paused resize requests a reopen")
+	_, w_kept, _, _, kept := presented(&engine)
+	testing.expect(t, kept && w_kept == 320, "the old frame stays drawable")
+	testing.expect(t, presented_valid(&engine), "the old frame stays valid")
+	testing.expect(t, presented_stale(&engine), "the old frame is marked stale")
+	testing.expect(t, seek_pending(&engine), "the resize leaves a pending seek")
+
+	active.info = {out_w = 640, out_h = 360, fps = 30}
+	_ = pump(&engine, false)
+	testing.expect(t, update(&engine, 0.0, "a.mp4", 1.0, 1, false), "the reopened frame selects at the same timestamp")
+	_, w1, h1, _, ok1 := presented(&engine)
+	testing.expect(t, ok1 && w1 == 640 && h1 == 360, "the presented frame is now 640x360")
+	testing.expect(t, presented_valid(&engine), "the new frame is valid")
+	testing.expect(t, !presented_stale(&engine), "the new frame clears the stale flag")
+	testing.expect(t, !seek_pending(&engine), "the new frame clears the pending seek")
 }

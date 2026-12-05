@@ -52,6 +52,11 @@ Stats :: struct {
 Key :: struct {
 	source: int,
 	frame:  int,
+	out_w:  int,
+}
+
+key_of :: proc(source, frame, out_w: int) -> Key {
+	return {source = source, frame = frame, out_w = max(out_w, 0)}
 }
 
 Entry :: struct {
@@ -190,7 +195,7 @@ request :: proc(service: ^Service, source: int, path: string, at, fps: f64, out_
 		return
 	}
 	frame := preview_policy.frame_index(at, fps)
-	key := Key{source = source, frame = frame}
+	key := key_of(source, frame, out_w)
 
 	sync.lock(&service.mutex)
 	if service.has_last_key && service.last_key == key {
@@ -243,7 +248,7 @@ step :: proc(service: ^Service) -> bool {
 	rate := preview_policy.rate(req.fps)
 
 	sync.lock(&service.mutex)
-	if entry := cache_find(service, req.source, req.frame); entry != nil {
+	if entry := cache_find(service, req.source, req.frame, req.out_w); entry != nil {
 		mark_ready(service, req, entry)
 		sync.unlock(&service.mutex)
 		return true
@@ -694,7 +699,7 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 			}
 			if eof && last >= 0 {
 				sync.lock(&service.mutex)
-				if entry := cache_find(service, req.source, last); entry != nil {
+				if entry := cache_find(service, req.source, last, req.out_w); entry != nil {
 					mark_ready(service, req, entry)
 				}
 				sync.unlock(&service.mutex)
@@ -723,14 +728,14 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, Frame {
+			cache_add(service, req.source, label, req.out_w, Frame {
 				pixels = pixels,
 				width  = width,
 				height = height,
 			})
 			service.session.next_frame = label + 1
 			if label == req.frame {
-				if entry := cache_find(service, req.source, req.frame); entry != nil {
+				if entry := cache_find(service, req.source, req.frame, req.out_w); entry != nil {
 					mark_ready(service, req, entry)
 				}
 			}
@@ -814,14 +819,14 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, Frame {
+			cache_add(service, req.source, label, req.out_w, Frame {
 				pixels = pixels,
 				width  = width,
 				height = height,
 			})
 			service.session.next_frame = label + 1
 			if label >= req.frame {
-				if entry := cache_find(service, req.source, label); entry != nil {
+				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
 					mark_ready(service, req, entry)
 					delivered = true
 				}
@@ -909,10 +914,10 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, frame)
+			cache_add(service, req.source, label, req.out_w, frame)
 			service.session.next_frame = label + 1
 			if label >= req.frame {
-				if entry := cache_find(service, req.source, label); entry != nil {
+				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
 					mark_ready(service, req, entry)
 					delivered = true
 				}
@@ -949,7 +954,7 @@ mark_cached_ready :: proc(service: ^Service, req: Request, label: int) {
 		return
 	}
 	sync.lock(&service.mutex)
-	if entry := cache_find(service, req.source, label); entry != nil {
+	if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
 		mark_ready(service, req, entry)
 	}
 	sync.unlock(&service.mutex)
@@ -970,8 +975,8 @@ frame_time :: proc(frame: int, fps: f64) -> f64 {
 	return (f64(frame) + 0.5) / preview_policy.rate(fps)
 }
 
-cache_find :: proc(service: ^Service, source, frame: int) -> ^Entry {
-	key := Key{source = source, frame = frame}
+cache_find :: proc(service: ^Service, source, frame, out_w: int) -> ^Entry {
+	key := key_of(source, frame, out_w)
 	for &entry in service.cache {
 		if entry.key == key {
 			entry.used = service.clock
@@ -996,8 +1001,8 @@ cache_victim :: proc(used: []u64, pinned: []bool) -> int {
 	return victim
 }
 
-cache_add :: proc(service: ^Service, source, frame: int, value: Frame) {
-	key := Key{source = source, frame = frame}
+cache_add :: proc(service: ^Service, source, frame, out_w: int, value: Frame) {
+	key := key_of(source, frame, out_w)
 	for &entry in service.cache {
 		if entry.key == key {
 			release_frame(service, value)

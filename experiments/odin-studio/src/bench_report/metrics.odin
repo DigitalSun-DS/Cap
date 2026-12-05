@@ -81,6 +81,7 @@ METRICS := [?]Metric_Spec {
 	{name = "cut_valid", direction = .Higher, scale = .Absolute},
 	{name = "gpu", direction = .Higher, scale = .Absolute},
 	{name = "drops", direction = .Lower, scale = .Absolute, floor = 5},
+	{name = "resize_reopens", direction = .Lower, scale = .Absolute},
 	{name = "base_drops", direction = .Lower, scale = .Absolute},
 	{name = "drop_pct", direction = .Lower, scale = .Percent, floor = 3},
 	{name = "live_leaks", direction = .Lower, scale = .Absolute},

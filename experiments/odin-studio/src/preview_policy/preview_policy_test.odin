@@ -120,6 +120,54 @@ test_zoom_width :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_scrub_width_zoom :: proc(t: ^testing.T) {
+	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0, 1), scrub_width(1920, 1080, 0, 0, 0), "viewport 1 is unchanged")
+	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0, 0), scrub_width(1920, 1080, 0, 0, 0), "viewport 0 is unchanged")
+	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0, 1.5), scrub_width(1920, 1080, 0, 0, 0), "an oversized viewport is unchanged")
+	expect_equal(t, scrub_width(1920, 1080, 800, 0, 0, 0.5), 1600, "a 2x zoom doubles the base width")
+	expect_equal(t, scrub_width(1920, 1080, 0, 0, 0, 0.5), 1920, "a 2x zoom is capped at the source width")
+	expect_equal(t, scrub_width(1920, 1080, 0, 742, 500, 0.5), 1484, "the box base width is zoomed")
+	expect_equal(t, scrub_width(1920, 1080, 800, 0, 0, 0.25), 1920, "a 4x zoom is capped at the source width")
+}
+
+@(test)
+test_preview_target_size_matches_contain_rect :: proc(t: ^testing.T) {
+	cases := [][4]int{
+		{742, 500, 1920, 1080},
+		{1180, 760, 1920, 1080},
+		{1440, 900, 1920, 1080},
+		{1440, 900, 1080, 1920},
+		{800, 800, 1920, 1080},
+		{741, 419, 742, 418},
+		{1000, 1000, 4096, 2160},
+		{333, 777, 1000, 3000},
+	}
+	for c in cases {
+		w, h := preview_target_size(c[0], c[1], c[2], c[3])
+		testing.expectf(t, w >= 1 && h >= 1, "%v: positive target %dx%d", c, w, h)
+		_, _, dw, dh := contain_rect(0, 0, f32(c[0]), f32(c[1]), w, h)
+		testing.expectf(t, dw == f32(w), "%v: width round-trips %v vs %d", c, dw, w)
+		testing.expectf(t, dh == f32(h), "%v: height round-trips %v vs %d", c, dh, h)
+	}
+}
+
+@(test)
+test_preview_target_size_edges :: proc(t: ^testing.T) {
+	w, h := preview_target_size(742, 500, 1920, 1080)
+	expect_equal(t, w, 742, "a wide source fills the box width")
+	expect_equal(t, h, 417, "the height follows the aspect")
+	w, h = preview_target_size(0, 0, 1920, 1080)
+	expect_equal(t, w, 1920, "an empty box keeps the source width")
+	expect_equal(t, h, 1080, "an empty box keeps the source height")
+	w, h = preview_target_size(742, 500, 0, 1080)
+	expect_equal(t, w, 742, "an unknown source keeps the box width")
+	expect_equal(t, h, 500, "an unknown source keeps the box height")
+	w, h = preview_target_size(-10, -10, 0, 0)
+	expect_equal(t, w, 0, "a negative box clamps to zero")
+	expect_equal(t, h, 0, "a negative box clamps to zero")
+}
+
+@(test)
 test_width_step :: proc(t: ^testing.T) {
 	expect_bool(t, width_step(0, 640), true, "the first request steps")
 	expect_bool(t, width_step(320, 320), false, "the same width does not step")
@@ -199,4 +247,28 @@ test_frame_index :: proc(t: ^testing.T) {
 	expect_equal(t, frame_index(0.5, 59.94), 29, "a fractional frame is truncated")
 	expect_equal(t, frame_index(10, 30), 300, "ten seconds at 30 fps")
 	expect_equal(t, frame_index(0.02, 1000), 0, "an invalid fps uses the 30 fallback")
+}
+
+@(test)
+test_zoom_ceiling_width_guards :: proc(t: ^testing.T) {
+	expect_equal(t, zoom_ceiling_width(742, 1920, 1), 742, "identity keeps the width")
+	expect_equal(t, zoom_ceiling_width(742, 1920, 0.5), 742, "a sub-1 amount keeps the width")
+	expect_equal(t, zoom_ceiling_width(742, 1920, math.nan_f64()), 742, "nan keeps the width")
+	expect_equal(t, zoom_ceiling_width(742, 1920, math.inf_f64(1)), 742, "inf keeps the width")
+	expect_equal(t, zoom_ceiling_width(0, 1920, 2), 0, "an empty width stays empty")
+}
+
+@(test)
+test_zoom_ceiling_width_scales_and_caps :: proc(t: ^testing.T) {
+	expect_equal(t, zoom_ceiling_width(742, 1920, 2.0), 1484, "a 2x ceiling doubles the width")
+	expect_equal(t, zoom_ceiling_width(742, 1920, 3.0), 1920, "the source caps the ceiling")
+	expect_equal(t, zoom_ceiling_width(742, 1920, 2.0, .Half), 960, "half caps at half the source")
+	expect_equal(t, zoom_ceiling_width(742, 1920, 2.0, .Quarter), 480, "quarter caps at a quarter")
+	expect_equal(t, zoom_ceiling_width(742, 0, 2.0), 1484, "an unknown source skips the cap")
+}
+
+@(test)
+test_zoom_ceiling_width_even_and_minimum :: proc(t: ^testing.T) {
+	expect_equal(t, zoom_ceiling_width(743, 1920, 1.5), 1114, "an odd product rounds down")
+	expect_equal(t, zoom_ceiling_width(1, 1920, 1.1), 2, "the width never drops below 2")
 }

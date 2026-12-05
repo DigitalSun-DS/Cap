@@ -426,3 +426,25 @@ test_zoom_maps_samples_through_clip_speed :: proc(t: ^testing.T) {
 	expect_close(t, view.centre.x, 0.8, "a source sample maps to output time")
 	expect_close(t, view.centre.y, 0.2, "the sample keeps its vertical position")
 }
+
+@(test)
+test_timeline_max_zoom :: proc(t: ^testing.T) {
+	expect_close(t, timeline_max_zoom(nil), 1, "a missing timeline is unzoomed")
+
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	expect_close(t, timeline_max_zoom(&timeline), 1, "an empty region list is unzoomed")
+
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 1, amount = 3})
+	expect_close(t, timeline_max_zoom(&timeline), 1, "a degenerate region is ignored")
+
+	resize(&timeline.zoom_regions, 0)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 2, amount = 1.5})
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 3, end = 4, amount = 3})
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 5, end = 6, amount = 2})
+	expect_close(t, timeline_max_zoom(&timeline), 3, "the largest region wins")
+
+	resize(&timeline.zoom_regions, 0)
+	append(&timeline.zoom_regions, model.Zoom_Region{start = 1, end = 2, amount = 99})
+	expect_close(t, timeline_max_zoom(&timeline), model.MAX_ZOOM_AMOUNT, "an amount clamps to the maximum")
+}

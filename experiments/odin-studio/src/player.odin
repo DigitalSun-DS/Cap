@@ -59,10 +59,12 @@ player_preview_width :: proc(src_w, src_h: int) -> int {
 		box_h,
 		preview_quality_active,
 	)
-	if player.zoom_active {
-		return preview_policy.zoom_width(width, src_w, player.zoom_view.viewport.width)
-	}
-	return width
+	return preview_policy.zoom_ceiling_width(
+		width,
+		src_w,
+		scene.timeline_max_zoom(&editor.timeline),
+		preview_quality_active,
+	)
 }
 
 cut_timing_on :: proc() -> bool {
@@ -144,6 +146,9 @@ Player :: struct {
 	render_error_pending: bool,
 	initialized: bool,
 	hold_clock: bool,
+	opened_without_box: bool,
+	last_box_w: int,
+	last_box_h: int,
 }
 
 player: Player
@@ -373,6 +378,9 @@ player_shutdown :: proc() {
 	player.program_valid = false
 	player_error_shown = false
 	player.composite_error_shown = false
+	player.opened_without_box = false
+	player.last_box_w = 0
+	player.last_box_h = 0
 }
 
 player_shutdown_render :: proc() {
@@ -402,6 +410,9 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	player_start()
 	player_error_shown = false
 	preview_quality_active = preview_quality
+	player_resolve_playhead_zoom()
+	box_w, box_h := editor_preview_box()
+	player.opened_without_box = box_w <= 0 || box_h <= 0
 	playback_engine.play(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
 	if player.node != nil {
 		if player.win != nil && playback_engine.playing(&player.engine) {
@@ -426,6 +437,9 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	player_start()
 	player_error_shown = false
 	preview_quality_active = preview_quality
+	player_resolve_playhead_zoom()
+	box_w, box_h := editor_preview_box()
+	player.opened_without_box = box_w <= 0 || box_h <= 0
 	playback_engine.show(&player.engine, path, source_time, player_preview_width(src_w, src_h))
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
@@ -442,6 +456,7 @@ player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: 
 	}
 	player_error_shown = false
 	preview_quality_active = preview_quality
+	player_resolve_playhead_zoom()
 	switched := playback_engine.switch_to(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
 	if switched && player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
@@ -455,6 +470,7 @@ player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
 		return
 	}
 	preview_quality_active = preview_quality
+	player_resolve_playhead_zoom()
 	playback_engine.stage(&player.engine, path, target, player_preview_width(src_w, src_h))
 }
 
@@ -466,6 +482,9 @@ player_clear :: proc() {
 	playback_engine.clear(&player.engine)
 	composite.release_all(&player.compositor)
 	player_drop_zoom()
+	player.opened_without_box = false
+	player.last_box_w = 0
+	player.last_box_h = 0
 }
 
 player_live_readers :: proc() -> int {
@@ -669,15 +688,12 @@ player_update :: proc() {
 		player.program_valid = false
 		selected = playback_engine.update(&player.engine, now, "", 0, 1, false)
 	}
-	if !editor.scrubbing && !editor.scrub_shown {
-		if layer, has_layer := editor_player_layer(); has_layer {
-			source := &editor.timeline.sources[layer.source]
-			if playback_engine.resize_width(&player.engine, player_preview_width(int(source.width), int(source.height))) {
-				preview_quality_active = preview_quality
-			}
-		}
-	}
 	player_publish_composite(playing)
+	box_w, box_h := editor_preview_box()
+	box_changed := box_w != player.last_box_w || box_h != player.last_box_h
+	player.last_box_w = box_w
+	player.last_box_h = box_h
+	player_retarget_width(!playing && !box_changed)
 	if selected && player.node != nil {
 		bui.BK_node_invalidate(player.node)
 	}
@@ -716,6 +732,7 @@ player_publish_composite :: proc(playing: bool) {
 	if program, has_program := editor_player_layer(); has_program {
 		program_track = program.track
 	}
+	player_resolve_zoom(frame, output, program_track)
 	covers: [composite.FOLLOWERS]composite.Cover
 	count := composite.plan(&editor.timeline, frame, program_track, &covers)
 	for &cover in covers[:count] {
@@ -726,7 +743,6 @@ player_publish_composite :: proc(playing: bool) {
 	player.frame_program = program_track
 	player.frame_valid = true
 	player.layer_plan_max = max(player.layer_plan_max, frame.count)
-	player_resolve_zoom(frame, output, program_track)
 	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
 		player.composite_error_shown = true
 		set_status("An upper video track needs a hardware decoder that is not available")
@@ -761,6 +777,47 @@ player_drop_zoom :: proc() {
 	player.zoom_view = scene.zoom_identity()
 }
 
+player_resolve_playhead_zoom :: proc() {
+	if editor.scrubbing {
+		return
+	}
+	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
+	if !ok {
+		player_drop_zoom()
+		return
+	}
+	program_track := -1
+	if program, has_program := editor_player_layer(); has_program {
+		program_track = program.track
+	}
+	player_resolve_zoom(frame, editor.playhead, program_track)
+}
+
+player_retarget_width :: proc(force: bool) {
+	if editor.scrubbing || editor.scrub_shown {
+		return
+	}
+	layer, has_layer := editor_player_layer()
+	if !has_layer {
+		return
+	}
+	source := &editor.timeline.sources[layer.source]
+	box_w, box_h := editor_preview_box()
+	layout_settled := player.opened_without_box && box_w > 0 && box_h > 0
+	wanted := player_preview_width(int(source.width), int(source.height))
+	if playback_engine.resize_width(&player.engine, wanted, force || layout_settled) {
+		preview_quality_active = preview_quality
+		if box_w > 0 && box_h > 0 {
+			player.opened_without_box = false
+		}
+		if !player_playing() && player.win != nil {
+			bui.BK_window_timer(player.win, 16)
+		}
+	} else if layout_settled {
+		player.opened_without_box = false
+	}
+}
+
 // A live region edit changes the resolved view but not the decoded frame, so a
 // frame request is enough to redraw the same texture through the new crop. The
 // cache key rebuilds the clusters only when the layer or region changed.
@@ -768,6 +825,8 @@ player_zoom_changed :: proc() {
 	if !player.initialized {
 		return
 	}
+	player_resolve_playhead_zoom()
+	player_retarget_width(!player_playing())
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -781,17 +840,8 @@ player_zoom_refresh :: proc() {
 	if !player.initialized || player.node == nil {
 		return
 	}
-	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
-	if !ok {
-		player_drop_zoom()
-		bui.BK_node_invalidate(player.node)
-		return
-	}
-	program_track := -1
-	if program, has_program := editor_player_layer(); has_program {
-		program_track = program.track
-	}
-	player_resolve_zoom(frame, editor.playhead, program_track)
+	player_resolve_playhead_zoom()
+	player_retarget_width(!player_playing())
 	bui.BK_node_invalidate(player.node)
 }
 
@@ -854,7 +904,7 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	}
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
 	plan_sources: [scene.MAX_LAYERS]render.Source
-	width, height, has_source := player_composed_sources(
+	src_w, src_h, has_source := player_composed_sources(
 		device,
 		frame,
 		program_track,
@@ -864,6 +914,7 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	if !has_source {
 		return false
 	}
+	out_w, out_h := preview_policy.preview_target_size(int(rect[2]), int(rect[3]), src_w, src_h)
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
 	view := scene.zoom_identity()
 	if player.zoom_active {
@@ -874,8 +925,10 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 			frame = frame,
 			sources = plan_sources[:count],
 			zoom = view,
-			width = width,
-			height = height,
+			width = out_w,
+			height = out_h,
+			composite_width = src_w,
+			composite_height = src_h,
 			background = {0, 0, 0, 1},
 		},
 	)
@@ -1028,5 +1081,9 @@ player_draw_pixmap :: proc(r: ^bui.BuiRaster, rect: [4]c.int, pixmap: ^bui.BuiPi
 	if w <= 0 || h <= 0 {
 		return
 	}
-	bui.BUI_raster_image(r, x, y, w, h, pixmap, nil, opacity, 0)
+	flags := 0
+	if int(w) == int(pixmap.w) && int(h) == int(pixmap.h) {
+		flags = bui.BUI_IMAGE_NEAREST
+	}
+	bui.BUI_raster_image(r, x, y, w, h, pixmap, nil, opacity, c.int(flags))
 }

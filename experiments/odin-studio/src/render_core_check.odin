@@ -235,6 +235,82 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	}
 	render_gpu.destroy_source(device, zoom_source)
 
+	{
+		composite_w, composite_h := 160, 120
+		pane_w, pane_h := 80, 60
+		pane_pixels := checker_rgba(composite_w, composite_h)
+		pane_source, pane_ok := render_gpu.create_source(device, composite_w, composite_h, pane_pixels)
+		delete(pane_pixels)
+		if pane_ok {
+			pane_frame: scene.Frame
+			pane_frame.count = 1
+			pane_frame.layers[0].opacity = 1
+			pane_view := scene.Zoom_View {
+				scale    = 2,
+				viewport = {x = 0.25, y = 0.25, width = 0.5, height = 0.5},
+			}
+			pane_graph, pane_built := render.build(
+				{
+					frame = pane_frame,
+					sources = []render.Source{{width = composite_w, height = composite_h, valid = true, opaque = true}},
+					zoom = pane_view,
+					width = pane_w,
+					height = pane_h,
+					composite_width = composite_w,
+					composite_height = composite_h,
+				},
+			)
+			if pane_built {
+				total_passes += pane_graph.count
+				invalid_layers += pane_graph.invalid_layers
+				pane_target, pane_rendered := render_gpu.render_frame(
+					device,
+					pane_graph,
+					[]render_gpu.Source{pane_source},
+				)
+				if pane_rendered {
+					_ = harness.test_require(
+						pane_target.width == pane_w && pane_target.height == pane_h,
+						"the zoomed crop target is the pane size (%dx%d)",
+						pane_target.width,
+						pane_target.height,
+					)
+					pane_rgba, pane_read := render_gpu.read_rgba(device, pane_target)
+					if pane_read {
+						worst := 0
+						for y in 0 ..< pane_h {
+							for x in 0 ..< pane_w {
+								got := pixel_at(pane_rgba, pane_w, x, y)
+								expected := checker_value(40 + x, 30 + y)
+								worst = max(
+									worst,
+									abs(int(got.r) - expected),
+									abs(int(got.g) - expected),
+								)
+							}
+						}
+						_ = harness.test_require(
+							worst <= 1,
+							"the zoomed crop is not blurred or misaligned (worst delta %d)",
+							worst,
+						)
+						delete(pane_rgba)
+					} else {
+						_ = harness.test_fail("the pane target did not read back")
+					}
+					render_gpu.release(device, pane_target)
+				} else {
+					_ = harness.test_fail("the pane frame did not render")
+				}
+			} else {
+				_ = harness.test_fail("the pane graph did not build")
+			}
+			render_gpu.destroy_source(device, pane_source)
+		} else {
+			_ = harness.test_fail("the pane source did not upload")
+		}
+	}
+
 	fill_pixels := solid_rgba(320, 180, 0, 0, 255, 255)
 	fill_source, fill_ok := render_gpu.create_source(device, 320, 180, fill_pixels)
 	delete(fill_pixels)
@@ -429,6 +505,25 @@ pass_count :: proc(graph: render.Graph, kind: render.Pass_Kind) -> int {
 		}
 	}
 	return count
+}
+
+checker_value :: proc(x, y: int) -> int {
+	return (x + y) % 2 == 0 ? 255 : 0
+}
+
+checker_rgba :: proc(width, height: int) -> []u8 {
+	pixels := make([]u8, width * height * 4)
+	for y in 0 ..< height {
+		for x in 0 ..< width {
+			value := u8(checker_value(x, y))
+			index := (y * width + x) * 4
+			pixels[index + 0] = value
+			pixels[index + 1] = value
+			pixels[index + 2] = value
+			pixels[index + 3] = 255
+		}
+	}
+	return pixels
 }
 
 solid_rgba :: proc(width, height: int, r, g, b, a: u8) -> []u8 {

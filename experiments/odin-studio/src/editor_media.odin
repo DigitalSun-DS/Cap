@@ -185,14 +185,19 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		editor.scrub_time,
 		&editor.scrub_zoom,
 	)
-	src := scene.zoom_source_rect(view, int(width), int(height))
-	if scene.zoom_is_active(view) {
+	zoom_active := scene.zoom_is_active(view)
+	src := scene.zoom_source_rect(zoom_active ? view : scene.zoom_identity(), int(width), int(height))
+	if zoom_active {
 		pixels := f64(width) * f64(height)
 		editor.scrub_zoom_src_min = min(
 			editor.scrub_zoom_src_min,
 			f64(src[2]) * f64(src[3]) / pixels,
 		)
 		editor.scrub_zoom_draws += 1
+	}
+	flags := 0
+	if !zoom_active && int(draw_w) == int(width) && int(draw_h) == int(height) {
+		flags = bui.BUI_IMAGE_NEAREST
 	}
 	bui.BUI_raster_image(
 		r,
@@ -203,7 +208,7 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		&pixmap,
 		&src[0],
 		1,
-		0,
+		c.int(flags),
 	)
 }
 
@@ -311,7 +316,8 @@ editor_preview_box :: proc() -> (box_w, box_h: int) {
 
 editor_scrub_width :: proc(src_w, src_h: int) -> int {
 	box_w, box_h := editor_preview_box()
-	return preview_policy.scrub_width(src_w, src_h, preview_width_cap, box_w, box_h)
+	width := preview_policy.scrub_width(src_w, src_h, preview_width_cap, box_w, box_h)
+	return preview_policy.zoom_ceiling_width(width, src_w, scene.timeline_max_zoom(&editor.timeline))
 }
 
 editor_request_scrub_frame :: proc() {

@@ -177,13 +177,19 @@ output time, keeps one `zoom_timeline_build` per draw layer and region, and
 returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
 returns identity when no region or layer owns the time. Preview, scrub and the
 GPU export host use it. `player.odin` resolves at the published output time
-before its draw and passes the view to `render.build`, whose single Crop pass
-crops the composed picture; the scrub overlay (`editor_media.scrub_frame_draw`)
-resolves at `editor.scrub_time` over the same preview layer its decode request
-used and passes `scene.zoom_source_rect(view, w, h)` as the `src` argument of
-its `BUI_raster_image` call. The GPU export host resolves the same view at each
-export output time and passes it to `render.build`. Preview and scrub therefore
-sample the same crop with no CPU resample and no extra texture. The
+before its draw and passes the view to `render.build` with
+`composite_width`/`composite_height` set to the decoded texture dimensions and
+output `width`/`height` set to `preview_policy.preview_target_size` so the Crop
+pass samples directly from the full decoded composite into exact 1:1 pane
+pixels (`BUI_IMAGE_NEAREST` in BUI) with no upscale-then-downscale blur; the
+scrub overlay (`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time`
+over the same preview layer its decode request used and passes
+`scene.zoom_source_rect(view, w, h)` as the `src` argument of its
+`BUI_raster_image` call. Preview and scrub decoders are sized once from static
+timeline bounds (`scene.timeline_max_zoom` + `preview_policy.zoom_ceiling_width`)
+so entering, gliding and exiting a zoom never reopens a decoder mid-playback or
+mid-scrub. The GPU export host resolves the same view at each export output
+time and passes it to `render.build`. The
 cache key is the draw layer (track/clip/source), the clip's output start,
 source range and speed, plus the region value; a rebuild re-anchors the clusters
 after any edit that moves them. `editor_reset` destroys both caches (`player_clear`
@@ -288,13 +294,14 @@ describes behaviour, caps and the design trade-offs behind them.
   the drawn preview width and the worker decodes each requested
   target frame into a cached BGRA8 texture on the same device.
   A one-sample look-ahead keeps the next frame decoded; `src/scrub` caches the
-  textures by source and frame within a 64 MB budget, and the overlay draws the
+  textures by source, frame and requested width within a 64 MB budget, and the overlay draws the
   pinned texture through `BUI_PIXMAP_TEXTURE`. There is no ARGB readback and no
   FFmpeg scrub fallback: a missing device or a non-DXGI sample is reported as
   unsupported. Requests within 20 frames of the reader position decode forward,
   otherwise `SetCurrentPosition` seeks to the keyframe before the target. The
-  editor decodes at the drawn preview box, so the common window decodes narrower
-  than the 1280x720 cap. A request and a ready condition variable wake the
+  editor decodes at the drawn preview box multiplied by `scene.timeline_max_zoom`
+  (capped at source width × quality), so unzoomed timelines decode narrower than
+  the 1280x720 cap while zoomed timelines stay crisp without mid-drag reopens. A request and a ready condition variable wake the
   worker and waiter directly, so a cached frame is ready immediately. Drag and
   region-seek numbers are in [`performance.md`](performance.md).
   Preview audio uses a separate miniaudio device, opened through `audio_sink`
@@ -465,7 +472,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `player_state` | player queue selection, draining and stage matching |
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
-| `preview_policy` | preview sizing (quality caps), rate and frame index |
+| `preview_policy` | preview/scrub sizing (quality caps, zoom ceiling, exact pane target), reopen deadband, rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
 | `project_io` | recording names, project paths and source metadata fill |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |

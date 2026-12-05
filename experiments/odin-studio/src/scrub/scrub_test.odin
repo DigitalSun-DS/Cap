@@ -520,7 +520,7 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		if !testing.expect(t, pixels != nil, "the small frame allocates") {
 			return
 		}
-		cache_add(&service, 0, index, Frame {pixels = pixels, width = small_w, height = small_h})
+		cache_add(&service, 0, index, 0, Frame {pixels = pixels, width = small_w, height = small_h})
 	}
 
 	big_w :: 1280
@@ -535,7 +535,7 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		for &pixel in pixels {
 			pixel = 0xFF00_0000 | u32(index)
 		}
-		cache_add(&service, 1, index, Frame {pixels = pixels, width = big_w, height = big_h})
+		cache_add(&service, 1, index, 0, Frame {pixels = pixels, width = big_w, height = big_h})
 	}
 
 	total := 0
@@ -551,9 +551,9 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		CACHE_BYTES,
 	)
 	testing.expectf(t, len(service.cache) < CACHE_LIMIT, "the byte budget bounds %d entries", len(service.cache))
-	testing.expect(t, cache_find(&service, 0, 0) == nil, "the oldest small frame was evicted")
+	testing.expect(t, cache_find(&service, 0, 0, 0) == nil, "the oldest small frame was evicted")
 
-	entry := cache_find(&service, 1, count - 1)
+	entry := cache_find(&service, 1, count - 1, 0)
 	if !testing.expect(t, entry != nil, "the newest frame stays cached") {
 		return
 	}
@@ -706,4 +706,31 @@ test_superseded_read_delivers_its_decoded_frame :: proc(t: ^testing.T) {
 	for mode in Supersede_Mode {
 		run_superseded_read_case(t, mode)
 	}
+}
+
+@(test)
+test_cache_keys_by_output_width :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	service: Service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 1.0, 30, 720)
+	testing.expect(t, step(&service), "the 720 request is processed")
+	frame_index := preview_policy.frame_index(1.0, 30)
+	testing.expect(t, cache_find(&service, 0, frame_index, 720) != nil, "the 720 frame is cached")
+	testing.expect(t, cache_find(&service, 0, frame_index, 1440) == nil, "the cache does not alias another width")
+	opened := fake.opened
+
+	request(&service, 0, "fake.mp4", 1.0, 30, 1440)
+	testing.expect(t, step(&service), "the 1440 request is processed")
+	testing.expectf(t, stats(&service).requests == 2, "requests %d", stats(&service).requests)
+	testing.expectf(t, fake.opened == opened + 1, "opened %d after %d", fake.opened, opened)
+	testing.expectf(t, service.session.request_w == 1440, "session width %d", service.session.request_w)
+	testing.expect(t, cache_find(&service, 0, frame_index, 1440) != nil, "the 1440 frame is cached")
+	testing.expect(t, cache_find(&service, 0, frame_index, 720) != nil, "the 720 frame survives")
+
+	_, _, _, ok := take(&service)
+	testing.expect(t, ok, "the wider frame is ready")
+	release(&service)
 }

@@ -285,6 +285,108 @@ test_build_rejects_an_unsupported_effect :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_build_sizes_the_composite_and_crop_targets_separately :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	zoom := scene.Zoom_View {
+		scale = 2,
+		viewport = {x = 0.25, y = 0.25, width = 0.5, height = 0.5},
+	}
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source()},
+		zoom = zoom,
+		width = 80,
+		height = 60,
+		composite_width = 160,
+		composite_height = 120,
+	})
+	testing.expect(t, ok, "the zoomed graph builds")
+	testing.expect(t, graph.targets == 2 && graph.output == 1, "the crop is the output")
+	testing.expect(t, graph.target_width[0] == 160 && graph.target_height[0] == 120, "the composite keeps the source size")
+	testing.expect(t, graph.target_width[1] == 80 && graph.target_height[1] == 60, "the crop target is the output size")
+	testing.expect(t, graph.width == 80 && graph.height == 60, "the graph output stays the requested size")
+}
+
+@(test)
+test_build_ignores_the_composite_size_without_a_zoom :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source()},
+		width = 80,
+		height = 60,
+		composite_width = 160,
+		composite_height = 120,
+	})
+	testing.expect(t, ok, "the unzoomed graph builds")
+	testing.expect(t, graph.targets == 1 && graph.output == 0, "the composite is the output")
+	testing.expect(t, graph.target_width[0] == 80 && graph.target_height[0] == 60, "the composite is the output size")
+}
+
+@(test)
+test_build_defaults_the_composite_to_the_output_size :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	zoom := scene.Zoom_View {
+		scale = 2,
+		viewport = {x = 0.25, y = 0.25, width = 0.5, height = 0.5},
+	}
+	graph, ok := build({
+		frame = frame,
+		sources = []Source{valid_source()},
+		zoom = zoom,
+		width = 80,
+		height = 60,
+	})
+	testing.expect(t, ok, "the zoomed graph builds")
+	testing.expect(t, graph.target_width[0] == 80 && graph.target_height[0] == 60, "the unset composite is the output size")
+	testing.expect(t, graph.target_width[1] == 80 && graph.target_height[1] == 60, "the crop target is the output size")
+}
+
+@(test)
+test_build_rejects_a_partial_composite_size :: proc(t: ^testing.T) {
+	_, ok := build({width = 80, height = 60, composite_width = 160})
+	testing.expect(t, !ok, "a composite width without a height is rejected")
+	_, ok = build({width = 80, height = 60, composite_height = 120})
+	testing.expect(t, !ok, "a composite height without a width is rejected")
+}
+
+@(test)
+test_build_rejects_a_negative_composite_size :: proc(t: ^testing.T) {
+	_, ok := build({width = 80, height = 60, composite_width = -1, composite_height = 120})
+	testing.expect(t, !ok, "a negative composite size is rejected")
+}
+
+@(test)
+test_validate_rejects_a_non_positive_target :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the fixture builds")
+	graph.target_width[0] = 0
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "a zero target width fails")
+}
+
+@(test)
+test_validate_rejects_a_mismatched_output_target :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 1
+	frame.layers[0].opacity = 1
+	graph, ok := build({frame = frame, sources = []Source{valid_source()}, width = 8, height = 8})
+	testing.expect(t, ok, "the fixture builds")
+	graph.target_width[0] = 9
+	_, valid := validate(graph)
+	testing.expect(t, !valid, "an output target wider than the graph fails")
+}
+
+@(test)
 test_validate_rejects_an_effect_off_a_draw :: proc(t: ^testing.T) {
 	graph := Graph {
 		count = 1,

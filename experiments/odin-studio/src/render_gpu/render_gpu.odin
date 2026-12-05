@@ -505,7 +505,7 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 	acquired: [render.MAX_TARGETS]Target
 	acquired_count := 0
 	for index in 0 ..< graph.targets {
-		built, built_ok := device_acquire(device, graph.width, graph.height)
+		built, built_ok := device_acquire(device, graph.target_width[index], graph.target_height[index])
 		if !built_ok {
 			for released in 0 ..< acquired_count {
 				device_release_locked(device, acquired[released])
@@ -519,15 +519,6 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 	// A deferred context keeps the shared immediate context's BUI/mf state
 	// untouched; ExecuteCommandList restores it after the frame.
 	ctx := device.deferred
-	viewport := d3d11.VIEWPORT {
-		TopLeftX = 0,
-		TopLeftY = 0,
-		Width    = f32(graph.width),
-		Height   = f32(graph.height),
-		MinDepth = 0,
-		MaxDepth = 1,
-	}
-	ctx->RSSetViewports(1, &viewport)
 	ctx->RSSetState(device.raster)
 	ctx->IASetInputLayout(nil)
 	ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
@@ -540,11 +531,24 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 	device.bound_blend = .None
 
 	failed := false
+	bound_target := -1
 	for index in 0 ..< graph.count {
 		pass := graph.passes[index]
 		if pass.target < 0 || pass.target >= acquired_count {
 			failed = true
 			break
+		}
+		if pass.target != bound_target {
+			viewport := d3d11.VIEWPORT {
+				TopLeftX = 0,
+				TopLeftY = 0,
+				Width    = f32(acquired[pass.target].width),
+				Height   = f32(acquired[pass.target].height),
+				MinDepth = 0,
+				MaxDepth = 1,
+			}
+			ctx->RSSetViewports(1, &viewport)
+			bound_target = pass.target
 		}
 		rtv := device.pool[acquired[pass.target].slot].rtv
 		switch pass.kind {

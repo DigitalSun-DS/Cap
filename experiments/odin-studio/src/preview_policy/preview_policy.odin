@@ -79,6 +79,18 @@ zoom_width :: proc(width, src_w: int, viewport: f64) -> int {
 	return max(wanted &~ 1, 2)
 }
 
+zoom_ceiling_width :: proc(width, src_w: int, max_amount: f64, quality: Quality = .Full) -> int {
+	if width <= 0 || max_amount <= 1 || math.is_nan(max_amount) || math.is_inf(max_amount) {
+		return width
+	}
+	wanted := int(f64(width) * max_amount + 0.5)
+	if src_w > 0 {
+		cap := max(int(f64(src_w) * quality_scale(quality)), 2)
+		wanted = min(wanted, cap)
+	}
+	return max(wanted &~ 1, 2)
+}
+
 // A resize reopens the reader only after a fraction (1/divisor) of the width
 // changes, so a window drag cannot reopen every layer on every frame.
 width_step :: proc(current, wanted: int, divisor := 4) -> bool {
@@ -109,6 +121,17 @@ contain_rect :: proc(x, y, w, h: f32, src_w, src_h: int) -> (dx, dy, dw, dh: f32
 	return
 }
 
+preview_target_size :: proc(box_w, box_h, src_w, src_h: int) -> (w, h: int) {
+	if src_w <= 0 || src_h <= 0 {
+		return max(box_w, 0), max(box_h, 0)
+	}
+	if box_w <= 0 || box_h <= 0 {
+		return src_w, src_h
+	}
+	_, _, dw, dh := contain_rect(0, 0, f32(box_w), f32(box_h), src_w, src_h)
+	return max(int(dw), 1), max(int(dh), 1)
+}
+
 width_for :: proc(src_w, src_h, cap: int) -> int {
 	return width_for_height(src_w, src_h, cap, PREVIEW_MAX_HEIGHT)
 }
@@ -130,13 +153,17 @@ width_for_height :: proc(src_w, src_h, cap, max_height: int) -> int {
 	return max(width &~ 1, 2)
 }
 
-scrub_width :: proc(src_w, src_h, cap, box_w, box_h: int) -> int {
+scrub_width :: proc(src_w, src_h, cap, box_w, box_h: int, viewport: f64 = 1) -> int {
 	width := width_for(src_w, src_h, cap)
 	if box_w > 0 && box_h > 0 && src_w > 0 && src_h > 0 {
 		contained := min(box_w, box_h * src_w / src_h)
 		width = clamp(contained, SCRUB_MIN_WIDTH, width)
 	}
-	return max(width &~ 1, 2)
+	width = max(width &~ 1, 2)
+	if viewport > 0 && viewport < 1 {
+		width = zoom_width(width, src_w, viewport)
+	}
+	return width
 }
 
 rate :: proc(fps: f64) -> f64 {
