@@ -381,10 +381,10 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 		return
 	}
 
-	background := theme_rgba("panel_back")
-	line_color := theme_rgba("text", 0.18)
-	text_color := theme_rgba("text", 0.75)
-	accent := theme_rgba("selection")
+	background := theme_rgba("node_back")
+	line_color := theme_rgba("text", 0.20)
+	text_color := theme_rgba("text", 0.85)
+	playhead_color := theme_rgba("node_selected")
 	editor.timeline_draw_w = w
 	bui.BUI_raster_round_rect(r, x, y, w, h, 4, &background[0])
 
@@ -406,17 +406,18 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	view_end := editor.view_start + editor.view_seconds
 
 	ruler_bottom := y + editor_state.RULER_HEIGHT
-	ruler_bg := theme_rgba("text", 0.04)
+	ruler_bg := theme_rgba("text", 0.05)
 	bui.BUI_raster_fill_rect(r, x, y, w, editor_state.RULER_HEIGHT, &ruler_bg[0])
 	bui.BUI_raster_line(r, x, ruler_bottom, x + w, ruler_bottom, 1, &line_color[0])
 
 	step := ruler_step(editor.view_seconds, track_w)
 	first := math.ceil(editor.view_start / step) * step
 	label_buf: [32]u8
+	tick_color := theme_rgba("text", 0.35)
 	t := first
 	for t <= view_end + 0.001 {
 		tx := track_x + editor_state.x_at(editor_view(), t, track_w)
-		bui.BUI_raster_line(r, tx, ruler_bottom - 8, tx, ruler_bottom - 1, 1, &line_color[0])
+		bui.BUI_raster_line(r, tx, ruler_bottom - 8, tx, ruler_bottom - 1, 1, &tick_color[0])
 		label := ruler_label(t, step < 1.0, label_buf[:])
 		if tx + 3 + text_width_estimate(label, FONT_SMALL) <= track_x + track_w {
 			draw_text(r, tx + 3, ruler_bottom - 6, label, FONT_SMALL, text_color)
@@ -426,8 +427,8 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 
 	editor_draw_zoom_lane(r, x, y, w, layout)
 
-	row_tint := theme_rgba("text", 0.022)
-	row_line := theme_rgba("text", 0.08)
+	row_tint := theme_rgba("text", 0.035)
+	row_line := theme_rgba("text", 0.10)
 	for index in 0 ..< len(editor.timeline.tracks) {
 		row_y := y + layout.row_top + f32(index) * layout.row_height
 		if row_y >= y + h {
@@ -452,7 +453,7 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 		)
 	}
 
-	guide_color := theme_rgba("text", 0.05)
+	guide_color := theme_rgba("text", 0.06)
 	g := first
 	for g <= view_end + 0.001 {
 		gx := track_x + editor_state.x_at(editor_view(), g, track_w)
@@ -483,11 +484,11 @@ timeline_draw :: proc "c" (_: rawptr, _: ^bui.BKNode, r: ^bui.BuiRaster, rect: [
 	editor.playhead_drawn = {x = drawn, valid = true}
 	px := track_x + editor_state.x_at(editor_view(), current, track_w)
 	if px >= track_x - 1 && px <= track_x + track_w + 1 {
-		bui.BUI_raster_line(r, px, ruler_bottom, px, y + h - 4, 2, &accent[0])
-		handle_x := clamp(px, track_x + 4, max(track_x + 4, track_x + track_w - 4))
-		outline := theme_rgba("panel_back")
-		bui.BUI_raster_round_rect(r, handle_x - 4, ruler_bottom - 9, 8, 9, 2, &outline[0])
-		bui.BUI_raster_round_rect(r, handle_x - 3, ruler_bottom - 8, 6, 7, 1, &accent[0])
+		bui.BUI_raster_line(r, px, ruler_bottom, px, y + h - 4, 2, &playhead_color[0])
+		handle_x := clamp(px, track_x + 5, max(track_x + 5, track_x + track_w - 5))
+		outline := theme_rgba("region_bg")
+		bui.BUI_raster_round_rect(r, handle_x - 5, ruler_bottom - 10, 10, 10, 5, &outline[0])
+		bui.BUI_raster_round_rect(r, handle_x - 4, ruler_bottom - 9, 8, 8, 4, &playhead_color[0])
 	}
 }
 
@@ -738,7 +739,7 @@ timeline_grip_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster,
 	}
 	pill_w := min(w * 0.15, 48)
 	pill_h := min(h * 0.35, 4)
-	color := theme_rgba("text", editor.grip_dragging ? 0.8 : 0.32)
+	color := theme_rgba("text", editor.grip_dragging ? 0.85 : 0.42)
 	bui.BUI_raster_round_rect(
 		r,
 		f32(rect[0]) + (w - pill_w) * 0.5,

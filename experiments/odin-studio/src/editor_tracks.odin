@@ -406,18 +406,20 @@ editor_draw_track_header :: proc(
 	}
 	active := index == editor.track
 	selected := index == editor.selected_track
-	background_alpha: f32 = active ? 0.10 : (selected ? 0.07 : 0.04)
-	background := theme_rgba("text", background_alpha)
+	background := active ? theme_rgba("text", 0.14) : (selected ? theme_rgba("selection", 0.14) : theme_rgba("text", 0.04))
 	bui.BUI_raster_round_rect(r, x + 1, y, layout.header_width - 2, h, 3, &background[0])
 	if active {
 		accent := theme_rgba("selection")
+		bui.BUI_raster_round_rect(r, x + 1, y, 3, h, 1, &accent[0])
+	} else if selected {
+		accent := theme_rgba("selection", 0.55)
 		bui.BUI_raster_round_rect(r, x + 1, y, 3, h, 1, &accent[0])
 	}
 	if editor.drag_mode == .Track_Move && editor.track_move.target == index {
 		drag := theme_rgba("selection", 0.20)
 		bui.BUI_raster_round_rect(r, x + 1, y, layout.header_width - 2, h, 3, &drag[0])
 	}
-	name_color := theme_rgba("text", track.hidden || track.muted ? 0.45 : 0.85)
+	name_color := theme_rgba("text", track.hidden || track.muted ? 0.45 : (active ? 1.0 : 0.85))
 	label_zone := editor_state.header_zone(.Label, track.kind, layout)
 	type_icon: Icon = track.kind == .Media ? .Film : .Audio_Lines
 	type_size := f32(12)
@@ -504,21 +506,42 @@ editor_draw_track_clips :: proc(
 		if x1 - x0 < 1 {
 			x1 = x0 + 1
 		}
+		left_edge := x0 >= track_x
+		right_edge := x1 <= track_x + track_w
+		x0 = max(x0, track_x)
+		x1 = min(x1, track_x + track_w)
+		if x1 - x0 < 1 {
+			start = end
+			continue
+		}
 		selected := index == editor.track && clip_index == editor.selected
-		alpha: f32 = selected ? 0.90 : (index == editor.track ? 0.68 : 0.42)
+		fill_alpha: f32 = selected ? 0.72 : (index == editor.track ? 0.44 : 0.28)
 		if track.kind == .Audio {
-			alpha *= 0.85
+			fill_alpha *= 0.85
 		}
 		if track.hidden || track.muted {
-			alpha *= 0.50
+			fill_alpha *= 0.50
 		}
-		bar_color := theme_rgba("selection", alpha)
+		edge := theme_rgba("selection", selected ? 1.0 : 0.80)
 		if selected {
-			accent := theme_rgba("selection")
-			bui.BUI_raster_round_rect(r, x0 - 2, bar_y - 2, x1 - x0 + 4, bar_h + 4, 4, &accent[0])
-			bar_color = theme_rgba("selection", 0.92)
+			edge = theme_rgba("cursor")
+		} else if track.hidden || track.muted {
+			edge = theme_rgba("selection", 0.40)
 		}
-		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &bar_color[0])
+		fill := theme_rgba("selection", fill_alpha)
+		ring := selected ? f32(2) : f32(1)
+		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &edge[0])
+		if x1 - x0 > ring * 2 + 2 && bar_h > ring * 2 + 2 {
+			bui.BUI_raster_round_rect(
+				r,
+				x0 + ring,
+				bar_y + ring,
+				x1 - x0 - ring * 2,
+				bar_h - ring * 2,
+				max(3 - ring, 1),
+				&fill[0],
+			)
+		}
 		if x1 - x0 > 56 {
 			draw_text(
 				r,
@@ -526,19 +549,23 @@ editor_draw_track_clips :: proc(
 				bar_y + bar_h * 0.68,
 				editor_track_clip_name(track, clip_index),
 				10,
-				theme_rgba("text"),
+				theme_rgba("text", 0.95),
 			)
 			speed := model.clip_speed(clip)
 			if speed != 1 && x1 - x0 > 110 {
 				speed_buf: [16]u8
 				speed_label := fmt.bprintf(speed_buf[:], "%.2fx", speed)
-				draw_text(r, x1 - 42, bar_y + bar_h * 0.68, speed_label, 9, theme_rgba("text", 0.65))
+				draw_text(r, x1 - 42, bar_y + bar_h * 0.68, speed_label, 9, theme_rgba("text", 0.70))
 			}
 		}
 		if selected {
-			handle := theme_rgba("selection")
-			bui.BUI_raster_line(r, x0 + 2, bar_y + 3, x0 + 2, bar_y + bar_h - 3, 3, &handle[0])
-			bui.BUI_raster_line(r, x1 - 2, bar_y + 3, x1 - 2, bar_y + bar_h - 3, 3, &handle[0])
+			handle := theme_rgba("cursor")
+			if left_edge {
+				bui.BUI_raster_line(r, x0 + 3, bar_y + 3, x0 + 3, bar_y + bar_h - 3, 2, &handle[0])
+			}
+			if right_edge {
+				bui.BUI_raster_line(r, x1 - 3, bar_y + 3, x1 - 3, bar_y + bar_h - 3, 2, &handle[0])
+			}
 		}
 		start = end
 	}
@@ -563,7 +590,7 @@ editor_draw_move_indicator :: proc(
 	}
 	track_x := x + layout.header_width + inset
 	row_y := y + layout.row_top + f32(editor.move.target_track) * layout.row_height
-	highlight := theme_rgba("selection", 0.12)
+	highlight := theme_rgba("selection", 0.16)
 	bui.BUI_raster_round_rect(
 		r,
 		x + layout.header_width,

@@ -173,7 +173,11 @@ Consequences:
   same height as a track row), track headers with type/visibility/lock/volume
   icons, one grouped icon toolbar and file actions in the app bar, a full-height
   capture sidebar, and a Lucide icon set (`assets/icons`, embedded and
-  theme-tinted through `src/ui_icons.odin`).
+  theme-tinted through `src/ui_icons.odin`). A second visual pass on 2026-12-04
+  darkened the timeline canvas, gave clips and zoom regions 1px borders with a
+  2px focus ring, moved the playhead to the warm accent with a round handle, and
+  clamped clips to the lane viewport so a scrolled view cannot draw over the
+  track headers.
 
 ### Performance
 

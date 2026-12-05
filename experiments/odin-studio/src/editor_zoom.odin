@@ -139,9 +139,32 @@ editor_draw_zoom_lane :: proc(r: ^bui.BuiRaster, x, y, w: f32, layout: editor_st
 		if x1 - x0 < 2 {
 			x1 = x0 + 2
 		}
+		left_edge := x0 >= track_x
+		right_edge := x1 <= track_x + track_w
+		x0 = max(x0, track_x)
+		x1 = min(x1, track_x + track_w)
+		if x1 - x0 < 1 {
+			continue
+		}
 		selected := index == editor.zoom_selected
-		color := theme_rgba("selection", selected ? 0.85 : 0.40)
-		bui.BUI_raster_round_rect(r, x0, top + 2, x1 - x0, height - 4, 3, &color[0])
+		edge := theme_rgba("selection", selected ? 1.0 : 0.70)
+		if selected {
+			edge = theme_rgba("cursor")
+		}
+		fill := theme_rgba("selection", selected ? 0.60 : 0.30)
+		ring := selected ? f32(2) : f32(1)
+		bui.BUI_raster_round_rect(r, x0, top + 2, x1 - x0, height - 4, 3, &edge[0])
+		if x1 - x0 > ring * 2 + 2 && height - 4 > ring * 2 + 2 {
+			bui.BUI_raster_round_rect(
+				r,
+				x0 + ring,
+				top + 2 + ring,
+				x1 - x0 - ring * 2,
+				height - 4 - ring * 2,
+				max(3 - ring, 1),
+				&fill[0],
+			)
+		}
 		if x1 - x0 > 34 {
 			buf: [32]u8
 			label := fmt.bprintf(buf[:len(buf) - 1], "%.1f×", region.amount)
@@ -159,9 +182,13 @@ editor_draw_zoom_lane :: proc(r: ^bui.BuiRaster, x, y, w: f32, layout: editor_st
 			}
 		}
 		if selected {
-			handle := theme_rgba("selection")
-			bui.BUI_raster_line(r, x0 + 2, top + 4, x0 + 2, top + height - 4, 3, &handle[0])
-			bui.BUI_raster_line(r, x1 - 2, top + 4, x1 - 2, top + height - 4, 3, &handle[0])
+			handle := theme_rgba("cursor")
+			if left_edge {
+				bui.BUI_raster_line(r, x0 + 3, top + 4, x0 + 3, top + height - 4, 2, &handle[0])
+			}
+			if right_edge {
+				bui.BUI_raster_line(r, x1 - 3, top + 4, x1 - 3, top + height - 4, 2, &handle[0])
+			}
 		}
 	}
 }
