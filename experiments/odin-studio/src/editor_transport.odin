@@ -10,7 +10,6 @@ import "editor_state"
 import "model"
 import "project_io"
 import "scene"
-import "thumbs"
 
 editor_update_play_button :: proc() {
 	if editor.play_button == nil {
@@ -139,6 +138,9 @@ editor_begin_scrub :: proc(x: f32) {
 	if model.timeline_clip_count(&editor.timeline) == 0 {
 		return
 	}
+	if editor.scrub_shown {
+		editor_show_video()
+	}
 	pause := editor_state.scrub_begin(&editor.scrub, editor.transport.playing)
 	if pause {
 		editor_sync_playhead()
@@ -152,17 +154,6 @@ editor_begin_scrub :: proc(x: f32) {
 	editor.last_seek = {}
 	editor.last_thumb = -1
 	editor_scrub_to(x)
-	set := editor_active_thumbs()
-	if set != nil && thumbs.thumbs_ready(set) {
-		if !editor.scrub_shown {
-			editor_show_scrub()
-		}
-		if frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
-			if layer, has_layer := editor_preview_layer(frame); has_layer {
-				editor_refresh_thumb(layer.source_time)
-			}
-		}
-	}
 }
 
 editor_end_scrub :: proc() {
@@ -207,6 +198,7 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 		return true
 	case .Show:
 		editor_show_video()
+		player_zoom_changed()
 		return false
 	}
 	return false

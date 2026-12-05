@@ -276,15 +276,16 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    calls `BK_node_set_imbuf`, so a drag frame causes no whole-window relayout and
    no atlas reset. The scrub cache owns the texture; the overlay holds a pin
    until the next frame replaces it, and `BUI_image_forget` frees the previous
-   key. The filmstrip image node stays underneath as the
-   drag-start placeholder but is never alternated with exact frames on the same
-   node (that swap was the flicker);
+   key. The filmstrip image node is a trim-drag placeholder only and is never
+   alternated with exact frames on the same node (that swap was the flicker);
 5. on release the overlay holds the last exact frame until the player presents
    the seeked frame (250 ms bound), so the pre-drag player frame cannot flash
    before the final position. The player node stays drawn until the exact
    overlay has a frame (`editor_scrub_frame_ready`), so a filmstrip placeholder
    whose image has not decoded yet cannot expose the gray panel background;
-   once the exact frame is ready the player is hidden under the overlay.
+   once the exact frame is ready the player is hidden under the overlay. The
+   scrub drops the player zoom while the overlay is up, so the release
+   re-resolves it (`player_zoom_changed`) before the overlay is hidden.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws

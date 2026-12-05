@@ -215,6 +215,49 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			}
 			time.sleep(5 * time.Millisecond)
 		}
+
+		// A scrub drops the player zoom while its overlay is up; releasing it
+		// must re-resolve the region under the playhead.
+		editor.playhead = 2
+		editor_add_zoom()
+		editor_show_time(editor.playhead, true)
+		zoom_deadline := time.now()
+		for !player_has_frame() && time.since(zoom_deadline) < 2 * time.Second {
+			player_update()
+			time.sleep(10 * time.Millisecond)
+		}
+		for _ in 0 ..< 5 {
+			player_update()
+			timeline_frame(nil, editor.timeline_node)
+		}
+		editor.timeline_draw_w = 1000
+		layout := editor_layout()
+		width := timeline_node_width()
+		track_w := width - layout.header_width - editor_state.TIMELINE_INSET * 2
+		left := layout.header_width + editor_state.TIMELINE_INSET
+		scrub_x := left + editor_state.x_at(editor_view(), 2, track_w)
+		editor_begin_scrub(scrub_x)
+		editor_scrub_to(scrub_x)
+		for _ in 0 ..< 5 {
+			player_update()
+			timeline_frame(nil, editor.timeline_node)
+		}
+		editor_end_scrub()
+		for _ in 0 ..< 100 {
+			player_update()
+			timeline_frame(nil, editor.timeline_node)
+			if !editor.scrub_release {
+				break
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+		player_update()
+		editor.timeline_draw_w = 0
+		harness.test_metric("scrub_zoom_after", player.zoom_active ? 1 : 0)
+		_ = harness.test_require(
+			player.zoom_active,
+			"a scrub release re-resolves the zoom under the playhead",
+		)
 	}
 	harness.test_end()
 }

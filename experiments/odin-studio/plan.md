@@ -181,7 +181,8 @@ Consequences:
   selection is exclusive through `editor_document.select_clip`/`select_zoom`, so
   only one timeline item carries the focus border. Starting a scrub keeps the
   player drawing until the exact overlay frame is ready, so clicking the ruler
-  no longer flashes the gray preview background.
+  no longer flashes the gray preview background or a coarse filmstrip frame,
+  and a scrub release re-resolves the zoom region under the playhead.
 
 ### Performance
 
