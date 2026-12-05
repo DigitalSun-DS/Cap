@@ -12,6 +12,7 @@ import "media"
 import "mf"
 import "model"
 import "playback_engine"
+import "preview_policy"
 import "render"
 import "render_gpu"
 import "scene"
@@ -20,7 +21,8 @@ import "scene"
 
 playback_config := model.DEFAULT_PLAYBACK_CONFIG
 preview_width_cap: int
-preview_height_cap: int
+preview_quality: preview_policy.Quality = .Full
+preview_quality_active: preview_policy.Quality = .Full
 cut_timing_enabled: bool
 cut_timing_known: bool
 cut_timing_origin: time.Tick
@@ -31,16 +33,25 @@ player_error_shown: bool
 player_configure :: proc(
 	playback: model.Playback_Config,
 	preview_width: int,
-	preview_height: int,
+	quality: preview_policy.Quality,
 	stage: bool,
 	cut_timing: bool,
 ) {
 	playback_config = playback
 	preview_width_cap = preview_width
-	preview_height_cap = preview_height
+	preview_quality = quality
 	player_stage_enabled = stage
 	cut_timing_enabled = cut_timing
 	cut_timing_known = true
+}
+
+player_set_preview_quality :: proc(quality: preview_policy.Quality) {
+	preview_quality = quality
+}
+
+player_preview_width :: proc(src_w, src_h: int) -> int {
+	box_w, box_h := editor_preview_box()
+	return preview_policy.preview_width(src_w, src_h, preview_width_cap, box_w, box_h, preview_quality_active)
 }
 
 cut_timing_on :: proc() -> bool {
@@ -273,8 +284,6 @@ player_init :: proc(win: ^bui.BKWindow) {
 	playback_engine.init(
 		&player.engine,
 		playback_config,
-		preview_width_cap,
-		preview_height_cap,
 		player_stage_enabled,
 		player.reader_cells[0].reader,
 		player.reader_cells[1].reader,
@@ -294,8 +303,6 @@ player_init :: proc(win: ^bui.BKWindow) {
 	}
 	composite.init(
 		&player.compositor,
-		preview_width_cap,
-		preview_height_cap,
 		readers,
 		{
 			thread_init = mf_thread_init,
@@ -383,7 +390,8 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	}
 	player_start()
 	player_error_shown = false
-	playback_engine.play(&player.engine, path, source_time, speed, src_w, src_h)
+	preview_quality_active = preview_quality
+	playback_engine.play(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
 	if player.node != nil {
 		if player.win != nil && playback_engine.playing(&player.engine) {
 			bui.BK_window_request_frame(player.win, 1)
@@ -406,7 +414,8 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	}
 	player_start()
 	player_error_shown = false
-	playback_engine.show(&player.engine, path, source_time, src_w, src_h)
+	preview_quality_active = preview_quality
+	playback_engine.show(&player.engine, path, source_time, player_preview_width(src_w, src_h))
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -421,7 +430,8 @@ player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: 
 		return false
 	}
 	player_error_shown = false
-	switched := playback_engine.switch_to(&player.engine, path, source_time, speed, src_w, src_h)
+	preview_quality_active = preview_quality
+	switched := playback_engine.switch_to(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
 	if switched && player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -433,7 +443,8 @@ player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
 	if !player.initialized {
 		return
 	}
-	playback_engine.stage(&player.engine, path, target, src_w, src_h)
+	preview_quality_active = preview_quality
+	playback_engine.stage(&player.engine, path, target, player_preview_width(src_w, src_h))
 }
 
 player_clear :: proc() {
@@ -688,6 +699,17 @@ player_publish_composite :: proc(playing: bool) {
 	}
 	covers: [composite.FOLLOWERS]composite.Cover
 	count := composite.plan(&editor.timeline, frame, program_track, &covers)
+	box_w, box_h := editor_preview_box()
+	for &cover in covers[:count] {
+		cover.out_w = preview_policy.preview_width(
+			cover.src_w,
+			cover.src_h,
+			preview_width_cap,
+			box_w,
+			box_h,
+			preview_quality_active,
+		)
+	}
 	composite.update(&player.compositor, covers[:count])
 	player.frame = frame
 	player.frame_program = program_track

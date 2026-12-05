@@ -54,6 +54,7 @@ Cover :: struct {
 	fps:         f64,
 	src_w:       int,
 	src_h:       int,
+	out_w:       int,
 	path:        string,
 }
 
@@ -83,6 +84,7 @@ Slot :: struct {
 	cover:           Cover,
 	cover_frame:     int,
 	request_path:    string,
+	request_w:       int,
 	gen:             u64,
 	uncovered:       int,
 	release_pending: bool,
@@ -112,9 +114,7 @@ Service :: struct {
 	running: b32,
 	stop:    b32,
 
-	preview_width:  int,
-	preview_height: int,
-	hooks:          Hooks,
+	hooks:         Hooks,
 	slots:         [FOLLOWERS]Slot,
 	next_key:      u64,
 	retired:       [RETIRE_CAPACITY]Retired,
@@ -129,13 +129,9 @@ Service :: struct {
 
 init :: proc(
 	service: ^Service,
-	preview_width: int,
-	preview_height: int,
 	readers: [FOLLOWERS]media.Source,
 	hooks: Hooks,
 ) {
-	service.preview_width = preview_width
-	service.preview_height = preview_height
 	service.hooks = hooks
 	for index in 0 ..< FOLLOWERS {
 		service.slots[index].reader = readers[index]
@@ -234,7 +230,9 @@ update :: proc(service: ^Service, covers: []Cover) {
 		path_changed := slot.request_path != cover.path
 		retarget := !slot.wanted || slot.cover.track != cover.track ||
 			slot.cover.source != cover.source || path_changed
-		target := retarget || slot.cover_frame != frame
+		resized := !retarget && cover.out_w > 0 && slot.request_w > 0 &&
+			width_step(slot.request_w, cover.out_w)
+		target := retarget || resized || slot.cover_frame != frame
 		if path_changed {
 			if slot.request_path != "" {
 				delete(slot.request_path)
@@ -257,6 +255,9 @@ update :: proc(service: ^Service, covers: []Cover) {
 		if target {
 			slot.gen += 1
 			changed = true
+		}
+		if retarget || resized || slot.request_w <= 0 {
+			slot.request_w = cover.out_w
 		}
 		slot.wanted = true
 		slot.cover = cover
@@ -490,7 +491,18 @@ due_locked :: proc(slot: ^Slot) -> bool {
 		return false
 	}
 	return !slot.valid || !slot.opened || slot.open_source != slot.cover.source ||
-		slot.open_path != slot.request_path || slot.presented_frame != slot.cover_frame
+		slot.open_path != slot.request_path || slot.presented_frame != slot.cover_frame ||
+		(slot.request_w > 0 && slot.width != slot.request_w)
+}
+
+// A resize only reopens the reader after a quarter of the width changes, so a
+// window drag cannot reopen every layer on every frame.
+width_step :: proc(current, wanted: int) -> bool {
+	if current <= 0 || wanted <= 0 {
+		return current != wanted
+	}
+	diff := current > wanted ? current - wanted : wanted - current
+	return diff * 4 >= max(current, wanted)
 }
 
 // Decodes one covered layer's frame for its current target. The newest frame
@@ -505,10 +517,12 @@ step :: proc(service: ^Service, index: int) -> bool {
 	}
 	cover := slot.cover
 	cover_frame := slot.cover_frame
+	request_w := slot.request_w
 	gen := slot.gen
 	back := 1 - slot.front
 	reopen := !slot.opened || slot.open_source != cover.source ||
-		slot.open_path != slot.request_path || slot.width <= 0
+		slot.open_path != slot.request_path || slot.width <= 0 ||
+		(request_w > 0 && slot.width != request_w)
 	path := reopen && slot.request_path != "" ? strings.clone(slot.request_path) : ""
 	sync.unlock(&service.mutex)
 	defer if path != "" {
@@ -516,7 +530,7 @@ step :: proc(service: ^Service, index: int) -> bool {
 	}
 
 	if reopen {
-		if !open_slot(service, slot, path, cover) {
+		if !open_slot(service, slot, path, cover, request_w) {
 			mark_failed(service, slot, cover.track)
 			return false
 		}
@@ -575,12 +589,15 @@ refresh_error_locked :: proc(service: ^Service) {
 	}
 }
 
-open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) -> bool {
+open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover, requested: int) -> bool {
 	close_reader(service, slot)
 	if path == "" || slot.reader.open == nil || slot.reader.read_at_texture == nil {
 		return false
 	}
-	width := preview_policy.width_for_height(cover.src_w, cover.src_h, service.preview_width, service.preview_height)
+	width := requested
+	if width <= 0 {
+		width = preview_policy.width_for(cover.src_w, cover.src_h, 0)
+	}
 	opened, open_err := slot.reader.open(slot.reader.data, path, u32(max(width, 2)))
 	if !opened {
 		if text := media.error_text(&open_err); text != "" {
@@ -617,12 +634,12 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover) ->
 	slot.opened = true
 	slot.open_path = strings.clone(path)
 	slot.open_source = cover.source
-	slot.width = info.out_w
-	slot.height = info.out_h
 	slot.presented_frame = -1
 	slot.valid = false
 	slot.failed = false
 	sync.lock(&service.mutex)
+	slot.width = info.out_w
+	slot.height = info.out_h
 	service.stat_readers += 1
 	sync.unlock(&service.mutex)
 	return true

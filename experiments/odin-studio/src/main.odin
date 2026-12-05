@@ -77,7 +77,7 @@ headless_playback: bool
 quality_items := capture_options.QUALITY_LABELS
 fps_items := capture_options.FPS_LABELS
 preview_gpu_items := [?]cstring{"Auto", "Integrated", "Discrete"}
-preview_quality_items := [?]cstring{"Auto (720p)", "High (1080p)", "Ultra (1440p)"}
+preview_quality_items := [?]cstring{"Quarter", "Half", "Full"}
 
 preview_gpu_index :: proc(preference: render.Preference) -> int {
 	#partial switch preference {
@@ -276,12 +276,6 @@ build_capture :: proc() -> ^bui.BKNode {
 		preview_gpu_index(render.preference_from_name(settings.app_settings.preview_gpu)),
 	)
 	bui.add(body, app.preview_gpu)
-	app.preview_quality = dropdown(
-		"Preview quality",
-		preview_quality_items[:],
-		preview_policy.quality_index(preview_policy.quality_from_name(settings.app_settings.preview_quality)),
-	)
-	bui.add(body, app.preview_quality)
 
 	bui.add(body, bui.node("separator"))
 
@@ -301,7 +295,6 @@ build_capture :: proc() -> ^bui.BKNode {
 
 build_preview :: proc() -> ^bui.BKNode {
 	area := bui.node("frame")
-	bui.set_str(area, "text", "Preview")
 	bui.set_num(area, "padding", 8)
 	bui.set_num(area, "fill", 1)
 
@@ -311,6 +304,19 @@ build_preview :: proc() -> ^bui.BKNode {
 	bui.BK_geom_set_manager(body, bui.BK_GEOM_PACK)
 	bui.BK_geom_set(body, "fill", 3)
 	bui.BK_geom_set(body, "expand", 1)
+
+	title := bui.node("row")
+	bui.set_num(title, "spacing", 8)
+	bui.add(title, label("Preview"))
+	bui.add(title, toolbar_spacer())
+	app.preview_quality = dropdown(
+		"",
+		preview_quality_items[:],
+		preview_policy.quality_index(preview_policy.quality_from_name(settings.app_settings.preview_quality)),
+	)
+	bui.BK_geom_set(app.preview_quality, "reqwidth", 110)
+	bui.add(title, app.preview_quality)
+	bui.add(body, title)
 
 	frame := bui.node("frame")
 	bui.set_num(frame, "padding", 0)
@@ -1127,7 +1133,13 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 		index := clamp(int(value), 0, len(preview_quality_items) - 1)
 		quality := preview_policy.quality_from_index(index)
 		_ = settings.settings_set_preview_quality(preview_policy.quality_name(quality))
-		set_status("Preview quality: %s — applies on restart", string(preview_quality_items[index]))
+		player_set_preview_quality(quality)
+		if player_playing() {
+			set_status("Preview quality: %s (applies on next play)", string(preview_quality_items[index]))
+		} else {
+			editor_show_time(editor.playhead, true)
+			set_status("Preview quality: %s", string(preview_quality_items[index]))
+		}
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.system_audio_toggle {
@@ -1474,14 +1486,7 @@ main :: proc() {
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)
-	preview_width := opts.preview_width > 0 ? opts.preview_width : preview_policy.quality_width(quality)
-	player_configure(
-		opts.playback,
-		preview_width,
-		preview_policy.quality_height(quality),
-		opts.player_stage,
-		opts.cut_timing,
-	)
+	player_configure(opts.playback, opts.preview_width, quality, opts.player_stage, opts.cut_timing)
 	audio_devices_install()
 	defer audio_shutdown()
 

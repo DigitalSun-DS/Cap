@@ -12,7 +12,6 @@ import "../media_ffmpeg"
 import "../model"
 import "../playback_engine"
 import "../preview_audio_engine"
-import "../preview_policy"
 import "../scrub"
 import "../thumbs"
 
@@ -181,8 +180,6 @@ run_player_engine :: proc(path: string) {
 	playback_engine.init(
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		320,
-		preview_policy.PREVIEW_MAX_HEIGHT,
 		false,
 		media.source(&fallback),
 		{},
@@ -190,7 +187,7 @@ run_player_engine :: proc(path: string) {
 	)
 	defer playback_engine.shutdown(&engine)
 
-	playback_engine.play(&engine, path, 0, 1, 320, 180)
+	playback_engine.play(&engine, path, 0, 1, 320)
 	frames := 0
 	for _ in 0 ..< 4 {
 		_ = playback_engine.pump(&engine, false)
@@ -229,8 +226,6 @@ run_player_engine :: proc(path: string) {
 	playback_engine.init(
 		&late_engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		320,
-		preview_policy.PREVIEW_MAX_HEIGHT,
 		false,
 		media.source(&late_fallback),
 		{},
@@ -238,7 +233,7 @@ run_player_engine :: proc(path: string) {
 	)
 	defer playback_engine.shutdown(&late_engine)
 
-	playback_engine.play(&late_engine, path, 0, 1, 320, 180)
+	playback_engine.play(&late_engine, path, 0, 1, 320)
 	read_frames := 0
 	for _ in 0 ..< 4 {
 		_ = playback_engine.pump(&late_engine, false)

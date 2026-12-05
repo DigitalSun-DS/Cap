@@ -12,7 +12,7 @@ import "../jsonfile"
 SUITE_PATH :: "src/settings"
 
 DEFAULT_PREVIEW_GPU :: "auto"
-DEFAULT_PREVIEW_QUALITY :: "auto"
+DEFAULT_PREVIEW_QUALITY :: "full"
 
 App_Settings :: struct {
 	output_device:   string `json:"outputDevice"`,

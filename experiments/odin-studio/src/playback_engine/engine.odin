@@ -75,11 +75,9 @@ Engine :: struct {
 	cond:       sync.Cond,
 	stage_cond: sync.Cond,
 
-	config:         model.Playback_Config,
-	preview_width:  int,
-	preview_height: int,
-	stage_enabled:  bool,
-	hooks:          Hooks,
+	config:        model.Playback_Config,
+	stage_enabled: bool,
+	hooks:         Hooks,
 
 	worker_thread: ^thread.Thread,
 	stage_thread:  ^thread.Thread,
@@ -114,6 +112,7 @@ Engine :: struct {
 	opening:     bool,
 	out_w:       int,
 	out_h:       int,
+	requested_w: int,
 	fps:         f64,
 	reader:      Reader,
 
@@ -162,16 +161,12 @@ Engine :: struct {
 init :: proc(
 	engine: ^Engine,
 	config: model.Playback_Config,
-	preview_width: int,
-	preview_height: int,
 	stage: bool,
 	active: Reader,
 	staged: Reader,
 	hooks: Hooks,
 ) {
 	engine.config = config
-	engine.preview_width = preview_width
-	engine.preview_height = preview_height
 	engine.stage_enabled = stage
 	engine.hooks = hooks
 	engine.reader = active
@@ -384,7 +379,7 @@ request_seek_locked :: proc(engine: ^Engine, target: f64) {
 	clear_locked(engine)
 }
 
-play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w, src_h: int) {
+play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, out_w: int) {
 	sync.lock(&engine.mutex)
 	engine.playing = true
 	engine.source_error = false
@@ -392,9 +387,11 @@ play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w,
 	engine.clock = source_time
 	engine.smooth_valid = false
 	path_changed := engine.target_path != path
-	if path_changed {
+	resized := out_w > 0 && engine.requested_w > 0 && out_w != engine.requested_w
+	if path_changed || resized {
 		request_open_locked(engine, path, source_time, speed)
-		engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+		engine.out_w = out_w
+		engine.requested_w = out_w
 	} else if !engine.source_open {
 		engine.request_target = source_time
 		engine.request_speed = speed
@@ -403,7 +400,8 @@ play :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w,
 			engine.seek_pending = true
 		} else if !engine.request_open {
 			request_open_locked(engine, path, source_time, speed)
-			engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+			engine.out_w = out_w
+			engine.requested_w = out_w
 		}
 	} else {
 		request_seek_locked(engine, source_time)
@@ -470,7 +468,7 @@ pause :: proc(engine: ^Engine) {
 	stage_cancel(engine)
 }
 
-show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int) {
+show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 	sync.lock(&engine.mutex)
 	engine.playing = false
 	engine.source_error = false
@@ -478,9 +476,11 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int)
 	engine.clock = source_time
 	engine.smooth_valid = false
 	path_changed := engine.target_path != path
-	if path_changed {
+	resized := out_w > 0 && engine.requested_w > 0 && out_w != engine.requested_w
+	if path_changed || resized {
 		request_open_locked(engine, path, source_time, 1)
-		engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+		engine.out_w = out_w
+		engine.requested_w = out_w
 	} else if !engine.source_open {
 		engine.request_target = source_time
 		if engine.opening {
@@ -488,7 +488,8 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, src_w, src_h: int)
 			engine.seek_pending = true
 		} else if !engine.request_open {
 			request_open_locked(engine, path, source_time, 1)
-			engine.out_w = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+			engine.out_w = out_w
+			engine.requested_w = out_w
 		}
 	} else if engine.presented_stale ||
 	   !engine.presented_valid ||
@@ -714,13 +715,13 @@ staged_ready :: proc(engine: ^Engine, path: string, target: f64) -> bool {
 	)
 }
 
-stage :: proc(engine: ^Engine, path: string, target: f64, src_w, src_h: int) {
+stage :: proc(engine: ^Engine, path: string, target: f64, out_w: int) {
 	if !engine.stage_enabled || path == "" {
 		return
 	}
-	width := preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+	width := out_w
 	sync.lock(&engine.mutex)
-	if player_state.stage_matches(
+	if engine.staged_out_w == width && player_state.stage_matches(
 		engine.staged_ready,
 		engine.staged_path,
 		path,
@@ -734,7 +735,7 @@ stage :: proc(engine: ^Engine, path: string, target: f64, src_w, src_h: int) {
 	sync.unlock(&engine.mutex)
 
 	sync.lock(&engine.mutex)
-	if player_state.stage_matches(
+	if engine.stage_request_width == width && player_state.stage_matches(
 		engine.stage_request,
 		engine.stage_request_path,
 		path,
@@ -770,8 +771,12 @@ stage_cancel :: proc(engine: ^Engine) {
 	sync.unlock(&engine.mutex)
 }
 
-switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, src_w, src_h: int) -> bool {
+switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, out_w: int) -> bool {
 	sync.lock(&engine.mutex)
+	if engine.staged_out_w != out_w {
+		sync.unlock(&engine.mutex)
+		return false
+	}
 	if !player_state.stage_matches(
 		engine.staged_ready,
 		engine.staged_path,
@@ -787,7 +792,7 @@ switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, s
 		delete(engine.request_switch_path)
 	}
 	engine.request_switch_path = strings.clone(path)
-	engine.request_switch_width = preview_policy.width_for_height(src_w, src_h, engine.preview_width, engine.preview_height)
+	engine.request_switch_width = out_w
 	engine.request_switch = true
 	engine.request_open = false
 	engine.request_seek = false

@@ -57,26 +57,16 @@ test_width_for_never_upscales :: proc(t: ^testing.T) {
 
 @(test)
 test_quality_presets :: proc(t: ^testing.T) {
-	expect_equal(
-		t,
-		width_for_height(1920, 1080, quality_width(.Auto), quality_height(.Auto)),
-		1280,
-		"auto stays at 720p",
-	)
-	expect_equal(
-		t,
-		width_for_height(1920, 1080, quality_width(.High), quality_height(.High)),
-		1920,
-		"high reaches 1080p",
-	)
-	expect_equal(
-		t,
-		width_for_height(3840, 2160, quality_width(.Ultra), quality_height(.Ultra)),
-		2560,
-		"ultra reaches 1440p",
-	)
-	expect_equal(t, quality_index(quality_from_name("high")), 1, "a name maps to its preset")
-	expect_equal(t, quality_index(quality_from_name("nonsense")), 0, "an unknown name falls back to auto")
+	expect_equal(t, preview_width(1920, 1080, 0, 0, 0, .Full), 1280, "an unset pane keeps the 720p height cap")
+	expect_equal(t, preview_width(1920, 1080, 0, 0, 0, .Half), 960, "half is half the source")
+	expect_equal(t, preview_width(1920, 1080, 0, 0, 0, .Quarter), 480, "quarter is a quarter of the source")
+	expect_equal(t, preview_width(1920, 1080, 0, 742, 418, .Full), 742, "the pane caps the decode")
+	expect_equal(t, preview_width(1920, 1080, 0, 742, 418, .Half), 742, "the pane caps half too")
+	expect_equal(t, preview_width(1920, 1080, 640, 0, 0, .Full), 640, "the explicit cap still wins")
+	expect_equal(t, preview_width(640, 360, 0, 0, 0, .Full), 640, "a small source is not upscaled")
+	expect_equal(t, preview_width(0, 0, 0, 0, 0, .Half), 640, "unknown dimensions scale the default width")
+	expect_equal(t, quality_index(quality_from_name("half")), 1, "a name maps to its preset")
+	expect_equal(t, quality_index(quality_from_name("nonsense")), 2, "an unknown name falls back to full")
 	expect_equal(t, quality_index(quality_from_index(7)), 2, "an oversized index clamps")
 }
 

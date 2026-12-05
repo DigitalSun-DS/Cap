@@ -59,12 +59,14 @@ Fake :: struct {
 	read_ok:             bool,
 	out_w:               int,
 	out_h:               int,
+	last_w:              int,
 	gate:                ^Gate,
 }
 
-fake_open :: proc(data: rawptr, _: string, _: u32) -> (bool, media.Error) {
+fake_open :: proc(data: rawptr, _: string, out_w: u32) -> (bool, media.Error) {
 	fake := cast(^Fake)data
 	fake.opened += 1
+	fake.last_w = int(out_w)
 	if !fake.open_ok {
 		return false, media.make_error("fake layer open failed")
 	}
@@ -173,8 +175,6 @@ make_service :: proc(first, second: ^Fake, textures: ^Texture_Fakes) -> Service 
 	service: Service
 	init(
 		&service,
-		1280,
-		720,
 		{fake_source(first), fake_source(second)},
 		{
 			user = rawptr(textures),
@@ -529,6 +529,30 @@ test_a_follower_moves_to_the_slot_of_its_track :: proc(t: ^testing.T) {
 	} else {
 		testing.expect(t, false, "the surviving track still draws")
 	}
+}
+
+@(test)
+test_a_cover_resize_reopens_the_reader_at_the_new_width :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	resized := cover(1, 0, 0.5)
+	resized.src_w = 320
+	resized.src_h = 180
+	resized.out_w = 320
+	update(&service, []Cover{resized})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	testing.expect_value(t, first.last_w, 320)
+
+	first.out_w = 160
+	resized.out_w = 160
+	update(&service, []Cover{resized})
+	testing.expect(t, step(&service, 0), "the resized layer decodes")
+	testing.expect_value(t, first.last_w, 160)
+	testing.expect_value(t, first.opened, 2)
 }
 
 @(test)

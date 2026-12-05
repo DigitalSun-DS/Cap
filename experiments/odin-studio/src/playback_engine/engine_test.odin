@@ -23,14 +23,15 @@ Fake :: struct {
 	fail:    bool,
 	texture_ok: bool,
 	textured:   int,
+	last_w:     int,
 }
 
 fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 	fake := cast(^Fake)data
 	fake.opened += 1
 	fake.index = 0
+	fake.last_w = int(out_w)
 	_ = path
-	_ = out_w
 	if !fake.open_ok {
 		return false, media.make_error("fake open failed")
 	}
@@ -112,8 +113,6 @@ make_engine :: proc(active, staged: ^Fake, stage := true) -> Engine {
 	init(
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		1280,
-		720,
 		stage,
 		fake_reader(active),
 		fake_reader(staged),
@@ -136,7 +135,7 @@ test_open_seeks_reads_and_queues :: proc(t: ^testing.T) {
 	defer shutdown(&engine)
 	append(&active.frames, frame(0), frame(0.033))
 
-	play(&engine, "a.mp4", 0, 1, 1920, 1080)
+	play(&engine, "a.mp4", 0, 1, 1920)
 	result := pump(&engine, false)
 	testing.expect(t, active.opened == 1, "the reader opened once")
 	testing.expect(t, active.seeks == 1, "the start position was seeked once")
@@ -158,7 +157,7 @@ test_live_readers_track_the_slots :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 
 	testing.expect(t, live_readers(&engine) == 0, "a fresh engine has no readers")
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	testing.expect(t, live_readers(&engine) == 1, "the open reader is counted")
 	shutdown(&engine)
@@ -177,7 +176,7 @@ test_queue_stops_reading_when_full :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	for _ in 0 ..< (SLOTS - 1) {
 		_ = pump(&engine, false)
 	}
@@ -199,7 +198,7 @@ test_rewind_does_not_restorm_the_seek :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	_ = update(&engine, 0.1, "a.mp4", 2.5, 1, true)
 	seeks_before := active.seeks
@@ -223,7 +222,7 @@ test_selection_drops_late_frames :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	for _ in 0 ..< 3 {
 		_ = pump(&engine, false)
 	}
@@ -242,7 +241,7 @@ test_seek_discards_the_preseek_frame :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 1.0, 1, 320, 180)
+	play(&engine, "a.mp4", 1.0, 1, 320)
 	result := pump(&engine, false)
 	testing.expect(t, result == .Skipped, "the frame before the target is skipped")
 	testing.expect(t, engine.queue.len == 0, "the skipped frame was not queued")
@@ -262,7 +261,7 @@ test_seek_keeps_the_frame_containing_the_target :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	show(&engine, "a.mp4", 1.02, 320, 180)
+	show(&engine, "a.mp4", 1.02, 320)
 	_ = pump(&engine, false)
 	testing.expect(t, engine.queue.len == 1, "the frame containing the target is queued")
 	if engine.queue.len == 1 {
@@ -298,14 +297,14 @@ test_paused_selection_does_not_advance_through_prefetch :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	_ = pump(&engine, false)
 	_ = select(&engine, 0)
 	testing.expect(t, abs(presented_time(&engine) - 0) < 1e-6, "the frame at the clock presents")
 	testing.expect(t, engine.queue.len == 1, "one frame is prefetched ahead")
 
-	show(&engine, "a.mp4", 0.01, 320, 180)
+	show(&engine, "a.mp4", 0.01, 320)
 	_ = update(&engine, 0.1, "a.mp4", 0.01, 1, false)
 	testing.expect(
 		t,
@@ -325,16 +324,16 @@ test_show_seeks_unless_the_presented_frame_contains_the_target :: proc(t: ^testi
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	_ = select(&engine, 0)
 	seeks := active.seeks
 
-	show(&engine, "a.mp4", 0.02, 320, 180)
+	show(&engine, "a.mp4", 0.02, 320)
 	_ = pump(&engine, false)
 	testing.expect(t, active.seeks == seeks, "a target inside the presented frame does not seek")
 
-	show(&engine, "a.mp4", 0.034, 320, 180)
+	show(&engine, "a.mp4", 0.034, 320)
 	_ = pump(&engine, false)
 	testing.expect(t, active.seeks == seeks + 1, "a target outside the presented frame seeks")
 }
@@ -350,12 +349,12 @@ test_stage_switches_without_an_open :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
-	stage(&engine, "b.mp4", 2.0, 320, 180)
+	stage(&engine, "b.mp4", 2.0, 320)
 	testing.expect(t, stage_pump(&engine, false), "the next source is staged")
 	testing.expect(t, staged_ready(&engine, "b.mp4", 2.0), "the staged frame matches the request")
-	testing.expect(t, switch_to(&engine, "b.mp4", 2.0, 1, 320, 180), "the switch is accepted")
+	testing.expect(t, switch_to(&engine, "b.mp4", 2.0, 1, 320), "the switch is accepted")
 	closed_before := active.closed
 	testing.expect(t, pump(&engine, false) == .Switched, "the staged reader is taken over")
 	testing.expect(t, staged.opened == 1 && staged.seeks == 1, "the staged reader opened and seeked once")
@@ -365,7 +364,7 @@ test_stage_switches_without_an_open :: proc(t: ^testing.T) {
 	testing.expect(t, abs(presented_time(&engine) - 2.0) < 1e-6, "the staged frame presents")
 	testing.expect(t, active.closed == closed_before, "the old active reader is parked, not closed")
 
-	stage(&engine, "c.mp4", 0, 320, 180)
+	stage(&engine, "c.mp4", 0, 320)
 	_ = stage_pump(&engine, false)
 	testing.expect(t, active.closed == closed_before + 1, "the next stage closes the parked reader")
 	testing.expect(t, active.opened == 2, "the parked cell is reopened for the new source")
@@ -382,11 +381,11 @@ test_pause_releases_the_parked_reader :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
-	stage(&engine, "b.mp4", 2.0, 320, 180)
+	stage(&engine, "b.mp4", 2.0, 320)
 	_ = stage_pump(&engine, false)
-	_ = switch_to(&engine, "b.mp4", 2.0, 1, 320, 180)
+	_ = switch_to(&engine, "b.mp4", 2.0, 1, 320)
 	_ = pump(&engine, false)
 	closed_before := active.closed
 
@@ -409,16 +408,16 @@ test_switch_keeps_the_presenting_slot_geometry :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	_ = update(&engine, 0, "a.mp4", 0, 1, false)
 	argb, width, height, _, ok := presented(&engine)
 	testing.expect(t, ok && width == 320 && height == 180, "the first source presents at its own size")
 	testing.expect(t, len(argb) == 320 * 180, "the first buffer matches its size")
 
-	stage(&engine, "b.mp4", 2.0, 640, 360)
+	stage(&engine, "b.mp4", 2.0, 640)
 	_ = stage_pump(&engine, false)
-	_ = switch_to(&engine, "b.mp4", 2.0, 1, 640, 360)
+	_ = switch_to(&engine, "b.mp4", 2.0, 1, 640)
 	_ = pump(&engine, false)
 
 	argb, width, height, _, ok = presented(&engine)
@@ -441,7 +440,7 @@ test_replay_clears_the_error_latch :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	for _ in 0 ..< 8 {
 		_ = pump(&engine, false)
 	}
@@ -449,7 +448,7 @@ test_replay_clears_the_error_latch :: proc(t: ^testing.T) {
 
 	active.fail = false
 	append(&active.frames, frame(3.0))
-	play(&engine, "a.mp4", 3.0, 1, 320, 180)
+	play(&engine, "a.mp4", 3.0, 1, 320)
 	testing.expect(t, !failed(&engine), "a replay clears the error latch")
 	_ = pump(&engine, false)
 	testing.expect(t, engine.queue.len == 1, "the replay reads again")
@@ -465,7 +464,7 @@ test_open_failure_clears_the_seek :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "missing.mp4", 0, 1, 320, 180)
+	play(&engine, "missing.mp4", 0, 1, 320)
 	testing.expect(t, seek_pending(&engine), "the play request is pending")
 	testing.expect(t, pump(&engine, false) == .Failed, "the open failure is reported")
 	testing.expect(t, !seek_pending(&engine), "a failed open does not leave a pending seek")
@@ -482,7 +481,7 @@ test_read_failures_end_the_source :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	for _ in 0 ..< 8 {
 		_ = pump(&engine, false)
 	}
@@ -501,7 +500,7 @@ test_read_geometry_change_resizes_the_slots :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	testing.expect(t, engine.out_w == 320 && engine.out_h == 180, "the first source sizes the slots")
 
@@ -531,7 +530,7 @@ test_successful_geometry_change_updates_the_slot :: proc(t: ^testing.T) {
 	engine := make_engine(&active, &staged)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 640, 360)
+	play(&engine, "a.mp4", 0, 1, 640)
 	_ = pump(&engine, false)
 	testing.expect(t, engine.out_w == 640, "the first frame uses the first size")
 
@@ -557,8 +556,6 @@ test_engine_opens_a_fallback_source :: proc(t: ^testing.T) {
 	init(
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		1280,
-		720,
 		false,
 		media.source(&fallback),
 		fake_reader(&primary),
@@ -566,7 +563,7 @@ test_engine_opens_a_fallback_source :: proc(t: ^testing.T) {
 	)
 	defer shutdown(&engine)
 
-	play(&engine, "rotated.mp4", 0, 1, 320, 180)
+	play(&engine, "rotated.mp4", 0, 1, 320)
 	result := pump(&engine, false)
 	testing.expect(t, result == .Opened, "the pump opened the fallback")
 	testing.expect(t, primary.opened == 1, "the primary was tried once")
@@ -588,8 +585,6 @@ test_engine_reports_both_source_failures :: proc(t: ^testing.T) {
 	init(
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		1280,
-		720,
 		false,
 		media.source(&fallback),
 		fake_reader(&primary),
@@ -597,11 +592,33 @@ test_engine_reports_both_source_failures :: proc(t: ^testing.T) {
 	)
 	defer shutdown(&engine)
 
-	play(&engine, "missing.mp4", 0, 1, 320, 180)
+	play(&engine, "missing.mp4", 0, 1, 320)
 	testing.expect(t, pump(&engine, false) == .Failed, "both failures are reported")
 	testing.expect(t, primary.opened == 1 && secondary.opened == 1, "both backends were tried")
 	testing.expect(t, failed(&engine), "the error latch is set")
 	testing.expect(t, !seek_pending(&engine), "no pending seek is left behind")
+}
+
+@(test)
+test_a_preview_resize_reopens_the_reader :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	active.info = {out_w = 320, out_h = 180, fps = 30}
+	append(&active.frames, frame(0), frame(1.0 / 30.0))
+	engine := make_engine(&active, &staged, false)
+	defer shutdown(&engine)
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	testing.expect(t, pump(&engine, false) == .Opened, "the source opens")
+	testing.expect_value(t, active.last_w, 320)
+
+	active.info = {out_w = 640, out_h = 360, fps = 30}
+	play(&engine, "a.mp4", 0, 1, 640)
+	testing.expect(t, pump(&engine, false) == .Opened, "a wider preview reopens the source")
+	testing.expect_value(t, active.last_w, 640)
+	testing.expect_value(t, active.opened, 2)
 }
 
 SENTINEL_TEXTURE :: rawptr(uintptr(0xB000_0000))
@@ -624,8 +641,6 @@ test_texture_frames_present_without_argb :: proc(t: ^testing.T) {
 	init(
 		&engine,
 		model.DEFAULT_PLAYBACK_CONFIG,
-		1280,
-		720,
 		true,
 		fake_reader(&active),
 		fake_reader(&staged),
@@ -633,7 +648,7 @@ test_texture_frames_present_without_argb :: proc(t: ^testing.T) {
 	)
 	defer shutdown(&engine)
 
-	play(&engine, "a.mp4", 0, 1, 320, 180)
+	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
 	_ = select(&engine, 0)
 	texture, key, w, h, ok := presented_texture(&engine)

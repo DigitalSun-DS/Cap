@@ -126,8 +126,8 @@ unmuted audio-track clips; contiguous
 same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a
 reader reopen. Preview video is a custom BUI node (`src/player.odin`):
-MF/DXVA sequential decode at up to 1280x720 by default (Preview quality:
-Auto 720p / High 1080p / Ultra 1440p), four decode-ahead frames, and a
+MF/DXVA sequential decode sized by Preview quality (Quarter/Half/Full of the
+source, capped to the drawn pane), four decode-ahead frames, and a
 smooth audio-mastered clock that corrects toward the audio device position. The
 upper media tracks come from `src/composite`: bounded decoder pool of two extra
 MF readers, each with its own double-buffered GPU texture, driven to the output

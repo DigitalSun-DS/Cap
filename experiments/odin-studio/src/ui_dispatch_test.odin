@@ -110,12 +110,12 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	ui_change(app.preview_gpu, 0)
 	_ = harness.test_require(settings.app_settings.preview_gpu == "auto", "the preview GPU dropdown persists auto")
 
-	_ = settings.settings_set_preview_quality("auto")
-	ui_change(app.preview_quality, 1)
-	_ = harness.test_require(settings.app_settings.preview_quality == "high", "the preview quality dropdown persists high")
-	_ = harness.test_require(ui_status() == "Preview quality: High (1080p) — applies on restart", "the preview quality status explains the restart")
+	_ = settings.settings_set_preview_quality("full")
 	ui_change(app.preview_quality, 0)
-	_ = harness.test_require(settings.app_settings.preview_quality == "auto", "the preview quality dropdown persists auto")
+	_ = harness.test_require(settings.app_settings.preview_quality == "quarter", "the preview quality dropdown persists quarter")
+	_ = harness.test_require(ui_status() == "Preview quality: Quarter", "the preview quality status names the preset")
+	ui_change(app.preview_quality, 2)
+	_ = harness.test_require(settings.app_settings.preview_quality == "full", "the preview quality dropdown persists full")
 
 	_ = settings.settings_set_output("Speakers")
 	_ = settings.settings_set_mic("Microphone")

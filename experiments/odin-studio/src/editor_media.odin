@@ -296,13 +296,17 @@ editor_refresh_thumb :: proc(at: f64) {
 	bui.BK_node_set_image_source(editor.scrub_image, path, bui.BK_FIT_CONTAIN)
 }
 
-editor_scrub_width :: proc(src_w, src_h: int) -> int {
-	box_w, box_h := 0, 0
+editor_preview_box :: proc() -> (box_w, box_h: int) {
 	if editor.preview_frame != nil {
 		rect: [4]c.int
 		bui.BK_node_rect(editor.preview_frame, &rect[0])
 		box_w, box_h = int(rect[2]), int(rect[3])
 	}
+	return
+}
+
+editor_scrub_width :: proc(src_w, src_h: int) -> int {
+	box_w, box_h := editor_preview_box()
 	return preview_policy.scrub_width(src_w, src_h, preview_width_cap, box_w, box_h)
 }
 
