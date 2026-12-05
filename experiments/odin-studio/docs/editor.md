@@ -298,8 +298,9 @@ path is a new BUI image-cache entry with an asynchronous fill, so the node draws
 nothing until the decode lands. `CAP_PREVIEW_WIDTH` overrides the preview
 width cap; the Preview quality setting scales playback decode from the source
 (quarter/half/full) with the drawn pane as the ceiling (a pane resize
-re-targets the decode once it changes by a quarter), the aspect-fit draw rect
-snaps to whole pixels, and scrub stays at the 720p cap.
+re-targets the decode once it changes by a quarter), a zoom multiplies the
+decode by its magnification so the zoomed view keeps pane detail, the
+aspect-fit draw rect snaps to whole pixels, and scrub stays at the 720p cap.
 
 Preview audio is separate from the player's video path. `preview_audio.odin`
 opens a miniaudio playback device through the `src/audio_sink` port (48 kHz,

@@ -109,6 +109,17 @@ test_scrub_width_invalid_dimensions :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_zoom_width :: proc(t: ^testing.T) {
+	expect_equal(t, zoom_width(800, 1920, 1), 800, "identity keeps the pane width")
+	expect_equal(t, zoom_width(800, 1920, 0.5), 1600, "a 2x zoom doubles the decode")
+	expect_equal(t, zoom_width(800, 1920, 0.25), 1920, "the source caps a 4x zoom")
+	expect_equal(t, zoom_width(800, 0, 0.75), 1200, "the magnification rounds up to a half step")
+	expect_equal(t, zoom_width(800, 1920, 0.9), 1200, "a small zoom still rounds up")
+	expect_equal(t, zoom_width(800, 1920, 0), 800, "an empty viewport keeps the pane width")
+	expect_equal(t, zoom_width(800, 1920, 1.5), 800, "an oversized viewport keeps the pane width")
+}
+
+@(test)
 test_width_step :: proc(t: ^testing.T) {
 	expect_bool(t, width_step(0, 640), true, "the first request steps")
 	expect_bool(t, width_step(320, 320), false, "the same width does not step")

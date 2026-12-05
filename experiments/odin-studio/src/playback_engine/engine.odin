@@ -339,7 +339,7 @@ release_presenting_locked :: proc(engine: ^Engine) {
 	player_state.release_presenting(&engine.queue)
 }
 
-request_open_locked :: proc(engine: ^Engine, path: string, target: f64, speed: f64) {
+request_open_locked :: proc(engine: ^Engine, path: string, target: f64, speed: f64, drop_presented := true) {
 	if engine.request_path != "" {
 		delete(engine.request_path)
 	}
@@ -363,10 +363,12 @@ request_open_locked :: proc(engine: ^Engine, path: string, target: f64, speed: f
 	engine.source_open = false
 	engine.source_eof = false
 	engine.opening = false
-	engine.presented_valid = false
-	engine.presented_stale = true
-	release_presenting_locked(engine)
-	clear_locked(engine)
+	if drop_presented {
+		engine.presented_valid = false
+		engine.presented_stale = true
+		release_presenting_locked(engine)
+		clear_locked(engine)
+	}
 }
 
 request_seek_locked :: proc(engine: ^Engine, target: f64) {
@@ -516,7 +518,7 @@ resize_width :: proc(engine: ^Engine, out_w: int) -> bool {
 	engine.requested_w = out_w
 	engine.out_w = out_w
 	speed := engine.request_speed > 0 ? engine.request_speed : 1
-	request_open_locked(engine, path, engine.clock, speed)
+	request_open_locked(engine, path, engine.clock, speed, false)
 	sync.cond_broadcast(&engine.cond)
 	return true
 }

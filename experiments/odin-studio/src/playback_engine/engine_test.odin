@@ -483,10 +483,15 @@ test_resize_reopens_at_the_new_width :: proc(t: ^testing.T) {
 
 	play(&engine, "a.mp4", 0, 1, 320)
 	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	_, _, _, _, presented_ok := presented(&engine)
+	testing.expect(t, presented_ok, "the first frame presents")
 	testing.expect(t, active.opened == 1 && active.last_w == 320, "the first open uses the requested width")
 
 	testing.expect(t, !resize_width(&engine, 340), "a small pane change keeps the open reader")
 	testing.expect(t, resize_width(&engine, 640), "a large pane change requests a reopen")
+	_, _, _, _, kept_ok := presented(&engine)
+	testing.expect(t, kept_ok, "the presented frame survives the reopen")
 	_ = pump(&engine, false)
 	testing.expect(t, active.opened == 2 && active.last_w == 640, "the reader reopened at the new width")
 	testing.expect(t, engine.target_path == "a.mp4", "the target path survives the reopen")

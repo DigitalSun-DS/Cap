@@ -64,6 +64,21 @@ preview_width :: proc(src_w, src_h, cap, box_w, box_h: int, quality: Quality) ->
 	return max(width &~ 1, 2)
 }
 
+// A zoom samples a viewport of the frame and scales it back up. Quantizing the
+// magnification to half steps keeps a zoom spring from reopening the decoder
+// every frame while the decode still covers the visible crop.
+zoom_width :: proc(width, src_w: int, viewport: f64) -> int {
+	if width <= 0 || viewport <= 0 || viewport >= 1 {
+		return width
+	}
+	magnification := math.ceil(1 / viewport * 2) / 2
+	wanted := int(f64(width) * magnification + 0.5)
+	if src_w > 0 {
+		wanted = min(wanted, src_w)
+	}
+	return max(wanted &~ 1, 2)
+}
+
 // A resize reopens the reader only after a fraction (1/divisor) of the width
 // changes, so a window drag cannot reopen every layer on every frame.
 width_step :: proc(current, wanted: int, divisor := 4) -> bool {

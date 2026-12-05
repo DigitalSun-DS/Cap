@@ -51,7 +51,18 @@ player_set_preview_quality :: proc(quality: preview_policy.Quality) {
 
 player_preview_width :: proc(src_w, src_h: int) -> int {
 	box_w, box_h := editor_preview_box()
-	return preview_policy.preview_width(src_w, src_h, preview_width_cap, box_w, box_h, preview_quality_active)
+	width := preview_policy.preview_width(
+		src_w,
+		src_h,
+		preview_width_cap,
+		box_w,
+		box_h,
+		preview_quality_active,
+	)
+	if player.zoom_active {
+		return preview_policy.zoom_width(width, src_w, player.zoom_view.viewport.width)
+	}
+	return width
 }
 
 cut_timing_on :: proc() -> bool {
@@ -707,16 +718,8 @@ player_publish_composite :: proc(playing: bool) {
 	}
 	covers: [composite.FOLLOWERS]composite.Cover
 	count := composite.plan(&editor.timeline, frame, program_track, &covers)
-	box_w, box_h := editor_preview_box()
 	for &cover in covers[:count] {
-		cover.out_w = preview_policy.preview_width(
-			cover.src_w,
-			cover.src_h,
-			preview_width_cap,
-			box_w,
-			box_h,
-			preview_quality_active,
-		)
+		cover.out_w = player_preview_width(cover.src_w, cover.src_h)
 	}
 	composite.update(&player.compositor, covers[:count])
 	player.frame = frame
