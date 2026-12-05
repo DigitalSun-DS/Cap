@@ -524,7 +524,7 @@ editor_draw_track_clips :: proc(
 		}
 		fill := theme_shade("selection", level)
 		edge := selected ? theme_rgba("cursor") : theme_shade("selection", track.hidden || track.muted ? 0.45 : 0.95)
-		ring := selected ? f32(2) : f32(1)
+		ring := f32(1)
 		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &edge[0])
 		if x1 - x0 > ring * 2 + 2 && bar_h > ring * 2 + 2 {
 			bui.BUI_raster_round_rect(

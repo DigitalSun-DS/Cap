@@ -175,9 +175,9 @@ Consequences:
   capture sidebar, and a Lucide icon set (`assets/icons`, embedded and
   theme-tinted through `src/ui_icons.odin`). A second visual pass on 2026-12-04
   darkened the timeline canvas, gave clips and zoom regions opaque dark fills
-  with 1px borders and a 2px focus ring, moved the playhead to the warm accent
-  with a round handle, and clamped clips to the lane viewport so a scrolled view
-  cannot draw over the track headers.
+  with 1px borders, a brighter (not thicker) focus border, moved the playhead to
+  the warm accent with a round handle, and clamped clips to the lane viewport so
+  a scrolled view cannot draw over the track headers.
 
 ### Performance
 
