@@ -515,20 +515,15 @@ editor_draw_track_clips :: proc(
 			continue
 		}
 		selected := index == editor.track && clip_index == editor.selected
-		fill_alpha: f32 = selected ? 0.72 : (index == editor.track ? 0.44 : 0.28)
+		level: f32 = selected ? 0.32 : (index == editor.track ? 0.22 : 0.14)
 		if track.kind == .Audio {
-			fill_alpha *= 0.85
+			level *= 0.85
 		}
 		if track.hidden || track.muted {
-			fill_alpha *= 0.50
+			level *= 0.60
 		}
-		edge := theme_rgba("selection", selected ? 1.0 : 0.80)
-		if selected {
-			edge = theme_rgba("cursor")
-		} else if track.hidden || track.muted {
-			edge = theme_rgba("selection", 0.40)
-		}
-		fill := theme_rgba("selection", fill_alpha)
+		fill := theme_shade("selection", level)
+		edge := selected ? theme_rgba("cursor") : theme_shade("selection", track.hidden || track.muted ? 0.45 : 0.95)
 		ring := selected ? f32(2) : f32(1)
 		bui.BUI_raster_round_rect(r, x0, bar_y, x1 - x0, bar_h, 3, &edge[0])
 		if x1 - x0 > ring * 2 + 2 && bar_h > ring * 2 + 2 {

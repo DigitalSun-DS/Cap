@@ -23,6 +23,11 @@ theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
 	return color
 }
 
+theme_shade :: proc(key: cstring, level: f32) -> [4]f32 {
+	color := theme_rgba(key)
+	return {color[0] * level, color[1] * level, color[2] * level, 1}
+}
+
 time_short :: proc(seconds: f64, buf: []u8) -> string {
 	total := int(seconds + 0.5)
 	if total < 0 {

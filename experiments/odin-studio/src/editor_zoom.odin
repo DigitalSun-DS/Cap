@@ -147,11 +147,8 @@ editor_draw_zoom_lane :: proc(r: ^bui.BuiRaster, x, y, w: f32, layout: editor_st
 			continue
 		}
 		selected := index == editor.zoom_selected
-		edge := theme_rgba("selection", selected ? 1.0 : 0.70)
-		if selected {
-			edge = theme_rgba("cursor")
-		}
-		fill := theme_rgba("selection", selected ? 0.60 : 0.30)
+		fill := theme_shade("selection", selected ? 0.32 : 0.20)
+		edge := selected ? theme_rgba("cursor") : theme_shade("selection", 0.90)
 		ring := selected ? f32(2) : f32(1)
 		bui.BUI_raster_round_rect(r, x0, top + 2, x1 - x0, height - 4, 3, &edge[0])
 		if x1 - x0 > ring * 2 + 2 && height - 4 > ring * 2 + 2 {
