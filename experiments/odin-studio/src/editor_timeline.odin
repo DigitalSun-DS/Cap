@@ -251,6 +251,10 @@ editor_split_at_playhead :: proc() {
 }
 
 editor_delete_selected :: proc() {
+	if index := editor.zoom_selected; index >= 0 && index < len(editor.timeline.zoom_regions) {
+		editor_remove_zoom()
+		return
+	}
 	if !editor_edit_allowed() {
 		return
 	}

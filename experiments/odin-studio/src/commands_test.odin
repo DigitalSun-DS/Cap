@@ -158,6 +158,7 @@ run_commands_test :: proc(args: ^testargs.Args) {
 
 	commands_multi_track()
 	commands_zoom()
+	commands_delete_selected()
 
 	shot_path := harness.test_path("commands.png")
 	defer delete(shot_path)
@@ -240,6 +241,37 @@ commands_zoom :: proc() {
 		len(editor.timeline.zoom_regions) == start_regions,
 		"the zoom region is removed",
 	)
+}
+
+commands_delete_selected :: proc() {
+	start_clips := editor_clip_count()
+	start_regions := len(editor.timeline.zoom_regions)
+	editor.selected = 0
+	editor.playhead = editor_duration() * 0.5
+	editor_add_zoom()
+	_ = harness.test_require(
+		len(editor.timeline.zoom_regions) == start_regions + 1 && editor.zoom_selected >= 0,
+		"a zoom region is added and selected before delete",
+	)
+	editor_delete_selected()
+	harness.test_metric("delete_zoom_regions", f64(len(editor.timeline.zoom_regions)))
+	_ = harness.test_require(
+		len(editor.timeline.zoom_regions) == start_regions,
+		"delete removes the selected zoom region",
+	)
+	_ = harness.test_require(
+		editor_clip_count() == start_clips,
+		"delete keeps the clip while a zoom region is selected",
+	)
+	editor.zoom_selected = -1
+	editor.selected = 0
+	editor_delete_selected()
+	harness.test_metric("delete_clip_without_zoom", f64(editor_clip_count()))
+	_ = harness.test_require(
+		editor_clip_count() == start_clips - 1,
+		"delete removes the clip when no zoom region is selected",
+	)
+	editor_undo()
 }
 
 commands_timeline_event :: proc(kind: c.int, x, y: f32) {

@@ -408,6 +408,19 @@ timeline_clamp :: proc(timeline: ^Timeline) {
 	if len(timeline.zoom_regions) > MAX_ZOOM_REGIONS {
 		resize(&timeline.zoom_regions, MAX_ZOOM_REGIONS)
 	}
+	kept = 0
+	for region in timeline.zoom_regions {
+		normalized := region
+		if kept > 0 {
+			normalized.start = max(normalized.start, timeline.zoom_regions[kept - 1].end)
+		}
+		if normalized.end - normalized.start < MIN_ZOOM_SECONDS - 1e-9 {
+			continue
+		}
+		timeline.zoom_regions[kept] = normalized
+		kept += 1
+	}
+	resize(&timeline.zoom_regions, kept)
 }
 
 timeline_bad_number :: proc(value: f64) -> bool {
@@ -718,21 +731,82 @@ zoom_region_clamp :: proc(region: Zoom_Region, duration: f64) -> (Zoom_Region, b
 	return Zoom_Region{start = start, end = end, amount = amount, instant = region.instant}, true
 }
 
+timeline_zoom_fit :: proc(
+	timeline: ^Timeline,
+	desired: Zoom_Region,
+	ignore_index: int,
+) -> (Zoom_Region, bool) {
+	if timeline == nil {
+		return {}, false
+	}
+	duration := timeline_duration(timeline)
+	if duration <= 0 {
+		return {}, false
+	}
+	clamped, valid := zoom_region_clamp(desired, duration)
+	if !valid {
+		return {}, false
+	}
+	prev_end := 0.0
+	next_start := duration
+	inside_start := -1.0
+	inside_end := -1.0
+	for region, index in timeline.zoom_regions {
+		if index == ignore_index ||
+		   timeline_bad_number(region.start) ||
+		   timeline_bad_number(region.end) {
+			continue
+		}
+		switch {
+		case region.end <= clamped.start:
+			prev_end = max(prev_end, region.end)
+		case region.start <= clamped.start:
+			inside_start = max(inside_start, region.start)
+			inside_end = max(inside_end, region.end)
+		case:
+			next_start = min(next_start, region.start)
+		}
+	}
+	gap_start := prev_end
+	gap_end := next_start
+	if inside_start >= 0 {
+		if clamped.start - inside_start <= inside_end - clamped.start {
+			gap_end = inside_start
+			if gap_end - gap_start < MIN_ZOOM_SECONDS - 1e-9 {
+				gap_start = inside_end
+				gap_end = next_start
+			}
+		} else {
+			gap_start = inside_end
+			if gap_end - gap_start < MIN_ZOOM_SECONDS - 1e-9 {
+				gap_start = prev_end
+				gap_end = inside_start
+			}
+		}
+	}
+	if gap_end - gap_start < MIN_ZOOM_SECONDS - 1e-9 {
+		return {}, false
+	}
+	start := clamp(clamped.start, gap_start, gap_end)
+	end := clamp(clamped.end, start, gap_end)
+	if end - start < MIN_ZOOM_SECONDS - 1e-9 {
+		start = clamp(start, gap_start, gap_end - MIN_ZOOM_SECONDS)
+		end = start + MIN_ZOOM_SECONDS
+	}
+	return Zoom_Region{start = start, end = end, amount = clamped.amount, instant = clamped.instant}, true
+}
+
 timeline_zoom_add :: proc(timeline: ^Timeline, region: Zoom_Region) -> (index: int, ok: bool) {
 	if timeline == nil || len(timeline.zoom_regions) >= MAX_ZOOM_REGIONS {
 		return -1, false
 	}
-	duration := timeline_duration(timeline)
-	if duration <= 0 {
-		return -1, false
-	}
-	clamped, valid := zoom_region_clamp(region, duration)
+	fitted, valid := timeline_zoom_fit(timeline, region, -1)
 	if !valid {
 		return -1, false
 	}
 	index = len(timeline.zoom_regions)
 	for candidate, candidate_index in timeline.zoom_regions {
-		if candidate.start > clamped.start {
+		if candidate.start > fitted.start {
 			index = candidate_index
 			break
 		}
@@ -741,7 +815,7 @@ timeline_zoom_add :: proc(timeline: ^Timeline, region: Zoom_Region) -> (index: i
 	for position := len(timeline.zoom_regions) - 1; position > index; position -= 1 {
 		timeline.zoom_regions[position] = timeline.zoom_regions[position - 1]
 	}
-	timeline.zoom_regions[index] = clamped
+	timeline.zoom_regions[index] = fitted
 	return index, true
 }
 
@@ -758,9 +832,10 @@ timeline_zoom_set_span :: proc(timeline: ^Timeline, index: int, start, end: f64)
 		return -1, false
 	}
 	region := timeline.zoom_regions[index]
-	clamped, valid := zoom_region_clamp(
+	fitted, valid := timeline_zoom_fit(
+		timeline,
 		Zoom_Region{start = start, end = end, amount = region.amount, instant = region.instant},
-		timeline_duration(timeline),
+		index,
 	)
 	if !valid {
 		return -1, false
@@ -770,12 +845,12 @@ timeline_zoom_set_span :: proc(timeline: ^Timeline, index: int, start, end: f64)
 		if candidate_index == index {
 			continue
 		}
-		if zoom_region_compare(candidate, clamped) ||
-		   (!zoom_region_compare(clamped, candidate) && candidate_index < index) {
+		if zoom_region_compare(candidate, fitted) ||
+		   (!zoom_region_compare(fitted, candidate) && candidate_index < index) {
 			moved += 1
 		}
 	}
-	timeline.zoom_regions[index] = clamped
+	timeline.zoom_regions[index] = fitted
 	slice.stable_sort_by(timeline.zoom_regions[:], zoom_region_compare)
 	return moved, true
 }

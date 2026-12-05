@@ -419,6 +419,37 @@ test_attribute_zoom_edits_coalesce_and_undo :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_zoom_edits_keep_regions_separate :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	doc.playhead = 0.5
+	_ = add_zoom(&doc, ports)
+	doc.playhead = 2.5
+	_ = add_zoom(&doc, ports)
+	testing.expect_value(t, len(doc.timeline.zoom_regions), 2)
+	expect_near(t, doc.timeline.zoom_regions[0].end, 2, "the first region ends before the second")
+	expect_near(t, doc.timeline.zoom_regions[1].start, 2, "the second region starts after the first")
+
+	doc.zoom_selected = 1
+	_ = set_zoom_start(&doc, 1.5, ports)
+	expect_near(t, doc.timeline.zoom_regions[1].start, 2, "the start stops at the neighbour")
+	testing.expect(
+		t,
+		doc.timeline.zoom_regions[1].end > doc.timeline.zoom_regions[1].start,
+		"the span stays positive",
+	)
+
+	doc.zoom_selected = 0
+	_ = set_zoom_end(&doc, 0.5, ports)
+	expect_near(t, doc.timeline.zoom_regions[0].end, 0.5, "the end moves inside its own gap")
+}
+
+@(test)
 test_attribute_clip_effect_edits_and_undo :: proc(t: ^testing.T) {
 	doc := make_document()
 	defer clear(&doc)

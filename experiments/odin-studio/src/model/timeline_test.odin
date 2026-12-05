@@ -21,6 +21,28 @@ expect_equal :: proc(t: ^testing.T, actual, expected: int, label: string) {
 	testing.expectf(t, actual == expected, "%s: got %d, want %d", label, actual, expected)
 }
 
+expect_zoom_regions_valid :: proc(t: ^testing.T, timeline: ^Timeline, label: string) {
+	for region, index in timeline.zoom_regions {
+		testing.expectf(
+			t,
+			region.end - region.start >= MIN_ZOOM_SECONDS - 1e-9,
+			"%s: region %d keeps the minimum span",
+			label,
+			index,
+		)
+		if index > 0 {
+			testing.expectf(
+				t,
+				region.start >= timeline.zoom_regions[index - 1].end - 1e-9,
+				"%s: region %d starts after region %d ends",
+				label,
+				index,
+				index - 1,
+			)
+		}
+	}
+}
+
 test_temp_dir :: proc() -> string {
 	base := os.get_env("CAP_TEST_DIR")
 	if base == "" {
@@ -228,18 +250,18 @@ test_zoom_region_clamp :: proc(t: ^testing.T) {
 	append(
 		&timeline.zoom_regions,
 		Zoom_Region{start = 3, end = 4, amount = 1.5, instant = true},
-		Zoom_Region{start = -2, end = 20, amount = 9},
+		Zoom_Region{start = -2, end = 0.5, amount = 9},
 		Zoom_Region{start = 1, end = 2, amount = 0},
-		Zoom_Region{start = 2, end = 2.05, amount = 2},
+		Zoom_Region{start = 2.05, end = 2.1, amount = 2},
 	)
 	timeline_clamp(&timeline)
 	expect_equal(t, len(timeline.zoom_regions), 4, "every region grows to the minimum span")
 	region := timeline.zoom_regions[0]
 	expect_near(t, region.start, 0, "a negative start clamps to zero")
-	expect_near(t, region.end, 4, "an end clamps to the timeline duration")
+	expect_near(t, region.end, 0.5, "an end stays inside the timeline")
 	expect_near(t, region.amount, MAX_ZOOM_AMOUNT, "an amount clamps to the maximum")
 	expect_near(t, timeline.zoom_regions[1].amount, DEFAULT_ZOOM_AMOUNT, "zero uses the default amount")
-	expect_near(t, timeline.zoom_regions[2].end, 2 + MIN_ZOOM_SECONDS, "a tiny region grows")
+	expect_near(t, timeline.zoom_regions[2].end, 2.05 + MIN_ZOOM_SECONDS, "a tiny region grows")
 	expect_near(t, timeline.zoom_regions[3].amount, 1.5, "a valid amount is kept")
 	expect_near(t, timeline.zoom_regions[1].start, 1, "regions are sorted by start")
 
@@ -302,7 +324,27 @@ test_zoom_region_mutations :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_zoom_span_edit_keeps_duplicate_identity :: proc(t: ^testing.T) {
+test_zoom_add_avoids_overlap :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = track_add_clip(track, source, 0, 10, 1)
+
+	first, first_ok := timeline_zoom_add(&timeline, Zoom_Region{start = 2, end = 4, amount = 2})
+	testing.expect(t, first_ok && first == 0, "the first region lands at zero")
+	inside, inside_ok := timeline_zoom_add(&timeline, Zoom_Region{start = 3, end = 5, amount = 2})
+	testing.expect(t, inside_ok && inside == 0, "a region starting inside a neighbour lands in the gap before it")
+	expect_equal(t, len(timeline.zoom_regions), 2, "both regions are kept")
+	expect_zoom_regions_valid(t, &timeline, "add inside")
+
+	after, after_ok := timeline_zoom_add(&timeline, Zoom_Region{start = 4.5, end = 6, amount = 2})
+	testing.expect(t, after_ok && after == 2, "a region after the neighbour lands after it")
+	expect_zoom_regions_valid(t, &timeline, "add after")
+}
+
+@(test)
+test_zoom_span_stays_between_neighbours :: proc(t: ^testing.T) {
 	timeline: Timeline
 	defer timeline_clear(&timeline)
 	track := new_media_track(&timeline)
@@ -310,21 +352,50 @@ test_zoom_span_edit_keeps_duplicate_identity :: proc(t: ^testing.T) {
 	_ = track_add_clip(track, source, 0, 10, 1)
 	append(
 		&timeline.zoom_regions,
-		Zoom_Region{start = 1, end = 2, amount = 2},
-		Zoom_Region{start = 1, end = 2, amount = 2},
+		Zoom_Region{start = 1, end = 3, amount = 2},
+		Zoom_Region{start = 5, end = 7, amount = 2},
 	)
 
-	moved, ok := timeline_zoom_set_span(&timeline, 1, 1.5, 2.5)
-	testing.expect(t, ok && moved == 1, "the second duplicate keeps its identity")
-	expect_near(t, timeline.zoom_regions[0].start, 1, "the untouched duplicate stays put")
-	expect_near(t, timeline.zoom_regions[0].end, 2, "the untouched duplicate keeps its span")
-	expect_near(t, timeline.zoom_regions[1].start, 1.5, "the edited duplicate moves")
-	expect_near(t, timeline.zoom_regions[1].end, 2.5, "the edited duplicate keeps its new span")
+	_, dragged := timeline_zoom_set_span(&timeline, 0, 2, 6)
+	testing.expect(t, dragged, "dragging one edge into a neighbour is accepted")
+	expect_near(t, timeline.zoom_regions[0].end, 5, "the end stops at the neighbour")
+	expect_zoom_regions_valid(t, &timeline, "drag into neighbour")
 
-	first, first_ok := timeline_zoom_set_span(&timeline, 0, 0.5, 1.4)
-	testing.expect(t, first_ok && first == 0, "an earlier duplicate stays first")
-	expect_near(t, timeline.zoom_regions[0].start, 0.5, "the earlier duplicate starts first")
-	expect_near(t, timeline.zoom_regions[1].start, 1.5, "the later duplicate follows")
+	moved, inside := timeline_zoom_set_span(&timeline, 0, 5.2, 5.6)
+	testing.expect(t, inside && moved == 0, "a span fully inside a neighbour lands in the free gap")
+	expect_near(
+		t,
+		timeline.zoom_regions[moved].end,
+		5,
+		"the repaired span stops at the neighbour",
+	)
+	expect_zoom_regions_valid(t, &timeline, "span inside neighbour")
+}
+
+@(test)
+test_zoom_invariant_survives_edits :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 30, 1920, 1080, 30, .Present)
+	_ = track_add_clip(track, source, 0, 30, 1)
+
+	seed := u64(7)
+	for step in 0 ..< 60 {
+		seed = seed * 6364136223846793005 + 1442695040888963407
+		start := f64((seed >> 33) % 300) / 10
+		span := 0.2 + f64((seed >> 20) % 20) / 10
+		if step % 3 == 0 || len(timeline.zoom_regions) == 0 {
+			_, _ = timeline_zoom_add(
+				&timeline,
+				Zoom_Region{start = start, end = start + span, amount = 2},
+			)
+		} else {
+			index := int((seed >> 12) % u64(len(timeline.zoom_regions)))
+			_, _ = timeline_zoom_set_span(&timeline, index, start, start + span)
+		}
+		expect_zoom_regions_valid(t, &timeline, "edit sequence")
+	}
 }
 
 @(test)
@@ -688,12 +759,12 @@ test_zoom_region_cap :: proc(t: ^testing.T) {
 
 	timeline: Timeline
 	defer timeline_clear(&timeline)
-	source := timeline_add_source(&timeline, "a.mp4", 20, 1920, 1080, 30, .Present)
+	source := timeline_add_source(&timeline, "a.mp4", 60, 1920, 1080, 30, .Present)
 	track := new_media_track(&timeline)
-	_ = track_add_clip(track, source, 0, 20, 1)
+	_ = track_add_clip(track, source, 0, 60, 1)
 	for index in 0 ..< MAX_ZOOM_REGIONS + 10 {
-		start := f64(index) * 0.05
-		append(&timeline.zoom_regions, Zoom_Region{start = start, end = start + 0.2, amount = 2})
+		start := f64(index) * 0.2
+		append(&timeline.zoom_regions, Zoom_Region{start = start, end = start + 0.1, amount = 2})
 	}
 
 	ok, err := project_save(project, &timeline, "cap")
@@ -1754,6 +1825,68 @@ test_project_load_rejects_an_invalid_zoom_region :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, strings.contains(err, "zoom region 0"), "unexpected error: %s", err)
 	expect_equal(t, len(loaded.zoom_regions), 0, "a rejected project clears the zoom regions")
+}
+
+@(test)
+test_project_load_normalizes_overlapping_zoom :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer {
+		os2.remove_all(dir)
+		delete(dir)
+	}
+	media := test_temp_path(dir, "model-test-overlap-zoom.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-overlap-zoom.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	file := Project_File {
+		version = 3,
+		name    = "overlap-zoom",
+		sources = []Project_Source {
+			{path = media, duration = 10, width = 1920, height = 1080, fps = 30},
+		},
+		tracks = []Project_Track {
+			{
+				kind  = "media",
+				name  = "Video 1",
+				gain  = 1,
+				clips = []Project_Clip {
+					{recordingSegment = 0, timescale = 1, start = 0, end = 8},
+				},
+			},
+		},
+		zoomRegions = []Zoom_Region {
+			{start = 5, end = 6, amount = 2},
+			{start = 1, end = 3, amount = 2},
+			{start = 2, end = 4, amount = 2},
+			{start = 2.5, end = 2.6, amount = 2},
+		},
+	}
+	data, marshal_err := json.marshal(file, json.Marshal_Options{})
+	if !testing.expect(t, marshal_err == nil, "marshal the overlapping project") {
+		return
+	}
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, data), "write the overlapping project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "an overlapping project still loads: %s", err) {
+		return
+	}
+	expect_equal(t, len(loaded.zoom_regions), 3, "the contained region is dropped")
+	expect_near(t, loaded.zoom_regions[0].start, 1, "the earlier region is kept")
+	expect_near(t, loaded.zoom_regions[0].end, 3, "the earlier region keeps its span")
+	expect_near(t, loaded.zoom_regions[1].start, 3, "the later region starts at the earlier end")
+	expect_near(t, loaded.zoom_regions[1].end, 4, "the later region keeps its end")
+	expect_near(t, loaded.zoom_regions[2].start, 5, "a separate region is untouched")
+	expect_zoom_regions_valid(t, &loaded, "load normalization")
 }
 
 @(test)

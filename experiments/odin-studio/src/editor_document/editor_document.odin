@@ -286,7 +286,7 @@ add_zoom :: proc(doc: ^Document, ports: Ports) -> Result {
 	)
 	if !added {
 		drop_undo(doc)
-		return {message = "Zoom regions are full"}
+		return {message = "No room for another zoom region"}
 	}
 	doc.zoom_selected = index
 	res := commit_changed(doc, ports)
