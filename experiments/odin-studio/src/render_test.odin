@@ -1,6 +1,7 @@
 package main
 
 import "bui"
+import "editor_document"
 import "editor_state"
 import "effect"
 import "harness"
@@ -53,8 +54,7 @@ render_two_clips :: proc() {
 render_zoom :: proc() {
 	append(&editor.timeline.zoom_regions, model.Zoom_Region{start = 1.2, end = 2.2, amount = 2})
 	append(&editor.timeline.zoom_regions, model.Zoom_Region{start = 2.4, end = 3.2, amount = 3, instant = true})
-	editor.zoom_selected = 0
-	editor.selected = 1
+	editor_document.select_zoom(&editor.document, 0)
 	editor.playhead = 2.5
 	editor.view_start = 1
 	editor.view_seconds = 2.5

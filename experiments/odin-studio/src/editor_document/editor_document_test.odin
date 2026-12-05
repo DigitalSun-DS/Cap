@@ -151,6 +151,30 @@ test_document_sequence_edit_undo_and_export :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_selection_is_exclusive_between_clip_and_zoom :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	doc.playhead = 1
+	res := add_zoom(&doc, ports)
+	testing.expect(t, res.changed, "adding a zoom region changes the document")
+	testing.expect_value(t, doc.zoom_selected, 0)
+	testing.expect_value(t, doc.selected, NO_SELECTION)
+
+	select_clip(&doc, 0)
+	testing.expect_value(t, doc.selected, 0)
+	testing.expect_value(t, doc.zoom_selected, NO_SELECTION)
+
+	select_zoom(&doc, 0)
+	testing.expect_value(t, doc.zoom_selected, 0)
+	testing.expect_value(t, doc.selected, NO_SELECTION)
+}
+
+@(test)
 test_rejected_split_drops_the_snapshot_and_preserves_redo :: proc(t: ^testing.T) {
 	doc := make_document()
 	defer clear(&doc)
@@ -370,6 +394,7 @@ test_attribute_target_precedence_and_stale_indices :: proc(t: ^testing.T) {
 	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Zoom)
 
 	doc.zoom_selected = 5
+	doc.selected = 0
 	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Effect)
 
 	doc.selected = 99
@@ -534,7 +559,7 @@ test_track_mutations_and_guards :: proc(t: ^testing.T) {
 	testing.expect(t, res.changed, "removing a track changes the document")
 	testing.expect_value(t, res.message, "Track removed")
 	testing.expect_value(t, len(doc.timeline.tracks), 3)
-	testing.expect_value(t, doc.selected, 0)
+	testing.expect_value(t, doc.selected, NO_SELECTION)
 	testing.expect_value(t, doc.active_clip, 0)
 
 	depth := len(doc.undo.items)

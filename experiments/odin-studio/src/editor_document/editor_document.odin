@@ -123,6 +123,16 @@ attribute_target :: proc(doc: ^Document) -> Attribute_Target {
 	return .None
 }
 
+select_clip :: proc(doc: ^Document, clip: int) {
+	doc.selected = clip
+	doc.zoom_selected = NO_SELECTION
+}
+
+select_zoom :: proc(doc: ^Document, index: int) {
+	doc.zoom_selected = index
+	doc.selected = NO_SELECTION
+}
+
 seek :: proc(doc: ^Document, output: f64) -> f64 {
 	doc.playhead = editor_core.clamp_playhead(output, duration(doc))
 	return doc.playhead
@@ -195,7 +205,7 @@ split :: proc(doc: ^Document, ports: Ports) -> Result {
 		drop_undo(doc)
 		return {message = editor_core.split_message(.Outside)}
 	}
-	doc.selected = new_index
+	select_clip(doc, new_index)
 	doc.active_clip = new_index
 	return commit_changed(doc, ports)
 }
@@ -223,7 +233,7 @@ delete_selected :: proc(doc: ^Document, ports: Ports) -> Result {
 		duration(doc),
 	)
 	doc.active_clip = clamped.active_clip
-	doc.selected = clamped.selected
+	select_clip(doc, clamped.selected)
 	doc.playhead = clamped.playhead
 	res := commit_changed(doc, ports)
 	res.message = editor_core.delete_message(.Deleted)
@@ -288,7 +298,7 @@ add_zoom :: proc(doc: ^Document, ports: Ports) -> Result {
 		drop_undo(doc)
 		return {message = "No room for another zoom region"}
 	}
-	doc.zoom_selected = index
+	select_zoom(doc, index)
 	res := commit_changed(doc, ports)
 	res.message = "Zoom region added"
 	return res
@@ -305,7 +315,7 @@ remove_zoom :: proc(doc: ^Document, ports: Ports) -> Result {
 		drop_undo(doc)
 		return {}
 	}
-	doc.zoom_selected = min(index, len(doc.timeline.zoom_regions) - 1)
+	select_zoom(doc, min(index, len(doc.timeline.zoom_regions) - 1))
 	res := commit_changed(doc, ports)
 	res.message = "Zoom region removed"
 	return res
@@ -362,7 +372,7 @@ set_zoom_start :: proc(doc: ^Document, start: f64, ports: Ports) -> Result {
 		attribute_abort(doc)
 		return {}
 	}
-	doc.zoom_selected = moved
+	select_zoom(doc, moved)
 	res := commit_changed(doc, ports)
 	res.message = "Zoom span updated"
 	return res
@@ -382,7 +392,7 @@ set_zoom_end :: proc(doc: ^Document, end: f64, ports: Ports) -> Result {
 		attribute_abort(doc)
 		return {}
 	}
-	doc.zoom_selected = moved
+	select_zoom(doc, moved)
 	res := commit_changed(doc, ports)
 	res.message = "Zoom span updated"
 	return res
@@ -538,7 +548,7 @@ move_clip :: proc(
 	}
 	doc.track = to_track
 	doc.selected_track = to_track
-	doc.selected = to_clip
+	select_clip(doc, to_clip)
 	doc.active_clip = to_clip
 	if clips := doc.timeline.tracks[to_track].clips; to_clip >= 0 && to_clip < len(clips) {
 		doc.active_source = clips[to_clip].source
@@ -661,6 +671,7 @@ format_message :: proc(doc: ^Document, format: string, args: ..any) -> string {
 commit_changed :: proc(doc: ^Document, ports: Ports) -> Result {
 	history.clear_redo(&doc.redo)
 	model.timeline_clamp(&doc.timeline)
+	had_clip := doc.selected != NO_SELECTION
 	commit := editor_core.commit_edit(
 		track(doc),
 		doc.selected,
@@ -668,7 +679,7 @@ commit_changed :: proc(doc: ^Document, ports: Ports) -> Result {
 		doc.playhead,
 		duration(doc),
 	)
-	doc.selected = commit.clamp.selected
+	doc.selected = had_clip ? commit.clamp.selected : NO_SELECTION
 	doc.active_clip = commit.clamp.active_clip
 	doc.playhead = commit.clamp.playhead
 	clamp_zoom(doc)

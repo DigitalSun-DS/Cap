@@ -48,7 +48,7 @@ editor_begin_zoom :: proc(index, edge: int, time: f64) {
 	if editor.transport.playing {
 		editor_pause()
 	}
-	editor.zoom_selected = index
+	editor_document.select_zoom(&editor.document, index)
 	editor.zoom_drag = editor_state.zoom_begin(
 		index,
 		edge,
@@ -88,7 +88,7 @@ editor_drag_zoom :: proc(x: f32) {
 	editor.zoom_drag.index = moved
 	editor.zoom_drag.start = region.start
 	editor.zoom_drag.end = region.end
-	editor.zoom_selected = moved
+	editor_document.select_zoom(&editor.document, moved)
 	editor_zoom_changed()
 	editor_update_labels()
 }
@@ -105,7 +105,7 @@ editor_end_zoom :: proc() {
 		set_status("Zoom region %.1f–%.1f s", result.start, result.end)
 	case .Click:
 		editor_document.drop_undo(&editor.document)
-		editor.zoom_selected = result.index
+		editor_document.select_zoom(&editor.document, result.index)
 		editor_refresh_attributes()
 	case .None:
 	}

@@ -42,7 +42,7 @@ editor_cancel_drag :: proc() {
 				editor.zoom_drag.origin_start,
 				editor.zoom_drag.origin_end,
 			); reverted {
-				editor.zoom_selected = moved
+				editor_document.select_zoom(&editor.document, moved)
 				editor_zoom_changed()
 			}
 		}
@@ -97,7 +97,7 @@ editor_select_track :: proc(index: int) {
 		editor_pause()
 	}
 	editor.track = select.track
-	editor.selected = select.selected
+	editor_document.select_clip(&editor.document, select.selected)
 	editor.active_clip = select.active_clip
 	editor.playhead = select.playhead
 	clips := editor_track_clips()
@@ -245,7 +245,7 @@ editor_begin_move :: proc(action: editor_state.Action) {
 	}
 	editor_select_track(action.track)
 	editor.selected_track = action.track
-	editor.selected = action.index
+	editor_document.select_clip(&editor.document, action.index)
 	editor.move = editor_state.move_begin(action.track, action.index, f64(action.x), action.time)
 	editor.drag_mode = .Move
 	editor_invalidate_timeline()

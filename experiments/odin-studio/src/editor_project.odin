@@ -41,7 +41,7 @@ editor_load_recording :: proc(path: string, name: string = "") {
 		editor.track = load.track
 		editor.selected_track = load.track
 		_ = model.track_add_clip(editor_track(), source_index, 0, load.clip_duration, 1)
-		editor.selected = load.selected
+		editor_document.select_clip(&editor.document, load.selected)
 		editor.active_clip = load.active_clip
 		editor.active_source = load.active_source
 		editor.playhead = load.playhead

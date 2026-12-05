@@ -177,7 +177,9 @@ Consequences:
   darkened the timeline canvas, gave clips and zoom regions opaque dark fills
   with 1px borders, a brighter (not thicker) focus border, moved the playhead to
   the warm accent with a round handle, and clamped clips to the lane viewport so
-  a scrolled view cannot draw over the track headers.
+  a scrolled view cannot draw over the track headers. Clip and zoom-region
+  selection is exclusive through `editor_document.select_clip`/`select_zoom`, so
+  only one timeline item carries the focus border.
 
 ### Performance
 

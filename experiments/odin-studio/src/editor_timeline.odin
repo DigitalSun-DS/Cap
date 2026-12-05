@@ -314,7 +314,7 @@ editor_begin_trim :: proc(index: int, begin: bool, x: f32) {
 	}
 	width := timeline_node_width()
 	editor.trim = editor_state.trim_begin(index, begin, timeline_time_at(x, width), editor_track_clips()[index])
-	editor.selected = index
+	editor_document.select_clip(&editor.document, index)
 	editor_push_undo()
 	editor.last_thumb = -1
 	editor.scrub_release = false
@@ -574,14 +574,14 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		if action.track != editor.track {
 			editor_select_track(action.track)
 		}
-		editor.selected = action.index
+		editor_document.select_clip(&editor.document, action.index)
 		editor_begin_trim(action.index, action.edge == -1, action.x)
 	case .Begin_Scrub:
 		editor_cancel_drag()
 		if action.track >= 0 && action.track != editor.track {
 			editor_select_track(action.track)
 		}
-		editor.selected = action.index
+		editor_document.select_clip(&editor.document, action.index)
 		editor.drag_mode = .Scrub
 		editor_begin_scrub(action.x)
 	case .Scrub_To:
