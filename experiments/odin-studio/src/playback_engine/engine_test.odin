@@ -382,6 +382,37 @@ test_held_frame_step_presents_the_prefetched_frames :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_paused_worker_refills_the_prefetch :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 30 {
+		append(&active.frames, frame(f64(index) / 30))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	testing.expect(t, pump_waiting_locked(&engine), "an engine without an open reader parks")
+
+	play(&engine, "a.mp4", 0, 1, 320)
+	_ = pump(&engine, false)
+	_ = select(&engine, 0)
+	show(&engine, "a.mp4", 0, 320)
+	for engine.queue.len < SLOTS - 1 {
+		_ = pump(&engine, false)
+	}
+	testing.expect(t, pump_waiting_locked(&engine), "a full prefetch parks the worker")
+
+	show(&engine, "a.mp4", 1.0 / 30, 320)
+	testing.expect(t, !pump_waiting_locked(&engine), "a paused player with prefetch space keeps decoding")
+
+	show(&engine, "a.mp4", 5.0, 320)
+	testing.expect(t, engine.request_seek, "a target past the prefetch requests a seek")
+	testing.expect(t, !pump_waiting_locked(&engine), "a pending seek wakes the worker")
+}
+
+@(test)
 test_stage_switches_without_an_open :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()

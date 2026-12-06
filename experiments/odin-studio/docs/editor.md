@@ -236,7 +236,9 @@ calls.
    the prefetched frame covering its target and keeps the frames after it, so
    holding an arrow key walks the decode ahead of the playhead instead of
    seeking to a keyframe once per repeat. A paused update whose presented frame
-   already covers the clock keeps that prefetch instead of draining it.
+   already covers the clock keeps that prefetch instead of draining it, and the
+   decode worker refills the prefetch while paused instead of parking once a
+   frame is presented.
 5. The node draws through BUI's GPU raster and requests display-paced frames.
    The draw is offset by the node origin, so the frame is centered in the
    preview instead of landing at the raster's top-left. If the audio track is

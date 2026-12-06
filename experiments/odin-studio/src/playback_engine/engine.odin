@@ -380,6 +380,7 @@ request_seek_locked :: proc(engine: ^Engine, target: f64) {
 	engine.seek_pending = true
 	engine.source_eof = false
 	engine.presented_stale = true
+	engine.stat_seeks += 1
 	clear_locked(engine)
 }
 
@@ -696,7 +697,6 @@ follow_locked :: proc(engine: ^Engine, path: string, target: f64, speed: f64) {
 			model.playback_is_rewind(target, engine.presented_pts, engine.config)
 		if late || rewind {
 			request_seek_locked(engine, target)
-			engine.stat_seeks += 1
 			sync.cond_broadcast(&engine.cond)
 		}
 	}
@@ -871,12 +871,21 @@ switch_to :: proc(engine: ^Engine, path: string, source_time: f64, speed: f64, o
 // ---------------------------------------------------------------------------
 // Worker pump
 
+// The worker parks only when there is nothing left to read: no pending
+// request, a finished source, a full prefetch, or no open reader. A paused
+// player still refills its prefetch, so a held frame step never falls back to
+// a seek once the queue drains.
+pump_waiting_locked :: proc(engine: ^Engine) -> bool {
+	if engine.request_open || engine.request_seek || engine.request_switch {
+		return false
+	}
+	return engine.source_eof || engine.queue.len >= SLOTS - 1 || !engine.source_open
+}
+
 pump :: proc(engine: ^Engine, blocking: bool) -> Pump_Result {
 	sync.lock(&engine.mutex)
 
-	for blocking && !bool(sync.atomic_load(&engine.stop)) &&
-	   !engine.request_open && !engine.request_seek && !engine.request_switch &&
-	   (engine.source_eof || engine.queue.len >= SLOTS - 1 || (!engine.playing && !engine.seek_pending)) {
+	for blocking && !bool(sync.atomic_load(&engine.stop)) && pump_waiting_locked(engine) {
 		sync.cond_wait(&engine.cond, &engine.mutex)
 	}
 	if bool(sync.atomic_load(&engine.stop)) {

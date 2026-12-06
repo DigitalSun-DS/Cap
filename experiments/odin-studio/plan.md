@@ -1572,6 +1572,28 @@ playable file, and the record row has a committed gate.
   measures playback, and this change only touches the paused path. Handoff:
   `affected.ps1` ran before the first edit; orientation, edits and validation
   ran in the root.
+- Done (2026-12-06): the held-arrow fix above left the decode worker parked.
+  After a step presented a prefetched frame, the worker slept on `!playing &&
+  !seek_pending`, the four-frame prefetch drained, and the next repeat seeked to
+  a keyframe, cleared the queue and invalidated the in-flight decode; under a
+  held key the repeats starved the decoder. The worker now parks only for a
+  pending request, a full prefetch, a finished source or no open reader
+  (`pump_waiting_locked`), so a paused player keeps refilling. `player-seek`
+  now holds the step action every 33 ms over the real decoder
+  (`probe_held_steps`): with the old wait condition 30 forward repeats gave 8
+  late frames and 12 seeks on the 1080p60 fixture (a six-repeat stall with
+  drops=2) and 8 seeks on the 320x180 fixture; with the fix late=0 seeks=0 on
+  both (three runs on tiny). `test_paused_worker_refills_the_prefetch` fails on
+  the old wait condition. `request_seek_locked` now counts its seek in
+  `stat_seeks` (the follow path no longer double counts), which is what lets
+  the row gate the seek storm. A backward hold still seeks per repeat
+  (late=20, seeks=20 in the bench) and is measured, not gated. Validation:
+  tier 0 (921 tests, both vet lanes); `player-engine`, `player`, `player-cut`,
+  `player-multi`, `player-zoom` and `player-seek` PASS; bench PASS for
+  `player`, `player-cut` and `player-seek` (player drop_pct=0,
+  fps_ratio=98.9). Handoff: orientation ran in two odin-explore sessions;
+  `affected.ps1` ran before the first edit; edits and validation ran in the
+  root.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

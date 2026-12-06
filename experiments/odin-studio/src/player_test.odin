@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:time"
 
 import "bui"
+import "editor_state"
 import "harness"
 import "proc_metrics"
 import "scene"
@@ -103,12 +104,80 @@ run_player_seek_test :: proc(
 		}
 	}
 	if ok {
+		late, seeks := probe_held_steps(30, 1, 0.5, "forward")
+		if late > 0 || seeks > 0 {
+			_ = harness.test_fail("held forward step late=%d seeks=%d", late, seeks)
+			ok = false
+		}
+		_, _ = probe_held_steps(20, -1, 1.2, "backward")
+	}
+	if ok {
 		fmt.println("player-seek-test ok")
 	} else {
 		_ = harness.test_fail("did not settle on the requested frame")
 	}
 	harness.test_end()
 	bui.BK_window_quit()
+}
+
+// A held arrow key is one step every ~33 ms while the UI keeps ticking. A
+// repeat is late when the frame covering its target is not on screen by the
+// next repeat; a seek in flight stalls presentation for several repeats.
+probe_held_steps :: proc(
+	steps: int,
+	direction: int,
+	start: f64,
+	label: string,
+) -> (late: int, seeks: u64) {
+	REPEAT_MS :: 33
+	UI_TICK_MS :: 8
+	WARMUP :: 10
+	editor_pause()
+	editor_show_time(start, true)
+	settle := time.now()
+	for time.since(settle) < 2 * time.Second {
+		player_update()
+		if player_has_frame() && !player_seek_pending() {
+			break
+		}
+		time.sleep(UI_TICK_MS * time.Millisecond)
+	}
+	fps := max(editor_frame_rate(), 1)
+	frame_dur := 1 / fps
+	ticks := max(REPEAT_MS / UI_TICK_MS, 1)
+	for step in 1 ..= WARMUP + steps {
+		kind := direction > 0 ? editor_state.Action_Kind.Step_Forward : .Step_Backward
+		_ = editor_execute_action({kind = kind, frames = direction, handled = true}, nil)
+		target := editor.playhead
+		for _ in 0 ..< ticks {
+			player_update()
+			time.sleep(UI_TICK_MS * time.Millisecond)
+		}
+		if step == WARMUP {
+			player_stats_reset()
+		} else if step > WARMUP {
+			presented := player_presented_time()
+			if target < presented - 1e-6 || target >= presented + frame_dur - 1e-6 {
+				late += 1
+			}
+		}
+	}
+	stats := player_stats()
+	seeks = stats.seeks
+	harness.test_metric(fmt.tprintf("step_%s_late", label), f64(late))
+	harness.test_metric(fmt.tprintf("step_%s_drops", label), f64(stats.drops))
+	harness.test_metric(fmt.tprintf("step_%s_seeks", label), f64(stats.seeks))
+	fmt.printf(
+		"player-seek-test held %s steps=%d late=%d drops=%d seeks=%d presented=%.3f playhead=%.3f\n",
+		label,
+		steps,
+		late,
+		stats.drops,
+		stats.seeks,
+		player_presented_time(),
+		editor.playhead,
+	)
+	return
 }
 
 player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {
