@@ -15,6 +15,7 @@ import "../scene"
 
 Options :: struct {
 	width:          u32,
+	height:         u32,
 	fps_n:          u32,
 	fps_d:          u32,
 	bitrate:        u32,
@@ -121,6 +122,7 @@ run :: proc(
 		options.width,
 		options.fps_n,
 		options.fps_d,
+		options.height,
 	)
 	if !output_ok {
 		return {}, false, output_err

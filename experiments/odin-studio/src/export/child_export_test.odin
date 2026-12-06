@@ -40,6 +40,66 @@ test_child_frame_argv_carries_the_work_time :: proc(t: ^testing.T) {
 	testing.expect_value(t, argv[5], CHILD_PIPE_FLAG)
 }
 
+@(test)
+test_child_export_argv_carries_output_options :: proc(t: ^testing.T) {
+	argv := child_export_argv(
+		"cap-studio.exe",
+		"out.mp4.partial.capodin.json",
+		"out.mp4",
+		Child_Options{width = 1920, height = 1080, fps_n = 60, fps_d = 1, bits_per_pixel = 0.12},
+	)
+	testing.expect_value(t, len(argv), 13)
+	testing.expect_value(t, argv[4], WIDTH_FLAG)
+	testing.expect_value(t, argv[5], "1920")
+	testing.expect_value(t, argv[6], HEIGHT_FLAG)
+	testing.expect_value(t, argv[7], "1080")
+	testing.expect_value(t, argv[8], FPS_FLAG)
+	testing.expect_value(t, argv[9], "60")
+	testing.expect_value(t, argv[10], BPP_FLAG)
+	value, ok := strconv.parse_f64(argv[11])
+	testing.expect(t, ok, "the bpp flag value parses")
+	testing.expect(t, abs(value - 0.12) < 1e-9, "the bpp value round-trips")
+	testing.expect_value(t, argv[12], CHILD_PIPE_FLAG)
+}
+
+@(test)
+test_child_export_argv_omits_zero_options :: proc(t: ^testing.T) {
+	argv := child_export_argv(
+		"cap-studio.exe",
+		"p.json",
+		"out.mp4",
+		Child_Options{height = 720},
+	)
+	testing.expect_value(t, len(argv), 7)
+	testing.expect_value(t, argv[4], HEIGHT_FLAG)
+	testing.expect_value(t, argv[5], "720")
+	testing.expect_value(t, argv[6], CHILD_PIPE_FLAG)
+	for arg in argv {
+		testing.expect(t, arg != WIDTH_FLAG && arg != FPS_FLAG && arg != FPS_D_FLAG && arg != BPP_FLAG)
+	}
+}
+
+@(test)
+test_child_export_argv_carries_the_frame_rate_denominator :: proc(t: ^testing.T) {
+	argv := child_export_argv(
+		"cap-studio.exe",
+		"p.json",
+		"out.mp4",
+		Child_Options{fps_n = 30000, fps_d = 1001},
+	)
+	testing.expect_value(t, len(argv), 9)
+	testing.expect_value(t, argv[4], FPS_FLAG)
+	testing.expect_value(t, argv[5], "30000")
+	testing.expect_value(t, argv[6], FPS_D_FLAG)
+	testing.expect_value(t, argv[7], "1001")
+	testing.expect_value(t, argv[8], CHILD_PIPE_FLAG)
+
+	integer := child_export_argv("cap-studio.exe", "p.json", "out.mp4", Child_Options{fps_n = 60, fps_d = 1})
+	for arg in integer {
+		testing.expect(t, arg != FPS_D_FLAG, "an integer rate omits the denominator flag")
+	}
+}
+
 // Both UI-spawned child kinds carry the pipe flag; a direct invocation omits it
 // and therefore starts no cancel watcher.
 @(test)

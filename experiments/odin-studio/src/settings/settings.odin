@@ -13,13 +13,19 @@ SUITE_PATH :: "src/settings"
 
 DEFAULT_PREVIEW_GPU :: "auto"
 DEFAULT_PREVIEW_QUALITY :: "full"
+DEFAULT_EXPORT_RESOLUTION :: "source"
+DEFAULT_EXPORT_FPS :: "source"
+DEFAULT_EXPORT_QUALITY :: "social"
 
 App_Settings :: struct {
-	output_device:   string `json:"outputDevice"`,
-	mic_device:      string `json:"micDevice"`,
-	system_device:   string `json:"systemDevice"`,
-	preview_gpu:     string `json:"previewGpu"`,
-	preview_quality: string `json:"previewQuality"`,
+	output_device:     string `json:"outputDevice"`,
+	mic_device:        string `json:"micDevice"`,
+	system_device:     string `json:"systemDevice"`,
+	preview_gpu:       string `json:"previewGpu"`,
+	preview_quality:   string `json:"previewQuality"`,
+	export_resolution: string `json:"exportResolution"`,
+	export_fps:        string `json:"exportFps"`,
+	export_quality:    string `json:"exportQuality"`,
 }
 
 app_settings: App_Settings
@@ -74,6 +80,15 @@ settings_destroy :: proc() {
 	if app_settings.preview_quality != "" {
 		delete(app_settings.preview_quality)
 	}
+	if app_settings.export_resolution != "" {
+		delete(app_settings.export_resolution)
+	}
+	if app_settings.export_fps != "" {
+		delete(app_settings.export_fps)
+	}
+	if app_settings.export_quality != "" {
+		delete(app_settings.export_quality)
+	}
 	app_settings = {}
 }
 
@@ -83,6 +98,15 @@ settings_load :: proc() {
 	}
 	if app_settings.preview_quality == "" {
 		settings_replace(&app_settings.preview_quality, DEFAULT_PREVIEW_QUALITY)
+	}
+	if app_settings.export_resolution == "" {
+		settings_replace(&app_settings.export_resolution, DEFAULT_EXPORT_RESOLUTION)
+	}
+	if app_settings.export_fps == "" {
+		settings_replace(&app_settings.export_fps, DEFAULT_EXPORT_FPS)
+	}
+	if app_settings.export_quality == "" {
+		settings_replace(&app_settings.export_quality, DEFAULT_EXPORT_QUALITY)
 	}
 	path := settings_path()
 	defer delete(path)
@@ -109,6 +133,21 @@ settings_load :: proc() {
 		settings_replace(&app_settings.preview_quality, DEFAULT_PREVIEW_QUALITY)
 	} else {
 		settings_replace(&app_settings.preview_quality, loaded.preview_quality)
+	}
+	if loaded.export_resolution == "" {
+		settings_replace(&app_settings.export_resolution, DEFAULT_EXPORT_RESOLUTION)
+	} else {
+		settings_replace(&app_settings.export_resolution, loaded.export_resolution)
+	}
+	if loaded.export_fps == "" {
+		settings_replace(&app_settings.export_fps, DEFAULT_EXPORT_FPS)
+	} else {
+		settings_replace(&app_settings.export_fps, loaded.export_fps)
+	}
+	if loaded.export_quality == "" {
+		settings_replace(&app_settings.export_quality, DEFAULT_EXPORT_QUALITY)
+	} else {
+		settings_replace(&app_settings.export_quality, loaded.export_quality)
 	}
 }
 
@@ -158,5 +197,20 @@ settings_set_preview_gpu :: proc(value: string) -> bool {
 
 settings_set_preview_quality :: proc(value: string) -> bool {
 	settings_replace(&app_settings.preview_quality, value)
+	return settings_save()
+}
+
+settings_set_export_resolution :: proc(value: string) -> bool {
+	settings_replace(&app_settings.export_resolution, value)
+	return settings_save()
+}
+
+settings_set_export_fps :: proc(value: string) -> bool {
+	settings_replace(&app_settings.export_fps, value)
+	return settings_save()
+}
+
+settings_set_export_quality :: proc(value: string) -> bool {
+	settings_replace(&app_settings.export_quality, value)
 	return settings_save()
 }

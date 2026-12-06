@@ -1633,6 +1633,35 @@ playable file, and the record row has a committed gate.
   rows were rerun with a local, reverted override of `Test-DesktopLocked`,
   which reports a resident `LockApp` as locked while the input desktop is
   `Default`.
+- Done (2026-12-06): the preview GPU picker moved from the capture sidebar into
+  the preview title row beside Preview quality, and an Export panel sits below
+  Capture with Resolution (Source/720p/1080p/4K), Frame rate
+  (Source/15/30/60) and Quality (Potato/Web/Social/Maximum) selectors. The GPU
+  list is "Auto" plus the enumerated hardware adapter names; a selection is
+  persisted by name while legacy `auto`/`integrated`/`discrete` values still
+  resolve, and an explicit request that no longer matches an adapter fails
+  startup with the available names instead of silently using another GPU. The
+  adapter list is owned for the process lifetime and released before MF
+  shutdown. Export options persist in settings, resolve on the UI thread when a
+  job starts (`export.child_options_from_settings`) and reach the child as
+  `--export-height/--export-fps/--export-fps-d/--export-bpp`; an explicit bpp
+  wins over the quality preset, and the child derives the output width from the
+  program aspect (`export.output_size_for_height`). Validation: tier 0 (945
+  tests, both vet lanes); package tests render 53, export 60, cli 16, settings
+  1; the ten affected app rows PASS (`export-gpu` frames=60, rmse=0.049,
+  audio_db=-24.12; `export-parity` parity_rmse=0.049, zoom_parity_rmse=0.04;
+  `export-zoom` rmse=0.043; `export-ui` export_bytes=130447; `lifecycle`
+  cycles=4, live_leaks=0; `render` deltas 0 after the deliberate golden
+  update). The review found no Critical/High issues; its four Medium findings
+  (explicit-adapter contract, decision logic out of `export_job`, ui-row
+  coverage, fps rational) were fixed. Follow-ups: duplicate adapter names
+  resolve to the first; no end-to-end row for a non-source export height; the
+  quality bpp values are estimates until measured on real content; the panel
+  does not apply to the Render frame still. Handoff: orientation ran in an
+  odin-explore session, edits in three odin-implementer slices plus two
+  review-fix rounds, verification in odin-verify and review in odin-reviewer;
+  `affected.ps1` ran after the change set was complete, before final
+  validation.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

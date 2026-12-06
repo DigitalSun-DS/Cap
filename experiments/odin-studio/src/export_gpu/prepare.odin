@@ -81,6 +81,7 @@ prepare_output :: proc(
 	readers: []Reader_Slot,
 	width_override: u32,
 	fps_n_in, fps_d_in: u32,
+	height_override: u32 = 0,
 ) -> (info: Output_Info, ok: bool, err: string) {
 	program_info, reader_ok, reader_err := ensure_reader(readers, resolved, program_source_index)
 	if !reader_ok {
@@ -88,7 +89,14 @@ prepare_output :: proc(
 	}
 	width := int(width_override)
 	height := 0
-	if width == 0 {
+	// Height wins over width: the panel picks a height and the width follows the program aspect.
+	if height_override > 0 {
+		width, height = export.output_size_for_height(
+			int(program_info.Out_W),
+			int(program_info.Out_H),
+			int(height_override),
+		)
+	} else if width == 0 {
 		width, height = export.output_size(int(program_info.Out_W), int(program_info.Out_H))
 	} else {
 		width = even_round(width)

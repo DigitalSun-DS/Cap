@@ -13,6 +13,11 @@ import "../model"
 CHILD_FLAG :: "--export-gpu-child"
 FRAME_FLAG :: "--render-frame"
 CHILD_PIPE_FLAG :: "--child-pipe"
+WIDTH_FLAG :: "--export-width"
+HEIGHT_FLAG :: "--export-height"
+FPS_FLAG :: "--export-fps"
+FPS_D_FLAG :: "--export-fps-d"
+BPP_FLAG :: "--export-bpp"
 CHILD_PROGRESS_PREFIX :: "progress "
 CHILD_ERROR_PREFIX :: "error "
 CHILD_EXIT_FAILED :: 1
@@ -30,7 +35,22 @@ Child_Line :: enum {
 	Error,
 }
 
-child_argv :: proc(exe, project_path, output: string, kind: Child_Output, seconds: f64) -> []string {
+// Output overrides for the export child. Zero fields are omitted from argv so
+// the child keeps the program source's size, rate and the default bitrate.
+Child_Options :: struct {
+	width:          u32,
+	height:         u32,
+	fps_n:          u32,
+	fps_d:          u32,
+	bits_per_pixel: f64,
+}
+
+child_argv :: proc(
+	exe, project_path, output: string,
+	kind: Child_Output,
+	seconds: f64,
+	options := Child_Options{},
+) -> []string {
 	if kind == .Frame {
 		argv := make([]string, 6, context.temp_allocator)
 		argv[0] = exe
@@ -43,17 +63,29 @@ child_argv :: proc(exe, project_path, output: string, kind: Child_Output, second
 		argv[5] = CHILD_PIPE_FLAG
 		return argv
 	}
-	argv := make([]string, 5, context.temp_allocator)
-	argv[0] = exe
-	argv[1] = CHILD_FLAG
-	argv[2] = project_path
-	argv[3] = output
-	argv[4] = CHILD_PIPE_FLAG
-	return argv
+	argv := make([dynamic]string, 0, 12, context.temp_allocator)
+	append(&argv, exe, CHILD_FLAG, project_path, output)
+	if options.width > 0 {
+		append(&argv, WIDTH_FLAG, fmt.tprintf("%d", options.width))
+	}
+	if options.height > 0 {
+		append(&argv, HEIGHT_FLAG, fmt.tprintf("%d", options.height))
+	}
+	if options.fps_n > 0 {
+		append(&argv, FPS_FLAG, fmt.tprintf("%d", options.fps_n))
+	}
+	if options.fps_d > 1 {
+		append(&argv, FPS_D_FLAG, fmt.tprintf("%d", options.fps_d))
+	}
+	if options.bits_per_pixel > 0 {
+		append(&argv, BPP_FLAG, fmt.tprintf("%.9f", options.bits_per_pixel))
+	}
+	append(&argv, CHILD_PIPE_FLAG)
+	return argv[:]
 }
 
-child_export_argv :: proc(exe, project_path, output: string) -> []string {
-	return child_argv(exe, project_path, output, .Video, 0)
+child_export_argv :: proc(exe, project_path, output: string, options := Child_Options{}) -> []string {
+	return child_argv(exe, project_path, output, .Video, 0, options)
 }
 
 child_frame_argv :: proc(exe, project_path, output: string, seconds: f64) -> []string {
@@ -111,6 +143,7 @@ child_run :: proc(
 	kind: Child_Output,
 	seconds: f64,
 	control: ^Render_Control,
+	options := Child_Options{},
 ) -> (
 	ok: bool,
 	err: string,
@@ -134,7 +167,7 @@ child_run :: proc(
 		return false, fmt.aprintf("%s", save_err)
 	}
 
-	argv := kind == .Frame ? child_frame_argv(exe, project_path, output, seconds) : child_export_argv(exe, project_path, output)
+	argv := kind == .Frame ? child_frame_argv(exe, project_path, output, seconds) : child_export_argv(exe, project_path, output, options)
 	process, stdin, started, start_err := child.spawn_stdin_stdout(argv, true)
 	if !started {
 		return false, start_err
@@ -153,11 +186,12 @@ child_export_run :: proc(
 	timeline: ^model.Timeline,
 	output: string,
 	control: ^Render_Control,
+	options := Child_Options{},
 ) -> (
 	ok: bool,
 	err: string,
 ) {
-	return child_run(exe, timeline, output, .Video, 0, control)
+	return child_run(exe, timeline, output, .Video, 0, control, options)
 }
 
 child_frame_run :: proc(

@@ -73,3 +73,21 @@ output_size :: proc(source_width, source_height: int) -> (width, height: int) {
 	height = int(f64(width) * f64(source_height) / f64(source_width) + 0.5) & ~int(1)
 	return width, max(height, 2)
 }
+
+// The export panel picks a height target; the encoder needs an even width that
+// keeps the program source aspect.
+output_size_for_height :: proc(
+	source_width, source_height, target_height: int,
+) -> (
+	width, height: int,
+) {
+	if source_width <= 0 || source_height <= 0 {
+		return 0, 0
+	}
+	if target_height <= 0 {
+		return output_size(source_width, source_height)
+	}
+	height = max((target_height + 1) & ~int(1), 2)
+	width = max(int(f64(height) * f64(source_width) / f64(source_height) + 0.5) & ~int(1), 2)
+	return width, height
+}

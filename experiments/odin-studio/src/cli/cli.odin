@@ -8,6 +8,10 @@ import "../testargs"
 
 SUITE_PATH :: "src/cli"
 
+// D3D11's maximum 2D texture dimension; a larger override is a hostile value,
+// not a request.
+MAX_EXPORT_DIMENSION :: u32(16384)
+
 Command :: enum u8 {
 	Ui,
 	List_Tests,
@@ -101,12 +105,32 @@ parse :: proc(argv: []string) -> Result {
 				index += 1
 				result.args.suite_build = argv[index]
 			}
-		case "--export-bpp":
+		case export.BPP_FLAG:
 			if index + 1 < len(argv) {
 				index += 1
 				if value, ok := strconv.parse_f64(argv[index]); ok && value > 0 {
 					result.args.export_bpp = value
 				}
+			}
+		case export.WIDTH_FLAG:
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.export_width = min(u32_value(argv[index]), MAX_EXPORT_DIMENSION)
+			}
+		case export.HEIGHT_FLAG:
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.export_height = min(u32_value(argv[index]), MAX_EXPORT_DIMENSION)
+			}
+		case export.FPS_FLAG:
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.export_fps = u32_value(argv[index])
+			}
+		case export.FPS_D_FLAG:
+			if index + 1 < len(argv) {
+				index += 1
+				result.args.export_fps_d = u32_value(argv[index])
 			}
 		case "--keep-project":
 			result.args.keep_project = true
@@ -250,6 +274,9 @@ parse :: proc(argv: []string) -> Result {
 		}
 	}
 
+	if result.args.export_fps > 0 && result.args.export_fps_d == 0 {
+		result.args.export_fps_d = 1
+	}
 	return result
 }
 
@@ -259,4 +286,12 @@ int_value :: proc(text: string, fallback: int) -> int {
 		return fallback
 	}
 	return int(value)
+}
+
+u32_value :: proc(text: string) -> u32 {
+	value, ok := strconv.parse_u64(text)
+	if !ok {
+		return 0
+	}
+	return value > u64(0xFFFF_FFFF) ? 0xFFFF_FFFF : u32(value)
 }

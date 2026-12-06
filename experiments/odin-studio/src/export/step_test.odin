@@ -82,3 +82,60 @@ test_output_size_rounds_even_and_keeps_the_aspect :: proc(t: ^testing.T) {
 	testing.expect_value(t, width, 0)
 	testing.expect_value(t, height, 0)
 }
+
+@(test)
+test_output_size_for_height_keeps_the_source_aspect :: proc(t: ^testing.T) {
+	width, height := output_size_for_height(1920, 1080, 720)
+	testing.expect_value(t, width, 1280)
+	testing.expect_value(t, height, 720)
+
+	width, height = output_size_for_height(1920, 1080, 1080)
+	testing.expect_value(t, width, 1920)
+	testing.expect_value(t, height, 1080)
+
+	width, height = output_size_for_height(1920, 1080, 2160)
+	testing.expect_value(t, width, 3840)
+	testing.expect_value(t, height, 2160)
+
+	width, height = output_size_for_height(320, 180, 180)
+	testing.expect_value(t, width, 320)
+	testing.expect_value(t, height, 180)
+
+	width, height = output_size_for_height(1919, 1079, 1080)
+	testing.expect_value(t, width, 1920)
+	testing.expect_value(t, height, 1080)
+}
+
+@(test)
+test_output_size_for_height_rounds_even_and_clamps :: proc(t: ^testing.T) {
+	width, height := output_size_for_height(1080, 1920, 720)
+	testing.expect_value(t, width, 404)
+	testing.expect_value(t, height, 720)
+
+	width, height = output_size_for_height(1920, 1080, 721)
+	testing.expect_value(t, width, 1284)
+	testing.expect_value(t, height, 722)
+
+	width, height = output_size_for_height(1920, 1080, 1)
+	testing.expect_value(t, width, 4)
+	testing.expect_value(t, height, 2)
+}
+
+@(test)
+test_output_size_for_height_falls_back_to_source :: proc(t: ^testing.T) {
+	width, height := output_size_for_height(1920, 1080, 0)
+	testing.expect_value(t, width, 1920)
+	testing.expect_value(t, height, 1080)
+
+	width, height = output_size_for_height(1920, 1080, -5)
+	testing.expect_value(t, width, 1920)
+	testing.expect_value(t, height, 1080)
+
+	width, height = output_size_for_height(0, 180, 720)
+	testing.expect_value(t, width, 0)
+	testing.expect_value(t, height, 0)
+
+	width, height = output_size_for_height(320, 0, 720)
+	testing.expect_value(t, width, 0)
+	testing.expect_value(t, height, 0)
+}

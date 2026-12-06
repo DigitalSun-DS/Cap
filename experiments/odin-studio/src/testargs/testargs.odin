@@ -37,6 +37,10 @@ Args :: struct {
 	suite_build:          string,
 	suite_json:           bool,
 	export_bpp:           f64,
+	export_width:         u32,
+	export_height:        u32,
+	export_fps:           u32,
+	export_fps_d:         u32,
 }
 
 defaults :: proc() -> Args {

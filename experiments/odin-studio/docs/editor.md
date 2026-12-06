@@ -512,12 +512,17 @@ and never emits `amix`.
   SinkWriter writes `<output>.partial.mp4` and renames it into place on success,
   so a cancelled or failed export leaves neither the destination nor the staging
   file.
-- `CAP_EXPORT_BPP` switches the encoder to a bits-per-pixel target, matching
-  Rust's Social/Web presets.
-- The UI snapshots the timeline and runs the job on a worker thread. The
-  worker saves the snapshot to `<output>.partial.capodin.json` and spawns this
-  executable with `--export-gpu-child` (MP4) or `--render-frame` (PNG still);
-  the child prints `progress <0..1>` lines and removes its staging on cancel or
+- The Export panel's Quality preset sets the bits-per-pixel target (Potato
+  0.04, Web 0.08, Social 0.12, Maximum 0.24); `CAP_EXPORT_BPP` overrides it.
+- The UI snapshots the timeline and runs the job on a worker thread. When the
+  job begins, the UI thread resolves the Export panel's resolution, frame rate
+  and quality (or the explicit bits per pixel) into `--export-height`,
+  `--export-fps`, `--export-fps-d` and `--export-bpp` child flags, saves the
+  snapshot to `<output>.partial.capodin.json` and spawns this executable with
+  `--export-gpu-child` (MP4) or `--render-frame` (PNG still); the child derives
+  the width from the program source aspect. The Export panel applies to the
+  video export only; the Render frame still uses the program source size. The
+  child prints `progress <0..1>` lines and removes its staging on cancel or
   failure. The still writes `<output>.partial.png` and renames it into place.
 - The worker parses those lines into the mutex-protected control, so the timer
   shows `Exporting… N%` (or `Rendering frame…`) and the UI thread never blocks on

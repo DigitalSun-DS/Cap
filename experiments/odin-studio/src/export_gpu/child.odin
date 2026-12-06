@@ -18,6 +18,10 @@ run_project :: proc(
 	project_path, output: string,
 	bits_per_pixel := 0.0,
 	parent_pipe := false,
+	width := u32(0),
+	height := u32(0),
+	fps_n := u32(0),
+	fps_d := u32(0),
 ) -> (code: int, err: string) {
 	timeline, _, loaded, load_err := model.project_load(project_path)
 	if !loaded {
@@ -29,7 +33,14 @@ run_project :: proc(
 	child_control.on_progress = report_progress
 	start_cancel_watcher(parent_pipe)
 
-	_, ok, run_err := run(&timeline, output, &child_control, {preference = .Discrete, bits_per_pixel = bits_per_pixel})
+	_, ok, run_err := run(&timeline, output, &child_control, {
+		preference     = .Discrete,
+		width          = width,
+		height         = height,
+		fps_n          = fps_n,
+		fps_d          = fps_d,
+		bits_per_pixel = bits_per_pixel,
+	})
 	if ok {
 		return 0, ""
 	}

@@ -1,6 +1,7 @@
 package mf
 
 import "core:fmt"
+import "core:strings"
 
 import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
@@ -86,7 +87,10 @@ adapter_list :: proc() -> (adapters: [dynamic]Adapter_Info, err: string) {
 		if succeeded(adapter->GetDesc1(&desc)) {
 			name, name_err := win32.utf16_to_utf8(desc.Description[:], context.allocator)
 			if name_err != nil {
-				name = "unknown"
+				if name != "" {
+					delete(name)
+				}
+				name = strings.clone("unknown", context.allocator)
 			}
 			append(&adapters, Adapter_Info{
 				index = index,

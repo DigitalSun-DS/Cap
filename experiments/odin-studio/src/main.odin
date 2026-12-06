@@ -56,6 +56,10 @@ App :: struct {
 	fps:            ^bui.BKNode,
 	preview_gpu:    ^bui.BKNode,
 	preview_quality: ^bui.BKNode,
+	export_resolution_dropdown: ^bui.BKNode,
+	export_fps_dropdown:        ^bui.BKNode,
+	export_quality_dropdown:    ^bui.BKNode,
+	export_bpp:                 f64,
 	source_dropdown: ^bui.BKNode,
 	source_refresh: ^bui.BKNode,
 	area_button:    ^bui.BKNode,
@@ -76,27 +80,52 @@ headless_playback: bool
 
 quality_items := capture_options.QUALITY_LABELS
 fps_items := capture_options.FPS_LABELS
-preview_gpu_items := [?]cstring{"Auto", "Integrated", "Discrete"}
+preview_gpu_adapters: [dynamic]mf.Adapter_Info
+preview_gpu_names: [dynamic]string
+preview_gpu_selected: int
 preview_quality_items := [?]cstring{"Quarter", "Half", "Full"}
 
-preview_gpu_index :: proc(preference: render.Preference) -> int {
-	#partial switch preference {
-	case .Integrated:
-		return 1
-	case .Discrete:
-		return 2
+preview_gpu_names_ensure :: proc() {
+	if len(preview_gpu_names) == 0 {
+		append(&preview_gpu_names, strings.clone("Auto"))
 	}
-	return 0
 }
 
-preview_gpu_preference :: proc(index: int) -> render.Preference {
-	if index == 1 {
-		return .Integrated
+preview_gpu_refresh_node :: proc() {
+	if app.preview_gpu == nil {
+		return
 	}
-	if index == 2 {
-		return .Discrete
+	set_dropdown_items(app.preview_gpu, preview_gpu_names[:])
+	bui.set_num(app.preview_gpu, "value", f64(preview_gpu_selected))
+}
+
+preview_gpu_names_build :: proc(resolved_index: int, auto_selected: bool) {
+	for name in preview_gpu_names {
+		delete(name)
 	}
-	return .Auto
+	clear(&preview_gpu_names)
+	append(&preview_gpu_names, strings.clone("Auto"))
+	preview_gpu_selected = 0
+	for info in preview_gpu_adapters {
+		if info.software {
+			continue
+		}
+		append(&preview_gpu_names, strings.clone(info.name))
+		if !auto_selected && info.index == resolved_index {
+			preview_gpu_selected = len(preview_gpu_names) - 1
+		}
+	}
+	preview_gpu_refresh_node()
+}
+
+preview_gpu_names_destroy :: proc() {
+	for name in preview_gpu_names {
+		delete(name)
+	}
+	delete(preview_gpu_names)
+	preview_gpu_names = nil
+	mf.adapter_list_destroy(&preview_gpu_adapters)
+	preview_gpu_adapters = nil
 }
 
 label :: proc(text: cstring) -> ^bui.BKNode {
@@ -270,12 +299,6 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(body, app.fps)
 	app.quality = dropdown("Quality", quality_items[:], 0)
 	bui.add(body, app.quality)
-	app.preview_gpu = dropdown(
-		"Preview GPU",
-		preview_gpu_items[:],
-		preview_gpu_index(render.preference_from_name(settings.app_settings.preview_gpu)),
-	)
-	bui.add(body, app.preview_gpu)
 
 	bui.add(body, bui.node("separator"))
 
@@ -291,6 +314,39 @@ build_capture :: proc() -> ^bui.BKNode {
 	bui.add(body, app.timer_label)
 
 	return left
+}
+
+export_dropdown :: proc(text: cstring, labels: []string, index: int) -> ^bui.BKNode {
+	node := dropdown(text, nil, index)
+	set_dropdown_items(node, labels)
+	bui.set_num(node, "value", f64(index))
+	return node
+}
+
+build_export :: proc() -> ^bui.BKNode {
+	p, body := panel("Export")
+	if body == nil {
+		return p
+	}
+	app.export_resolution_dropdown = export_dropdown(
+		"Resolution",
+		export.RESOLUTION_LABELS,
+		int(export.resolution_from_name(settings.app_settings.export_resolution)),
+	)
+	bui.add(body, app.export_resolution_dropdown)
+	app.export_fps_dropdown = export_dropdown(
+		"Frame rate",
+		export.FPS_LABELS,
+		int(export.fps_from_name(settings.app_settings.export_fps)),
+	)
+	bui.add(body, app.export_fps_dropdown)
+	app.export_quality_dropdown = export_dropdown(
+		"Quality",
+		export.QUALITY_LABELS,
+		int(export.quality_from_name(settings.app_settings.export_quality)),
+	)
+	bui.add(body, app.export_quality_dropdown)
+	return p
 }
 
 build_preview :: proc() -> ^bui.BKNode {
@@ -316,6 +372,11 @@ build_preview :: proc() -> ^bui.BKNode {
 	)
 	bui.BK_geom_set(app.preview_quality, "reqwidth", 110)
 	bui.add(title, app.preview_quality)
+	preview_gpu_names_ensure()
+	app.preview_gpu = dropdown("GPU", nil, preview_gpu_selected)
+	bui.BK_geom_set(app.preview_gpu, "reqwidth", 140)
+	preview_gpu_refresh_node()
+	bui.add(title, app.preview_gpu)
 	bui.add(body, title)
 
 	frame := bui.node("frame")
@@ -581,10 +642,19 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.set_num(body, "spacing", 8)
 	bui.set_num(body, "fill", 1)
 
-	left := build_capture()
-	bui.BK_geom_set(left, "reqwidth", 320)
-	bui.set_num(left, "weight", 0)
-	bui.add(body, left)
+	sidebar := bui.node("column")
+	bui.set_num(sidebar, "spacing", 8)
+	bui.BK_geom_set(sidebar, "reqwidth", 320)
+	bui.set_num(sidebar, "weight", 0)
+
+	capture := build_capture()
+	bui.set_num(capture, "weight", 3)
+	bui.add(sidebar, capture)
+
+	export_panel := build_export()
+	bui.set_num(export_panel, "weight", 2)
+	bui.add(sidebar, export_panel)
+	bui.add(body, sidebar)
 
 	right := bui.node("column")
 	bui.set_num(right, "spacing", 0)
@@ -1125,10 +1195,14 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 	} else if node == app.fps {
 		set_status("Frame rate set to %s", string(fps_name(int(value))))
 	} else if node == app.preview_gpu {
-		index := clamp(int(value), 0, len(preview_gpu_items) - 1)
-		preference := preview_gpu_preference(index)
-		_ = settings.settings_set_preview_gpu(render.preference_name(preference))
-		set_status("Preview GPU: %s — applies on restart", string(preview_gpu_items[index]))
+		if len(preview_gpu_names) == 0 {
+			return
+		}
+		index := clamp(int(value), 0, len(preview_gpu_names) - 1)
+		name := preview_gpu_names[index]
+		stored := index == 0 ? "auto" : name
+		_ = settings.settings_set_preview_gpu(stored)
+		set_status("Preview GPU: %s (applies on restart)", name)
 	} else if node == app.preview_quality {
 		index := clamp(int(value), 0, len(preview_quality_items) - 1)
 		quality := preview_policy.quality_from_index(index)
@@ -1140,6 +1214,24 @@ on_change :: proc(node: ^bui.BKNode, value: f64) {
 			editor_show_time(editor.playhead, true)
 			set_status("Preview quality: %s", string(preview_quality_items[index]))
 		}
+	} else if node == app.export_resolution_dropdown {
+		labels := export.RESOLUTION_LABELS
+		index := clamp(int(value), 0, len(labels) - 1)
+		preset := export.resolution_from_name(labels[index])
+		_ = settings.settings_set_export_resolution(export.resolution_name(preset))
+		set_status("Export resolution: %s", labels[index])
+	} else if node == app.export_fps_dropdown {
+		labels := export.FPS_LABELS
+		index := clamp(int(value), 0, len(labels) - 1)
+		preset := export.fps_from_name(labels[index])
+		_ = settings.settings_set_export_fps(export.fps_name(preset))
+		set_status("Export frame rate: %s", labels[index])
+	} else if node == app.export_quality_dropdown {
+		labels := export.QUALITY_LABELS
+		index := clamp(int(value), 0, len(labels) - 1)
+		preset := export.quality_from_name(labels[index])
+		_ = settings.settings_set_export_quality(export.quality_name(preset))
+		set_status("Export quality: %s", labels[index])
 	} else if node == app.mic_toggle {
 		set_status("Microphone %s", value != 0 ? "enabled" : "disabled")
 	} else if node == app.system_audio_toggle {
@@ -1400,59 +1492,68 @@ shutdown_app_window :: proc() {
 	icon_shutdown()
 	app.ctx = nil
 	app.root = nil
+	preview_gpu_names_destroy()
 	mf.shutdown_device()
 	settings.settings_destroy()
 }
 
-apply_preview_gpu_preference :: proc(explicit_adapter: int) -> bool {
-	if explicit_adapter >= 0 {
-		return true
+preview_gpu_startup_error :: proc(list_err: string) {
+	available := strings.builder_make()
+	defer strings.builder_destroy(&available)
+	for info, i in preview_gpu_adapters {
+		if i > 0 {
+			fmt.sbprint(&available, ", ")
+		}
+		fmt.sbprintf(&available, "%s (%d MB%s)", info.name, info.vram_mb, info.software ? ", software" : "")
 	}
-	preference := render.preference_from_name(settings.app_settings.preview_gpu)
-	if preference == .Auto {
-		return true
+	if list_err != "" {
+		if len(preview_gpu_adapters) > 0 {
+			fmt.sbprint(&available, "; ")
+		}
+		fmt.sbprint(&available, list_err)
+	} else if len(preview_gpu_adapters) == 0 {
+		fmt.sbprint(&available, "none")
 	}
+	message := fmt.aprintf(
+		"Cap Studio could not use the preview GPU \"%s\": no matching adapter. Available adapters: %s. Change Preview GPU in settings.",
+		settings.app_settings.preview_gpu,
+		strings.to_string(available),
+	)
+	defer delete(message)
+	startup_fatal(message)
+}
+
+apply_preview_gpu_preference :: proc(explicit_adapter: int) {
 	infos, list_err := mf.adapter_list()
-	defer mf.adapter_list_destroy(&infos)
-	adapters := make([]render.Adapter, len(infos))
+	if infos != nil {
+		preview_gpu_adapters = infos
+	}
+	adapters := make([]render.Adapter, len(preview_gpu_adapters))
 	defer delete(adapters)
-	for info, i in infos {
+	for info, i in preview_gpu_adapters {
 		adapters[i] = render.Adapter{
 			index = info.index,
+			name = info.name,
 			vendor_id = info.vendor_id,
 			vram_mb = info.vram_mb,
 			software = info.software,
 		}
 	}
-	index, ok := render.choose_adapter(adapters, preference)
-	if ok {
-		mf.configure_adapter(index)
-		return true
-	}
-	available := strings.builder_make()
-	defer strings.builder_destroy(&available)
-	for info, i in infos {
-		if i > 0 {
-			fmt.sbprint(&available, ", ")
+	stored_index, resolution := render.resolve_adapter_index(adapters, settings.app_settings.preview_gpu)
+	resolved := explicit_adapter
+	auto_selected := false
+	if resolved < 0 {
+		if resolution == .Unmatched {
+			preview_gpu_startup_error(list_err)
+			return
 		}
-		fmt.sbprintf(&available, "#%d %s (%d MB%s)", info.index, info.name, info.vram_mb, info.software ? ", software" : "")
+		resolved = stored_index
+		auto_selected = resolution == .Auto
 	}
-	if list_err != "" {
-		if len(infos) > 0 {
-			fmt.sbprint(&available, "; ")
-		}
-		fmt.sbprint(&available, list_err)
-	} else if len(infos) == 0 {
-		fmt.sbprint(&available, "none")
+	if resolved >= 0 {
+		mf.configure_adapter(resolved)
 	}
-	message := fmt.aprintf(
-		"Cap Studio could not use the %s preview GPU: no matching adapter. Available adapters: %s. Change Preview GPU in settings.",
-		render.preference_name(preference),
-		strings.to_string(available),
-	)
-	defer delete(message)
-	startup_fatal(message)
-	return false
+	preview_gpu_names_build(resolved, auto_selected)
 }
 
 main :: proc() {
@@ -1462,6 +1563,7 @@ main :: proc() {
 	}
 	opts := options.from_env()
 	defer options.destroy(&opts)
+	app.export_bpp = opts.export_bpp
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
 	settings.configure(opts.settings_path)
 	diag_configure(opts.diag)
@@ -1495,11 +1597,19 @@ main :: proc() {
 		}
 		return
 	case .Export_Child:
+		export_bpp := parsed.args.export_bpp
+		if export_bpp <= 0 {
+			export_bpp = opts.export_bpp
+		}
 		code, export_err := export_gpu.run_project(
 			parsed.export_project,
 			parsed.export_output,
-			opts.export_bpp,
+			export_bpp,
 			parsed.child_pipe,
+			parsed.args.export_width,
+			parsed.args.export_height,
+			parsed.args.export_fps,
+			parsed.args.export_fps_d,
 		)
 		if export_err != "" {
 			fmt.eprintfln("%s%s", export.CHILD_ERROR_PREFIX, export_err)
@@ -1633,9 +1743,7 @@ main :: proc() {
 		return
 	}
 
-	if !apply_preview_gpu_preference(opts.mf_adapter) {
-		return
-	}
+	apply_preview_gpu_preference(opts.mf_adapter)
 	bui.BUI_gpu_set_default(1)
 	if !mf.init_device() {
 		startup_fatal(

@@ -87,6 +87,54 @@ test_export_child_flag_takes_a_project_and_output :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_export_child_output_flags :: proc(t: ^testing.T) {
+	result := parse_args(
+		export.CHILD_FLAG,
+		"clip.capodin.json",
+		"clip.mp4",
+		export.WIDTH_FLAG,
+		"1920",
+		export.HEIGHT_FLAG,
+		"1080",
+		export.FPS_FLAG,
+		"30000",
+		export.FPS_D_FLAG,
+		"1001",
+		export.BPP_FLAG,
+		"0.12",
+	)
+	testing.expect_value(t, result.args.export_width, u32(1920))
+	testing.expect_value(t, result.args.export_height, u32(1080))
+	testing.expect_value(t, result.args.export_fps, u32(30000))
+	testing.expect_value(t, result.args.export_fps_d, u32(1001))
+	testing.expect(t, abs(result.args.export_bpp - 0.12) < 1e-9, "the bpp value is parsed")
+	testing.expect_value(t, result.unknown, "")
+
+	integer := parse_args(export.CHILD_FLAG, "clip.capodin.json", "clip.mp4", export.FPS_FLAG, "60")
+	testing.expect_value(t, integer.args.export_fps_d, u32(1))
+
+	missing := parse_args(export.CHILD_FLAG, "clip.capodin.json", "clip.mp4", export.WIDTH_FLAG)
+	testing.expect_value(t, missing.args.export_width, u32(0))
+	testing.expect_value(t, missing.unknown, "")
+
+	huge := parse_args(
+		export.CHILD_FLAG,
+		"clip.capodin.json",
+		"clip.mp4",
+		export.WIDTH_FLAG,
+		"4294967295",
+		export.HEIGHT_FLAG,
+		"999999",
+	)
+	testing.expect_value(t, huge.args.export_width, u32(16384))
+	testing.expect_value(t, huge.args.export_height, u32(16384))
+
+	bad := parse_args(export.CHILD_FLAG, "clip.capodin.json", "clip.mp4", export.FPS_FLAG, "nope")
+	testing.expect_value(t, bad.args.export_fps, u32(0))
+	testing.expect_value(t, bad.args.export_fps_d, u32(0))
+}
+
+@(test)
 test_render_frame_flag_takes_a_project_output_and_time :: proc(t: ^testing.T) {
 	result := parse_args(export.FRAME_FLAG, "clip.capodin.json", "frame.png", "1.500")
 	testing.expect(t, result.command == .Render_Frame, "the frame flag selects the still render")

@@ -15,6 +15,7 @@ import "export"
 import "job"
 import "model"
 import "recorder"
+import "settings"
 
 Export_Job :: struct {
 	thread:      ^thread.Thread,
@@ -24,6 +25,7 @@ Export_Job :: struct {
 	engine:      job.Engine,
 	output_kind: export.Child_Output,
 	frame_time:  f64,
+	options:     export.Child_Options,
 }
 
 export_job: Export_Job
@@ -84,6 +86,17 @@ export_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 		&entry.timeline,
 		entry.engine.output,
 		cast(^export.Render_Control)control,
+		entry.options,
+	)
+}
+
+// Resolve the UI's export settings once, on the UI thread, when the job starts.
+export_child_options :: proc() -> export.Child_Options {
+	return export.child_options_from_settings(
+		settings.app_settings.export_resolution,
+		settings.app_settings.export_fps,
+		settings.app_settings.export_quality,
+		app.export_bpp,
 	)
 }
 
@@ -136,6 +149,7 @@ export_job_begin :: proc(
 	export_job.control = {}
 	export_job.output_kind = output_kind
 	export_job.frame_time = seconds
+	export_job.options = export_child_options()
 	job.bind(&export_job.engine, export_job_port())
 	if len(model.timeline_media_clips(timeline)) == 0 {
 		job.shutdown(&export_job.engine)

@@ -7,6 +7,7 @@ import "app_actions"
 import "editor_document"
 import "effect"
 import "harness"
+import "mf"
 import "model"
 import "recorder"
 import "settings"
@@ -47,7 +48,7 @@ ui_clear_sources :: proc() {
 
 run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	harness.test_begin("ui", .Software)
-	if app.display_toggle == nil || app.record_button == nil || app.status == nil || app.preview_gpu == nil || app.preview_quality == nil {
+	if app.display_toggle == nil || app.record_button == nil || app.status == nil || app.preview_gpu == nil || app.preview_quality == nil || app.export_resolution_dropdown == nil || app.export_fps_dropdown == nil || app.export_quality_dropdown == nil {
 		harness.test_abort("the UI was not built")
 		return
 	}
@@ -57,17 +58,26 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	saved_system := strings.clone(settings.app_settings.system_device)
 	saved_preview_gpu := strings.clone(settings.app_settings.preview_gpu)
 	saved_preview_quality := strings.clone(settings.app_settings.preview_quality)
+	saved_export_resolution := strings.clone(settings.app_settings.export_resolution)
+	saved_export_fps := strings.clone(settings.app_settings.export_fps)
+	saved_export_quality := strings.clone(settings.app_settings.export_quality)
 	defer {
 		_ = settings.settings_set_output(saved_output)
 		_ = settings.settings_set_mic(saved_mic)
 		_ = settings.settings_set_system(saved_system)
 		_ = settings.settings_set_preview_gpu(saved_preview_gpu)
 		_ = settings.settings_set_preview_quality(saved_preview_quality)
+		_ = settings.settings_set_export_resolution(saved_export_resolution)
+		_ = settings.settings_set_export_fps(saved_export_fps)
+		_ = settings.settings_set_export_quality(saved_export_quality)
 		delete(saved_output)
 		delete(saved_mic)
 		delete(saved_system)
 		delete(saved_preview_gpu)
 		delete(saved_preview_quality)
+		delete(saved_export_resolution)
+		delete(saved_export_fps)
+		delete(saved_export_quality)
 	}
 
 	ui_clear_sources()
@@ -103,12 +113,26 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	ui_change(app.fps, 2)
 	_ = harness.test_require(ui_status() == "Frame rate set to 120 fps", "the fps dropdown maps to its label")
 
+	saved_adapters := preview_gpu_adapters
+	preview_gpu_adapters = make([dynamic]mf.Adapter_Info)
+	append(&preview_gpu_adapters, mf.Adapter_Info{index = 0, name = strings.clone("Synthetic iGPU"), vram_mb = 0})
+	append(&preview_gpu_adapters, mf.Adapter_Info{index = 1, name = strings.clone("Synthetic dGPU"), vram_mb = 6144})
+	defer {
+		mf.adapter_list_destroy(&preview_gpu_adapters)
+		preview_gpu_adapters = saved_adapters
+	}
+
+	preview_gpu_names_build(1, false)
+	_ = harness.test_require(len(preview_gpu_names) == 3, "the GPU dropdown lists Auto plus each hardware adapter")
+	_ = harness.test_require(preview_gpu_selected == 2, "the resolved adapter is selected")
+	_ = harness.test_require(bui.get_num(app.preview_gpu, "value") == 2, "the dropdown node shows the resolved adapter")
+
 	_ = settings.settings_set_preview_gpu("auto")
 	ui_change(app.preview_gpu, 2)
-	_ = harness.test_require(settings.app_settings.preview_gpu == "discrete", "the preview GPU dropdown persists the discrete preference")
-	_ = harness.test_require(ui_status() == "Preview GPU: Discrete — applies on restart", "the preview GPU status explains the restart")
+	_ = harness.test_require(settings.app_settings.preview_gpu == "Synthetic dGPU", "changing to a named adapter persists its name")
+	_ = harness.test_require(ui_status() == "Preview GPU: Synthetic dGPU (applies on restart)", "the status names the adapter")
 	ui_change(app.preview_gpu, 0)
-	_ = harness.test_require(settings.app_settings.preview_gpu == "auto", "the preview GPU dropdown persists auto")
+	_ = harness.test_require(settings.app_settings.preview_gpu == "auto", "the Auto item persists auto")
 
 	_ = settings.settings_set_preview_quality("full")
 	ui_change(app.preview_quality, 0)
@@ -116,6 +140,29 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	_ = harness.test_require(ui_status() == "Preview quality: Quarter", "the preview quality status names the preset")
 	ui_change(app.preview_quality, 2)
 	_ = harness.test_require(settings.app_settings.preview_quality == "full", "the preview quality dropdown persists full")
+
+	_ = settings.settings_set_export_resolution("source")
+	ui_change(app.export_resolution_dropdown, 2)
+	_ = harness.test_require(settings.app_settings.export_resolution == "1080p", "the export resolution dropdown persists 1080p")
+	_ = harness.test_require(ui_status() == "Export resolution: 1080p", "the export resolution status names the preset")
+	_ = settings.settings_set_export_fps("source")
+	ui_change(app.export_fps_dropdown, 3)
+	_ = harness.test_require(settings.app_settings.export_fps == "60", "the export frame rate dropdown persists 60")
+	_ = harness.test_require(ui_status() == "Export frame rate: 60", "the export frame rate status names the preset")
+	_ = settings.settings_set_export_quality("social")
+	ui_change(app.export_quality_dropdown, 3)
+	_ = harness.test_require(settings.app_settings.export_quality == "maximum", "the export quality dropdown persists maximum")
+	_ = harness.test_require(ui_status() == "Export quality: Maximum", "the export quality status names the preset")
+
+	saved_bpp := app.export_bpp
+	app.export_bpp = 0
+	resolved := export_child_options()
+	_ = harness.test_require(resolved.height == 1080, "the export options carry the resolution height")
+	_ = harness.test_require(resolved.fps_n == 60, "the export options carry the frame rate")
+	_ = harness.test_require(abs(resolved.bits_per_pixel - 0.24) < 1e-9, "the quality preset sets the bits per pixel")
+	app.export_bpp = 0.5
+	_ = harness.test_require(export_child_options().bits_per_pixel == 0.5, "an explicit bpp wins over the quality preset")
+	app.export_bpp = saved_bpp
 
 	_ = settings.settings_set_output("Speakers")
 	_ = settings.settings_set_mic("Microphone")

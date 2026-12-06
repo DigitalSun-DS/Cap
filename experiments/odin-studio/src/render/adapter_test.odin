@@ -3,9 +3,9 @@ package render
 import "core:testing"
 
 TEST_ADAPTERS := [3]Adapter {
-	{index = 0, vendor_id = 0x8086, vram_mb = 0, software = false},
-	{index = 1, vendor_id = 0x10DE, vram_mb = 6144, software = false},
-	{index = 2, vendor_id = 0x1414, vram_mb = 0, software = true},
+	{index = 0, name = "Intel UHD Graphics", vendor_id = 0x8086, vram_mb = 0, software = false},
+	{index = 1, name = "NVIDIA GeForce RTX", vendor_id = 0x10DE, vram_mb = 6144, software = false},
+	{index = 2, name = "Microsoft Basic Render", vendor_id = 0x1414, vram_mb = 0, software = true},
 }
 
 @(test)
@@ -73,6 +73,67 @@ test_pool_budget_admits_and_rejects :: proc(t: ^testing.T) {
 test_pool_bytes_uses_rgba8 :: proc(t: ^testing.T) {
 	testing.expect(t, pool_bytes(320, 180) == 320 * 180 * 4, "a target is four bytes per pixel")
 	testing.expect(t, pool_bytes(0, 180) == 0, "an empty target has no bytes")
+}
+
+@(test)
+test_resolve_adapter_index_matches_the_exact_name :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "NVIDIA GeForce RTX")
+	testing.expect(t, index == 1 && resolution == .Matched, "an exact adapter name resolves to its index")
+}
+
+@(test)
+test_resolve_adapter_index_matches_a_name_case_insensitively :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "nvidia geforce rtx")
+	testing.expect(t, index == 1 && resolution == .Matched, "an adapter name matches regardless of case")
+}
+
+@(test)
+test_resolve_adapter_index_keeps_legacy_discrete :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "discrete")
+	testing.expect(t, index == 1 && resolution == .Matched, "a legacy discrete preference still picks the dgpu")
+}
+
+@(test)
+test_resolve_adapter_index_keeps_legacy_integrated :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "integrated")
+	testing.expect(t, index == 0 && resolution == .Matched, "a legacy integrated preference still picks the igpu")
+}
+
+@(test)
+test_resolve_adapter_index_reports_an_unmatched_explicit_name :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "Some Removed GPU")
+	testing.expect(t, index == -1 && resolution == .Unmatched, "an unknown adapter name is an unmatched explicit request")
+}
+
+@(test)
+test_resolve_adapter_index_reports_an_unmatched_legacy_preference :: proc(t: ^testing.T) {
+	integrated_only := [1]Adapter {
+		{index = 0, name = "Intel UHD Graphics", vendor_id = 0x8086, vram_mb = 0},
+	}
+	index, resolution := resolve_adapter_index(integrated_only[:], "discrete")
+	testing.expect(t, index == -1 && resolution == .Unmatched, "a discrete request with no dgpu is unmatched, not auto")
+}
+
+@(test)
+test_resolve_adapter_index_never_name_matches_software :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "Microsoft Basic Render")
+	testing.expect(t, index == -1 && resolution == .Unmatched, "a software adapter is not matched by name")
+}
+
+@(test)
+test_resolve_adapter_index_resolves_auto :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(TEST_ADAPTERS[:], "auto")
+	testing.expect(t, index == 0 && resolution == .Auto, "auto takes the first hardware adapter")
+	index, resolution = resolve_adapter_index(TEST_ADAPTERS[:], "")
+	testing.expect(t, index == 0 && resolution == .Auto, "an empty setting is auto")
+}
+
+@(test)
+test_resolve_adapter_index_is_negative_for_an_empty_list :: proc(t: ^testing.T) {
+	index, resolution := resolve_adapter_index(nil, "auto")
+	testing.expect(t, index == -1 && resolution == .Auto, "no adapters resolves auto to -1")
+	index, resolution = resolve_adapter_index(nil, "discrete")
+	testing.expect(t, index == -1 && resolution == .Unmatched, "an explicit request with no adapters is unmatched")
 }
 
 @(test)

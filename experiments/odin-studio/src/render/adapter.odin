@@ -4,6 +4,7 @@ import "core:strings"
 
 Adapter :: struct {
 	index:     int,
+	name:      string,
 	vendor_id: u32,
 	vram_mb:   u64,
 	software:  bool,
@@ -84,6 +85,46 @@ first_hardware :: proc(adapters: []Adapter) -> (index: int, ok: bool) {
 		}
 	}
 	return 0, false
+}
+
+Resolution :: enum {
+	Auto,
+	Matched,
+	Unmatched,
+}
+
+resolve_adapter_index :: proc(adapters: []Adapter, stored: string) -> (index: int, resolution: Resolution) {
+	if !selection_is_explicit(stored) {
+		if i, ok := choose_adapter(adapters, .Auto); ok {
+			return i, .Auto
+		}
+		return -1, .Auto
+	}
+	if len(adapters) == 0 {
+		return -1, .Unmatched
+	}
+	for adapter in adapters {
+		if adapter.software {
+			continue
+		}
+		if strings.equal_fold(adapter.name, stored) {
+			return adapter.index, .Matched
+		}
+	}
+	preference := preference_from_name(stored)
+	if preference != .Auto {
+		if i, ok := choose_adapter(adapters, preference); ok {
+			return i, .Matched
+		}
+	}
+	return -1, .Unmatched
+}
+
+selection_is_explicit :: proc(stored: string) -> bool {
+	if stored == "" {
+		return false
+	}
+	return !strings.equal_fold(stored, "auto")
 }
 
 POOL_BUDGET_BYTES :: u64(512 * 1024 * 1024)
