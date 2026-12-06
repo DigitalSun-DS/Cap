@@ -169,7 +169,8 @@ raster, bounded); a missing device is a fatal diagnostic, not a CPU preview.
 falling back to the default adapter. The engine queues four decoded frames,
 advances the clock at clip speed and corrects it toward the audio device
 position. A seek repositions the reader and drains to the requested frame off
-the render thread.
+the render thread; a paused step presents the prefetched frame covering its
+target and keeps the frames after it instead of seeking.
 
 Zoom is one draw transform, not a second renderer. `src/scene/zoom_cache` owns
 the region-to-timeline cache: `zoom_cache_resolve` finds the region that owns an

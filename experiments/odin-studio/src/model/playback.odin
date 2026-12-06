@@ -90,9 +90,9 @@ playback_select :: proc(
 		return result
 	}
 	if presented.valid && frame_contains(presented.pts, presented.duration, clock) {
-		// The presented frame already shows the clock. Everything queued is
-		// prefetched ahead of it and must not advance one frame per update.
-		result.dropped = len(pts)
+		// The presented frame already shows the clock. Keep the prefetched
+		// frames: they are the next frame steps, and the presentation must not
+		// advance one frame per update.
 		return result
 	}
 	if len(pts) == 0 {

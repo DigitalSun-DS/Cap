@@ -495,6 +495,8 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 			engine.out_w = out_w
 			engine.requested_w = out_w
 		}
+	} else if present_queued_locked(engine, source_time) {
+		// A held frame step walks the prefetch instead of seeking per repeat.
 	} else if engine.presented_stale ||
 	   !engine.presented_valid ||
 	   !model.frame_contains(engine.presented_pts, engine.frame_duration, source_time) {
@@ -574,22 +576,11 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	)
 	engine.stat_drops += u64(drained)
 	if !applied {
-		if !engine.playing && engine.presented_valid && !engine.presented_stale && drained > 0 {
+		if !engine.playing && engine.presented_valid && !engine.presented_stale &&
+		   model.frame_contains(engine.presented_pts, engine.frame_duration, engine.clock) {
 			engine.seek_pending = false
 		}
 		return false
-	}
-	if !engine.playing {
-		// A paused selection presents the frame at the clock; the prefetched
-		// frames ahead of it must not be presented one per update.
-		for engine.queue.len > 0 {
-			queued, found := player_state.pop_oldest(&engine.queue)
-			if !found {
-				break
-			}
-			_ = player_state.release(&engine.queue, queued)
-			engine.stat_drops += 1
-		}
 	}
 	slot := &engine.slots[index]
 	engine.present_seq += 1
@@ -615,6 +606,36 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	}
 	sync.cond_broadcast(&engine.cond)
 	return true
+}
+
+// Presents the queued frame covering `at` and keeps the frames after it, so a
+// held frame step consumes the prefetch instead of seeking once per repeat.
+present_queued_locked :: proc(engine: ^Engine, at: f64) -> bool {
+	fps := max(engine.fps, f64(1))
+	for index in 0 ..< engine.queue.len {
+		slot_index := engine.queue.order[(engine.queue.head + index) % SLOTS]
+		slot := &engine.slots[slot_index]
+		duration := slot.dur > 0 ? slot.dur : 1 / fps
+		if !model.frame_contains(slot.pts, duration, at) {
+			continue
+		}
+		presented, drained, applied := player_state.apply_selection(&engine.queue, index, 0)
+		if !applied {
+			return false
+		}
+		engine.stat_drops += u64(drained)
+		engine.present_seq += 1
+		chosen := &engine.slots[presented]
+		chosen.seq = engine.present_seq
+		engine.presented_pts = chosen.pts
+		engine.presented_valid = true
+		engine.presented_stale = false
+		engine.seek_pending = false
+		engine.frame_duration = duration
+		engine.stat_frames += 1
+		return true
+	}
+	return false
 }
 
 update :: proc(engine: ^Engine, now: f64, path: string, target: f64, speed: f64, reset_clock: bool) -> bool {

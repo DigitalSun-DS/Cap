@@ -83,7 +83,7 @@ test_playback_select_paused_keeps_the_presented_frame :: proc(t: ^testing.T) {
 	presented := Playback_Frame{pts = 0, duration = 1.0 / 30, valid = true}
 	selection := playback_select(pts, 0.01, false, 1.0 / 30, presented, DEFAULT_PLAYBACK_CONFIG)
 	expect_equal(t, selection.chosen, -1, "a presented frame containing the clock is kept")
-	expect_equal(t, selection.dropped, 2, "the prefetch ahead of it is dropped")
+	expect_equal(t, selection.dropped, 0, "the prefetch ahead of it is kept for the next step")
 
 	stale := Playback_Frame{pts = 0, duration = 1.0 / 30, valid = false}
 	selection = playback_select(pts, 0.01, false, 1.0 / 30, stale, DEFAULT_PLAYBACK_CONFIG)

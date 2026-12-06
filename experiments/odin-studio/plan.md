@@ -1559,6 +1559,19 @@ playable file, and the record row has a committed gate.
   unit-test edit, not before it. The earlier `release_frame_delta=0` gate
   compared truncated frame indices, which aliases at frame boundaries; it now
   compares the frame intervals.
+- Done (2026-12-06): holding an arrow key no longer drops most preview frames.
+  `playback_engine.show` presents the queued frame covering the step target and
+  keeps the frames after it, and a paused selection keeps its prefetch instead
+  of draining it (`model.playback_select` selects nothing while the presented
+  frame covers the clock), so each repeat decodes one frame instead of seeking
+  to a keyframe. `test_held_frame_step_presents_the_prefetched_frames` fails
+  with 9 extra seeks before the change and passes with zero after. Validation:
+  tier 0 (920 tests, both vet lanes); `player-engine` PASS (frames=40,
+  presents=40, drops=0, seeks=0); `shot` PASS (release_frame_delta=-0.75,
+  drag p95 106.0 ms, cpu 4.08 s). The realtime `player` bench was not run: it
+  measures playback, and this change only touches the paused path. Handoff:
+  `affected.ps1` ran before the first edit; orientation, edits and validation
+  ran in the root.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

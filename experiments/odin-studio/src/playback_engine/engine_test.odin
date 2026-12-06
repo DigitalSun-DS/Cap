@@ -279,11 +279,11 @@ test_seek_keeps_the_frame_containing_the_target :: proc(t: ^testing.T) {
 		abs(presented_time(&engine) - 1.0) < 1e-6,
 		"the paused selection presents the frame containing the target, not its neighbour",
 	)
-	testing.expect(t, engine.queue.len == 0, "the prefetch ahead of the presented frame is dropped")
+	testing.expect(t, engine.queue.len == 1, "the prefetch ahead of the presented frame is kept")
 	testing.expect(
 		t,
-		engine.queue.free_len == SLOTS - 1,
-		"the dropped slots return to the free list",
+		engine.queue.free_len == SLOTS - 2,
+		"the kept slot stays off the free list",
 	)
 }
 
@@ -311,11 +311,11 @@ test_paused_selection_does_not_advance_through_prefetch :: proc(t: ^testing.T) {
 		abs(presented_time(&engine) - 0) < 1e-6,
 		"a paused update keeps the presented frame instead of advancing to the prefetch",
 	)
-	testing.expect(t, engine.queue.len == 0, "the prefetch ahead of the paused clock is dropped")
+	testing.expect(t, engine.queue.len == 1, "the prefetch ahead of the paused clock is kept")
 }
 
 @(test)
-test_show_seeks_unless_the_presented_frame_contains_the_target :: proc(t: ^testing.T) {
+test_show_seeks_when_the_target_is_neither_presented_nor_queued :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()
 	defer delete(active.frames)
@@ -334,8 +334,51 @@ test_show_seeks_unless_the_presented_frame_contains_the_target :: proc(t: ^testi
 	testing.expect(t, active.seeks == seeks, "a target inside the presented frame does not seek")
 
 	show(&engine, "a.mp4", 0.034, 320)
+	testing.expect(t, active.seeks == seeks, "a prefetched target does not seek")
+
+	show(&engine, "a.mp4", 5.0, 320)
 	_ = pump(&engine, false)
-	testing.expect(t, active.seeks == seeks + 1, "a target outside the presented frame seeks")
+	testing.expect(t, active.seeks == seeks + 1, "a target with no frame nearby seeks")
+}
+
+@(test)
+test_held_frame_step_presents_the_prefetched_frames :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 60 {
+		append(&active.frames, frame(f64(index) / 30))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	show(&engine, "a.mp4", 0.5 / 30, 320)
+	_ = pump(&engine, false)
+	_ = update(&engine, 0, "a.mp4", 0.5 / 30, 1, false)
+	for _ in 0 ..< SLOTS - 1 {
+		_ = pump(&engine, false)
+	}
+	seeks := active.seeks
+
+	for step in 1 ..< 10 {
+		target := (f64(step) + 0.5) / 30
+		show(&engine, "a.mp4", target, 320)
+		_ = update(&engine, 0, "a.mp4", target, 1, false)
+		for _ in 0 ..< 2 {
+			_ = pump(&engine, false)
+		}
+		testing.expectf(
+			t,
+			abs(presented_time(&engine) - f64(step) / 30) < 1e-6,
+			"step %d presents frame %d, got %.3f",
+			step,
+			step,
+			presented_time(&engine),
+		)
+		testing.expect(t, engine.queue.len > 0, "the prefetch survives the paused update")
+	}
+	testing.expect_value(t, active.seeks, seeks)
 }
 
 @(test)
