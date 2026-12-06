@@ -41,6 +41,10 @@ App :: struct {
 	version:        ^bui.BKNode,
 	timer_label:    ^bui.BKNode,
 	record_button:  ^bui.BKNode,
+	capture_panel:  ^bui.BKNode,
+	export_panel:   ^bui.BKNode,
+	timeline_panel: ^bui.BKNode,
+	attributes_panel: ^bui.BKNode,
 	theme_button:   ^bui.BKNode,
 	open_button:    ^bui.BKNode,
 	display_toggle: ^bui.BKNode,
@@ -184,6 +188,28 @@ panel :: proc(title: cstring) -> (p: ^bui.BKNode, body: ^bui.BKNode) {
 	return
 }
 
+apply_panel_collapsed :: proc(node: ^bui.BKNode, kind: settings.Panel) {
+	if node != nil {
+		bui.set_num(node, "collapsed", settings.panel_collapsed(kind) ? 1 : 0)
+	}
+}
+
+panel_for_node :: proc(node: ^bui.BKNode) -> (settings.Panel, bool) {
+	if node == app.capture_panel {
+		return .Capture, true
+	}
+	if node == app.export_panel {
+		return .Export, true
+	}
+	if node == app.timeline_panel {
+		return .Timeline, true
+	}
+	if node == app.attributes_panel {
+		return .Attributes, true
+	}
+	return .Capture, false
+}
+
 toolbar_separator :: proc() -> ^bui.BKNode {
 	sep := bui.node("separator")
 	bui.set_num(sep, "weight", 0)
@@ -229,17 +255,12 @@ update_clock :: proc() {
 }
 
 build_capture :: proc() -> ^bui.BKNode {
-	left := bui.node("frame")
-	bui.set_str(left, "text", "Capture")
-	bui.set_num(left, "padding", 8)
-	bui.set_num(left, "fill", 1)
-
-	body := bui.node("column")
-	bui.set_num(body, "spacing", 6)
-	bui.add(left, body)
-	bui.BK_geom_set_manager(body, bui.BK_GEOM_PACK)
-	bui.BK_geom_set(body, "fill", 3)
-	bui.BK_geom_set(body, "expand", 1)
+	p, body := panel("Capture")
+	if body == nil {
+		return p
+	}
+	app.capture_panel = p
+	apply_panel_collapsed(p, .Capture)
 
 	targets := bui.node("row")
 	bui.set_num(targets, "spacing", 6)
@@ -302,10 +323,6 @@ build_capture :: proc() -> ^bui.BKNode {
 
 	bui.add(body, bui.node("separator"))
 
-	spacer := label("")
-	bui.set_num(spacer, "fill", 1)
-	bui.add(body, spacer)
-
 	app.record_button = button("Record")
 	bui.set_num(app.record_button, "emboss", 1)
 	bui.add(body, app.record_button)
@@ -313,7 +330,7 @@ build_capture :: proc() -> ^bui.BKNode {
 	app.timer_label = label("Idle")
 	bui.add(body, app.timer_label)
 
-	return left
+	return p
 }
 
 export_dropdown :: proc(text: cstring, labels: []string, index: int) -> ^bui.BKNode {
@@ -328,6 +345,8 @@ build_export :: proc() -> ^bui.BKNode {
 	if body == nil {
 		return p
 	}
+	app.export_panel = p
+	apply_panel_collapsed(p, .Export)
 	app.export_resolution_dropdown = export_dropdown(
 		"Resolution",
 		export.RESOLUTION_LABELS,
@@ -462,6 +481,8 @@ build_editor :: proc() -> ^bui.BKNode {
 	if body == nil {
 		return p
 	}
+	app.timeline_panel = p
+	apply_panel_collapsed(p, .Timeline)
 
 	controls := bui.node("row")
 	bui.set_num(controls, "spacing", f64(TOOLBAR_SPACING))
@@ -496,6 +517,22 @@ build_editor :: proc() -> ^bui.BKNode {
 	bui.set_num(editor.speed_dropdown, "weight", 0)
 	bui.add(controls, editor.speed_dropdown)
 
+	bui.add(controls, toolbar_separator())
+
+	editor.render_frame_button = icon_button(.Scan, "Render frame")
+	bui.add(controls, editor.render_frame_button)
+
+	bui.add(controls, toolbar_separator())
+
+	editor.add_video_button = icon_button(.Film, "Add video track")
+	bui.add(controls, editor.add_video_button)
+
+	editor.add_audio_button = icon_button(.Audio_Lines, "Add audio track")
+	bui.add(controls, editor.add_audio_button)
+
+	editor.remove_track_button = icon_button(.Square_X, "Remove selected track")
+	bui.add(controls, editor.remove_track_button)
+
 	bui.add(controls, toolbar_spacer())
 
 	bui.add(body, controls)
@@ -517,6 +554,8 @@ build_attributes :: proc() -> ^bui.BKNode {
 	if body == nil {
 		return p
 	}
+	app.attributes_panel = p
+	apply_panel_collapsed(p, .Attributes)
 
 	scroll := bui.node("scroll")
 	bui.set_num(scroll, "weight", 1)
@@ -622,20 +661,6 @@ build_ui :: proc() -> ^bui.BKNode {
 	editor.save_button = icon_button(.Save, "Save project")
 	bui.add(header, editor.save_button)
 
-	editor.render_frame_button = icon_button(.Scan, "Render frame")
-	bui.add(header, editor.render_frame_button)
-
-	bui.add(header, toolbar_separator())
-
-	editor.add_video_button = icon_button(.Film, "Add video track")
-	bui.add(header, editor.add_video_button)
-
-	editor.add_audio_button = icon_button(.Audio_Lines, "Add audio track")
-	bui.add(header, editor.add_audio_button)
-
-	editor.remove_track_button = icon_button(.Square_X, "Remove selected track")
-	bui.add(header, editor.remove_track_button)
-
 	bui.add(header, toolbar_spacer())
 
 	app.output_dropdown = audio_dropdown("Output", .Playback, settings.app_settings.output_device)
@@ -658,7 +683,7 @@ build_ui :: proc() -> ^bui.BKNode {
 	bui.set_num(sidebar, "weight", 0)
 
 	capture := build_capture()
-	bui.set_num(capture, "weight", 3)
+	bui.set_num(capture, "weight", 0)
 	bui.add(sidebar, capture)
 
 	export_panel := build_export()
@@ -934,8 +959,8 @@ ask_path :: proc(
 	title: cstring,
 	mode: c.int,
 	filters: []cstring,
-	initial: cstring = nil,
 	dir: cstring = nil,
+	initial: cstring = nil,
 ) -> (
 	path: string,
 	ok: bool,
@@ -999,8 +1024,14 @@ open_recording :: proc() {
 
 open_project :: proc() {
 	filters := [2]cstring{"Odin project\t*.capodin.json", "All files\t*"}
-	if path, ok := ask_path("Open project", 0, filters[:]); ok {
+	if path, ok := ask_path(
+		"Open project",
+		0,
+		filters[:],
+		strings.clone_to_cstring(settings.app_settings.last_open_dir, context.temp_allocator),
+	); ok {
 		defer delete(path)
+		_ = settings.settings_set_last_open_dir(project_io.remembered_dir_for(path, context.temp_allocator))
 		if !confirm_discard() {
 			return
 		}
@@ -1018,10 +1049,17 @@ save_project :: proc() {
 	filters := [2]cstring{"Cap Odin project\t*.capodin.json", "All files\t*"}
 	initial := fmt.aprintf("%s.capodin.json", editor.project_name)
 	defer delete(initial)
-	if path, ok := ask_path("Save project", 1, filters[:], strings.clone_to_cstring(initial, context.temp_allocator)); ok {
+	if path, ok := ask_path(
+		"Save project",
+		1,
+		filters[:],
+		strings.clone_to_cstring(settings.app_settings.last_open_dir, context.temp_allocator),
+		strings.clone_to_cstring(initial, context.temp_allocator),
+	); ok {
 		defer delete(path)
 		suffixed := project_io.ensure_project_path(path)
 		defer delete(suffixed)
+		_ = settings.settings_set_last_open_dir(project_io.remembered_dir_for(suffixed, context.temp_allocator))
 		_ = editor_save_project(suffixed)
 	}
 }
@@ -1201,6 +1239,10 @@ select_target :: proc(selected: ^bui.BKNode) {
 }
 
 on_change :: proc(node: ^bui.BKNode, value: f64) {
+	if kind, ok := panel_for_node(node); ok {
+		_ = settings.settings_set_panel_collapsed(kind, value == 0)
+		return
+	}
 	if node == app.quality {
 		set_status("Quality set to %s", string(quality_name(int(value))))
 	} else if node == app.fps {

@@ -58,6 +58,30 @@ test_recording_name_uses_the_file_stem :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_remembered_dir_for_a_file_is_its_directory :: proc(t: ^testing.T) {
+	dir := remembered_dir_for("projects/demo.capodin.json")
+	defer delete(dir)
+	testing.expect_value(t, dir, "projects")
+}
+
+@(test)
+test_remembered_dir_for_an_extensionless_file_is_its_directory :: proc(t: ^testing.T) {
+	dir := remembered_dir_for("projects/clip")
+	defer delete(dir)
+	testing.expect_value(t, dir, "projects")
+}
+
+@(test)
+test_remembered_dir_for_a_bare_name_or_an_empty_path :: proc(t: ^testing.T) {
+	bare := remembered_dir_for("projects")
+	defer delete(bare)
+	testing.expect_value(t, bare, ".")
+	empty := remembered_dir_for("")
+	defer delete(empty)
+	testing.expect_value(t, empty, "")
+}
+
+@(test)
 test_fill_missing_source_info_leaves_complete_sources_alone :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)

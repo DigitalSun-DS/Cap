@@ -11,6 +11,13 @@ import "../jsonfile"
 
 SUITE_PATH :: "src/settings"
 
+Panel :: enum {
+	Capture,
+	Export,
+	Timeline,
+	Attributes,
+}
+
 DEFAULT_PREVIEW_GPU :: "auto"
 DEFAULT_PREVIEW_QUALITY :: "full"
 DEFAULT_EXPORT_RESOLUTION :: "source"
@@ -26,6 +33,12 @@ App_Settings :: struct {
 	export_resolution: string `json:"exportResolution"`,
 	export_fps:        string `json:"exportFps"`,
 	export_quality:    string `json:"exportQuality"`,
+	last_open_dir:     string `json:"lastOpenDir"`,
+	capture_collapsed: bool   `json:"captureCollapsed"`,
+	export_collapsed:  bool   `json:"exportCollapsed"`,
+	timeline_collapsed: bool  `json:"timelineCollapsed"`,
+	attributes_collapsed: bool `json:"attributesCollapsed"`,
+	timeline_height:   int    `json:"timelineHeight"`,
 }
 
 app_settings: App_Settings
@@ -89,6 +102,9 @@ settings_destroy :: proc() {
 	if app_settings.export_quality != "" {
 		delete(app_settings.export_quality)
 	}
+	if app_settings.last_open_dir != "" {
+		delete(app_settings.last_open_dir)
+	}
 	app_settings = {}
 }
 
@@ -149,6 +165,12 @@ settings_load :: proc() {
 	} else {
 		settings_replace(&app_settings.export_quality, loaded.export_quality)
 	}
+	settings_replace(&app_settings.last_open_dir, loaded.last_open_dir)
+	app_settings.capture_collapsed = loaded.capture_collapsed
+	app_settings.export_collapsed = loaded.export_collapsed
+	app_settings.timeline_collapsed = loaded.timeline_collapsed
+	app_settings.attributes_collapsed = loaded.attributes_collapsed
+	app_settings.timeline_height = loaded.timeline_height
 }
 
 settings_save :: proc() -> bool {
@@ -212,5 +234,43 @@ settings_set_export_fps :: proc(value: string) -> bool {
 
 settings_set_export_quality :: proc(value: string) -> bool {
 	settings_replace(&app_settings.export_quality, value)
+	return settings_save()
+}
+
+settings_set_last_open_dir :: proc(value: string) -> bool {
+	settings_replace(&app_settings.last_open_dir, value)
+	return settings_save()
+}
+
+panel_collapsed :: proc(panel: Panel) -> bool {
+	switch panel {
+	case .Capture:
+		return app_settings.capture_collapsed
+	case .Export:
+		return app_settings.export_collapsed
+	case .Timeline:
+		return app_settings.timeline_collapsed
+	case .Attributes:
+		return app_settings.attributes_collapsed
+	}
+	return false
+}
+
+settings_set_panel_collapsed :: proc(panel: Panel, collapsed: bool) -> bool {
+	switch panel {
+	case .Capture:
+		app_settings.capture_collapsed = collapsed
+	case .Export:
+		app_settings.export_collapsed = collapsed
+	case .Timeline:
+		app_settings.timeline_collapsed = collapsed
+	case .Attributes:
+		app_settings.attributes_collapsed = collapsed
+	}
+	return settings_save()
+}
+
+settings_set_timeline_height :: proc(value: int) -> bool {
+	app_settings.timeline_height = value
 	return settings_save()
 }

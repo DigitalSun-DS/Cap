@@ -35,6 +35,13 @@ ensure_project_path :: proc(path: string) -> string {
 	return strings.concatenate({path, PROJECT_SUFFIX})
 }
 
+remembered_dir_for :: proc(path: string, allocator := context.allocator) -> string {
+	if path == "" {
+		return ""
+	}
+	return filepath.dir(path, allocator)
+}
+
 fill_source_info :: proc(source: ^model.Timeline_Source, info: Probe_Info) -> bool {
 	changed := false
 	if source.duration <= 0 && source.duration != info.duration {

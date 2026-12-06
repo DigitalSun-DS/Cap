@@ -1,5 +1,6 @@
 package main
 
+import "core:os"
 import "core:strings"
 
 import "bui"
@@ -48,7 +49,7 @@ ui_clear_sources :: proc() {
 
 run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	harness.test_begin("ui", .Software)
-	if app.display_toggle == nil || app.record_button == nil || app.status == nil || app.preview_gpu == nil || app.preview_quality == nil || app.export_resolution_dropdown == nil || app.export_fps_dropdown == nil || app.export_quality_dropdown == nil {
+	if app.display_toggle == nil || app.record_button == nil || app.status == nil || app.preview_gpu == nil || app.preview_quality == nil || app.export_resolution_dropdown == nil || app.export_fps_dropdown == nil || app.export_quality_dropdown == nil || app.capture_panel == nil || app.export_panel == nil || app.timeline_panel == nil || app.attributes_panel == nil {
 		harness.test_abort("the UI was not built")
 		return
 	}
@@ -61,7 +62,21 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	saved_export_resolution := strings.clone(settings.app_settings.export_resolution)
 	saved_export_fps := strings.clone(settings.app_settings.export_fps)
 	saved_export_quality := strings.clone(settings.app_settings.export_quality)
+	saved_capture := settings.app_settings.capture_collapsed
+	saved_export := settings.app_settings.export_collapsed
+	saved_timeline_collapsed := settings.app_settings.timeline_collapsed
+	saved_attributes := settings.app_settings.attributes_collapsed
+	saved_timeline_height := settings.app_settings.timeline_height
+	saved_editor_height := editor.timeline_height
+	saved_editor_dirty := editor.timeline_height_dirty
 	defer {
+		_ = settings.settings_set_panel_collapsed(.Capture, saved_capture)
+		_ = settings.settings_set_panel_collapsed(.Export, saved_export)
+		_ = settings.settings_set_panel_collapsed(.Timeline, saved_timeline_collapsed)
+		_ = settings.settings_set_panel_collapsed(.Attributes, saved_attributes)
+		_ = settings.settings_set_timeline_height(saved_timeline_height)
+		editor.timeline_height = saved_editor_height
+		editor.timeline_height_dirty = saved_editor_dirty
 		_ = settings.settings_set_output(saved_output)
 		_ = settings.settings_set_mic(saved_mic)
 		_ = settings.settings_set_system(saved_system)
@@ -86,6 +101,35 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	bui.set_num(app.window_toggle, "value", 0)
 	bui.set_num(app.area_toggle, "value", 0)
 	set_status("ready")
+
+	_ = settings.settings_set_panel_collapsed(.Capture, false)
+	bui.set_num(app.capture_panel, "collapsed", 0)
+	emit(nil, app.capture_panel, bui.BK_EV_CHANGE, nil, 0, 0)
+	_ = harness.test_require(settings.panel_collapsed(.Capture), "a panel change stores collapsed")
+	capture_path := settings.settings_path()
+	defer delete(capture_path)
+	capture_data, capture_ok := os.read_entire_file(capture_path, context.allocator)
+	defer delete(capture_data)
+	_ = harness.test_require(capture_ok, "the capture settings file reads back")
+	_ = harness.test_require(strings.contains(string(capture_data), `"captureCollapsed": true`), "the collapsed flag is written to the settings JSON")
+	emit(nil, app.capture_panel, bui.BK_EV_CHANGE, nil, 1, 0)
+	_ = harness.test_require(!settings.panel_collapsed(.Capture), "a panel change clears collapsed")
+
+	_ = settings.settings_set_panel_collapsed(.Export, true)
+	apply_panel_collapsed(app.export_panel, .Export)
+	_ = harness.test_require(bui.get_num(app.export_panel, "collapsed") == 1, "the export panel applies the stored state")
+	_ = settings.settings_set_panel_collapsed(.Timeline, true)
+	apply_panel_collapsed(app.timeline_panel, .Timeline)
+	_ = harness.test_require(bui.get_num(app.timeline_panel, "collapsed") == 1, "the timeline panel applies the stored state")
+	_ = settings.settings_set_panel_collapsed(.Attributes, true)
+	apply_panel_collapsed(app.attributes_panel, .Attributes)
+	_ = harness.test_require(bui.get_num(app.attributes_panel, "collapsed") == 1, "the attributes panel applies the stored state")
+
+	editor.timeline_height = 222
+	editor.timeline_height_dirty = true
+	editor_timeline_height_commit()
+	_ = harness.test_require(settings.app_settings.timeline_height == 222, "the grip height commit persists")
+	_ = harness.test_require(!editor.timeline_height_dirty, "the commit clears the dirty flag")
 
 	ui_click(app.record_button)
 	_ = harness.test_require(!recorder.session_active(), "a record click with no source must not start a session")
@@ -235,6 +279,12 @@ run_ui_dispatch_test :: proc(_: ^testargs.Args) {
 	)
 	ui_click(editor.attributes.zoom_remove)
 	_ = harness.test_require(len(editor.timeline.zoom_regions) == 0, "the panel removes a zoom after a document reset")
+
+	_ = settings.settings_set_panel_collapsed(.Capture, true)
+	_ = build_capture()
+	_ = harness.test_require(bui.get_num(app.capture_panel, "collapsed") == 1, "a fresh capture build applies the collapsed setting")
+	_ = settings.settings_set_panel_collapsed(.Capture, saved_capture)
+	_ = build_capture()
 
 	editor_reset()
 	refresh_sources()

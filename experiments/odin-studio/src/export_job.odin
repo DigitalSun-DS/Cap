@@ -254,8 +254,8 @@ export_timeline :: proc() {
 		"Export video",
 		1,
 		filters[:],
-		strings.clone_to_cstring(initial, context.temp_allocator),
 		strings.clone_to_cstring(dir, context.temp_allocator),
+		strings.clone_to_cstring(initial, context.temp_allocator),
 	); ok {
 		defer delete(chosen)
 		path := export.output_path(chosen)
@@ -303,8 +303,8 @@ render_frame_action :: proc() {
 		"Render frame",
 		1,
 		filters[:],
-		strings.clone_to_cstring(initial, context.temp_allocator),
 		strings.clone_to_cstring(dir_arg, context.temp_allocator),
+		strings.clone_to_cstring(initial, context.temp_allocator),
 	); ok {
 		defer delete(chosen)
 		path := export.frame_output_path(chosen)

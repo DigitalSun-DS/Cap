@@ -234,6 +234,14 @@ snap_time :: proc(
 	return {time = best, hit = hit}
 }
 
+clamp_timeline_height :: proc(saved, default_height, min_height, max_height: int) -> int {
+	height := saved
+	if height <= 0 {
+		height = default_height
+	}
+	return clamp(height, min_height, max(max_height, min_height))
+}
+
 drop_slot :: proc(track: ^model.Timeline_Track, time: f64) -> int {
 	if track == nil {
 		return 0

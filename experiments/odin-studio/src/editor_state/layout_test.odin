@@ -8,6 +8,15 @@ layout_x :: proc(view: View, seconds: f64, region: f32) -> f32 {
 	return x_at(view, seconds, region - TIMELINE_INSET * 2) + TIMELINE_INSET + HEADER_WIDTH
 }
 
+@(test)
+test_clamp_timeline_height :: proc(t: ^testing.T) {
+	testing.expect_value(t, clamp_timeline_height(0, 160, 120, 400), 160)
+	testing.expect_value(t, clamp_timeline_height(80, 160, 120, 400), 120)
+	testing.expect_value(t, clamp_timeline_height(240, 160, 120, 400), 240)
+	testing.expect_value(t, clamp_timeline_height(900, 160, 120, 400), 400)
+	testing.expect_value(t, clamp_timeline_height(240, 160, 120, 0), 120)
+}
+
 make_layout :: proc(row_top, row_height: f32) -> Layout {
 	zoom_top := min(RULER_HEIGHT, row_top)
 	return {

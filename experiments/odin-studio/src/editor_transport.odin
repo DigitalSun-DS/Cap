@@ -531,6 +531,7 @@ editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	context = runtime.default_context()
 	editor_frame_calls += 1
+	timeline_reclamp_height()
 	if editor.transport.playing && editor_frame_calls % 60 == 0 {
 		diag_log(
 			"timeline_frame playhead=%.3f active=%d pending=%v audioActive=%v audio=%.3f buffered=%.3f eof=%v",

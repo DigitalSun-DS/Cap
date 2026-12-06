@@ -1,5 +1,6 @@
 package main
 
+import "core:c"
 import "core:time"
 
 import "bui"
@@ -8,6 +9,7 @@ import "editor_document"
 import "editor_state"
 import "model"
 import "scene"
+import "settings"
 import "thumbs"
 
 Drag_Mode :: enum {
@@ -56,6 +58,8 @@ Editor :: struct {
 	grip_start_height: f64,
 	grip_max_height: f64,
 	timeline_height: f64,
+	timeline_clamped: bool,
+	timeline_height_dirty: bool,
 	play_button:    ^bui.BKNode,
 	time_label:     ^bui.BKNode,
 	length_label:   ^bui.BKNode,
@@ -234,12 +238,14 @@ editor_reset :: proc() {
 	editor.grip_press_y = 0
 	editor.grip_start_height = 0
 	editor.grip_max_height = 0
+	editor.timeline_clamped = false
 	editor.last_label = {}
 	editor.last_seek = {}
 	editor.last_thumb = -1
 }
 
 editor_unload :: proc() {
+	editor_timeline_height_commit()
 	editor_clear_prepared()
 	preview_audio_stop()
 	player_clear()
@@ -283,13 +289,20 @@ editor_unload :: proc() {
 
 editor_init :: proc() {
 	editor_document.init(&editor.document)
-	editor.timeline_height = TIMELINE_DEFAULT_HEIGHT
+	saved_height := settings.app_settings.timeline_height
+	height := editor_state.clamp_timeline_height(
+		saved_height,
+		TIMELINE_DEFAULT_HEIGHT,
+		TIMELINE_MIN_HEIGHT,
+		int(timeline_grip_max(f64(max(saved_height, TIMELINE_DEFAULT_HEIGHT)))),
+	)
+	editor.timeline_height = f64(height)
 	timeline_class = bui.BKCustomClass {
 		event     = timeline_event,
 		frame     = timeline_frame,
 		draw      = timeline_draw,
 		natural_w = 0,
-		natural_h = TIMELINE_DEFAULT_HEIGHT,
+		natural_h = c.int(height),
 	}
 	if editor.scrub_image != nil {
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)
@@ -301,7 +314,7 @@ editor_init :: proc() {
 	if editor.timeline_node != nil {
 		_ = bui.BK_custom_set(editor.timeline_node, &timeline_class, nil)
 		bui.BK_custom_set_cursor(editor.timeline_node, bui.BK_CURSOR_EW)
-		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", TIMELINE_DEFAULT_HEIGHT)
+		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", f64(height))
 	}
 	editor.last_thumb = -1
 	editor.scrub_zoom_src_min = 1

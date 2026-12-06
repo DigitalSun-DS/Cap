@@ -14,6 +14,7 @@ import "editor_state"
 import "model"
 import "preview_policy"
 import "scene"
+import "settings"
 import "thumbs"
 
 theme_rgba :: proc(key: cstring, alpha: f32 = 1) -> [4]f32 {
@@ -709,20 +710,26 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 	return action.handled
 }
 
+timeline_grip_max :: proc(current: f64) -> f64 {
+	max_height := current
+	if editor.preview_frame != nil {
+		rect: [4]c.int
+		bui.BK_node_rect(editor.preview_frame, &rect[0])
+		spare := f64(rect[3] - PREVIEW_MIN_HEIGHT)
+		if spare > 0 {
+			max_height += spare
+		}
+	}
+	return max_height
+}
+
 timeline_grip_press :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {
 	rect: [4]c.int
 	bui.BK_node_rect(node, &rect[0])
 	editor.grip_dragging = true
 	editor.grip_press_y = f32(rect[1]) + e.y
 	editor.grip_start_height = editor.timeline_height
-	editor.grip_max_height = editor.timeline_height
-	if editor.preview_frame != nil {
-		bui.BK_node_rect(editor.preview_frame, &rect[0])
-		spare := f64(rect[3] - PREVIEW_MIN_HEIGHT)
-		if spare > 0 {
-			editor.grip_max_height += spare
-		}
-	}
+	editor.grip_max_height = timeline_grip_max(editor.timeline_height)
 }
 
 timeline_grip_motion :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {
@@ -736,9 +743,38 @@ timeline_grip_motion :: proc(node: ^bui.BKNode, e: ^bui.BKCustomEvent) {
 	height = clamp(height, f64(TIMELINE_MIN_HEIGHT), max(editor.grip_max_height, f64(TIMELINE_MIN_HEIGHT)))
 	if height != editor.timeline_height {
 		editor.timeline_height = height
+		editor.timeline_height_dirty = true
 		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", height)
 	}
 	bui.BK_node_invalidate(node)
+}
+
+editor_timeline_height_commit :: proc() {
+	if !editor.timeline_height_dirty {
+		return
+	}
+	_ = settings.settings_set_timeline_height(int(editor.timeline_height))
+	editor.timeline_height_dirty = false
+}
+
+timeline_reclamp_height :: proc() {
+	if editor.timeline_clamped || editor.grip_dragging || editor.preview_frame == nil {
+		return
+	}
+	rect: [4]c.int
+	bui.BK_node_rect(editor.preview_frame, &rect[0])
+	if rect[3] <= 0 {
+		return
+	}
+	editor.timeline_clamped = true
+	max_height := timeline_grip_max(editor.timeline_height)
+	if editor.timeline_height <= max_height {
+		return
+	}
+	editor.timeline_height = max(max_height, f64(TIMELINE_MIN_HEIGHT))
+	if editor.timeline_node != nil {
+		_ = bui.BK_geom_set(editor.timeline_node, "reqheight", editor.timeline_height)
+	}
 }
 
 timeline_grip_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomEvent) -> c.int {
@@ -759,6 +795,7 @@ timeline_grip_event :: proc "c" (_: rawptr, node: ^bui.BKNode, e: ^bui.BKCustomE
 	case bui.BK_CUSTOM_RELEASE:
 		if editor.grip_dragging {
 			editor.grip_dragging = false
+			editor_timeline_height_commit()
 			bui.BK_node_invalidate(node)
 			return 1
 		}
