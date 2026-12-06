@@ -104,22 +104,22 @@ run_player_seek_test :: proc(
 		}
 	}
 	if ok {
-		forward_stale, forward_seeks, _ := probe_held_steps(30, 1, 0.5, "forward")
-		if forward_stale > 0 || forward_seeks > 0 {
+		forward := probe_held_steps(30, 1, 0.5, "forward")
+		if forward.stale > 0 || forward.seeks > 0 {
 			_ = harness.test_fail(
 				"held forward step stale=%d seeks=%d",
-				forward_stale,
-				forward_seeks,
+				forward.stale,
+				forward.seeks,
 			)
 			ok = false
 		}
-		back_stale, back_seeks, settled := probe_held_steps(20, -1, 1.2, "backward")
-		if back_stale > 0 || !settled || back_seeks > 10 {
+		back := probe_held_steps(20, -1, 1.2, "backward")
+		if !back.settled || back.moves < 20 || back.updates < 10 {
 			_ = harness.test_fail(
-				"held backward step stale=%d seeks=%d settled=%v",
-				back_stale,
-				back_seeks,
-				settled,
+				"held backward step moves=%d updates=%d settled=%v",
+				back.moves,
+				back.updates,
+				back.settled,
 			)
 			ok = false
 		}
@@ -133,23 +133,30 @@ run_player_seek_test :: proc(
 	bui.BK_window_quit()
 }
 
-// A held arrow key is one step every ~33 ms while the UI keeps ticking. A
-// step is stale when the frame it moves away from was never on screen: the
-// repeat chased the playhead instead of waiting for the decoder.
-probe_held_steps :: proc(
-	steps: int,
-	direction: int,
-	start: f64,
-	label: string,
-) -> (stale: int, seeks: u64, settled: bool) {
+Probe_Result :: struct {
+	stale:   int,
+	updates: int,
+	moves:   int,
+	seeks:   u64,
+	drops:   u64,
+	settled: bool,
+}
+
+// A held arrow key is one step every ~33 ms while the UI keeps ticking.
+// `stale` counts steps that moved away from a frame that was never shown,
+// `updates` counts distinct frames the preview actually showed, and `moves`
+// counts repeats that moved the playhead: the cursor must not stutter.
+probe_held_steps :: proc(steps: int, direction: int, start: f64, label: string) -> Probe_Result {
 	REPEAT_MS :: 33
 	UI_TICK_MS :: 8
 	WARMUP :: 10
+	result: Probe_Result
 	editor_pause()
 	editor_show_time(start, true)
 	settle := time.now()
 	for time.since(settle) < 2 * time.Second {
 		player_update()
+		timeline_frame(nil, editor.timeline_node)
 		if player_has_frame() && !player_seek_pending() {
 			break
 		}
@@ -158,52 +165,75 @@ probe_held_steps :: proc(
 	fps := max(editor_frame_rate(), 1)
 	frame_dur := 1 / fps
 	ticks := max(REPEAT_MS / UI_TICK_MS, 1)
+	shown := f64(-1)
 	for step in 1 ..= WARMUP + steps {
 		before := editor.playhead
-		presented := player_presented_time()
+		presented := probe_shown_time()
 		kind := direction > 0 ? editor_state.Action_Kind.Step_Forward : .Step_Backward
 		_ = editor_execute_action({kind = kind, frames = direction, handled = true}, nil)
-		if step > WARMUP && editor.playhead != before &&
-		   (before < presented - 1e-6 || before >= presented + frame_dur - 1e-6) {
-			stale += 1
+		measured := step > WARMUP
+		if measured && editor.playhead != before {
+			result.moves += 1
+			if before < presented - 1e-6 || before >= presented + frame_dur - 1e-6 {
+				result.stale += 1
+			}
 		}
 		for _ in 0 ..< ticks {
 			player_update()
+			timeline_frame(nil, editor.timeline_node)
+			current := probe_shown_time()
+			if measured && current >= 0 && current != shown {
+				result.updates += 1
+				shown = current
+			}
 			time.sleep(UI_TICK_MS * time.Millisecond)
 		}
 		if step == WARMUP {
 			player_stats_reset()
+			shown = probe_shown_time()
 		}
 	}
 	final := editor.playhead
 	settle = time.now()
 	for time.since(settle) < 2 * time.Second {
 		player_update()
-		presented := player_presented_time()
+		timeline_frame(nil, editor.timeline_node)
+		presented := probe_shown_time()
 		if final >= presented - 1e-6 && final < presented + frame_dur - 1e-6 {
-			settled = true
+			result.settled = true
 			break
 		}
 		time.sleep(UI_TICK_MS * time.Millisecond)
 	}
 	stats := player_stats()
-	seeks = stats.seeks
-	harness.test_metric(fmt.tprintf("step_%s_stale", label), f64(stale))
-	harness.test_metric(fmt.tprintf("step_%s_seeks", label), f64(seeks))
-	harness.test_metric(fmt.tprintf("step_%s_settled", label), settled ? 1 : 0)
-	harness.test_metric(fmt.tprintf("step_%s_drops", label), f64(stats.drops))
+	result.seeks = stats.seeks
+	result.drops = stats.drops
+	harness.test_metric(fmt.tprintf("step_%s_stale", label), f64(result.stale))
+	harness.test_metric(fmt.tprintf("step_%s_updates", label), f64(result.updates))
+	harness.test_metric(fmt.tprintf("step_%s_moves", label), f64(result.moves))
+	harness.test_metric(fmt.tprintf("step_%s_seeks", label), f64(result.seeks))
+	harness.test_metric(fmt.tprintf("step_%s_settled", label), result.settled ? 1 : 0)
 	fmt.printf(
-		"player-seek-test held %s steps=%d stale=%d seeks=%d settled=%v drops=%d presented=%.3f playhead=%.3f\n",
+		"player-seek-test held %s steps=%d moves=%d updates=%d stale=%d seeks=%d settled=%v drops=%d playhead=%.3f\n",
 		label,
 		steps,
-		stale,
-		seeks,
-		settled,
-		stats.drops,
-		player_presented_time(),
+		result.moves,
+		result.updates,
+		result.stale,
+		result.seeks,
+		result.settled,
+		result.drops,
 		editor.playhead,
 	)
-	return
+	return result
+}
+
+probe_shown_time :: proc() -> f64 {
+	if editor.scrub_shown {
+		// The overlay draws the last exact frame; an inexact one is unknown.
+		return editor.scrub_exact ? editor.scrub_exact_time : -1
+	}
+	return player_presented_time()
 }
 
 player_wait_gpu :: proc(win: ^bui.BKWindow, timeout_ms: int) -> bool {

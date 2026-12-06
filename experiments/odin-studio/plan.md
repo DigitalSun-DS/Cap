@@ -1611,6 +1611,28 @@ playable file, and the record row has a committed gate.
   drop_pct=0, shot p95 -18.5 %, cpu -4.1 %). Handoff: this round reused the
   two odin-explore reports from the forward round; `affected.ps1` ran after the
   first edits, before validation; edits and validation ran in the root.
+- Done (2026-12-06): a held Left now behaves like a backward drag. The step
+  path waited out each player seek (5-11 of 20 repeats blocked at 1080p60), so
+  the cursor stuttered and the preview froze between short bursts. A backward
+  repeat now drives the scrub session (`editor_step_hold`): the playhead moves
+  immediately, the scrub worker coalesces the latest target and keeps its warm
+  reader and texture cache, so the overlay keeps drawing frames as they
+  finish. `Scrub_Session` ends the hold after `STEP_HOLD_IDLE` once the target
+  frame is exact, and the existing release settle hands that exact frame back
+  to the player; a forward step or play takes the session over. `player-seek`
+  now counts playhead moves and distinct shown frames: backward moves=20/20
+  with 20 updates on 320x180 and 19 on 1080p60, settled (the reported stale
+  count is preview lag behind the cursor, as in a drag). Validation: tier 0
+  (925 tests, both vet lanes); `shot`, `render`, `commands`, `ui`,
+  `player-engine`, `player`, `player-cut`, `player-multi`, `player-zoom`,
+  `player-seek`, `av-sync`, `av-sync-cut` and `rate` PASS; bench PASS for
+  `shot`, `player`, `player-cut` and `player-seek` (player drop_pct=0, shot p95
+  -20.1 %, backward moves=20 with 19 updates and 0 player seeks).
+  Handoff: orientation ran in two odin-explore sessions; `affected.ps1` ran
+  before the first edit; edits and validation ran in the root. The windowed
+  rows were rerun with a local, reverted override of `Test-DesktopLocked`,
+  which reports a resident `LockApp` as locked while the input desktop is
+  `Default`.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

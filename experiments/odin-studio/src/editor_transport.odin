@@ -103,7 +103,10 @@ editor_scrub_to :: proc(x: f32) {
 	if width <= 0 {
 		return
 	}
-	t := editor_state.scrub_target(timeline_time_at(x, width), editor_duration())
+	editor_scrub_time_to(editor_state.scrub_target(timeline_time_at(x, width), editor_duration()))
+}
+
+editor_scrub_time_to :: proc(t: f64) {
 	editor.playhead = t
 	editor.scrub_time = t
 	frame, ok := scene.frame_at(&editor.timeline, t)
@@ -133,6 +136,19 @@ editor_scrub_to :: proc(x: f32) {
 
 	editor_update_labels()
 	editor_invalidate_timeline()
+}
+
+// Held backward steps move the scrub target instead of the player: the scrub
+// session decodes asynchronously, coalesces requests and keeps its cache, so
+// the preview updates continuously instead of freezing on a seek.
+editor_step_hold :: proc(target: f64) {
+	if !editor.scrubbing {
+		_ = editor_state.scrub_begin(&editor.scrub, editor.transport.playing)
+		editor.last_seek = {}
+		editor.last_thumb = -1
+	}
+	editor_state.step_hold_request(&editor.scrub, time.now())
+	editor_scrub_time_to(editor_state.scrub_target(target, editor_duration()))
 }
 
 editor_begin_scrub :: proc(x: f32) {
@@ -292,6 +308,9 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	diag_mark_ui()
 	diag_mark_stage(.Play_From)
 	diag_log("editor_play_from output=%.3f wait=%v", output, wait_audio)
+	if editor_state.step_hold_active(editor.scrub) {
+		editor_end_scrub()
+	}
 	editor_clear_prepared()
 	player_hold_clock(false)
 	duration := editor_duration()
@@ -661,6 +680,11 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 					editor_state.scrub_mark_exact(&editor.scrub, editor.active_source, frame_at)
 				}
 			}
+		}
+		exact := visible && has_layer && editor_scrub_exact_current(layer.source_time)
+		if editor_state.step_hold_idle(editor.scrub, time.now(), exact) {
+			editor_end_scrub()
+			return
 		}
 		bui.BK_custom_request_frame(node, 16)
 	}

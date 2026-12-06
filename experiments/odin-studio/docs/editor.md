@@ -300,7 +300,12 @@ The drag, exact-frame acceptance and release-settlement decisions live in
    frame to contain the release time. The scrub drops
    the player zoom while the overlay is up, so the release re-resolves it
    synchronously (`player_zoom_refresh`) before the overlay is hidden; a frame
-   request alone would reveal one unzoomed frame first.
+   request alone would reveal one unzoomed frame first;
+6. a held backward step drives the same session (`editor_step_hold`): each
+   repeat moves the target immediately, latest-wins coalescing keeps the
+   preview updating instead of stalling on a player seek, and the session ends
+   after `STEP_HOLD_IDLE` once the target frame is exact. The release settle
+   then hands that exact frame back to the player.
 
 `BK_node_set_image_source` is intentionally not used for exact frames: each new
 path is a new BUI image-cache entry with an asynchronous fill, so the node draws

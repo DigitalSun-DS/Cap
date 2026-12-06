@@ -6,6 +6,7 @@ import "../preview_policy"
 
 SCRUB_RELEASE_LIMIT :: 250 * time.Millisecond
 SCRUB_SETTLE_EPSILON :: 0.001
+STEP_HOLD_IDLE :: 150 * time.Millisecond
 
 Scrub_Session :: struct {
 	scrubbing:          bool,
@@ -17,6 +18,8 @@ Scrub_Session :: struct {
 	scrub_release:      bool,
 	scrub_release_at:   time.Time,
 	scrub_release_time: f64,
+	step_hold:          bool,
+	step_hold_at:       time.Time,
 }
 
 Scrub_End :: struct {
@@ -35,7 +38,23 @@ scrub_begin :: proc(session: ^Scrub_Session, playing: bool) -> bool {
 	session.drag_was_playing = playing
 	session.scrub_exact = false
 	session.scrub_release = false
+	session.step_hold = false
 	return playing
+}
+
+// A held step borrows the scrub session: the keys keep moving the target while
+// the async decoder shows whatever it has, instead of blocking on a seek.
+step_hold_active :: proc(session: Scrub_Session) -> bool {
+	return session.step_hold
+}
+
+step_hold_request :: proc(session: ^Scrub_Session, now: time.Time) {
+	session.step_hold = true
+	session.step_hold_at = now
+}
+
+step_hold_idle :: proc(session: Scrub_Session, now: time.Time, exact: bool) -> bool {
+	return session.step_hold && exact && time.diff(session.step_hold_at, now) > STEP_HOLD_IDLE
 }
 
 scrub_target :: proc(at, duration: f64) -> f64 {
@@ -67,6 +86,7 @@ scrub_hide :: proc(session: ^Scrub_Session) {
 	session.scrub_shown = false
 	session.scrub_exact = false
 	session.scrub_release = false
+	session.step_hold = false
 }
 
 scrub_end :: proc(session: ^Scrub_Session, now: time.Time, source_time: f64) -> Scrub_End {

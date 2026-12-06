@@ -27,6 +27,33 @@ test_scrub_begin_pauses_only_from_playback :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_step_hold_ends_after_the_last_repeat_is_shown :: proc(t: ^testing.T) {
+	session: Scrub_Session
+	_ = scrub_begin(&session, false)
+	now := time.unix(0, 100)
+	step_hold_request(&session, now)
+	testing.expect(t, step_hold_active(session), "a repeat starts the hold")
+
+	early := time.time_add(now, STEP_HOLD_IDLE / 2)
+	testing.expect(t, !step_hold_idle(session, early, true), "an exact frame waits for the repeats to stop")
+	testing.expect(
+		t,
+		!step_hold_idle(session, time.time_add(now, STEP_HOLD_IDLE * 2), false),
+		"an inexact frame never idles",
+	)
+
+	later := time.time_add(now, STEP_HOLD_IDLE * 2)
+	testing.expect(t, step_hold_idle(session, later, true), "the hold ends after the idle limit")
+
+	scrub_hide(&session)
+	testing.expect(t, !step_hold_active(session), "hiding the overlay ends the hold")
+
+	step_hold_request(&session, now)
+	_ = scrub_begin(&session, false)
+	testing.expect(t, !step_hold_active(session), "a mouse drag takes over the session")
+}
+
+@(test)
 test_scrub_target_clamps_to_the_timeline :: proc(t: ^testing.T) {
 	expect_near(t, scrub_target(-1, 20), 0, "a drag before the timeline starts at zero")
 	expect_near(t, scrub_target(25, 20), 20, "a drag past the end stops at the duration")

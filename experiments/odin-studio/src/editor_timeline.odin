@@ -687,11 +687,20 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_show_time(editor_duration(), true)
 	case .Step_Backward, .Step_Forward:
 		editor_pause()
-		if editor_state.step_blocked(action.kind, player_seek_pending()) {
+		target := clamp(
+			editor_state.step_target(editor.playhead, editor_frame_rate(), action),
+			0,
+			editor_duration(),
+		)
+		if action.kind == .Step_Backward &&
+		   (!editor.scrubbing || editor_state.step_hold_active(editor.scrub)) {
+			editor_step_hold(target)
 			break
 		}
-		target := editor_state.step_target(editor.playhead, editor_frame_rate(), action)
-		editor_show_time(clamp(target, 0, editor_duration()), true)
+		if editor_state.step_hold_active(editor.scrub) {
+			editor_end_scrub()
+		}
+		editor_show_time(target, true)
 	case .Pause:
 		diag_log("hotkey pause")
 		editor_pause()
