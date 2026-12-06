@@ -104,12 +104,25 @@ run_player_seek_test :: proc(
 		}
 	}
 	if ok {
-		late, seeks := probe_held_steps(30, 1, 0.5, "forward")
-		if late > 0 || seeks > 0 {
-			_ = harness.test_fail("held forward step late=%d seeks=%d", late, seeks)
+		forward_stale, forward_seeks, _ := probe_held_steps(30, 1, 0.5, "forward")
+		if forward_stale > 0 || forward_seeks > 0 {
+			_ = harness.test_fail(
+				"held forward step stale=%d seeks=%d",
+				forward_stale,
+				forward_seeks,
+			)
 			ok = false
 		}
-		_, _ = probe_held_steps(20, -1, 1.2, "backward")
+		back_stale, back_seeks, settled := probe_held_steps(20, -1, 1.2, "backward")
+		if back_stale > 0 || !settled || back_seeks > 10 {
+			_ = harness.test_fail(
+				"held backward step stale=%d seeks=%d settled=%v",
+				back_stale,
+				back_seeks,
+				settled,
+			)
+			ok = false
+		}
 	}
 	if ok {
 		fmt.println("player-seek-test ok")
@@ -121,14 +134,14 @@ run_player_seek_test :: proc(
 }
 
 // A held arrow key is one step every ~33 ms while the UI keeps ticking. A
-// repeat is late when the frame covering its target is not on screen by the
-// next repeat; a seek in flight stalls presentation for several repeats.
+// step is stale when the frame it moves away from was never on screen: the
+// repeat chased the playhead instead of waiting for the decoder.
 probe_held_steps :: proc(
 	steps: int,
 	direction: int,
 	start: f64,
 	label: string,
-) -> (late: int, seeks: u64) {
+) -> (stale: int, seeks: u64, settled: bool) {
 	REPEAT_MS :: 33
 	UI_TICK_MS :: 8
 	WARMUP :: 10
@@ -146,34 +159,47 @@ probe_held_steps :: proc(
 	frame_dur := 1 / fps
 	ticks := max(REPEAT_MS / UI_TICK_MS, 1)
 	for step in 1 ..= WARMUP + steps {
+		before := editor.playhead
+		presented := player_presented_time()
 		kind := direction > 0 ? editor_state.Action_Kind.Step_Forward : .Step_Backward
 		_ = editor_execute_action({kind = kind, frames = direction, handled = true}, nil)
-		target := editor.playhead
+		if step > WARMUP && editor.playhead != before &&
+		   (before < presented - 1e-6 || before >= presented + frame_dur - 1e-6) {
+			stale += 1
+		}
 		for _ in 0 ..< ticks {
 			player_update()
 			time.sleep(UI_TICK_MS * time.Millisecond)
 		}
 		if step == WARMUP {
 			player_stats_reset()
-		} else if step > WARMUP {
-			presented := player_presented_time()
-			if target < presented - 1e-6 || target >= presented + frame_dur - 1e-6 {
-				late += 1
-			}
 		}
+	}
+	final := editor.playhead
+	settle = time.now()
+	for time.since(settle) < 2 * time.Second {
+		player_update()
+		presented := player_presented_time()
+		if final >= presented - 1e-6 && final < presented + frame_dur - 1e-6 {
+			settled = true
+			break
+		}
+		time.sleep(UI_TICK_MS * time.Millisecond)
 	}
 	stats := player_stats()
 	seeks = stats.seeks
-	harness.test_metric(fmt.tprintf("step_%s_late", label), f64(late))
+	harness.test_metric(fmt.tprintf("step_%s_stale", label), f64(stale))
+	harness.test_metric(fmt.tprintf("step_%s_seeks", label), f64(seeks))
+	harness.test_metric(fmt.tprintf("step_%s_settled", label), settled ? 1 : 0)
 	harness.test_metric(fmt.tprintf("step_%s_drops", label), f64(stats.drops))
-	harness.test_metric(fmt.tprintf("step_%s_seeks", label), f64(stats.seeks))
 	fmt.printf(
-		"player-seek-test held %s steps=%d late=%d drops=%d seeks=%d presented=%.3f playhead=%.3f\n",
+		"player-seek-test held %s steps=%d stale=%d seeks=%d settled=%v drops=%d presented=%.3f playhead=%.3f\n",
 		label,
 		steps,
-		late,
+		stale,
+		seeks,
+		settled,
 		stats.drops,
-		stats.seeks,
 		player_presented_time(),
 		editor.playhead,
 	)

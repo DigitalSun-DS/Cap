@@ -382,6 +382,47 @@ test_held_frame_step_presents_the_prefetched_frames :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_backward_step_walks_the_rewind_window :: proc(t: ^testing.T) {
+	active := make_fake()
+	staged := make_fake()
+	defer delete(active.frames)
+	defer delete(staged.frames)
+	for index in 0 ..< 60 {
+		append(&active.frames, frame(f64(index) / 30))
+	}
+	engine := make_engine(&active, &staged)
+	defer shutdown(&engine)
+
+	at := f64(30)
+	show(&engine, "a.mp4", (at + 0.5) / 30, 320)
+	_ = pump(&engine, false)
+	for _ in 0 ..< SLOTS - 1 {
+		_ = pump(&engine, false)
+	}
+	_ = update(&engine, 0, "a.mp4", (at + 0.5) / 30, 1, false)
+	testing.expect(t, abs(presented_time(&engine) - at / 30) < 1e-6, "the start frame presents")
+	seeks := active.seeks
+
+	for step in 1 ..= 2 {
+		target := (at - f64(step) + 0.5) / 30
+		show(&engine, "a.mp4", target, 320)
+		for _ in 0 ..< SLOTS - 1 {
+			_ = pump(&engine, false)
+		}
+		_ = update(&engine, 0, "a.mp4", target, 1, false)
+		testing.expectf(
+			t,
+			abs(presented_time(&engine) - (at - f64(step)) / 30) < 1e-6,
+			"back step %d presents frame %d, got %.4f",
+			step,
+			int(at) - step,
+			presented_time(&engine),
+		)
+		testing.expect_value(t, active.seeks, seeks + 1)
+	}
+}
+
+@(test)
 test_paused_worker_refills_the_prefetch :: proc(t: ^testing.T) {
 	active := make_fake()
 	staged := make_fake()

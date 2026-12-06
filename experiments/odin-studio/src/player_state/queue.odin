@@ -130,6 +130,21 @@ apply_selection :: proc(
 	return slot, drained + chosen, true
 }
 
+// Removes the entry at `index` and returns it, leaving the entries on both
+// sides in place: a paused rewind keeps the frames behind the presented one.
+take_at :: proc(queue: ^Queue, index: int) -> (slot: int, ok: bool) {
+	if index < 0 || index >= queue.len {
+		return -1, false
+	}
+	slot = queue.order[(queue.head + index) % SLOTS]
+	for shift in index ..< queue.len - 1 {
+		queue.order[(queue.head + shift) % SLOTS] =
+			queue.order[(queue.head + shift + 1) % SLOTS]
+	}
+	queue.len -= 1
+	return slot, true
+}
+
 valid :: proc(queue: ^Queue) -> bool {
 	if queue.len < 0 || queue.len > SLOTS || queue.free_len < 0 || queue.free_len > SLOTS {
 		return false

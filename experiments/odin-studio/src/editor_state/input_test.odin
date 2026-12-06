@@ -410,6 +410,13 @@ test_frame_step_moves_exactly_one_frame :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_backward_step_waits_for_the_pending_seek :: proc(t: ^testing.T) {
+	testing.expect(t, step_blocked(.Step_Backward, true), "a backward repeat waits for the seek")
+	testing.expect(t, !step_blocked(.Step_Backward, false), "a settled backward step runs")
+	testing.expect(t, !step_blocked(.Step_Forward, true), "a forward step walks the prefetch")
+}
+
+@(test)
 test_action_leaves_unmapped_input_unhandled :: proc(t: ^testing.T) {
 	timeline := three_clips()
 	defer model.timeline_clear(&timeline)

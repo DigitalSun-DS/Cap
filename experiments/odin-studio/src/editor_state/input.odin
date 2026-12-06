@@ -333,3 +333,10 @@ step_target :: proc(at, fps: f64, action: Action) -> f64 {
 	}
 	return at + action.step
 }
+
+// A backward step can only be served by a seek, so a repeat that arrives while
+// the previous seek is still in flight would chase the playhead and drop its
+// frame. Wait for the pending frame instead; forward steps walk the prefetch.
+step_blocked :: proc(kind: Action_Kind, seek_pending: bool) -> bool {
+	return kind == .Step_Backward && seek_pending
+}

@@ -238,7 +238,10 @@ calls.
    seeking to a keyframe once per repeat. A paused update whose presented frame
    already covers the clock keeps that prefetch instead of draining it, and the
    decode worker refills the prefetch while paused instead of parking once a
-   frame is presented.
+   frame is presented. A backward step seeks a short window behind the target
+   and walks that window newest-first, keeping the frames it passes so one seek
+   serves several frames; a repeat waits while its seek is in flight instead of
+   chasing the playhead and discarding each decoded result.
 5. The node draws through BUI's GPU raster and requests display-paced frames.
    The draw is offset by the node origin, so the frame is centered in the
    preview instead of landing at the raster's top-left. If the audio track is

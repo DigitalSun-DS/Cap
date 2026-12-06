@@ -501,7 +501,19 @@ show :: proc(engine: ^Engine, path: string, source_time: f64, out_w: int) {
 	} else if engine.presented_stale ||
 	   !engine.presented_valid ||
 	   !model.frame_contains(engine.presented_pts, engine.frame_duration, source_time) {
-		request_seek_locked(engine, source_time)
+		if engine.presented_valid && source_time < engine.presented_pts {
+			// Land a rewind a few frames behind the target so the next repeats
+			// walk the decoded window instead of seeking once per frame.
+			frame := max(engine.frame_duration, 1 / max(engine.fps, f64(1)))
+			// Read-ahead is SLOTS - 1; leave room for one straddling frame so
+			// the target itself still lands in the decoded window.
+			rewind := max(source_time - f64(SLOTS - 3) * frame, 0)
+			if !engine.seek_pending || engine.request_target > rewind {
+				request_seek_locked(engine, rewind)
+			}
+		} else {
+			request_seek_locked(engine, source_time)
+		}
 	}
 	sync.cond_broadcast(&engine.cond)
 	sync.unlock(&engine.mutex)
@@ -547,6 +559,13 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	if engine.queue.len == 0 {
 		return false
 	}
+	if !engine.playing && engine.seek_pending {
+		if _, found := queue_find_locked(engine, engine.clock); !found {
+			// Wait for the seek to decode the frame covering the clock instead
+			// of presenting a neighbour and discarding the rewind window.
+			return false
+		}
+	}
 	pts: [SLOTS]f64
 	durations: [SLOTS]f64
 	for index in 0 ..< engine.queue.len {
@@ -570,11 +589,22 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 		engine.config,
 		!engine.playing ? durations[:engine.queue.len] : nil,
 	)
-	index, drained, applied := player_state.apply_selection(
-		&engine.queue,
-		selection.dropped,
-		selection.chosen,
-	)
+	index: int
+	drained: int
+	applied: bool
+	if !engine.playing && selection.chosen >= 0 {
+		index, applied = player_state.take_at(&engine.queue, selection.dropped + selection.chosen)
+		if applied {
+			player_state.release_presenting(&engine.queue)
+			engine.queue.presenting = index
+		}
+	} else {
+		index, drained, applied = player_state.apply_selection(
+			&engine.queue,
+			selection.dropped,
+			selection.chosen,
+		)
+	}
 	engine.stat_drops += u64(drained)
 	if !applied {
 		if !engine.playing && engine.presented_valid && !engine.presented_stale &&
@@ -609,34 +639,55 @@ select_locked :: proc(engine: ^Engine, now: f64) -> bool {
 	return true
 }
 
-// Presents the queued frame covering `at` and keeps the frames after it, so a
-// held frame step consumes the prefetch instead of seeking once per repeat.
-present_queued_locked :: proc(engine: ^Engine, at: f64) -> bool {
+queue_find_locked :: proc(engine: ^Engine, at: f64) -> (index: int, found: bool) {
 	fps := max(engine.fps, f64(1))
-	for index in 0 ..< engine.queue.len {
-		slot_index := engine.queue.order[(engine.queue.head + index) % SLOTS]
-		slot := &engine.slots[slot_index]
+	for entry in 0 ..< engine.queue.len {
+		slot := &engine.slots[engine.queue.order[(engine.queue.head + entry) % SLOTS]]
 		duration := slot.dur > 0 ? slot.dur : 1 / fps
-		if !model.frame_contains(slot.pts, duration, at) {
-			continue
+		if model.frame_contains(slot.pts, duration, at) {
+			return entry, true
 		}
-		presented, drained, applied := player_state.apply_selection(&engine.queue, index, 0)
-		if !applied {
-			return false
-		}
-		engine.stat_drops += u64(drained)
-		engine.present_seq += 1
-		chosen := &engine.slots[presented]
-		chosen.seq = engine.present_seq
-		engine.presented_pts = chosen.pts
-		engine.presented_valid = true
-		engine.presented_stale = false
-		engine.seek_pending = false
-		engine.frame_duration = duration
-		engine.stat_frames += 1
-		return true
 	}
-	return false
+	return -1, false
+}
+
+// Presents the queued frame covering `at`. A forward step keeps the frames
+// after it and a rewind keeps the ones before it too, so a held frame step
+// consumes the decoded window instead of seeking once per repeat.
+present_queued_locked :: proc(engine: ^Engine, at: f64) -> bool {
+	index, found := queue_find_locked(engine, at)
+	if !found {
+		return false
+	}
+	slot := &engine.slots[engine.queue.order[(engine.queue.head + index) % SLOTS]]
+	duration := slot.dur > 0 ? slot.dur : 1 / max(engine.fps, f64(1))
+	presented: int
+	drained: int
+	applied: bool
+	if engine.presented_valid && at < engine.presented_pts {
+		// Rewind: keep the frames behind the target for the next steps.
+		presented, applied = player_state.take_at(&engine.queue, index)
+		if applied {
+			player_state.release_presenting(&engine.queue)
+			engine.queue.presenting = presented
+		}
+	} else {
+		presented, drained, applied = player_state.apply_selection(&engine.queue, index, 0)
+	}
+	if !applied {
+		return false
+	}
+	engine.stat_drops += u64(drained)
+	engine.present_seq += 1
+	chosen := &engine.slots[presented]
+	chosen.seq = engine.present_seq
+	engine.presented_pts = chosen.pts
+	engine.presented_valid = true
+	engine.presented_stale = false
+	engine.seek_pending = false
+	engine.frame_duration = duration
+	engine.stat_frames += 1
+	return true
 }
 
 update :: proc(engine: ^Engine, now: f64, path: string, target: f64, speed: f64, reset_clock: bool) -> bool {

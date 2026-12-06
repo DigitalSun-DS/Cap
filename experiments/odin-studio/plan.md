@@ -1586,14 +1586,31 @@ playable file, and the record row has a committed gate.
   both (three runs on tiny). `test_paused_worker_refills_the_prefetch` fails on
   the old wait condition. `request_seek_locked` now counts its seek in
   `stat_seeks` (the follow path no longer double counts), which is what lets
-  the row gate the seek storm. A backward hold still seeks per repeat
-  (late=20, seeks=20 in the bench) and is measured, not gated. Validation:
+  the row gate the seek storm. A backward hold was still seek-bound at that
+  point; the next entry fixes it. Validation:
   tier 0 (921 tests, both vet lanes); `player-engine`, `player`, `player-cut`,
   `player-multi`, `player-zoom` and `player-seek` PASS; bench PASS for
   `player`, `player-cut` and `player-seek` (player drop_pct=0,
   fps_ratio=98.9). Handoff: orientation ran in two odin-explore sessions;
   `affected.ps1` ran before the first edit; edits and validation ran in the
   root.
+- Done (2026-12-06): a held Left cursor now shows every frame it steps through.
+  A backward step is a seek (the decoder cannot run in reverse), so repeats
+  raced the seek, bumped the generation and discarded every decoded result; the
+  probe measured 18 stale steps and 18 seeks over 20 repeats on the 1080p60
+  fixture. A backward step now seeks a two-frame window behind the target, the
+  queue keeps the frames on both sides of the presented one
+  (`player_state.take_at`, used by `present_queued_locked` and by paused
+  selection), and a repeat waits while its seek is pending
+  (`editor_state.step_blocked`). The `player-seek` probe gates the backward
+  hold: stale=0 and settled, with 5-7 seeks over 20 repeats; removing the wait
+  brings back 18 stale steps and 18 seeks, and removing the window makes
+  `test_backward_step_walks_the_rewind_window` need a seek per frame.
+  Validation: tier 0 (924 tests, both vet lanes); all ten affected rows PASS;
+  bench PASS for `player`, `player-cut`, `player-seek` and `shot` (player
+  drop_pct=0, shot p95 -18.5 %, cpu -4.1 %). Handoff: this round reused the
+  two odin-explore reports from the forward round; `affected.ps1` ran after the
+  first edits, before validation; edits and validation ran in the root.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.

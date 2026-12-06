@@ -64,6 +64,28 @@ test_queue_preserves_order_across_wrap :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_take_at_keeps_the_neighbours :: proc(t: ^testing.T) {
+	queue := init()
+	fill(&queue, 4)
+	first, _ := oldest(&queue)
+	last, _ := newest(&queue)
+
+	middle, ok := take_at(&queue, 1)
+	testing.expect(t, ok, "the middle entry is taken")
+	testing.expect(t, queue.len == 3, "taking shrinks the queue")
+	queue.presenting = middle
+	testing.expect(t, valid(&queue), "the taken entry presents without disturbing the rest")
+	testing.expect(t, middle != first && middle != last, "a middle slot is returned")
+	kept_first, _ := oldest(&queue)
+	kept_last, _ := newest(&queue)
+	testing.expect(t, kept_first == first, "the entry before is kept")
+	testing.expect(t, kept_last == last, "the entry after is kept")
+
+	_, missing := take_at(&queue, queue.len)
+	testing.expect(t, !missing, "an index past the end reports no slot")
+}
+
+@(test)
 test_full_queue_rejects_push :: proc(t: ^testing.T) {
 	queue := init()
 	fill(&queue, SLOTS)

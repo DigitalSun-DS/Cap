@@ -171,7 +171,8 @@ advances the clock at clip speed and corrects it toward the audio device
 position. A seek repositions the reader and drains to the requested frame off
 the render thread; a paused step presents the prefetched frame covering its
 target and keeps the frames after it instead of seeking, and the worker keeps
-refilling that prefetch while paused.
+refilling that prefetch while paused. A rewind seeks a short window behind its
+target and walks it back, so one seek serves several backward frames.
 
 Zoom is one draw transform, not a second renderer. `src/scene/zoom_cache` owns
 the region-to-timeline cache: `zoom_cache_resolve` finds the region that owns an

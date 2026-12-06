@@ -687,6 +687,9 @@ editor_execute_action :: proc(action: editor_state.Action, node: ^bui.BKNode) ->
 		editor_show_time(editor_duration(), true)
 	case .Step_Backward, .Step_Forward:
 		editor_pause()
+		if editor_state.step_blocked(action.kind, player_seek_pending()) {
+			break
+		}
 		target := editor_state.step_target(editor.playhead, editor_frame_rate(), action)
 		editor_show_time(clamp(target, 0, editor_duration()), true)
 	case .Pause:
