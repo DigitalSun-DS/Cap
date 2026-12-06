@@ -203,6 +203,34 @@ export_job_shutdown :: proc() {
 	sync.unlock(&export_job.mutex)
 }
 
+export_ui_show_progress :: proc(progress: f64) {
+	value := clamp(progress, 0, 1)
+	if editor.export_button != nil {
+		bui.set_num(editor.export_button, "visible", 0)
+	}
+	if editor.export_progress == nil {
+		return
+	}
+	buf: [64]u8
+	text := fmt.bprintf(buf[:], "Exporting… %d%%", int(value * 100))
+	buf[len(text)] = 0
+	bui.set_num(editor.export_progress, "visible", 1)
+	bui.set_num(editor.export_progress, "factor", value)
+	bui.set_str(editor.export_progress, "text", cstring(&buf[0]))
+}
+
+export_ui_show_button :: proc() {
+	if editor.export_progress != nil {
+		bui.set_num(editor.export_progress, "visible", 0)
+		bui.set_num(editor.export_progress, "factor", 0)
+		bui.set_str(editor.export_progress, "text", "")
+	}
+	if editor.export_button != nil {
+		bui.set_num(editor.export_button, "visible", 1)
+		bui.set_str(editor.export_button, "text", "Export…")
+	}
+}
+
 export_timeline :: proc() {
 	clip_count := len(model.timeline_media_clips(&editor.timeline))
 	#partial switch export.command(export_job_active(), clip_count) {
@@ -243,9 +271,7 @@ export_timeline_to :: proc(path: string) -> bool {
 		return false
 	}
 	set_status("Exporting %s…", string(filepath.base(path)))
-	if editor.export_button != nil {
-		bui.set_str(editor.export_button, "text", "Exporting…")
-	}
+	export_ui_show_progress(0)
 	return true
 }
 
@@ -304,9 +330,12 @@ export_job_update :: proc() {
 	finished, ok, output, message, cancelled := export_job_poll()
 	if finished {
 		frame := export_job.output_kind == .Frame
-		button := frame ? editor.render_frame_button : editor.export_button
-		if button != nil {
-			bui.set_str(button, "text", frame ? "Render frame" : "Export…")
+		if frame {
+			if editor.render_frame_button != nil {
+				bui.set_str(editor.render_frame_button, "text", "Render frame")
+			}
+		} else {
+			export_ui_show_button()
 		}
 		if cancelled {
 			set_status(frame ? "Render cancelled" : "Export cancelled")
@@ -325,12 +354,16 @@ export_job_update :: proc() {
 	}
 	if export_job_active() {
 		frame := export_job.output_kind == .Frame
+		progress := frame ? 0 : export_job_progress()
+		if !frame {
+			export_ui_show_progress(progress)
+		}
 		if job.cancel_requested(&export_job.engine) {
 			set_status(frame ? "Cancelling render…" : "Cancelling export…")
 		} else if frame {
 			set_status("Rendering frame…")
 		} else {
-			set_status("Exporting… %d%%", int(export_job_progress() * 100))
+			set_status("Exporting… %d%%", int(progress * 100))
 		}
 	}
 }

@@ -346,6 +346,19 @@ build_export :: proc() -> ^bui.BKNode {
 		int(export.quality_from_name(settings.app_settings.export_quality)),
 	)
 	bui.add(body, app.export_quality_dropdown)
+
+	spacer := label("")
+	bui.set_num(spacer, "fill", 1)
+	bui.add(body, spacer)
+
+	editor.export_progress = bui.node("progress")
+	bui.set_num(editor.export_progress, "factor", 0)
+	bui.set_num(editor.export_progress, "visible", 0)
+	bui.add(body, editor.export_progress)
+
+	editor.export_button = button("Export…")
+	bui.set_num(editor.export_button, "emboss", 1)
+	bui.add(body, editor.export_button)
 	return p
 }
 
@@ -608,9 +621,6 @@ build_ui :: proc() -> ^bui.BKNode {
 
 	editor.save_button = icon_button(.Save, "Save project")
 	bui.add(header, editor.save_button)
-
-	editor.export_button = icon_button(.Upload, "Export")
-	bui.add(header, editor.export_button)
 
 	editor.render_frame_button = icon_button(.Scan, "Render frame")
 	bui.add(header, editor.render_frame_button)
@@ -1139,6 +1149,7 @@ toggle_theme :: proc() {
 	icon_cache_rebuild()
 	icon_set(app.theme_button, app.dark ? .Sun : .Moon)
 	bui.set_str(app.theme_button, "description", app.dark ? "Light theme" : "Dark theme")
+	apply_window_theme(app.win, app.dark)
 }
 
 quality_name :: proc(index: int) -> cstring {
@@ -1335,7 +1346,9 @@ on_click :: proc(node: ^bui.BKNode) {
 	} else if node == editor.save_button {
 		save_project()
 	} else if node == editor.export_button {
-		export_timeline()
+		if !export_job_active() {
+			export_timeline()
+		}
 	} else if node == editor.render_frame_button {
 		render_frame_action()
 	}
@@ -1762,6 +1775,7 @@ main :: proc() {
 	}
 	bui.BK_window_set_callbacks(app.win, &callbacks)
 	bui.BK_window_show(app.win)
+	apply_window_theme(app.win, app.dark)
 	bui.BK_window_set_gpu(app.win, 1)
 	diag_subclass_window(app.win)
 	when SUITE_ENABLED {

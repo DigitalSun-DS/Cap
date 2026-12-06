@@ -74,6 +74,7 @@ Editor :: struct {
 	open_project_button: ^bui.BKNode,
 	save_button:    ^bui.BKNode,
 	export_button:  ^bui.BKNode,
+	export_progress: ^bui.BKNode,
 	render_frame_button: ^bui.BKNode,
 
 	view_start:     f64,

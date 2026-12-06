@@ -348,6 +348,33 @@ diag_window_proc :: proc "system" (
 	return win32.CallWindowProcW(diag_old_wndproc, hwnd, msg, wparam, lparam)
 }
 
+apply_window_theme :: proc(win: ^bui.BKWindow, dark: bool) {
+	if win == nil {
+		return
+	}
+	hwnd := win32.HWND(bui.BK_window_handle(win))
+	if hwnd == nil {
+		return
+	}
+	immersive := win32.BOOL(0)
+	if dark {
+		immersive = win32.BOOL(1)
+	}
+	_ = win32.DwmSetWindowAttribute(
+		hwnd,
+		u32(win32.DWMWINDOWATTRIBUTE.DWMWA_USE_IMMERSIVE_DARK_MODE),
+		&immersive,
+		u32(size_of(immersive)),
+	)
+	border := win32.DWORD(dark ? 0x00202020 : 0x00C8C8C8)
+	_ = win32.DwmSetWindowAttribute(
+		hwnd,
+		u32(win32.DWMWINDOWATTRIBUTE.DWMWA_BORDER_COLOR),
+		&border,
+		u32(size_of(border)),
+	)
+}
+
 diag_subclass_window :: proc(win: ^bui.BKWindow) {
 	if !diag_ready || win == nil {
 		return

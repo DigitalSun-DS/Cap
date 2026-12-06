@@ -23,6 +23,17 @@ export_ui_button_text :: proc() -> string {
 	return string(text)
 }
 
+export_ui_progress_text :: proc() -> string {
+	if editor.export_progress == nil {
+		return ""
+	}
+	text := bui.get_str(editor.export_progress, "text")
+	if text == nil {
+		return ""
+	}
+	return string(text)
+}
+
 export_ui_wait :: proc(timeout: time.Duration) -> (finished: bool, progress_peak: f64) {
 	deadline := time.now()
 	for time.since(deadline) < timeout {
@@ -72,7 +83,7 @@ export_ui_png_luma :: proc(pixels: []u8) -> f64 {
 
 run_export_ui_test :: proc(args: ^testargs.Args) {
 	harness.test_begin("export-ui", .Hardware)
-	if editor.export_button == nil || editor.render_frame_button == nil || app.status == nil {
+	if editor.export_button == nil || editor.export_progress == nil || editor.render_frame_button == nil || app.status == nil {
 		harness.test_abort("the UI was not built")
 		return
 	}
@@ -215,10 +226,18 @@ run_export_ui_test :: proc(args: ^testargs.Args) {
 		return
 	}
 	harness.test_metric("started", 1)
+	progress_text := export_ui_progress_text()
+	progress_factor := bui.get_num(editor.export_progress, "factor")
+	harness.test_metric("progress_shown", strings.has_prefix(progress_text, "Exporting…") ? 1 : 0)
 	_ = harness.test_require(
-		export_ui_button_text() == "Exporting…",
-		"the export button reports progress: '%s'",
-		export_ui_button_text(),
+		strings.has_prefix(progress_text, "Exporting…"),
+		"the export progress reports the percent: '%s'",
+		progress_text,
+	)
+	_ = harness.test_require(
+		progress_factor >= 0 && progress_factor <= 1,
+		"the progress fill stays in range: %.3f",
+		progress_factor,
 	)
 	_ = harness.test_require(
 		export_job_active(),
@@ -227,10 +246,18 @@ run_export_ui_test :: proc(args: ^testargs.Args) {
 
 	ui_click(editor.export_button)
 	cancelling_status := ui_status()
+	harness.test_metric("still_running", export_job_active() ? 1 : 0)
 	_ = harness.test_require(
-		cancelling_status == "Cancelling export…",
-		"a click during an export cancels: '%s'",
+		export_job_active() && cancelling_status != "Cancelling export…",
+		"a click during an export does not cancel it: '%s'",
 		cancelling_status,
+	)
+	export_timeline()
+	cancelling_after := ui_status()
+	_ = harness.test_require(
+		cancelling_after == "Cancelling export…",
+		"the cancel command reports it is stopping: '%s'",
+		cancelling_after,
 	)
 	cancelled_finished, _ := export_ui_wait(60 * time.Second)
 	cancelled_status := ui_status()
@@ -279,6 +306,11 @@ run_export_ui_test :: proc(args: ^testargs.Args) {
 		export_ui_button_text() == "Export…",
 		"the export button is restored: '%s'",
 		export_ui_button_text(),
+	)
+	_ = harness.test_require(
+		export_ui_progress_text() == "",
+		"the progress indicator is cleared: '%s'",
+		export_ui_progress_text(),
 	)
 	_ = harness.test_require(
 		os.file_size_from_path(output) > 0,

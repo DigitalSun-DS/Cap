@@ -170,16 +170,17 @@ run without BUI, MSVC, a GPU or a window.
   `scrub_zoom_draws>=1` and `scrub_zoom_src_min=0.9` (a maximum): the scrub
   overlay must resolve the project's zoom region and pass a crop smaller than
   the frame, not `nil`.
-  `export-ui` drives the export command through real button clicks and checks
-  the render-frame action's empty guard with a real click; the PNG itself is
-  started through `render_frame_to` (the dialog is the only untested step). An
+  `export-ui` drives the export command through the Export panel button and
+  checks the render-frame action's empty guard with a real click; the PNG itself
+  is started through `render_frame_to` (the dialog is the only untested step). An
   empty timeline, a rejected path, the render-frame PNG at the project output
   size (gated on `frame_png`, `frame_bytes>=1`, `frame_w`/`frame_h` >= 2 with
   `frame_size_ok` checking the even-rounded program size, and
   `frame_luma>=0.02`), a failed frame leaving no output file or partial PNG, the
-  cancel path (which must leave neither the destination nor a staging file) and
-  a completed export, then asserts the status text, the button text and the
-  written files. It exercises the product path end to end: the worker spawns the
+  progress indicator (`progress_shown`, and a click while running must not
+  cancel: `still_running`), the cancel path (which must leave neither the
+  destination nor a staging file) and a completed export, then asserts the
+  status text, the button/progress text and the written files. It exercises the product path end to end: the worker spawns the
   GPU host as a child process pinned to the discrete adapter, relays its
   `progress` lines and cancels it over stdin, so the row needs the GPU and a
   hardware H.264 encoder. `commands` covers the

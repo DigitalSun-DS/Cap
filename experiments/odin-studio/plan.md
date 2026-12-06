@@ -1662,6 +1662,19 @@ playable file, and the record row has a committed gate.
   review-fix rounds, verification in odin-verify and review in odin-reviewer;
   `affected.ps1` ran after the change set was complete, before final
   validation.
+- Done (2026-12-06): the native title bar and window border follow the app theme
+  (`DwmSetWindowAttribute` immersive dark mode plus border color in
+  `src/diagnostics.odin`, re-applied by `toggle_theme`), and the export control
+  moved from the header into the Export panel as a wide bottom button. While an
+  export runs the button is hidden and a `progress` node shows the matching
+  fill and percent text; the button is not clickable then (`on_click` guard;
+  the Ctrl+E command still cancels). Validation: tier 0 (945 tests); affected
+  rows PASS (`smoke`, `shot`, `commands`, `lifecycle`, `ui`, `export-ui`) and
+  `render` after regenerating the six goldens for the layout change;
+  `export-ui` `progress_shown=1`, `still_running=1`, `cancel_finished=1`;
+  `shot` bench PASS (p95 85.6 ms, −9.6 %; cpu 4.719 s, +12.7 %). Handoff:
+  orientation ran in two odin-explore sessions; `affected.ps1` ran before the
+  first edit.
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen
   render), and focus/hit-test polish.
