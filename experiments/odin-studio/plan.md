@@ -273,7 +273,7 @@ floors, one multi-track end-to-end row and concurrent-agent iteration
 (`CAP_TEST_DIR`/`CAP_BUILD_DIR`). Item 2 no longer needs a package-main-wide
 edit.
 
-### 1.6 Testability boundary (in progress, before item 4)
+### 1.6 Testability boundary (done)
 
 Goal: every decision that is not an adapter runs in a package with `@(test)`,
 and the document plus its edit composition can be driven end to end without
@@ -294,10 +294,13 @@ edit/transport/draw operations is covered only by the BUI-linked `.App` rows.
   `model.timeline_validate` rejects a corrupt file or document on load and save
   instead of clamping.
 
-Then: `scene.draw_spec` consumed by preview and export, so an effect is a pure
-function of metadata and time and parity is a tier-0 boundary test.
-
-Pending: rerun the windowed `player*` rows on an active desktop.
+`scene.draw_spec` is the one derivation of a draw at an output time: the frame
+layers, the resolved zoom view, the crop gated once by the active-zoom threshold
+and the target sizes. Preview, export, the parity harness, the scrub overlay and
+the export-zoom check consume it, and `render.build` takes the spec instead of
+re-deriving it, so an effect is a pure function of metadata and time. Parity is a
+tier-0 boundary test in `src/scene/draw_test.odin` and `src/render/render_test.odin`.
+The windowed `player*` rows re-ran green on an active desktop.
 
 ### 2. Video-track editing (done)
 

@@ -390,23 +390,6 @@ timeline_max_zoom :: proc(timeline: ^model.Timeline) -> f64 {
 	return best
 }
 
-// The part of a frame a zoomed draw samples, in pixels. Identity is the full
-// frame, so callers can pass the result to every draw unconditionally.
-zoom_source_rect :: proc(view: Zoom_View, width, height: int) -> [4]f32 {
-	full := [4]f32{0, 0, f32(width), f32(height)}
-	if width <= 0 || height <= 0 {
-		return full
-	}
-	span := clamp(f32(view.viewport.width), 0, 1)
-	vertical := clamp(f32(view.viewport.height), 0, 1)
-	if span <= 0 || vertical <= 0 {
-		return full
-	}
-	x := clamp(f32(view.viewport.x), 0, 1 - span)
-	y := clamp(f32(view.viewport.y), 0, 1 - vertical)
-	return {x * f32(width), y * f32(height), span * f32(width), vertical * f32(height)}
-}
-
 zoom_at :: proc(zoom: Zoom_Timeline, output: f64) -> Zoom_View {
 	view := zoom_identity()
 	region := zoom.region

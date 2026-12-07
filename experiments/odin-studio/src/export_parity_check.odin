@@ -219,18 +219,22 @@ export_parity_preview :: proc(
 	}
 	defer render_gpu.close(device)
 
-	frame, has_frame := scene.frame_at(timeline, output)
-	if !has_frame || frame.count <= 0 {
-		return nil, false, fmt.aprintf("the timeline has no frame at %.3fs", output)
-	}
-	count := clamp(frame.count, 0, scene.MAX_LAYERS)
-	program, has_program := scene.layer_for_track(frame, program_track)
 	zoom_cache: scene.Zoom_Cache
 	defer scene.zoom_cache_destroy(&zoom_cache)
-	zoom := scene.zoom_view_for(timeline, frame, program, has_program, output, &zoom_cache)
-	if !scene.zoom_is_active(zoom) {
-		zoom = scene.zoom_identity()
+	spec := scene.draw_spec(
+		timeline,
+		output,
+		program_track,
+		&zoom_cache,
+		width,
+		height,
+		0,
+		0,
+	)
+	if !spec.valid || spec.frame.count <= 0 {
+		return nil, false, fmt.aprintf("the timeline has no frame at %.3fs", output)
 	}
+	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
 
 	readers: [scene.MAX_LAYERS]mf.Reader
 	opened: [scene.MAX_LAYERS]bool
@@ -253,7 +257,7 @@ export_parity_preview :: proc(
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
 	plan_sources: [scene.MAX_LAYERS]render.Source
 	for index in 0 ..< count {
-		layer := frame.layers[index]
+		layer := spec.frame.layers[index]
 		if layer.source < 0 || layer.source >= len(timeline.sources) {
 			continue
 		}
@@ -313,11 +317,8 @@ export_parity_preview :: proc(
 
 	graph, built := render.build(
 		{
-			frame = frame,
+			spec = spec,
 			sources = plan_sources[:count],
-			zoom = zoom,
-			width = width,
-			height = height,
 			background = [4]f32{0, 0, 0, 1},
 		},
 	)

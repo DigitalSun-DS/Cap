@@ -57,44 +57,40 @@ Graph :: struct {
 }
 
 Build :: struct {
-	frame:            scene.Frame,
-	sources:          []Source,
-	zoom:             scene.Zoom_View,
-	width:            int,
-	height:           int,
-	composite_width:  int,
-	composite_height: int,
-	background:       [4]f32,
+	spec:       scene.Draw_Spec,
+	sources:    []Source,
+	background: [4]f32,
 }
 
 build :: proc(input: Build) -> (graph: Graph, ok: bool) {
-	if input.width <= 0 || input.height <= 0 {
+	spec := input.spec
+	if spec.width <= 0 || spec.height <= 0 {
 		return {}, false
 	}
-	if (input.composite_width != 0 || input.composite_height != 0) &&
-	   (input.composite_width <= 0 || input.composite_height <= 0) {
+	if (spec.composite_width != 0 || spec.composite_height != 0) &&
+	   (spec.composite_width <= 0 || spec.composite_height <= 0) {
 		return {}, false
 	}
 	graph = {
 		targets = 1,
 		output  = 0,
-		width   = input.width,
-		height  = input.height,
+		width   = spec.width,
+		height  = spec.height,
 	}
-	graph.target_width[0] = input.width
-	graph.target_height[0] = input.height
+	graph.target_width[0] = spec.width
+	graph.target_height[0] = spec.height
 	background := input.background
 	if background[3] <= 0 {
 		background[3] = 1
 	}
-	count := clamp(input.frame.count, 0, scene.MAX_LAYERS)
-	start := opaque_start(input.frame, input.sources, count)
-	first := first_drawable(input.frame, input.sources, start, count)
+	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
+	start := opaque_start(spec.frame, input.sources, count)
+	first := first_drawable(spec.frame, input.sources, start, count)
 	first_opaque := first >= 0 && source_opaque(input.sources, first) &&
-		input.frame.layers[first].opacity >= 1
+		spec.frame.layers[first].opacity >= 1
 
 	for index in start ..< count {
-		if !source_valid(input.sources, index) && input.frame.layers[index].opacity > 0 {
+		if !source_valid(input.sources, index) && spec.frame.layers[index].opacity > 0 {
 			graph.invalid_layers += 1
 		}
 	}
@@ -120,7 +116,7 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		if !source_valid(input.sources, index) {
 			continue
 		}
-		opacity := clamp(input.frame.layers[index].opacity, 0, 1)
+		opacity := clamp(spec.frame.layers[index].opacity, 0, 1)
 		if opacity <= 0 {
 			continue
 		}
@@ -135,12 +131,13 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 				dst = FULL_RECT,
 				opacity = opacity,
 				blend = index == first && first_opaque ? .Replace : .Alpha,
-				effect = input.frame.layers[index].effect,
+				effect = spec.frame.layers[index].effect,
 			},
 		)
 	}
 
-	if crop, active := zoom_crop(input.zoom); active {
+	if spec.crop_active {
+		crop := Rect{spec.crop[0], spec.crop[1], spec.crop[2], spec.crop[3]}
 		append_pass(
 			&graph,
 			Pass {
@@ -156,16 +153,16 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		)
 		graph.targets = 2
 		graph.output = 1
-		graph.target_width[0] = input.width
-		graph.target_height[0] = input.height
-		if input.composite_width > 0 {
-			graph.target_width[0] = input.composite_width
+		graph.target_width[0] = spec.width
+		graph.target_height[0] = spec.height
+		if spec.composite_width > 0 {
+			graph.target_width[0] = spec.composite_width
 		}
-		if input.composite_height > 0 {
-			graph.target_height[0] = input.composite_height
+		if spec.composite_height > 0 {
+			graph.target_height[0] = spec.composite_height
 		}
-		graph.target_width[1] = input.width
-		graph.target_height[1] = input.height
+		graph.target_width[1] = spec.width
+		graph.target_height[1] = spec.height
 	}
 
 	if _, valid := validate(graph); !valid {
@@ -225,20 +222,6 @@ source_valid :: proc(sources: []Source, index: int) -> bool {
 	}
 	source := sources[index]
 	return source.valid && source.width > 0 && source.height > 0
-}
-
-zoom_crop :: proc(view: scene.Zoom_View) -> (crop: Rect, active: bool) {
-	width := clamp(f32(view.viewport.width), 0, 1)
-	height := clamp(f32(view.viewport.height), 0, 1)
-	if width <= 0 || height <= 0 {
-		return {}, false
-	}
-	if width >= 1 && height >= 1 {
-		return {}, false
-	}
-	x := clamp(f32(view.viewport.x), 0, 1 - width)
-	y := clamp(f32(view.viewport.y), 0, 1 - height)
-	return {x = x, y = y, w = width, h = height}, true
 }
 
 validate :: proc(graph: Graph) -> (reason: string, ok: bool) {

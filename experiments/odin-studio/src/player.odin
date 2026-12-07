@@ -124,14 +124,12 @@ Player :: struct {
 	reader_cells: [2]^Player_Cell,
 	compositor: composite.Service,
 	composite_cells: [composite.FOLLOWERS]^Player_Cell,
-	frame: scene.Frame,
-	frame_program: int,
-	frame_valid: bool,
-	program_layer: scene.Layer,
-	program_valid: bool,
-	zoom_cache: scene.Zoom_Cache,
-	zoom_view: scene.Zoom_View,
-	zoom_active: bool,
+	spec:           scene.Draw_Spec,
+	frame_program:  int,
+	program_layer:  scene.Layer,
+	program_valid:  bool,
+	zoom_cache:     scene.Zoom_Cache,
+	zoom_active:    bool,
 	zoom_scale_max: f64,
 	zoom_centre_min: f64,
 	zoom_centre_max: f64,
@@ -372,9 +370,9 @@ player_shutdown :: proc() {
 	player.initialized = false
 	scene.zoom_cache_destroy(&player.zoom_cache)
 	player.zoom_active = false
+	player.spec = {}
 	player.render_valid = false
 	player.render_period = 0
-	player.frame_valid = false
 	player.program_valid = false
 	player_error_shown = false
 	player.composite_error_shown = false
@@ -704,7 +702,7 @@ player_update :: proc() {
 player_publish_composite :: proc(playing: bool) {
 	composite.collect_retired(&player.compositor)
 	if editor.scrub_shown || editor.scrubbing {
-		player.frame_valid = false
+		player.spec.valid = false
 		player_drop_zoom()
 		composite.update(&player.compositor, nil)
 		return
@@ -721,76 +719,83 @@ player_publish_composite :: proc(playing: bool) {
 			output = mapped
 		}
 	}
-	frame, has_frame := scene.frame_at(&editor.timeline, output)
-	if !has_frame {
-		player.frame_valid = false
+	program_track := -1
+	if program, program_found := editor_player_layer(); program_found {
+		program_track = program.track
+	}
+	spec := player_resolve_zoom(output, program_track)
+	if !spec.valid {
+		player.spec.valid = false
 		player_drop_zoom()
 		composite.update(&player.compositor, nil)
 		return
 	}
-	program_track := -1
-	if program, has_program := editor_player_layer(); has_program {
-		program_track = program.track
-	}
-	player_resolve_zoom(frame, output, program_track)
+	player.spec = spec
 	covers: [composite.FOLLOWERS]composite.Cover
-	count := composite.plan(&editor.timeline, frame, program_track, &covers)
+	count := composite.plan(&editor.timeline, spec.frame, program_track, &covers)
 	for &cover in covers[:count] {
 		cover.out_w = player_preview_width(cover.src_w, cover.src_h)
 	}
 	composite.update(&player.compositor, covers[:count])
-	player.frame = frame
 	player.frame_program = program_track
-	player.frame_valid = true
-	player.layer_plan_max = max(player.layer_plan_max, frame.count)
+	player.layer_plan_max = max(player.layer_plan_max, spec.frame.count)
 	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
 		player.composite_error_shown = true
 		set_status("An upper video track needs a hardware decoder that is not available")
 	}
 }
 
-// Resolves the zoom region that owns the published output time. The cache key
-// is the program layer plus the region, so the per-frame resolver is
-// allocation-free after the first build.
-player_resolve_zoom :: proc(frame: scene.Frame, output: f64, program_track: int) {
-	program, has_program := scene.layer_for_track(frame, program_track)
-	view := scene.zoom_view_for(
+// Resolves one draw spec at the published output time. The cache key is the
+// program layer plus the region, so the per-frame resolver is allocation-free
+// after the first build. The raw view is kept for stats; `draw_spec` gates the
+// crop on the active-zoom threshold.
+player_resolve_zoom :: proc(output: f64, program_track: int) -> scene.Draw_Spec {
+	spec := scene.draw_spec(
 		&editor.timeline,
-		frame,
-		program,
-		has_program,
 		output,
+		program_track,
 		&player.zoom_cache,
+		0,
+		0,
+		0,
+		0,
 	)
-	player.zoom_view = view
-	player.zoom_active = scene.zoom_is_active(view)
+	player.zoom_active = scene.zoom_is_active(spec.zoom)
 	if player.zoom_active {
-		player.zoom_scale_max = max(player.zoom_scale_max, view.scale)
-		player.zoom_centre_min = min(player.zoom_centre_min, view.centre.x)
-		player.zoom_centre_max = max(player.zoom_centre_max, view.centre.x)
+		player.zoom_scale_max = max(player.zoom_scale_max, spec.zoom.scale)
+		player.zoom_centre_min = min(player.zoom_centre_min, spec.zoom.centre.x)
+		player.zoom_centre_max = max(player.zoom_centre_max, spec.zoom.centre.x)
 	}
+	return spec
 }
 
+// Drops the resolved zoom only; the published frame, its validity and the draw
+// sizes survive so the next draw can still use them.
 player_drop_zoom :: proc() {
 	scene.zoom_cache_destroy(&player.zoom_cache)
 	player.zoom_active = false
-	player.zoom_view = scene.zoom_identity()
+	player.spec.zoom = scene.zoom_identity()
+	player.spec.crop, player.spec.crop_active = scene.normalized_crop(player.spec.zoom)
 }
 
+// Keeps the draw zoom in step with the playhead without replacing the frame the
+// composite published (the two can differ while the program frame is anchored).
 player_resolve_playhead_zoom :: proc() {
 	if editor.scrubbing {
 		return
 	}
-	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
-	if !ok {
+	program_track := -1
+	if program, has_program_found := editor_player_layer(); has_program_found {
+		program_track = program.track
+	}
+	spec := player_resolve_zoom(editor.playhead, program_track)
+	if !spec.valid {
 		player_drop_zoom()
 		return
 	}
-	program_track := -1
-	if program, has_program := editor_player_layer(); has_program {
-		program_track = program.track
-	}
-	player_resolve_zoom(frame, editor.playhead, program_track)
+	player.spec.zoom = spec.zoom
+	player.spec.crop = spec.crop
+	player.spec.crop_active = spec.crop_active
 }
 
 player_retarget_width :: proc(force: bool) {
@@ -874,7 +879,7 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if player_draw_composed(r, rect) {
 		return
 	}
-	if player.frame_valid {
+	if player.spec.valid {
 		player.composed_fallbacks += 1
 	}
 	black := [4]f32{0, 0, 0, 1}
@@ -885,17 +890,18 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 // is released only after the new frame rendered into a different slot, so a pool
 // reuse can never overwrite a texture BUI is still sampling.
 player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
-	frame := player.frame
+	spec := player.spec
 	program_track := player.frame_program
-	if !player.frame_valid {
+	if !spec.valid {
 		if _, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); !gpu_ok || w <= 0 || h <= 0 {
 			return false
 		}
-		frame = scene.Frame{count = 1}
-		frame.layers[0] = scene.Layer{track = 0, opacity = 1}
+		spec.valid = true
+		spec.frame = scene.Frame{count = 1}
+		spec.frame.layers[0] = scene.Layer{track = 0, opacity = 1}
 		program_track = 0
 	}
-	if frame.count <= 0 {
+	if spec.frame.count <= 0 {
 		return false
 	}
 	device := player_ensure_render_device()
@@ -906,7 +912,7 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	plan_sources: [scene.MAX_LAYERS]render.Source
 	src_w, src_h, has_source := player_composed_sources(
 		device,
-		frame,
+		spec.frame,
 		program_track,
 		gpu_sources[:],
 		plan_sources[:],
@@ -915,20 +921,15 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 		return false
 	}
 	out_w, out_h := preview_policy.preview_target_size(int(rect[2]), int(rect[3]), src_w, src_h)
-	count := clamp(frame.count, 0, scene.MAX_LAYERS)
-	view := scene.zoom_identity()
-	if player.zoom_active {
-		view = player.zoom_view
-	}
+	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
+	spec.width = out_w
+	spec.height = out_h
+	spec.composite_width = src_w
+	spec.composite_height = src_h
 	graph, built := render.build(
 		{
-			frame = frame,
+			spec = spec,
 			sources = plan_sources[:count],
-			zoom = view,
-			width = out_w,
-			height = out_h,
-			composite_width = src_w,
-			composite_height = src_h,
 			background = {0, 0, 0, 1},
 		},
 	)
@@ -950,7 +951,7 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	player.render_target = target
 	player.render_target_valid = true
 	player.render_key = target.key
-	player_record_composed(graph, frame, program_track)
+	player_record_composed(graph, spec.frame, program_track)
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
 	pixmap := bui.BuiPixmap {

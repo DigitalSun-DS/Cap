@@ -295,15 +295,29 @@ export_zoom_shape :: proc(
 	layers: int,
 	zoom_src_min: f64,
 ) {
-	frame, has_frame := scene.frame_at(timeline, at)
-	if !has_frame {
-		return 0, 1
-	}
-	program, has_program := scene.layer_for_track(frame, program_track)
 	cache: scene.Zoom_Cache
 	defer scene.zoom_cache_destroy(&cache)
-	view := scene.zoom_view_for(timeline, frame, program, has_program, at, &cache)
-	return frame.count, f64(view.viewport.width) * f64(view.viewport.height)
+	spec := scene.draw_spec(
+		timeline,
+		at,
+		program_track,
+		&cache,
+		0,
+		0,
+		0,
+		0,
+	)
+	if !spec.valid {
+		return 0, 1
+	}
+	return spec.frame.count, export_zoom_src_min(spec)
+}
+
+export_zoom_src_min :: proc(spec: scene.Draw_Spec) -> f64 {
+	if !spec.crop_active {
+		return 1
+	}
+	return f64(spec.crop[2]) * f64(spec.crop[3])
 }
 
 // The export test timeline: one media track spanning the fixture plus the 2x
@@ -430,16 +444,23 @@ export_gpu_verify :: proc(
 		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("could not decode the source at 1.5s")
 	}
 
-	frame, frame_ok := scene.frame_at(timeline, zoom_time)
-	if !frame_ok {
-		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("the timeline has no frame at the zoom sample")
-	}
-	program, has_program := scene.layer_for_track(frame, program_track)
 	cache: scene.Zoom_Cache
 	defer scene.zoom_cache_destroy(&cache)
-	view := scene.zoom_view_for(timeline, frame, program, has_program, zoom_time, &cache)
-	zoom_src_min = f64(view.viewport.width) * f64(view.viewport.height)
-	rect := scene.zoom_source_rect(view, out_w, out_h)
+	spec := scene.draw_spec(
+		timeline,
+		zoom_time,
+		program_track,
+		&cache,
+		out_w,
+		out_h,
+		0,
+		0,
+	)
+	if !spec.valid {
+		return duration, rmse, out_luma, 1, 1, false, fmt.aprintf("the timeline has no frame at the zoom sample")
+	}
+	zoom_src_min = export_zoom_src_min(spec)
+	rect := scene.crop_source_rect(spec.crop, spec.crop_active, out_w, out_h)
 
 	expected := make([]u32, out_w * out_h)
 	defer delete(expected)

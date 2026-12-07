@@ -110,7 +110,7 @@ editor
 is only a BUI translator: it builds an `editor_state.Input_Event`, calls
 `timeline_action`, and executes the returned `Action`. Press, motion, release,
 wheel and every key binding therefore run at tier 0 without a window. The GPU
-export host consumes the same `scene.frame_at`/`zoom_view_for` plan, renders it
+export host consumes the same `scene.draw_spec` plan, renders it
 through `render.build`/`render_gpu`, and the `export-gpu`/`export-parity`/
 `export-zoom` rows decode the encoded file and compare it with that plan; the
 render-frame still consumes the same plan at one snapped export time.
@@ -142,8 +142,9 @@ source is reported as unsupported. There is no FFmpeg preview fallback:
 tests. `src/composite` is the sibling service for the upper media tracks: it owns
 a bounded pool of two extra MF readers, each with a double-buffered BGRA8
 texture, and decodes the frame at the output time the program player presents
-(`scene.layer_output_time` inverts a clip). `render.build` owns the draw list
-once per frame, so preview and export share one tested rule: it draws
+(`scene.layer_output_time` inverts a clip). `render.build` turns one
+`scene.Draw_Spec` into the pass list once per frame, so preview and export share
+one tested rule: it draws
 bottom-to-top from the topmost fully opaque drawable layer, so a stack of
 opacity-1 layers is one full-frame blit. A layer under an opaque one is never
 decoded either: the pool covers the layers above the program layer, and a taller
@@ -180,15 +181,17 @@ output time, keeps one `zoom_timeline_build` per draw layer and region, and
 returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
 returns identity when no region or layer owns the time. Preview, scrub and the
 GPU export host use it. `player.odin` resolves at the published output time
-before its draw and passes the view to `render.build` with
-`composite_width`/`composite_height` set to the decoded texture dimensions and
-output `width`/`height` set to `preview_policy.preview_target_size` so the Crop
-pass samples directly from the full decoded composite into exact 1:1 pane
-pixels (`BUI_IMAGE_NEAREST` in BUI) with no upscale-then-downscale blur; the
-scrub overlay (`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time`
-over the same preview layer its decode request used and passes
-`scene.zoom_source_rect(view, w, h)` as the `src` argument of its
-`BUI_raster_image` call. Preview and scrub decoders are sized once from static
+before its draw: `scene.draw_spec` carries the frame, the resolved view and the
+normalized crop (inactive below the active-zoom threshold), and `render.build`
+receives it with `composite_width`/`composite_height` set to the decoded texture
+dimensions and output `width`/`height` set to
+`preview_policy.preview_target_size` so the Crop pass samples directly from the
+full decoded composite into exact 1:1 pane pixels (`BUI_IMAGE_NEAREST` in BUI)
+with no upscale-then-downscale blur; the scrub overlay
+(`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time` over the same
+preview layer its decode request used and passes
+`scene.crop_source_rect(spec.crop, spec.crop_active, w, h)` as the `src`
+argument of its `BUI_raster_image` call. Preview and scrub decoders are sized once from static
 timeline bounds (`scene.timeline_max_zoom` + `preview_policy.zoom_ceiling_width`)
 so entering, gliding and exiting a zoom never reopens a decoder mid-playback or
 mid-scrub. The GPU export host resolves the same view at each export output
@@ -486,11 +489,11 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/session_engine` | capture start/stop sequence, cleanup and paths over a port table |
 | `recorder/session_state` | capture start/stop planning, output size and note precedence |
 | `recorder/wav` | WAV header and sample count |
-| `render` | pure per-frame render plan: layer draws, the topmost-opaque start, the zoom crop pass, adapter preference and pool admission, and BT.709 matrix/range math |
+| `render` | pure per-frame render plan from a `scene.Draw_Spec`: layer draws, the topmost-opaque start, adapter preference and pool admission, and BT.709 matrix/range math |
 | `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, adopted host/decoder texture sources, deferred-context pass execution and offscreen RGBA readback |
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | per-track output-time frame layers (bottom-to-top), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the source-pixel crop rect |
+| `scene` | per-track output-time frame layers (bottom-to-top), the per-output draw spec (frame, resolved zoom view, gated crop, target sizes), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the normalized/source-pixel crop rect |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF scrub cell and its `media.Source` adapters |

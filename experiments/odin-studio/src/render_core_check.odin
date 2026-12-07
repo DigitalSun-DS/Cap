@@ -11,6 +11,27 @@ import "render_gpu"
 import "scene"
 import "testargs"
 
+core_spec :: proc(
+	frame: scene.Frame,
+	zoom: scene.Zoom_View,
+	width, height: int,
+	composite_width := 0,
+	composite_height := 0,
+) -> scene.Draw_Spec {
+	crop, active := scene.normalized_crop(zoom)
+	return {
+		valid = frame.count > 0,
+		frame = frame,
+		zoom = zoom,
+		crop = crop,
+		crop_active = active,
+		width = width,
+		height = height,
+		composite_width = composite_width,
+		composite_height = composite_height,
+	}
+}
+
 render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_begin("render-core", .Hardware)
 	mf_users_before := mf.user_count()
@@ -54,13 +75,11 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 		layers_frame.layers[1].opacity = 0.5
 		graph, built := render.build(
 			{
-				frame = layers_frame,
+				spec = core_spec(layers_frame, scene.zoom_identity(), 320, 180),
 				sources = []render.Source {
 					{width = 320, height = 180, valid = true, opaque = true},
 					{width = 320, height = 180, valid = true, opaque = true},
 				},
-				width = 320,
-				height = 180,
 			},
 		)
 		if built {
@@ -126,10 +145,8 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 			sharp_frame.layers[0].opacity = 1
 			graph, built := render.build(
 				{
-					frame = sharp_frame,
+					spec = core_spec(sharp_frame, scene.zoom_identity(), pattern_w, pattern_h),
 					sources = []render.Source{{width = pattern_w, height = pattern_h, valid = true, opaque = true}},
-					width = pattern_w,
-					height = pattern_h,
 				},
 			)
 			if built {
@@ -182,11 +199,8 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 		}
 		graph, built := render.build(
 			{
-				frame = zoom_frame,
+				spec = core_spec(zoom_frame, view, 320, 180),
 				sources = []render.Source{{width = 320, height = 180, valid = true, opaque = true}},
-				zoom = view,
-				width = 320,
-				height = 180,
 			},
 		)
 		if built {
@@ -251,13 +265,15 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 			}
 			pane_graph, pane_built := render.build(
 				{
-					frame = pane_frame,
+					spec = core_spec(
+						pane_frame,
+						pane_view,
+						pane_w,
+						pane_h,
+						composite_w,
+						composite_h,
+					),
 					sources = []render.Source{{width = composite_w, height = composite_h, valid = true, opaque = true}},
-					zoom = pane_view,
-					width = pane_w,
-					height = pane_h,
-					composite_width = composite_w,
-					composite_height = composite_h,
 				},
 			)
 			if pane_built {
@@ -321,10 +337,8 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 		fill_frame.layers[0].opacity = 0.5
 		graph, built := render.build(
 			{
-				frame = fill_frame,
+				spec = core_spec(fill_frame, scene.zoom_identity(), 320, 180),
 				sources = []render.Source{{width = 320, height = 180, valid = true, opaque = true}},
-				width = 320,
-				height = 180,
 			},
 		)
 		if built {
@@ -373,10 +387,8 @@ render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 		grade_frame.layers[0].effect = effect.grade_ref({contrast = 1.5, saturation = 0})
 		graph, built := render.build(
 			{
-				frame = grade_frame,
+				spec = core_spec(grade_frame, scene.zoom_identity(), 320, 180),
 				sources = []render.Source{{width = 320, height = 180, valid = true, opaque = true}},
-				width = 320,
-				height = 180,
 			},
 		)
 		if built {

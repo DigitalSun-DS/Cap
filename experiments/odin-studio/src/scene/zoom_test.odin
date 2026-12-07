@@ -385,8 +385,10 @@ test_zoom_region_at_prefers_the_later_overlap :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_zoom_source_rect_tracks_the_viewport :: proc(t: ^testing.T) {
-	full := zoom_source_rect(zoom_identity(), 1920, 1080)
+test_normalized_crop_tracks_the_viewport :: proc(t: ^testing.T) {
+	crop, active := normalized_crop(zoom_identity())
+	full := crop_source_rect(crop, active, 1920, 1080)
+	testing.expect(t, !active, "identity has no crop")
 	expect_close(t, f64(full[0]), 0, "identity starts at the left edge")
 	expect_close(t, f64(full[1]), 0, "identity starts at the top edge")
 	expect_close(t, f64(full[2]), 1920, "identity keeps the full width")
@@ -394,7 +396,9 @@ test_zoom_source_rect_tracks_the_viewport :: proc(t: ^testing.T) {
 
 	view := zoom_identity()
 	view.viewport = {x = 0.25, y = 0.1, width = 0.5, height = 0.5}
-	rect := zoom_source_rect(view, 1920, 1080)
+	crop, active = normalized_crop(view)
+	rect := crop_source_rect(crop, active, 1920, 1080)
+	testing.expect(t, active, "a partial viewport is a crop")
 	expect_close(t, f64(rect[0]), 480, "the source rect follows the viewport x")
 	expect_close(t, f64(rect[1]), 108, "the source rect follows the viewport y")
 	expect_close(t, f64(rect[2]), 960, "the source rect follows the viewport width")
@@ -402,11 +406,12 @@ test_zoom_source_rect_tracks_the_viewport :: proc(t: ^testing.T) {
 
 	outside := zoom_identity()
 	outside.viewport = {x = 0.9, y = -0.2, width = 0.5, height = 0.5}
-	clamped := zoom_source_rect(outside, 100, 100)
+	crop, active = normalized_crop(outside)
+	clamped := crop_source_rect(crop, active, 100, 100)
 	expect_close(t, f64(clamped[0]), 50, "a viewport past the right edge clamps in")
 	expect_close(t, f64(clamped[1]), 0, "a viewport above the frame clamps down")
 	expect_close(t, f64(clamped[2]), 50, "the clamped rect keeps its width")
-	expect_close(t, f64(zoom_source_rect(outside, 0, 0)[2]), 0, "an empty frame stays empty")
+	expect_close(t, f64(crop_source_rect(crop, active, 0, 0)[2]), 0, "an empty frame stays empty")
 }
 
 @(test)

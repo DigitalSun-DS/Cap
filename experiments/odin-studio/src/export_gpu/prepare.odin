@@ -149,14 +149,21 @@ render_output_frame :: proc(
 	moment: f64,
 	width, height: int,
 ) -> (target: render_gpu.Target, ok: bool, err: string) {
-	frame, _ := scene.frame_at(timeline, moment)
-	program, has_program := scene.layer_for_track(frame, plan.program_track)
-	zoom := scene.zoom_view_for(timeline, frame, program, has_program, moment, zoom_cache)
-	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	spec := scene.draw_spec(
+		timeline,
+		moment,
+		plan.program_track,
+		zoom_cache,
+		width,
+		height,
+		0,
+		0,
+	)
+	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
 	render_sources: [scene.MAX_LAYERS]render.Source
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
-	for layer_index in render.opaque_index(frame) ..< count {
-		layer := frame.layers[layer_index]
+	for layer_index in render.opaque_index(spec.frame) ..< count {
+		layer := spec.frame.layers[layer_index]
 		source := timeline.sources[layer.source]
 		info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)
 		if !has_reader {
@@ -187,11 +194,8 @@ render_output_frame :: proc(
 	}
 	graph, built := render.build(
 		{
-			frame = frame,
+			spec = spec,
 			sources = render_sources[:count],
-			zoom = zoom,
-			width = width,
-			height = height,
 			background = [4]f32{0, 0, 0, 1},
 		},
 	)

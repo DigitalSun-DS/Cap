@@ -70,7 +70,8 @@ test_zoom_cache_source_rect_spans_the_viewport :: proc(t: ^testing.T) {
 	defer zoom_cache_destroy(&cache)
 
 	view := zoom_cache_resolve(&cache, &timeline, 1, frame.layers[0], true)
-	src := zoom_source_rect(view, 200, 100)
+	crop, active := normalized_crop(view)
+	src := crop_source_rect(crop, active, 200, 100)
 	expect_close(t, f64(src[0]), 50, "the source rect starts at the viewport left")
 	expect_close(t, f64(src[1]), 25, "the source rect starts at the viewport top")
 	expect_close(t, f64(src[2]), 100, "the source rect spans half the frame width")

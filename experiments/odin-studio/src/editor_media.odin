@@ -170,23 +170,18 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		key = editor.scrub_key,
 		format = bui.BUI_PIXMAP_TEXTURE,
 	}
-	layer: scene.Layer
-	has_layer := false
-	frame: scene.Frame
-	if resolved, ok := scene.frame_at(&editor.timeline, editor.scrub_time); ok {
-		frame = resolved
-		layer, has_layer = editor_preview_layer(frame)
-	}
-	view := scene.zoom_view_for(
+	spec := scene.draw_spec(
 		&editor.timeline,
-		frame,
-		layer,
-		has_layer,
 		editor.scrub_time,
+		editor.track,
 		&editor.scrub_zoom,
+		int(width),
+		int(height),
+		0,
+		0,
 	)
-	zoom_active := scene.zoom_is_active(view)
-	src := scene.zoom_source_rect(zoom_active ? view : scene.zoom_identity(), int(width), int(height))
+	zoom_active := scene.zoom_is_active(spec.zoom)
+	src := scene.crop_source_rect(spec.crop, spec.crop_active, int(width), int(height))
 	if zoom_active {
 		pixels := f64(width) * f64(height)
 		editor.scrub_zoom_src_min = min(
