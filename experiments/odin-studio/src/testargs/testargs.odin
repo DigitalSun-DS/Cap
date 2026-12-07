@@ -3,6 +3,12 @@ package testargs
 SUITE_PATH :: "src/testargs"
 
 MAX_GATES :: 16
+
+Bench_Direction :: enum u8 {
+	Forward,
+	Backward,
+}
+
 Args :: struct {
 	name:                 string,
 	perf:                 bool,
@@ -16,6 +22,7 @@ Args :: struct {
 	rate_speed:           f64,
 	bench_steps:          int,
 	bench_step_frames:    int,
+	bench_direction:      Bench_Direction,
 	record_seconds:       int,
 	record_fps:           int,
 	record_mic:           bool,

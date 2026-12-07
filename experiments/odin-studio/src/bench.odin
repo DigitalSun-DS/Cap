@@ -4,9 +4,21 @@ import "ffmpeg"
 import "harness"
 import "preview_policy"
 import "scrub_bench"
+import "testargs"
 
-run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
-	harness.test_begin("scrub", .Hardware)
+bench_direction :: proc(direction: testargs.Bench_Direction) -> scrub_bench.Direction {
+	return direction == .Backward ? .Backward : .Forward
+}
+
+run_scrub_benchmark :: proc(
+	path: string,
+	steps: int,
+	step_frames: int,
+	direction: scrub_bench.Direction,
+) {
+	// The backward case keeps its own record name so a -Save can never merge
+	// backward metrics into the forward scrub/bench baseline.
+	harness.test_begin(direction == .Backward ? "scrub-back" : "scrub", .Hardware)
 	if path == "" {
 		harness.test_abort("pass --open <video>")
 		return
@@ -42,5 +54,6 @@ run_scrub_benchmark :: proc(path: string, steps: int, step_frames: int) {
 		out_w,
 		steps,
 		step_frames,
+		direction,
 	)
 }

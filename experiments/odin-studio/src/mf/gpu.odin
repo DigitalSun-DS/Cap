@@ -195,6 +195,7 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		gpu_fail(r, "CreateVideoProcessor", hr)
 		return false
 	}
+	sync.lock(&d3d_context_mutex)
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(g.processor, 0, .PROGRESSIVE)
 	if desc.Width > r.out_w || desc.Height > r.out_h {
 		rect := d3d11.RECT {
@@ -203,6 +204,7 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		}
 		d3d_video_context->VideoProcessorSetStreamSourceRect(g.processor, 0, true, &rect)
 	}
+	sync.unlock(&d3d_context_mutex)
 
 	g.width, g.height = r.out_w, r.out_h
 	g.input_width, g.input_height = desc.Width, desc.Height
@@ -383,14 +385,30 @@ read_frame_into :: proc(
 	if texture == nil || width != r.out_w || height != r.out_h {
 		return 0, 0, false
 	}
-	sample, frame_ts, duration, found := read_frame_sample(r, target_seconds)
+	frame, found := read_frame_sample(r, target_seconds)
 	if !found {
 		return 0, 0, false
 	}
-	if !gpu_sample_into(r, sample, texture) {
+	if frame.texture != nil {
+		if retain_copy(frame.texture, texture) {
+			return frame.ts, frame.dur, true
+		}
+		// The retained texture could not be served; forget the window and take
+		// the plain seek for this request instead of trusting it.
+		r.retention_failures += 1
+		plain, plain_found := read_frame_sample(r, target_seconds, false)
+		if !plain_found || plain.sample == nil {
+			return 0, 0, false
+		}
+		if !gpu_sample_into(r, plain.sample, texture) {
+			return 0, 0, false
+		}
+		return plain.ts, plain.dur, true
+	}
+	if !gpu_sample_into(r, frame.sample, texture) {
 		return 0, 0, false
 	}
-	return frame_ts, duration, true
+	return frame.ts, frame.dur, true
 }
 
 read_next_into :: proc(

@@ -81,7 +81,12 @@ composite_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 }
 
 scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	run_scrub_benchmark(args.open_path, args.bench_steps, args.bench_step_frames)
+	run_scrub_benchmark(
+		args.open_path,
+		args.bench_steps,
+		args.bench_step_frames,
+		bench_direction(args.bench_direction),
+	)
 	return .Done
 }
 

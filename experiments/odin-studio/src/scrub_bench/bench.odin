@@ -12,6 +12,22 @@ SUITE_PATH :: "src/scrub_bench"
 
 REGION_FRACTIONS := [5]f64{0.02, 0.17, 0.5, 0.83, 0.98}
 
+// A drag sample at or above this latency is a retention miss (a seek and a
+// window refill) rather than a hit. The backward distribution is bimodal, so
+// the miss count and mean make p95 readable as "one miss" instead of a
+// regression.
+MISS_MS :: 50.0
+
+// A source whose first PTS is not zero (for example a stream starting on
+// frame 5) still warms up: the first decodable frame is accepted when it is
+// within this many frames of the requested start.
+WARMUP_TOLERANCE_FRAMES :: 60
+
+Direction :: enum u8 {
+	Forward,
+	Backward,
+}
+
 percentile :: proc(values: []f64, fraction: f64) -> f64 {
 	if len(values) == 0 {
 		return 0
@@ -34,6 +50,28 @@ drag_fits :: proc(last_frame, frames: int) -> bool {
 
 region_start :: proc(last_frame, frames: int, fraction: f64) -> int {
 	return min(int(f64(last_frame) * fraction), last_frame - frames)
+}
+
+// Where a region's drag begins. A backward drag needs `frames` of room below it.
+region_origin :: proc(last_frame, frames: int, fraction: f64, direction: Direction) -> int {
+	start := region_start(last_frame, frames, fraction)
+	if direction == .Backward {
+		return max(start, frames)
+	}
+	return start
+}
+
+drag_frame :: proc(start, step, step_frames: int, direction: Direction) -> int {
+	delta := step * step_frames
+	return direction == .Backward ? start - delta : start + delta
+}
+
+direction_name :: proc(direction: Direction) -> string {
+	return direction == .Backward ? "backward" : "forward"
+}
+
+frame_ready :: proc(requested, ready, tolerance: int) -> bool {
+	return ready >= requested && ready <= requested + max(tolerance, 0)
 }
 
 Frame_Size :: struct {
@@ -72,7 +110,13 @@ wait_frame :: proc(
 	fps: f64,
 	last_frame: int,
 	out_w: int,
-) -> (milliseconds: f64, size: Frame_Size, ok: bool) {
+	tolerance := 1,
+) -> (
+	milliseconds: f64,
+	size: Frame_Size,
+	ready_frame: int,
+	ok: bool,
+) {
 	started := time.now()
 	expected := f64(frame) / fps
 	request_at := min(expected + 0.5 / fps, f64(last_frame) / fps)
@@ -83,18 +127,19 @@ wait_frame :: proc(
 			break
 		}
 		taken, source, ready_at, ready := scrub.take(service)
-		// MF may return the first sample after the target; one frame of overshoot is still that seek.
-		ready_frame := preview_policy.frame_index(ready_at, fps)
-		if ready && source == 0 && ready_frame >= frame && ready_frame <= frame + 1 {
+		// MF may return the first sample after the target; one frame of overshoot
+		// is still that seek. Warmup widens the tolerance for a nonzero start PTS.
+		actual := preview_policy.frame_index(ready_at, fps)
+		if ready && source == 0 && frame_ready(frame, actual, tolerance) {
 			elapsed := time.duration_milliseconds(time.since(started))
 			size = {taken.width, taken.height}
 			scrub.release(service)
-			return elapsed, size, true
+			return elapsed, size, actual, true
 		}
 		scrub.release(service)
 	}
 	fmt.eprintln("bench_wait_frame missed", frame, "at", expected)
-	return 0, {}, false
+	return 0, {}, 0, false
 }
 
 run :: proc(
@@ -108,6 +153,7 @@ run :: proc(
 	out_w: int,
 	steps: int,
 	step_frames: int,
+	direction: Direction,
 ) {
 	rate := preview_policy.rate(fps)
 	frames := drag_frames(steps, step_frames)
@@ -115,21 +161,46 @@ run :: proc(
 		harness.test_abort("a %d-frame drag does not fit in this %.2fs source", frames, duration)
 		return
 	}
-	_, measured_size, warm := wait_frame(service, path, 0, rate, last_frame, out_w)
+	_, measured_size, origin, warm := wait_frame(
+		service,
+		path,
+		0,
+		rate,
+		last_frame,
+		out_w,
+		WARMUP_TOLERANCE_FRAMES,
+	)
 	if !warm {
 		harness.test_abort("the first frame did not decode")
+		return
+	}
+	// A nonzero first PTS is the only reason to widen the warmup tolerance.
+	// Anchor on that frame and keep every later request strict; a source that
+	// starts at zero keeps the exact previous frame numbering.
+	base := 0
+	if origin > 1 {
+		if _, _, _, anchored := wait_frame(service, path, origin, rate, last_frame, out_w); !anchored {
+			harness.test_abort("the first frame did not decode")
+			return
+		}
+		base = origin
+	}
+	usable_last := last_frame - base
+	if !drag_fits(usable_last, frames) {
+		harness.test_abort("a %d-frame drag does not fit after the start offset", frames)
 		return
 	}
 	out := output_size(measured_size, out_w, width, height)
 
 	fmt.printf(
-		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d outW=%d outH=%d\n",
+		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d direction=%s outW=%d outH=%d\n",
 		width,
 		height,
 		int(rate),
 		duration,
 		steps,
 		step_frames,
+		direction_name(direction),
 		out.width,
 		out.height,
 	)
@@ -139,8 +210,8 @@ run :: proc(
 	seek_times: [len(REGION_FRACTIONS)]f64
 	max_seek := 0.0
 	for fraction, region_index in REGION_FRACTIONS {
-		start := region_start(last_frame, frames, fraction)
-		seek_ms, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
+		start := region_origin(usable_last, frames, fraction, direction) + base
+		seek_ms, _, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
 		if !seek_ok {
 			harness.test_abort("a region seek did not decode")
 			return
@@ -150,8 +221,8 @@ run :: proc(
 		region: [dynamic]f64
 		defer delete(region)
 		for step in 1 ..= steps {
-			frame := start + step * step_frames
-			ms, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w)
+			frame := drag_frame(start, step, step_frames, direction)
+			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w)
 			if !ok {
 				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
@@ -199,16 +270,46 @@ run :: proc(
 		out.width,
 		out.height,
 	)
-	harness.test_metric("drag_p95_ms", p95)
-	harness.test_metric("drag_p50_ms", percentile(drag[:], 0.5))
-	harness.test_metric("drag_p99_ms", percentile(drag[:], 0.99))
-	harness.test_metric("drag_max_ms", drag_max)
-	harness.test_metric("seek_median_ms", seek_median)
-	harness.test_metric("first_seek_ms", first_seek)
-	harness.test_metric("max_seek_ms", max_seek)
+	if direction == .Backward {
+		harness.test_metric("bench_backward", 1)
+		harness.test_metric("drag_back_p95_ms", p95)
+		harness.test_metric("drag_back_p50_ms", percentile(drag[:], 0.5))
+		harness.test_metric("drag_back_p99_ms", percentile(drag[:], 0.99))
+		harness.test_metric("drag_back_max_ms", drag_max)
+		harness.test_metric("seek_back_median_ms", seek_median)
+		harness.test_metric("first_seek_back_ms", first_seek)
+		harness.test_metric("max_seek_back_ms", max_seek)
+		misses := 0
+		stall := 0.0
+		total := 0.0
+		for ms in drag {
+			total += ms
+			if ms >= MISS_MS {
+				misses += 1
+				stall += ms
+			}
+		}
+		mean := 0.0
+		if len(drag) > 0 {
+			mean = total / f64(len(drag))
+		}
+		harness.test_metric("drag_back_misses", f64(misses))
+		harness.test_metric("drag_back_mean_ms", mean)
+		harness.test_metric("drag_back_stall_ms", stall)
+	} else {
+		harness.test_metric("drag_p95_ms", p95)
+		harness.test_metric("drag_p50_ms", percentile(drag[:], 0.5))
+		harness.test_metric("drag_p99_ms", percentile(drag[:], 0.99))
+		harness.test_metric("drag_max_ms", drag_max)
+		harness.test_metric("seek_median_ms", seek_median)
+		harness.test_metric("first_seek_ms", first_seek)
+		harness.test_metric("max_seek_ms", max_seek)
+	}
 	harness.test_metric("requests", f64(stats.requests))
 	harness.test_metric("restarts", f64(stats.restarts))
 	harness.test_metric("seeks", f64(stats.seeks))
+	harness.test_metric("retained", f64(stats.retained))
+	harness.test_metric("retention_failures", f64(stats.retention_failures))
 	harness.test_metric("backend_mf", backend == "mf" ? 1 : 0)
 	harness.test_metric("backend_ffmpeg", backend == "ffmpeg" ? 1 : 0)
 	harness.test_metric("source_width", f64(width))
@@ -219,7 +320,8 @@ run :: proc(
 	harness.test_metric("steps", f64(steps))
 	harness.test_metric("step_frames", f64(step_frames))
 	fmt.printf(
-		"scrub-benchmark dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
+		"scrub-benchmark direction=%s dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
+		direction_name(direction),
 		median,
 		p95,
 		stats.requests,

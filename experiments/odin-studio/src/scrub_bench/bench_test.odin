@@ -66,6 +66,33 @@ test_region_starts_leave_room_for_the_drag :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_region_origin_leaves_room_for_the_direction :: proc(t: ^testing.T) {
+	last_frame := 299
+	frames := 40
+	testing.expect_value(t, region_origin(last_frame, frames, 0.02, .Forward), 5)
+	testing.expect_value(t, region_origin(last_frame, frames, 0.02, .Backward), 40)
+	testing.expect_value(t, region_origin(last_frame, frames, 0.5, .Backward), 149)
+}
+
+@(test)
+test_drag_frame_steps_with_the_direction :: proc(t: ^testing.T) {
+	testing.expect_value(t, drag_frame(100, 1, 4, .Forward), 104)
+	testing.expect_value(t, drag_frame(100, 3, 4, .Forward), 112)
+	testing.expect_value(t, drag_frame(100, 1, 4, .Backward), 96)
+	testing.expect_value(t, drag_frame(100, 3, 4, .Backward), 88)
+}
+
+@(test)
+test_frame_ready_tolerance :: proc(t: ^testing.T) {
+	testing.expect(t, frame_ready(0, 0, 1), "the requested frame is ready")
+	testing.expect(t, frame_ready(0, 1, 1), "one frame of overshoot is ready")
+	testing.expect(t, !frame_ready(0, 2, 1), "two frames of overshoot is not")
+	testing.expect(t, frame_ready(0, 5, WARMUP_TOLERANCE_FRAMES), "a nonzero start PTS warms up")
+	testing.expect(t, !frame_ready(0, WARMUP_TOLERANCE_FRAMES + 1, WARMUP_TOLERANCE_FRAMES), "a far frame is not near")
+	testing.expect(t, !frame_ready(10, 9, 1), "a frame before the request is not ready")
+}
+
+@(test)
 test_output_height :: proc(t: ^testing.T) {
 	testing.expect_value(t, output_height(640, 1920, 1080), 360)
 	testing.expect_value(t, output_height(720, 1920, 1080), 404)

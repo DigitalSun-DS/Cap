@@ -210,6 +210,12 @@ run without BUI, MSVC, a GPU or a window.
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the
 imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
+`--bench-direction backward` drives the loop in reverse over the same source.
+The backward drag is bimodal (hits plus a seek-and-refill miss), so it reports
+`drag_back_misses`, `drag_back_mean_ms` and `drag_back_stall_ms` beside the
+percentiles, plus the reader's `retained`/`retention_failures` counters; do not
+read p95 alone as a regression. The window bookkeeping is the pure `mf-window`
+suite (`odin test src/mf/window`), registered as `mf-window` in `TEST_SPECS`.
 
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
   `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `render`, `mux`, `list-sources`) in

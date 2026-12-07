@@ -18,6 +18,9 @@ Info :: struct {
 	out_w, out_h: int,
 	fps:          f64,
 	hardware:     bool,
+	// Reader-owned retention counters, refreshed while a session is open.
+	retained:           int,
+	retention_failures: int,
 }
 
 Source :: struct {

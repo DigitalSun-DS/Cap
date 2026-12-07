@@ -155,6 +155,17 @@ The default backend is one warm `IMFSourceReader` per source:
 - `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
   the target are decoded but not packed. Requests within 20 frames of the current
   position decode forward instead of seeking;
+- any backward request seeks, so the scrub reader keeps a bounded backward
+  window (`src/mf/retain.odin`, policy in `src/mf/window`) of recently decoded
+  BGRA frames, scoped to the scrub reader only. Consecutive backward steps are
+  served by a 1:1 `CopySubresourceRegion` without a seek; a miss refills from the
+  keyframe, so backward p95 is a refill (bimodal) while the median is sub-frame.
+  The window is capped by frame count and bytes (24 frames / 96 MiB: 84 MiB at
+  720p, 12 frames at 1080p). The scrub reader requests ARGB32 so the retained A8
+  surface copies exactly; no automated row yet checks color on that ARGB32 path.
+  Measured on `.build\rust-social.mp4` (1080p60 to 720p): forward step-4 p95
+  ~10 ms; backward p50 0.39-0.40 ms, p95 106 ms (step 1, mean 9.5) / 213 ms
+  (step 4, mean 26.4);
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
 If D3D11 or DXVA is unavailable, or the reader rejects the file (rotated video,

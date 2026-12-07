@@ -22,6 +22,7 @@ $packageRows = [ordered]@{
     "recorder/audio_align" = @("audio", "record")
     "mf" = @("decode", "decode-compare", "scrub", "export-gpu", "export-parity", "export-zoom")
     "mf/format" = @("decode", "decode-compare")
+    "mf/window" = @("scrub")
     "scrub" = @("scrub")
     "scrub_bench" = @("scrub")
     "scrub_source" = @("scrub", "decode")

@@ -47,6 +47,8 @@ Stats :: struct {
 	has_backend:   bool,
 	last_hardware: bool,
 	last_error:    media.Error,
+	retained:           int,
+	retention_failures: int,
 }
 
 Key :: struct {
@@ -88,6 +90,8 @@ Session :: struct {
 	gpu:        bool,
 	prefetch:   int,
 	buffer:     []u32,
+	retained:           int,
+	retention_failures: int,
 }
 
 Service :: struct {
@@ -277,6 +281,13 @@ step :: proc(service: ^Service) -> bool {
 
 finish_step :: proc(service: ^Service) {
 	sync.lock(&service.mutex)
+	// The worker owns the reader here, so refreshing the retention counters is
+	// safe; they are published under the mutex for stats().
+	if service.session.active && service.source.info != nil {
+		info := service.source.info(service.source.data)
+		service.session.retained = info.retained
+		service.session.retention_failures = info.retention_failures
+	}
 	if !service.ready && !service.has_request {
 		service.has_last_key = false
 		service.last_key = {}
@@ -395,6 +406,8 @@ stats :: proc(service: ^Service) -> Stats {
 		has_backend   = service.opened_any,
 		last_hardware = service.last_hardware,
 		last_error    = service.last_error,
+		retained           = service.session.retained,
+		retention_failures = service.session.retention_failures,
 	}
 }
 

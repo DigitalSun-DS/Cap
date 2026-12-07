@@ -34,11 +34,18 @@ main :: proc() {
 		os.exit(2)
 	}
 	args := parsed.args
+	direction := scrub_bench.Direction.Forward
+	if args.bench_direction == .Backward {
+		direction = .Backward
+	}
 	name := args.name
 	if name == "" {
 		name = "scrub"
 	}
-	if name != "scrub" {
+	if direction == .Backward {
+		name = "scrub-back"
+	}
+	if name != "scrub" && name != "scrub-back" {
 		fmt.eprintfln("bench: unsupported case %s", name)
 		os.exit(2)
 	}
@@ -95,5 +102,6 @@ main :: proc() {
 		out_w,
 		args.bench_steps,
 		args.bench_step_frames,
+		direction,
 	)
 }

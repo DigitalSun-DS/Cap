@@ -11,7 +11,11 @@ Cell :: struct {
 
 mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 	reader := cast(^mf.Reader)data
-	opened, err := mf.open(reader, path, out_w)
+	// ARGB32 keeps the decoder output B8G8R8A8, matching the caller texture so
+	// the retention window can serve with a lossless 1:1 copy instead of a
+	// video-processor blit.
+	opened, err := mf.open_subtype(reader, path, out_w, mf.MFVideoFormat_ARGB32)
+	reader.retention_enabled = opened
 	if !opened {
 		if err == "" {
 			return false, media.make_error("Media Foundation rejected the source")
@@ -31,6 +35,8 @@ mf_info :: proc(data: rawptr) -> media.Info {
 		out_h = int(info.Out_H),
 		fps = fps,
 		hardware = true,
+		retained = info.Retained,
+		retention_failures = info.Retention_Failures,
 	}
 }
 

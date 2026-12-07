@@ -210,6 +210,20 @@ parse :: proc(argv: []string) -> Result {
 				index += 1
 				result.args.bench_step_frames = max(int_value(argv[index], 4), 1)
 			}
+		case "--bench-direction":
+			if index + 1 < len(argv) {
+				index += 1
+				switch argv[index] {
+				case "forward":
+					result.args.bench_direction = .Forward
+				case "backward":
+					result.args.bench_direction = .Backward
+				case:
+					result.unknown = argv[index]
+				}
+			} else {
+				result.unknown = arg
+			}
 		case "--gate":
 			if index + 1 < len(argv) {
 				index += 1

@@ -3,6 +3,7 @@ package cli
 import "core:testing"
 
 import "../export"
+import "../testargs"
 
 parse_args :: proc(args: ..string) -> Result {
 	argv := make([]string, len(args) + 1, context.temp_allocator)
@@ -175,6 +176,17 @@ test_unknown_flag_after_a_gate_is_reported :: proc(t: ^testing.T) {
 	result := parse_args("--test", "export", "--gate", "x=1", "--bogus")
 	testing.expect(t, result.args.gate_count == 1, "parsing continues after the gate")
 	testing.expect(t, result.unknown == "--bogus", "the later unknown flag is reported")
+}
+
+@(test)
+test_bench_direction_reports_the_invalid_value :: proc(t: ^testing.T) {
+	bad := parse_args("--bench-direction", "sideways")
+	testing.expect_value(t, bad.unknown, "sideways")
+	missing := parse_args("--bench-direction")
+	testing.expect_value(t, missing.unknown, "--bench-direction")
+	good := parse_args("--bench-direction", "backward")
+	testing.expect_value(t, good.unknown, "")
+	testing.expect_value(t, good.args.bench_direction, testargs.Bench_Direction.Backward)
 }
 
 @(test)

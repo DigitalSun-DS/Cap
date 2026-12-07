@@ -8,6 +8,7 @@ import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
 
 import "format"
+import "window"
 
 foreign import mfplat "system:mfplat.lib"
 foreign import mfreadwrite "system:mfreadwrite.lib"
@@ -213,6 +214,7 @@ foreign mfreadwrite {
 
 MFMediaType_Video := GUID{0x73646976, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 MFVideoFormat_RGB32 := GUID{0x00000016, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+MFVideoFormat_ARGB32 := GUID{0x00000015, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 MFVideoFormat_NV12 := GUID{0x3231564E, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 
 MF_MT_MAJOR_TYPE := GUID{0x48EBA18E, 0xF8C9, 0x4687, {0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F}}
@@ -263,6 +265,12 @@ Reader :: struct {
 	unsupported:    bool,
 	staging:        Staging,
 	gpu:            Gpu_Output,
+	retained:       Retention,
+	// Only the scrub reader enables backward retention; playback keeps its own
+	// queue and must not pin decoder surfaces here.
+	retention_enabled: bool,
+	retained_frames:   int,
+	retention_failures: int,
 }
 
 Info :: struct {
@@ -271,6 +279,8 @@ Info :: struct {
 	Fps_N, Fps_D: u32,
 	Duration:     f64,
 	Seeks:        int,
+	Retained:     int,
+	Retention_Failures: int,
 }
 
 info :: proc(r: ^Reader) -> Info {
@@ -283,6 +293,8 @@ info :: proc(r: ^Reader) -> Info {
 		Fps_D = r.fps_d,
 		Duration = f64(r.duration_100ns) / 1e7,
 		Seeks = r.seeks,
+		Retained = r.retained_frames,
+		Retention_Failures = r.retention_failures,
 	}
 }
 
@@ -502,6 +514,7 @@ release_sample :: proc(sample: ^^IMFSample) {
 close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
+	retain_clear(&r.retained)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -519,7 +532,9 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 }
 
 open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok: bool, err: string) {
-	r^ = {}
+	// A reopen must not leak the previous reader, GPU session, staging texture
+	// or retained window; close owns every one of those releases.
+	close(r)
 	if d3d_manager == nil {
 		return false, fmt.aprintf("DXVA is unavailable")
 	}
@@ -644,6 +659,7 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	}
 	release_sample(&r.held)
 	release_sample(&r.pending)
+	retain_clear(&r.retained)
 	r.position = -1
 	r.held_ts = -1
 	r.pending_ts = -1
@@ -792,16 +808,26 @@ sample_duration :: proc(sample: ^IMFSample) -> i64 {
 	return 0
 }
 
+// One decoded frame: either a decoder sample (owned by the reader) or a
+// retained texture (also reader-owned). Callers copy from it synchronously and
+// never release it.
+Frame_Source :: struct {
+	sample:  ^IMFSample,
+	texture: ^d3d11.ITexture2D,
+	ts:      i64,
+	dur:     i64,
+}
+
 read_frame_sample :: proc(
 	r: ^Reader,
 	target_seconds: f64,
+	allow_retention := true,
 ) -> (
-	sample: ^IMFSample,
-	ts, dur: i64,
+	frame: Frame_Source,
 	ok: bool,
 ) {
 	if r.reader == nil {
-		return nil, 0, 0, false
+		return {}, false
 	}
 	target := i64(target_seconds * 1e7 + 0.5)
 	if r.duration_100ns > 0 {
@@ -811,7 +837,7 @@ read_frame_sample :: proc(
 
 	if r.held != nil && target >= r.held_ts &&
 	   (r.pending == nil || target < r.pending_ts) {
-		return r.held, r.held_ts, sample_duration(r.held), true
+		return Frame_Source{sample = r.held, ts = r.held_ts, dur = sample_duration(r.held)}, true
 	}
 
 	position_frame := i64(-1)
@@ -822,10 +848,36 @@ read_frame_sample :: proc(
 	} else if r.position >= 0 {
 		position_frame = format.frame_index(r.fps_n, r.fps_d, r.position)
 	}
-	if r.eos || position_frame < 0 || target_frame < position_frame ||
+	backward := position_frame >= 0 && target_frame < position_frame
+	retaining := allow_retention && r.retention_enabled && !r.eos
+	if retaining && backward {
+		if index, found := retain_find(&r.retained, target); found {
+			if texture, retained_ts, retained_dur, served := retain_serve(&r.retained, index); served {
+				return Frame_Source{texture = texture, ts = retained_ts, dur = retained_dur}, true
+			}
+		}
+	}
+	filling := false
+	if r.eos || position_frame < 0 || backward ||
 	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {
-		if !seek_100ns(r, target) {
-			return nil, 0, 0, false
+		// A rewind only pays off while retention can actually store frames; after
+		// a failure the request takes the plain seek so the drag does not pay the
+		// rewind for an empty window.
+		if backward && retaining && r.retention_failures == 0 {
+			// Rewind behind the target so the decoded samples between the
+			// rewind point and the target refill the window for the next
+			// backward requests.
+			rewind := window.rewind_target(
+				target,
+				window.frame_100ns(r.fps_n, r.fps_d),
+				window.REWIND_FRAMES,
+			)
+			if !seek_100ns(r, rewind) {
+				return {}, false
+			}
+			filling = true
+		} else if !seek_100ns(r, target) {
+			return {}, false
 		}
 	}
 
@@ -835,6 +887,13 @@ read_frame_sample :: proc(
 		r.held_ts = r.pending_ts
 		r.pending = nil
 		r.pending_ts = -1
+	}
+
+	if !filling {
+		// A forward read moves `held` past the retained window, so the window
+		// is no longer contiguous with it and cannot answer a later backward
+		// request correctly.
+		retain_clear(&r.retained)
 	}
 
 	for _ in 0 ..< 10_000 {
@@ -851,23 +910,31 @@ read_frame_sample :: proc(
 		)
 		if !succeeded(hr) {
 			r.error = true
+			retain_clear(&r.retained)
 			break
 		}
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			r.eos = true
 			r.error = true
+			retain_clear(&r.retained)
 			break
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
 			release_sample(&frame_sample)
 			r.eos = true
+			// Drop the window deliberately: the next request re-seeks from EOS
+			// rather than trusting samples decoded before the stream ended.
+			retain_clear(&r.retained)
 			break
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
+			// A media-type change invalidates every retained texture, whether
+			// or not the new output size is acceptable.
+			retain_clear(&r.retained)
 			if !check_output_size(r) {
 				release_sample(&frame_sample)
 				r.error = true
-				return nil, 0, 0, false
+				return {}, false
 			}
 		}
 		if frame_sample == nil {
@@ -876,6 +943,7 @@ read_frame_sample :: proc(
 		actual: i64
 		if !succeeded(frame_sample->GetSampleTime(&actual)) {
 			frame_sample->Release()
+			retain_clear(&r.retained)
 			break
 		}
 		r.position = actual
@@ -885,31 +953,41 @@ read_frame_sample :: proc(
 			r.pending_ts = actual
 			break
 		}
-		release_sample(&r.held)
+		if filling {
+			retain_push(r, &r.held, r.held_ts, sample_duration(r.held))
+		} else {
+			release_sample(&r.held)
+		}
 		r.held = frame_sample
 		r.held_ts = actual
 	}
 
 	if r.held == nil {
 		if r.pending == nil {
-			return nil, 0, 0, false
+			return {}, false
 		}
-		return r.pending, r.pending_ts, sample_duration(r.pending), true
+		return Frame_Source{sample = r.pending, ts = r.pending_ts, dur = sample_duration(r.pending)}, true
 	}
-	return r.held, r.held_ts, sample_duration(r.held), true
+	return Frame_Source{sample = r.held, ts = r.held_ts, dur = sample_duration(r.held)}, true
 }
 
 read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	if len(dst) < int(r.out_w) * int(r.out_h) {
 		return 0, 0, false
 	}
-	sample, frame_ts, duration, found := read_frame_sample(r, target_seconds)
+	frame, found := read_frame_sample(r, target_seconds)
 	if !found {
 		return 0, 0, false
 	}
-	switch readback_dxgi(r, sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h)) {
+	result := Readback_Result.Failed
+	if frame.texture != nil {
+		result = texture_argb(r, frame.texture, 0, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h))
+	} else {
+		result = readback_dxgi(r, frame.sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h))
+	}
+	switch result {
 	case .Ok:
-		return frame_ts, duration, true
+		return frame.ts, frame.dur, true
 	case .Not_Hardware:
 		r.error = true
 		if !r.unsupported {
@@ -926,6 +1004,9 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 	if r.reader == nil {
 		return nil, 0, 0, false
 	}
+	// Sequential reads move the position past any retained window, so it can no
+	// longer answer a backward request correctly.
+	retain_clear(&r.retained)
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64
