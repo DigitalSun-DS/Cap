@@ -24,6 +24,7 @@ main :: proc() {
 	defer options.destroy(&opts)
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
 	mf.configure_adapter(opts.mf_adapter)
+	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
 
 	parsed := cli.parse(os.args)
 	if parsed.unknown != "" {

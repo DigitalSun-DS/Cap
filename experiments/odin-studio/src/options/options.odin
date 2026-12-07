@@ -4,6 +4,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 
+import "../mf/window"
 import "../model"
 
 SUITE_PATH :: "src/options"
@@ -20,6 +21,9 @@ Options :: struct {
 	cut_timing:      bool,
 	diag:            bool,
 	record_stall_ms: int,
+	// Backward-scrub retention caps, enforced by both frame and byte count.
+	scrub_window_frames: int,
+	scrub_window_bytes:  int,
 	playback:        model.Playback_Config,
 }
 
@@ -35,6 +39,8 @@ ENV_NAMES := [?]string {
 	"CAP_CUT_TIMING",
 	"CAP_DIAG",
 	"CAP_RECORD_ENCODER_STALL_MS",
+	"CAP_SCRUB_WINDOW_FRAMES",
+	"CAP_SCRUB_WINDOW_BYTES",
 	"CAP_PLAYER_LEAD_MS",
 	"CAP_PLAYER_STALE_FRAMES",
 	"CAP_PLAYER_SNAP_MS",
@@ -78,6 +84,16 @@ from_strings :: proc(values: map[string]string) -> Options {
 	out.mf_adapter = int_number(values, "CAP_MF_ADAPTER", -1)
 	out.preview_width = int_number(values, "CAP_PREVIEW_WIDTH", 0)
 	out.record_stall_ms = clamp(int_number(values, "CAP_RECORD_ENCODER_STALL_MS", 0), 0, 60_000)
+	// A zero cap would disable the window, so it falls back to the default
+	// instead of clamping to a one-frame window.
+	out.scrub_window_frames = int_number(values, "CAP_SCRUB_WINDOW_FRAMES", window.DEFAULT_FRAMES)
+	if out.scrub_window_frames <= 0 {
+		out.scrub_window_frames = window.DEFAULT_FRAMES
+	}
+	out.scrub_window_bytes = int_number(values, "CAP_SCRUB_WINDOW_BYTES", window.DEFAULT_BYTES)
+	if out.scrub_window_bytes <= 0 {
+		out.scrub_window_bytes = window.DEFAULT_BYTES
+	}
 	out.player_stage = !is_off(lookup(values, "CAP_PLAYER_STAGE"))
 	out.cut_timing = is_on(lookup(values, "CAP_CUT_TIMING"))
 	out.diag = is_on(lookup(values, "CAP_DIAG"))

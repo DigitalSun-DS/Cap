@@ -49,6 +49,7 @@ Stats :: struct {
 	last_error:    media.Error,
 	retained:           int,
 	retention_failures: int,
+	ring_bytes:         int,
 }
 
 Key :: struct {
@@ -92,6 +93,7 @@ Session :: struct {
 	buffer:     []u32,
 	retained:           int,
 	retention_failures: int,
+	ring_bytes:         int,
 }
 
 Service :: struct {
@@ -287,6 +289,7 @@ finish_step :: proc(service: ^Service) {
 		info := service.source.info(service.source.data)
 		service.session.retained = info.retained
 		service.session.retention_failures = info.retention_failures
+		service.session.ring_bytes = info.ring_bytes
 	}
 	if !service.ready && !service.has_request {
 		service.has_last_key = false
@@ -408,6 +411,7 @@ stats :: proc(service: ^Service) -> Stats {
 		last_error    = service.last_error,
 		retained           = service.session.retained,
 		retention_failures = service.session.retention_failures,
+		ring_bytes         = service.session.ring_bytes,
 	}
 }
 

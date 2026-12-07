@@ -158,14 +158,31 @@ The default backend is one warm `IMFSourceReader` per source:
 - any backward request seeks, so the scrub reader keeps a bounded backward
   window (`src/mf/retain.odin`, policy in `src/mf/window`) of recently decoded
   BGRA frames, scoped to the scrub reader only. Consecutive backward steps are
-  served by a 1:1 `CopySubresourceRegion` without a seek; a miss refills from the
-  keyframe, so backward p95 is a refill (bimodal) while the median is sub-frame.
-  The window is capped by frame count and bytes (24 frames / 96 MiB: 84 MiB at
-  720p, 12 frames at 1080p). The scrub reader requests ARGB32 so the retained A8
-  surface copies exactly; no automated row yet checks color on that ARGB32 path.
-  Measured on `.build\rust-social.mp4` (1080p60 to 720p): forward step-4 p95
-  ~10 ms; backward p50 0.39-0.40 ms, p95 106 ms (step 1, mean 9.5) / 213 ms
-  (step 4, mean 26.4);
+  served by a 1:1 `CopySubresourceRegion` without a seek. A miss seeks straight
+  to the target (no artificial rewind), decodes keyframe..target and retains
+  every frame, so the span stays contiguous and accumulates across the drag
+  instead of restarting. The window survives seeks that stay within two frames
+  of its span and is dropped on open/close, a media-type change, a seek past
+  either end by more than two frames, EOS or a read error, a sequential
+  `next_sample`, and a failed retention serve. Eviction is by cap and
+  distance-to-request: a backward fill drops the newest end, a forward append
+  the oldest, so the span nearest the drag survives.
+  `CAP_SCRUB_WINDOW_FRAMES` / `CAP_SCRUB_WINDOW_BYTES` set the caps (default 256
+  frames / 256 MiB, parsed once in `src/options` and handed to the reader).
+  Evicted textures return to a reuse ring instead of a per-frame
+  `CreateTexture2D`. The scrub reader requests ARGB32 so the retained A8 surface
+  copies exactly; no automated row yet checks color on that ARGB32 path.
+- Measured on `.build\rust-social.mp4` (1080p60, Intel UHD 630), 30 steps x 5
+  regions, default 256 MiB / 256 frames: forward step-4 p95 ~10 ms; backward
+  step 1 p50 0.51 / p95 18 / p99 133 ms, mean 5.0, 5 misses, 0.60 s total stall;
+  step 4 p50 0.51 / p95 98 / p99 191 ms, mean 10.8, 11 misses, 1.5 s. The 720p
+  bench output is a stress size: at the real 720x404 preview pane step 4 is p50
+  0.19 / p95 14 ms, mean 7.2, 7 misses, 1.0 s. The 5-miss floor is one refill per
+  region; crossing a keyframe mid-drag adds one. The previous 24-frame / 96 MiB
+  window measured p95 106 / 213 ms, mean 9.5 / 26.4, 9 / 24 misses. The reuse
+  ring peaks at one 720p frame (3.5 MiB) and holds nothing when the window never
+  reaches its cap; 384 MiB lowers 720p step 4 to 8 misses (mean 9.5) and 192 MiB
+  preview stays at the floor;
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.
 
 If D3D11 or DXVA is unavailable, or the reader rejects the file (rotated video,

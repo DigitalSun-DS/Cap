@@ -1623,6 +1623,7 @@ main :: proc() {
 	settings.configure(opts.settings_path)
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
+	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)

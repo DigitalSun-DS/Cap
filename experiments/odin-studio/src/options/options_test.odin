@@ -4,6 +4,8 @@ package options
 
 import "core:testing"
 
+import "../mf/window"
+
 @(test)
 test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	opts := from_strings(nil)
@@ -18,6 +20,8 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, !opts.diag, "stage diagnostics stay off by default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "the playback defaults come from the model")
 	testing.expect(t, opts.playback.lead_seconds == 0.012, "the lead default comes from the model")
+	testing.expect(t, opts.scrub_window_frames == window.DEFAULT_FRAMES, "the scrub frame cap has a default")
+	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
 }
 
 @(test)
@@ -32,6 +36,8 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 		"CAP_CUT_TIMING"              = "1",
 		"CAP_DIAG"                    = "1",
 		"CAP_RECORD_ENCODER_STALL_MS" = "1000",
+		"CAP_SCRUB_WINDOW_FRAMES"     = "64",
+		"CAP_SCRUB_WINDOW_BYTES"      = "134217728",
 		"CAP_PLAYER_SNAP_MS"          = "250",
 		"CAP_PLAYER_STALE_FRAMES"     = "4",
 	}
@@ -49,6 +55,8 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 	testing.expect(t, opts.cut_timing, "cut diagnostics can be enabled")
 	testing.expect(t, opts.diag, "stage diagnostics can be enabled")
 	testing.expect(t, opts.record_stall_ms == 1000, "record stall hook")
+	testing.expect(t, opts.scrub_window_frames == 64, "the scrub frame cap is configurable")
+	testing.expect(t, opts.scrub_window_bytes == 134217728, "the scrub byte cap is configurable")
 	testing.expect(t, abs(opts.playback.snap_seconds - 0.250) < 1e-9, "snap milliseconds become seconds")
 	testing.expect(t, opts.playback.stale_frames == 4, "frame-count overrides are not scaled")
 }
@@ -60,6 +68,8 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 		"CAP_MF_ADAPTER"              = "-2",
 		"CAP_PREVIEW_WIDTH"           = "0",
 		"CAP_RECORD_ENCODER_STALL_MS" = "999999",
+		"CAP_SCRUB_WINDOW_FRAMES"     = "0",
+		"CAP_SCRUB_WINDOW_BYTES"      = "-1",
 		"CAP_PLAYER_SNAP_MS"          = "-5",
 	}
 	defer delete(values)
@@ -71,6 +81,8 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 	testing.expect(t, opts.mf_adapter == -1, "a negative adapter keeps the default")
 	testing.expect(t, opts.preview_width == 0, "a zero width keeps the default")
 	testing.expect(t, opts.record_stall_ms == 60_000, "the stall hook is clamped")
+	testing.expect(t, opts.scrub_window_frames == window.DEFAULT_FRAMES, "a zero frame cap keeps the default")
+	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "a negative byte cap keeps the default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "a negative interval keeps the default")
 }
 

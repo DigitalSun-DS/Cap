@@ -310,6 +310,7 @@ run :: proc(
 	harness.test_metric("seeks", f64(stats.seeks))
 	harness.test_metric("retained", f64(stats.retained))
 	harness.test_metric("retention_failures", f64(stats.retention_failures))
+	harness.test_metric("ring_peak_bytes", f64(stats.ring_bytes))
 	harness.test_metric("backend_mf", backend == "mf" ? 1 : 0)
 	harness.test_metric("backend_ffmpeg", backend == "ffmpeg" ? 1 : 0)
 	harness.test_metric("source_width", f64(width))

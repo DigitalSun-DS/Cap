@@ -37,6 +37,7 @@ mf_info :: proc(data: rawptr) -> media.Info {
 		hardware = true,
 		retained = info.Retained,
 		retention_failures = info.Retention_Failures,
+		ring_bytes = info.Ring_Bytes,
 	}
 }
 

@@ -21,6 +21,7 @@ Info :: struct {
 	// Reader-owned retention counters, refreshed while a session is open.
 	retained:           int,
 	retention_failures: int,
+	ring_bytes:         int,
 }
 
 Source :: struct {

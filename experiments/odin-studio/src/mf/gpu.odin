@@ -393,9 +393,11 @@ read_frame_into :: proc(
 		if retain_copy(frame.texture, texture) {
 			return frame.ts, frame.dur, true
 		}
-		// The retained texture could not be served; forget the window and take
-		// the plain seek for this request instead of trusting it.
+		// The retained texture could not be served; drop the window so the bad
+		// entry is not served and re-failed on every request, and take the plain
+		// seek for this one.
 		r.retention_failures += 1
+		retain_clear(&r.retained)
 		plain, plain_found := read_frame_sample(r, target_seconds, false)
 		if !plain_found || plain.sample == nil {
 			return 0, 0, false

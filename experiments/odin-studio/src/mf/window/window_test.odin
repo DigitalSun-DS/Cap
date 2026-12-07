@@ -5,84 +5,164 @@ import "core:testing"
 @(test)
 test_push_within_caps :: proc(t: ^testing.T) {
 	store: Store(int)
-	testing.expect(t, push(&store, 10, 100, 7, nil), "the first slot fits")
-	testing.expect_value(t, store.count, 1)
+	defer destroy(&store)
+	limits := Limits{frames = 8, bytes = 1_000}
+	testing.expect(t, push(&store, 10, 0, 100, 7, limits) == .Stored, "the first slot fits")
+	testing.expect_value(t, count(&store), 1)
 	testing.expect_value(t, store.bytes, 100)
 	testing.expect_value(t, store.slots[0].ts, 10)
 	testing.expect_value(t, store.values[0], 7)
-	push(&store, 20, 50, 8, nil)
-	testing.expect_value(t, store.count, 2)
+	testing.expect(t, push(&store, 20, 0, 50, 8, limits) == .Stored, "the next slot fits")
+	testing.expect_value(t, count(&store), 2)
 	testing.expect_value(t, store.bytes, 150)
 	testing.expect_value(t, store.values[1], 8)
 }
 
-ignore_evict :: proc(value: int) {}
+ignore_evict :: proc(_: rawptr, _: rawptr) {}
 
 @(test)
-test_frame_cap_evicts_the_oldest :: proc(t: ^testing.T) {
+test_frame_cap_evicts_the_oldest_when_appending :: proc(t: ^testing.T) {
 	store: Store(int)
-	for i in 0 ..< MAX_FRAMES {
-		push(&store, i64(i), 1, i, ignore_evict)
+	defer destroy(&store)
+	limits := Limits{frames = 3, bytes = 1_000}
+	for i in 0 ..< 3 {
+		push(&store, i64(i), 0, 1, i, limits, ignore_evict)
 	}
-	testing.expect(t, push(&store, i64(MAX_FRAMES), 1, MAX_FRAMES, ignore_evict), "the newest slot is kept")
-	testing.expect_value(t, store.count, MAX_FRAMES)
+	testing.expect(t, push(&store, 3, 0, 1, 3, limits, ignore_evict) == .Stored, "the newest slot is kept")
+	testing.expect_value(t, count(&store), 3)
 	testing.expect_value(t, store.slots[0].ts, 1)
 	testing.expect_value(t, store.values[0], 1)
-	testing.expect_value(t, store.slots[store.count - 1].ts, i64(MAX_FRAMES))
-	testing.expect_value(t, store.values[store.count - 1], MAX_FRAMES)
-}
-
-evicted_total: int
-
-count_evict :: proc(value: int) {
-	evicted_total += value
+	testing.expect_value(t, store.slots[2].ts, 3)
+	testing.expect_value(t, store.values[2], 3)
 }
 
 @(test)
-test_byte_cap_evicts_the_oldest :: proc(t: ^testing.T) {
+test_frame_cap_evicts_the_newest_when_prepending :: proc(t: ^testing.T) {
 	store: Store(int)
-	half := MAX_BYTES / 2 + 1
-	testing.expect(t, push(&store, 1, half, 3, nil), "the first slot fits")
-	testing.expect(t, push(&store, 2, half, 4, nil), "the newer slot replaces the old one")
-	testing.expect_value(t, store.count, 1)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 1_000}
+	push(&store, 400, 0, 1, 4, limits, ignore_evict)
+	push(&store, 300, 0, 1, 3, limits, ignore_evict)
+	push(&store, 200, 0, 1, 2, limits, ignore_evict)
+	push(&store, 100, 0, 1, 1, limits, ignore_evict)
+	testing.expect_value(t, count(&store), 4)
+	testing.expect(t, push(&store, 50, 0, 1, 0, limits, ignore_evict) == .Stored, "the older frame fits")
+	testing.expect_value(t, count(&store), 4)
+	// The backward fill keeps the frames nearest the request (the new ones) and
+	// drops the newest end instead of churning the frame it just decoded.
+	testing.expect_value(t, store.slots[0].ts, 50)
+	testing.expect_value(t, store.slots[3].ts, 300)
+	testing.expect(t, !has(store.slots[:], 400), "the farthest frame was evicted")
+}
+
+@(test)
+test_byte_cap_evicts_the_oldest_when_appending :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 8, bytes = 100}
+	half := 51
+	testing.expect(t, push(&store, 1, 0, half, 3, limits) == .Stored, "the first slot fits")
+	testing.expect(t, push(&store, 2, 0, half, 4, limits) == .Stored, "the newer slot replaces the old one")
+	testing.expect_value(t, count(&store), 1)
 	testing.expect_value(t, store.slots[0].ts, 2)
 	testing.expect_value(t, store.values[0], 4)
-	testing.expect(t, store.bytes <= MAX_BYTES, "the byte total stays under the cap")
+	testing.expect(t, store.bytes <= limits.bytes, "the byte total stays under the cap")
 }
 
 @(test)
 test_over_cap_slot_into_empty_store_is_rejected :: proc(t: ^testing.T) {
 	store: Store(int)
-	testing.expect(t, !push(&store, 1, MAX_BYTES + 1, 9, nil), "a slot larger than the byte cap never fits")
-	testing.expect_value(t, store.count, 0)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	testing.expect(
+		t,
+		push(&store, 1, 0, 101, 9, limits) == .Rejected,
+		"a slot larger than the byte cap never fits",
+	)
+	testing.expect_value(t, count(&store), 0)
 	testing.expect_value(t, store.bytes, 0)
 }
 
 @(test)
-test_over_cap_slot_evicts_a_non_empty_store :: proc(t: ^testing.T) {
+test_zero_byte_slot_does_not_evict :: proc(t: ^testing.T) {
 	store: Store(int)
-	testing.expect(t, push(&store, 1, 10, 5, nil), "the first slot fits")
-	testing.expect(t, push(&store, 2, 20, 6, nil), "the second slot fits")
-	evicted_total = 0
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	push(&store, 1, 0, 10, 5, limits)
+	collector: Collector
+	testing.expect(t, push(&store, 2, 0, 0, 6, limits, count_evict, &collector) == .Rejected, "an empty slot is rejected")
+	testing.expect_value(t, collector.total, 0)
+	testing.expect_value(t, count(&store), 1)
+	testing.expect_value(t, store.bytes, 10)
+}
+
+Collector :: struct {
+	total: int,
+}
+
+count_evict :: proc(value: rawptr, userdata: rawptr) {
+	collector := cast(^Collector)userdata
+	collector.total += (cast(^int)value)^
+}
+
+@(test)
+test_impossible_slot_is_rejected_without_evicting :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	push(&store, 1, 0, 10, 5, limits)
+	push(&store, 2, 0, 20, 6, limits)
+	collector: Collector
 	testing.expect(
 		t,
-		!push(&store, 3, MAX_BYTES + 1, 7, count_evict),
+		push(&store, 3, 0, 101, 7, limits, count_evict, &collector) == .Rejected,
 		"an impossible slot is rejected",
 	)
-	testing.expect_value(t, evicted_total, 11)
-	testing.expect_value(t, store.count, 0)
-	testing.expect_value(t, store.bytes, 0)
+	testing.expect_value(t, collector.total, 0)
+	testing.expect_value(t, count(&store), 2)
+	testing.expect_value(t, store.bytes, 30)
+}
+
+@(test)
+test_push_prepends_out_of_order_frames :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 16, bytes = 1_000}
+	push(&store, 300, 10, 1, 3, limits)
+	push(&store, 400, 10, 1, 4, limits)
+	push(&store, 100, 10, 1, 1, limits)
+	push(&store, 200, 10, 1, 2, limits)
+	testing.expect_value(t, count(&store), 4)
+	testing.expect_value(t, store.slots[0].ts, 100)
+	testing.expect_value(t, store.values[0], 1)
+	testing.expect_value(t, store.slots[3].ts, 400)
+	testing.expect_value(t, store.values[3], 4)
+}
+
+@(test)
+test_duplicate_timestamp_is_not_inserted :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	push(&store, 10, 0, 10, 1, limits)
+	testing.expect(t, push(&store, 10, 0, 10, 2, limits) == .Duplicate, "a duplicate is reported")
+	testing.expect_value(t, count(&store), 1)
+	testing.expect_value(t, store.values[0], 1)
+	testing.expect(t, has(store.slots[:], 10), "the timestamp is present")
+	testing.expect(t, !has(store.slots[:], 11), "a missing timestamp is absent")
 }
 
 @(test)
 test_partial_window_find :: proc(t: ^testing.T) {
 	store: Store(int)
-	push(&store, 100, 1, 0, nil)
-	push(&store, 200, 1, 0, nil)
-	index, found := find(store.slots[:store.count], 150)
-	testing.expect(t, found, "150 is covered by the 100 slot")
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	push(&store, 100, 0, 1, 0, limits)
+	push(&store, 200, 0, 1, 0, limits)
+	index, found := find(store.slots[:], 150)
+	testing.expect(t, found, "150 is covered by the 100 slot when durations are unknown")
 	testing.expect_value(t, index, 0)
-	index, found = find(store.slots[:store.count], 250)
+	index, found = find(store.slots[:], 250)
 	testing.expect(t, found, "250 is covered by the 200 slot")
 	testing.expect_value(t, index, 1)
 }
@@ -106,15 +186,43 @@ test_find_exact_between_below :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_clear_is_idempotent :: proc(t: ^testing.T) {
+test_find_rejects_a_gap :: proc(t: ^testing.T) {
+	slots := []Slot{{ts = 10, dur = 10}, {ts = 100, dur = 10}}
+	index, found := find(slots, 15)
+	testing.expect(t, found, "inside the first frame is covered")
+	testing.expect_value(t, index, 0)
+	index, found = find(slots, 50)
+	testing.expect(t, !found, "a gap between segments is a miss")
+	testing.expect_value(t, index, 0)
+	index, found = find(slots, 100)
+	testing.expect(t, found, "the next segment starts at its timestamp")
+	testing.expect_value(t, index, 1)
+}
+
+@(test)
+test_keep_on_seek :: proc(t: ^testing.T) {
+	testing.expect(t, !keep_on_seek(0, 0, 0, 2, 100, 50), "an empty window keeps nothing")
+	testing.expect(t, keep_on_seek(100, 500, 5, 2, 100, 300), "a seek inside the span keeps it")
+	testing.expect(t, keep_on_seek(100, 500, 5, 2, 100, 500), "a seek at the newest frame keeps it")
+	testing.expect(t, keep_on_seek(100, 500, 5, 2, 100, 700), "a small forward jump keeps it")
+	testing.expect(t, !keep_on_seek(100, 500, 5, 2, 100, 701), "a larger forward jump drops it")
+	testing.expect(t, keep_on_seek(100, 500, 5, 2, 100, 100), "a seek at the oldest frame keeps it")
+	testing.expect(t, keep_on_seek(100, 500, 5, 2, 100, -100), "a small backward jump keeps it")
+	testing.expect(t, !keep_on_seek(100, 500, 5, 2, 100, -101), "a larger backward jump drops it")
+}
+
+@(test)
+test_reset_keeps_capacity_and_is_idempotent :: proc(t: ^testing.T) {
 	store: Store(int)
-	push(&store, 1, 10, 0, nil)
-	push(&store, 2, 20, 0, nil)
-	clear(&store)
-	testing.expect_value(t, store.count, 0)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 100}
+	push(&store, 1, 0, 10, 0, limits)
+	push(&store, 2, 0, 20, 0, limits)
+	reset(&store)
+	testing.expect_value(t, count(&store), 0)
 	testing.expect_value(t, store.bytes, 0)
-	clear(&store)
-	testing.expect_value(t, store.count, 0)
+	reset(&store)
+	testing.expect_value(t, count(&store), 0)
 	testing.expect_value(t, store.bytes, 0)
 }
 
@@ -125,15 +233,14 @@ test_fits_bounds :: proc(t: ^testing.T) {
 	testing.expect(t, !fits(4, 70, 10, 4, 100), "the frame bound stops growth")
 	testing.expect(t, !fits(1, 70, 40, 4, 100), "the byte bound stops growth")
 	testing.expect(t, !fits(0, 0, 101, 4, 100), "a slot larger than the byte cap never fits")
+	testing.expect(t, !fits(0, 0, 0, 4, 100), "an empty slot never fits")
 }
 
 @(test)
-test_rewind_target_clamps_at_zero :: proc(t: ^testing.T) {
-	testing.expect_value(t, rewind_target(1_000, 100, 3), 700)
-	testing.expect_value(t, rewind_target(250, 100, 3), 0)
-	testing.expect_value(t, rewind_target(0, 100, 3), 0)
-	testing.expect_value(t, rewind_target(1_000, 0, 3), 1_000)
-	testing.expect_value(t, rewind_target(1_000, 100, 0), 1_000)
+test_valid_limits_floor_at_one :: proc(t: ^testing.T) {
+	limits := valid_limits({0, 0})
+	testing.expect_value(t, limits.frames, 1)
+	testing.expect_value(t, limits.bytes, 1)
 }
 
 @(test)
@@ -149,4 +256,81 @@ test_bgra_bytes :: proc(t: ^testing.T) {
 	testing.expect_value(t, bgra_bytes(1920, 1080), 1920 * 1080 * 4)
 	testing.expect_value(t, bgra_bytes(0, 720), 0)
 	testing.expect_value(t, bgra_bytes(1280, 0), 0)
+}
+
+Ring_Collector :: struct {
+	released: [dynamic]int,
+}
+
+ring_release :: proc(value: rawptr, userdata: rawptr) {
+	collector := cast(^Ring_Collector)userdata
+	append(&collector.released, (cast(^int)value)^)
+}
+
+@(test)
+test_ring_reuses_only_matching_keys :: proc(t: ^testing.T) {
+	ring: Ring(int)
+	collector: Ring_Collector
+	defer {
+		ring_destroy(&ring, ring_release, &collector)
+		delete(collector.released)
+	}
+	ring_configure(&ring, {frames = 4, bytes = 100})
+	ring_give(&ring, 7, 10, 1, ring_release, &collector)
+	ring_give(&ring, 7, 10, 2, ring_release, &collector)
+	testing.expect_value(t, ring_count(&ring), 2)
+	testing.expect_value(t, ring_bytes(&ring), 20)
+
+	_, stale := ring_take(&ring, 8)
+	testing.expect(t, !stale, "a different size class is not reused")
+	testing.expect_value(t, ring_count(&ring), 2)
+
+	value, ok := ring_take(&ring, 7)
+	testing.expect(t, ok, "a matching payload is reused")
+	testing.expect_value(t, value, 1)
+	testing.expect_value(t, ring_count(&ring), 1)
+	testing.expect_value(t, ring_bytes(&ring), 10)
+	testing.expect_value(t, len(collector.released), 0)
+}
+
+@(test)
+test_ring_caps_frames_and_bytes :: proc(t: ^testing.T) {
+	ring: Ring(int)
+	collector: Ring_Collector
+	defer {
+		ring_destroy(&ring, ring_release, &collector)
+		delete(collector.released)
+	}
+	ring_configure(&ring, {frames = 4, bytes = 25})
+	ring_give(&ring, 1, 10, 1, ring_release, &collector)
+	ring_give(&ring, 1, 10, 2, ring_release, &collector)
+	ring_give(&ring, 1, 10, 3, ring_release, &collector)
+	testing.expect_value(t, ring_count(&ring), 2)
+	testing.expect_value(t, ring_bytes(&ring), 20)
+	testing.expect_value(t, len(collector.released), 1)
+	testing.expect_value(t, collector.released[0], 3)
+}
+
+@(test)
+test_ring_releases_exactly_once_through_clear_and_destroy :: proc(t: ^testing.T) {
+	ring: Ring(int)
+	collector: Ring_Collector
+	defer {
+		ring_destroy(&ring, ring_release, &collector)
+		delete(collector.released)
+	}
+	ring_configure(&ring, {frames = 4, bytes = 100})
+	ring_give(&ring, 1, 10, 1, ring_release, &collector)
+	ring_give(&ring, 1, 10, 2, ring_release, &collector)
+	value, ok := ring_take(&ring, 1)
+	testing.expect(t, ok, "reuse pops one payload")
+	ring_give(&ring, 1, 10, value, ring_release, &collector)
+	ring_clear(&ring, ring_release, &collector)
+	testing.expect_value(t, len(collector.released), 2)
+	testing.expect_value(t, collector.released[0], 2)
+	testing.expect_value(t, collector.released[1], 1)
+	testing.expect_value(t, ring_count(&ring), 0)
+	testing.expect_value(t, ring_bytes(&ring), 0)
+	ring_clear(&ring, ring_release, &collector)
+	testing.expect_value(t, len(collector.released), 2)
 }

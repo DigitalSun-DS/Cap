@@ -38,6 +38,7 @@ METRICS := [?]Metric_Spec {
 	{name = "drag_back_stall_ms", direction = .None},
 	{name = "retained", direction = .None},
 	{name = "retention_failures", direction = .None},
+	{name = "ring_peak_bytes", direction = .None},
 	{name = "max_seek_ms", direction = .Lower, scale = .Tail, floor = 20},
 	{name = "seek_median_ms", direction = .Lower, scale = .Tail, floor = 20},
 	{name = "first_seek_ms", direction = .Lower, scale = .Tail, floor = 20},

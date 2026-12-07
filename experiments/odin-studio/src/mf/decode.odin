@@ -268,8 +268,8 @@ Reader :: struct {
 	retained:       Retention,
 	// Only the scrub reader enables backward retention; playback keeps its own
 	// queue and must not pin decoder surfaces here.
-	retention_enabled: bool,
-	retained_frames:   int,
+	retention_enabled:  bool,
+	retained_frames:    int,
 	retention_failures: int,
 }
 
@@ -281,6 +281,7 @@ Info :: struct {
 	Seeks:        int,
 	Retained:     int,
 	Retention_Failures: int,
+	Ring_Bytes:   int,
 }
 
 info :: proc(r: ^Reader) -> Info {
@@ -295,6 +296,7 @@ info :: proc(r: ^Reader) -> Info {
 		Seeks = r.seeks,
 		Retained = r.retained_frames,
 		Retention_Failures = r.retention_failures,
+		Ring_Bytes = r.retained.ring_peak,
 	}
 }
 
@@ -319,6 +321,14 @@ adapter_override: int = -1
 
 configure_adapter :: proc(index: int) {
 	adapter_override = index
+}
+
+// The scrub retention caps are parsed once from the environment (package
+// options) and configured here before any reader opens.
+scrub_retention_limits := window.Limits{frames = window.DEFAULT_FRAMES, bytes = window.DEFAULT_BYTES}
+
+configure_retention :: proc(frames, bytes: int) {
+	scrub_retention_limits = window.valid_limits({frames = frames, bytes = bytes})
 }
 
 adapter_override_get :: proc() -> int {
@@ -514,7 +524,7 @@ release_sample :: proc(sample: ^^IMFSample) {
 close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
-	retain_clear(&r.retained)
+	retain_destroy(&r.retained)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -543,6 +553,7 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.fps_n, r.fps_d = 30, 1
+	retain_configure(&r.retained, scrub_retention_limits)
 
 	attrs: ^IMFAttributes
 	hr := MFCreateAttributes(&attrs, 4)
@@ -659,7 +670,11 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	}
 	release_sample(&r.held)
 	release_sample(&r.pending)
-	retain_clear(&r.retained)
+	// A backward drag accumulates retained frames across seeks; only a jump
+	// that leaves the span behind is worth dropping (policy in window).
+	if !retain_keeps_seek(r, position_100ns) {
+		retain_clear(&r.retained)
+	}
 	r.position = -1
 	r.held_ts = -1
 	r.pending_ts = -1
@@ -667,6 +682,21 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	r.error = false
 	r.seeks += 1
 	return true
+}
+
+retain_keeps_seek :: proc(r: ^Reader, target: i64) -> bool {
+	store := &r.retained.store
+	if len(store.slots) == 0 {
+		return false
+	}
+	return window.keep_on_seek(
+		store.slots[0].ts,
+		store.slots[len(store.slots) - 1].ts,
+		len(store.slots),
+		window.SEEK_KEEP_FRAMES,
+		window.frame_100ns(r.fps_n, r.fps_d),
+		target,
+	)
 }
 
 seek :: proc(r: ^Reader, seconds: f64) -> bool {
@@ -808,6 +838,16 @@ sample_duration :: proc(sample: ^IMFSample) -> i64 {
 	return 0
 }
 
+// A retained frame's coverage. A sample without a duration falls back to the
+// nominal frame interval so the window can still tell a gap from a hit.
+retained_duration :: proc(r: ^Reader, sample: ^IMFSample) -> i64 {
+	duration := sample_duration(sample)
+	if duration <= 0 {
+		duration = window.frame_100ns(r.fps_n, r.fps_d)
+	}
+	return duration
+}
+
 // One decoded frame: either a decoder sample (owned by the reader) or a
 // retained texture (also reader-owned). Callers copy from it synchronously and
 // never release it.
@@ -860,25 +900,15 @@ read_frame_sample :: proc(
 	filling := false
 	if r.eos || position_frame < 0 || backward ||
 	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {
-		// A rewind only pays off while retention can actually store frames; after
-		// a failure the request takes the plain seek so the drag does not pay the
-		// rewind for an empty window.
-		if backward && retaining && r.retention_failures == 0 {
-			// Rewind behind the target so the decoded samples between the
-			// rewind point and the target refill the window for the next
-			// backward requests.
-			rewind := window.rewind_target(
-				target,
-				window.frame_100ns(r.fps_n, r.fps_d),
-				window.REWIND_FRAMES,
-			)
-			if !seek_100ns(r, rewind) {
-				return {}, false
-			}
-			filling = true
-		} else if !seek_100ns(r, target) {
+		// A backward miss seeks straight to the target: MF lands on its
+		// keyframe and decodes only keyframe..target, so the retained span
+		// stays contiguous with no artificial rewind and no redundant decode.
+		if !seek_100ns(r, target) {
 			return {}, false
 		}
+		// Retention is only worth filling while pushes succeed; after a failure
+		// the request keeps the plain seek result.
+		filling = backward && retaining && r.retention_failures == 0
 	}
 
 	if r.pending != nil && target >= r.pending_ts {
@@ -887,13 +917,6 @@ read_frame_sample :: proc(
 		r.held_ts = r.pending_ts
 		r.pending = nil
 		r.pending_ts = -1
-	}
-
-	if !filling {
-		// A forward read moves `held` past the retained window, so the window
-		// is no longer contiguous with it and cannot answer a later backward
-		// request correctly.
-		retain_clear(&r.retained)
 	}
 
 	for _ in 0 ..< 10_000 {
@@ -951,10 +974,19 @@ read_frame_sample :: proc(
 			release_sample(&r.pending)
 			r.pending = frame_sample
 			r.pending_ts = actual
+			// Retain the last decoded frame at or before the target too, so the
+			// span is contiguous through it. The sample stays held for serving.
+			if filling && r.held != nil {
+				retain_push(r, r.held, r.held_ts, retained_duration(r, r.held))
+			}
 			break
 		}
 		if filling {
-			retain_push(r, &r.held, r.held_ts, sample_duration(r.held))
+			if r.held != nil {
+				// The retained copy is independent, so the sample can go.
+				retain_push(r, r.held, r.held_ts, retained_duration(r, r.held))
+				release_sample(&r.held)
+			}
 		} else {
 			release_sample(&r.held)
 		}

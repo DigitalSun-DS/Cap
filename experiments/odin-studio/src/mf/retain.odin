@@ -7,7 +7,9 @@ import d3d11 "vendor:directx/d3d11"
 import "window"
 
 // MF wrapper around the pure retention store. It owns one BGRA texture per
-// retained frame and releases it exactly once when the store evicts or clears.
+// retained frame and hands it back to a reuse ring when the store evicts it, so
+// a drag does not allocate a texture per decoded frame. Every texture has one
+// owner at a time (store, ring or released) and is released exactly once.
 //
 // The scrub reader asks for ARGB32, so the decoder hands out B8G8R8A8 surfaces
 // at the drawn size. A retained frame is a 1:1 CopySubresourceRegion into a
@@ -19,23 +21,48 @@ import "window"
 // borrowed for the duration of the synchronous copy in the same call, so it
 // needs no AddRef; the store cannot evict it while the worker is copying.
 
+// The ring only needs the frames one push can evict; a few is slack and the
+// byte cap keeps its memory bounded.
+REUSE_RING_FRAMES :: 4
+
 Entry :: struct {
 	texture: ^d3d11.ITexture2D,
-	dur:     i64,
+	bytes:   int,
 }
 
 Retention :: struct {
-	store: window.Store(Entry),
+	store:    window.Store(Entry),
+	ring:     window.Ring(Entry),
+	key:      i64,
+	desc:     d3d11.TEXTURE2D_DESC,
+	has_desc: bool,
+	limits:   window.Limits,
+	// High-water mark of the reuse ring since the reader opened, reported as a
+	// metric so the ring's memory bound is measured, not assumed.
+	ring_peak: int,
 }
 
-release_entry :: proc(entry: Entry) {
+release_texture :: proc(entry: Entry) {
 	if entry.texture != nil {
 		_ = entry.texture->Release()
 	}
 }
 
+release_payload :: proc(value: rawptr, _: rawptr) {
+	release_texture((cast(^Entry)value)^)
+}
+
+retain_configure :: proc(r: ^Retention, limits: window.Limits) {
+	r.limits = window.valid_limits(limits)
+	r.ring_peak = 0
+	window.ring_configure(
+		&r.ring,
+		{frames = min(r.limits.frames, REUSE_RING_FRAMES), bytes = r.limits.bytes},
+	)
+}
+
 retain_find :: proc(r: ^Retention, target: i64) -> (index: int, found: bool) {
-	return window.find(r.store.slots[:r.store.count], target)
+	return window.find(r.store.slots[:], target)
 }
 
 retain_serve :: proc(
@@ -46,22 +73,84 @@ retain_serve :: proc(
 	ts, dur: i64,
 	ok: bool,
 ) {
-	if index < 0 || index >= r.store.count {
+	if index < 0 || index >= window.count(&r.store) {
 		return nil, 0, 0, false
 	}
 	entry := r.store.values[index]
 	if entry.texture == nil {
 		return nil, 0, 0, false
 	}
-	return entry.texture, r.store.slots[index].ts, entry.dur, true
+	return entry.texture, r.store.slots[index].ts, r.store.slots[index].dur, true
 }
 
+// Releases the retained frames and the reuse ring. Capacity of the bookkeeping
+// arrays is kept for the next drag.
 retain_clear :: proc(r: ^Retention) {
-	for i in 0 ..< r.store.count {
-		release_entry(r.store.values[i])
-		r.store.values[i] = {}
+	for entry in r.store.values {
+		release_texture(entry)
 	}
-	window.clear(&r.store)
+	window.reset(&r.store)
+	window.ring_clear(&r.ring, release_payload)
+	r.has_desc = false
+	r.desc = {}
+	r.key = 0
+}
+
+// Releases everything and frees the bookkeeping arrays. Called from close.
+retain_destroy :: proc(r: ^Retention) {
+	retain_clear(r)
+	window.destroy(&r.store)
+	window.ring_destroy(&r.ring, release_payload)
+}
+
+// An evicted texture goes back to the ring instead of being released, so the
+// next decoded frame reuses it. The ring releases it when it is full.
+recycle_entry :: proc(value: rawptr, userdata: rawptr) {
+	entry := (cast(^Entry)value)^
+	if entry.texture == nil {
+		return
+	}
+	r := cast(^Retention)userdata
+	window.ring_give(&r.ring, r.key, entry.bytes, entry, release_payload)
+	r.ring_peak = max(r.ring_peak, window.ring_bytes(&r.ring))
+}
+
+texture_key :: proc(desc: d3d11.TEXTURE2D_DESC) -> i64 {
+	return i64(u64(desc.Width) << 40 | u64(desc.Height) << 16 | (u64(desc.Format) & 0xffff))
+}
+
+// Takes a texture from the ring or creates one. A size or format change drops
+// the store and the ring first, so no old-size texture can be served.
+acquire_texture :: proc(
+	r: ^Retention,
+	desc: d3d11.TEXTURE2D_DESC,
+) -> (
+	^d3d11.ITexture2D,
+	bool,
+) {
+	if r.has_desc &&
+	   (desc.Width != r.desc.Width || desc.Height != r.desc.Height || desc.Format != r.desc.Format) {
+		retain_clear(r)
+	}
+	if entry, ok := window.ring_take(&r.ring, r.key); ok {
+		return entry.texture, true
+	}
+	if d3d_device == nil {
+		return nil, false
+	}
+	owned_desc := desc
+	owned_desc.MipLevels = 1
+	owned_desc.ArraySize = 1
+	owned_desc.Usage = .DEFAULT
+	owned_desc.BindFlags = {.SHADER_RESOURCE, .RENDER_TARGET}
+	texture: ^d3d11.ITexture2D
+	if !succeeded(d3d_device->CreateTexture2D(&owned_desc, nil, &texture)) {
+		return nil, false
+	}
+	r.desc = owned_desc
+	r.has_desc = true
+	r.key = texture_key(owned_desc)
+	return texture, true
 }
 
 // Copies a retained frame into a caller texture. Both textures are the same
@@ -95,18 +184,21 @@ retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
 	return true
 }
 
-// Takes ownership of sample^ (which becomes nil) by copying it into an owned
-// BGRA texture, evicting the oldest entries until the store fits. A frame that
-// cannot be retained is released and counted. Returns whether it was retained.
-retain_push :: proc(r: ^Reader, sample: ^^IMFSample, ts, dur: i64) -> bool {
-	if sample^ == nil {
+// Copies a decoded sample into a retained texture, evicting (and recycling) the
+// frames farthest from the request until the store fits. The sample stays owned
+// by the caller and is not released here. A frame that cannot be retained is
+// counted. Returns whether the timestamp is now retained.
+retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
+	if sample == nil {
 		return false
 	}
 	ret := &r.retained
-	tex, sub, result := dxgi_texture(sample^)
+	if window.has(ret.store.slots[:], ts) {
+		return true
+	}
+	tex, sub, result := dxgi_texture(sample)
 	if result != .Ok {
 		r.retention_failures += 1
-		release_sample(sample)
 		return false
 	}
 	defer tex->Release()
@@ -115,20 +207,13 @@ retain_push :: proc(r: ^Reader, sample: ^^IMFSample, ts, dur: i64) -> bool {
 	bytes := window.bgra_bytes(int(desc.Width), int(desc.Height))
 	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
 	// A8 decoder surface can be retained; anything else falls back to a seek.
-	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM || d3d_device == nil {
+	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
 		r.retention_failures += 1
-		release_sample(sample)
 		return false
 	}
-	owned: ^d3d11.ITexture2D
-	owned_desc := desc
-	owned_desc.MipLevels = 1
-	owned_desc.ArraySize = 1
-	owned_desc.Usage = .DEFAULT
-	owned_desc.BindFlags = {.SHADER_RESOURCE, .RENDER_TARGET}
-	if !succeeded(d3d_device->CreateTexture2D(&owned_desc, nil, &owned)) {
+	owned, acquired := acquire_texture(ret, desc)
+	if !acquired {
 		r.retention_failures += 1
-		release_sample(sample)
 		return false
 	}
 	sync.lock(&d3d_context_mutex)
@@ -143,13 +228,31 @@ retain_push :: proc(r: ^Reader, sample: ^^IMFSample, ts, dur: i64) -> bool {
 		nil,
 	)
 	sync.unlock(&d3d_context_mutex)
-	if !window.push(&ret.store, ts, bytes, Entry{texture = owned, dur = dur}, release_entry) {
-		_ = owned->Release()
+	outcome := window.push(
+		&ret.store,
+		ts,
+		dur,
+		bytes,
+		Entry{texture = owned, bytes = bytes},
+		ret.limits,
+		recycle_entry,
+		rawptr(ret),
+	)
+	switch outcome {
+	case .Stored:
+		r.retained_frames += 1
+		return true
+	case .Duplicate:
+		// Already retained by another entry; the copy is redundant but the
+		// texture is recycled, never double-owned.
+		redundant := Entry{texture = owned, bytes = bytes}
+		recycle_entry(&redundant, rawptr(ret))
+		return true
+	case .Rejected:
+		rejected := Entry{texture = owned, bytes = bytes}
+		recycle_entry(&rejected, rawptr(ret))
 		r.retention_failures += 1
-		release_sample(sample)
 		return false
 	}
-	r.retained_frames += 1
-	release_sample(sample)
-	return true
+	return false
 }
