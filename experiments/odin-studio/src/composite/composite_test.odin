@@ -206,8 +206,12 @@ add_clip :: proc(timeline: ^model.Timeline, track, source: int, source_in, sourc
 }
 
 cover :: proc(track, source: int, at: f64) -> Cover {
+	return cover_for({track = track}, source, at)
+}
+
+cover_for :: proc(key: Layer_Key, source: int, at: f64) -> Cover {
 	return {
-		track = track,
+		key = key,
 		source = source,
 		source_time = at,
 		fps = 30,
@@ -215,16 +219,20 @@ cover :: proc(track, source: int, at: f64) -> Cover {
 	}
 }
 
-wait_for_layers :: proc(service: ^Service, count: int) -> bool {
+layer_id :: proc(track, clip: int) -> Layer_Key {
+	return {track = track, clip = clip}
+}
+
+wait_for_covers :: proc(service: ^Service, covers: []Cover) -> bool {
 	deadline := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(deadline)) < 3000 {
 		live := 0
-		for index in 0 ..< FOLLOWERS {
-			if _, ok := layer(service, index + 1); ok {
+		for cover in covers {
+			if _, ok := layer(service, cover.key); ok {
 				live += 1
 			}
 		}
-		if live == count {
+		if live == len(covers) {
 			return true
 		}
 		thread.yield()
@@ -248,8 +256,8 @@ test_plan_takes_the_topmost_layers_above_the_program :: proc(t: ^testing.T) {
 	covers: [FOLLOWERS]Cover
 	count := plan(&timeline, frame, bottom, &covers)
 	testing.expect(t, count == 2, "the bounded pool takes two layers")
-	testing.expect(t, covers[0].track == top, "the top layer is decoded first")
-	testing.expect(t, covers[1].track == middle, "the next layer down follows")
+	testing.expect(t, covers[0].key.track == top, "the top layer is decoded first")
+	testing.expect(t, covers[1].key.track == middle, "the next layer down follows")
 	testing.expect(t, covers[0].source_time == 1, "the layer carries its source time")
 }
 
@@ -266,8 +274,8 @@ test_plan_drops_the_bottom_of_a_tall_stack :: proc(t: ^testing.T) {
 	covers: [FOLLOWERS]Cover
 	count := plan(&timeline, frame, 0, &covers)
 	testing.expect(t, count == FOLLOWERS, "the pool is bounded")
-	testing.expect(t, covers[0].track == 3, "the highest layer survives")
-	testing.expect(t, covers[1].track == 2, "the layer below it survives")
+	testing.expect(t, covers[0].key.track == 3, "the highest layer survives")
+	testing.expect(t, covers[1].key.track == 2, "the layer below it survives")
 }
 
 @(test)
@@ -283,7 +291,7 @@ test_plan_skips_a_program_layer_in_the_middle :: proc(t: ^testing.T) {
 	covers: [FOLLOWERS]Cover
 	count := plan(&timeline, frame, 1, &covers)
 	testing.expect(t, count == 1, "only the layer above the program is covered")
-	testing.expect(t, covers[0].track == 2, "the layer above the program is covered")
+	testing.expect(t, covers[0].key.track == 2, "the layer above the program is covered")
 }
 
 @(test)
@@ -313,7 +321,7 @@ test_a_covered_layer_decodes_once_per_frame :: proc(t: ^testing.T) {
 	testing.expect(t, step(&service, 0), "the layer decodes")
 	testing.expect(t, first.opened == 1 && first.reads == 1, "one open and one read")
 
-	decoded, ok := layer(&service, 1)
+	decoded, ok := layer(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the decoded frame is presented")
 	testing.expect(t, decoded.width == 320 && decoded.height == 180, "the frame reports its size")
 	testing.expect(t, decoded.key > KEY_BASE, "compositor keys sit above the player's range")
@@ -326,12 +334,12 @@ test_a_covered_layer_decodes_once_per_frame :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 1.001)})
 	testing.expect(t, !step(&service, 0), "a target inside the same frame is not decoded again")
-	again, _ := layer(&service, 1)
+	again, _ := layer(&service, layer_id(1, 0))
 	testing.expect(t, again.key == first_key, "the frame stays presented")
 
 	update(&service, []Cover{cover(1, 0, 1.04)})
 	testing.expect(t, step(&service, 0), "the next frame decodes")
-	next, _ := layer(&service, 1)
+	next, _ := layer(&service, layer_id(1, 0))
 	testing.expect(t, next.key != first_key, "the next frame swaps to the other texture")
 	testing.expect(
 		t,
@@ -340,6 +348,71 @@ test_a_covered_layer_decodes_once_per_frame :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, first.reads == 2, "the reader advanced")
 	testing.expect(t, texture_live(&textures) == 2, "the pair is reused")
+}
+
+@(test)
+test_a_layer_key_names_the_layer_not_only_its_track :: proc(t: ^testing.T) {
+	base := scene.Layer{track = 2, clip = 3, z = 1}
+	same := scene.Layer{track = 2, clip = 3, z = 1}
+	moved := scene.Layer{track = 2, clip = 3, z = 2}
+	other_clip := scene.Layer{track = 2, clip = 4, z = 1}
+
+	testing.expect(t, layer_key(base) == layer_key(same), "the same layer has the same key")
+	testing.expect(t, layer_key(base) == layer_key(moved), "a stack move keeps the layer's identity")
+	testing.expect(t, layer_key(base) != layer_key(other_clip), "a clip change is a different key")
+}
+
+@(test)
+test_a_same_track_clip_change_retargets_the_slot :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	clip_a := Layer_Key{track = 1, clip = 0}
+	clip_b := Layer_Key{track = 1, clip = 1}
+	update(&service, []Cover{cover_for(clip_a, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the first clip decodes")
+	before, ok_before := layer(&service, clip_a)
+	testing.expect(t, ok_before, "the first clip draws")
+
+	update(&service, []Cover{cover_for(clip_b, 0, 0.5)})
+	kept, kept_ok := layer(&service, clip_b)
+	testing.expect(t, kept_ok, "the layer stays drawable across a same-source cut")
+	testing.expect(t, kept.texture == before.texture, "the front texture is kept")
+	_, stale := layer(&service, clip_a)
+	testing.expect(t, !stale, "the previous clip no longer draws")
+	testing.expect(t, step(&service, 0), "the next clip decodes even at the same frame index")
+	after, ok_after := layer(&service, clip_b)
+	testing.expect(t, ok_after, "the new clip draws")
+	testing.expect(t, after.texture != before.texture, "the new clip presents its own frame")
+	testing.expect(t, first.opened == 1, "the reader is not reopened")
+	testing.expect(t, first.reads == 2, "the reader delivered both clips")
+}
+
+@(test)
+test_a_layer_key_reuses_its_slot_across_output_times :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	key := Layer_Key{track = 1, clip = 0}
+	update(&service, []Cover{cover_for(key, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	before, _ := layer(&service, key)
+	pair := service.slots[0].textures
+
+	update(&service, []Cover{cover_for(key, 0, 0.54)})
+	testing.expect(t, step(&service, 0), "the next frame decodes")
+	after, ok := layer(&service, key)
+	testing.expect(t, ok, "the layer still draws")
+	testing.expect(t, after.key != before.key, "the next frame swaps textures")
+	testing.expect(t, service.slots[0].textures == pair, "the texture pair is reused")
+	testing.expect(t, first.opened == 1, "the reader is not reopened")
+	testing.expect(t, first.reads == 2, "the reader advanced")
 }
 
 @(test)
@@ -352,8 +425,8 @@ test_two_slots_keep_distinct_keys :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5), cover(2, 0, 0.5)})
 	testing.expect(t, step(&service, 0) && step(&service, 1), "both layers decode")
-	lower, has_lower := layer(&service, 1)
-	upper, has_upper := layer(&service, 2)
+	lower, has_lower := layer(&service, layer_id(1, 0))
+	upper, has_upper := layer(&service, layer_id(2, 0))
 	testing.expect(t, has_lower && has_upper, "both frames are presented")
 	testing.expect(t, lower.key != upper.key, "each slot owns its own key")
 	testing.expect(t, lower.key > KEY_BASE && upper.key > KEY_BASE, "both sit above the player's range")
@@ -372,14 +445,15 @@ test_a_changed_target_only_discards_its_own_read :: proc(t: ^testing.T) {
 	testing.expect(t, start(&service), "the worker starts")
 	defer shutdown(&service)
 
-	update(&service, []Cover{cover(2, 0, 0.5), cover(1, 0, 0.5)})
+	covers := [2]Cover{cover(2, 0, 0.5), cover(1, 0, 0.5)}
+	update(&service, covers[:])
 	gate_wait_entered(&gate)
 
 	// Slot 0 is mid-read; only slot 1's target changes.
 	update(&service, []Cover{cover(2, 0, 0.5), cover(1, 0, 0.54)})
 	gate_release(&gate)
 
-	testing.expect(t, wait_for_layers(&service, 2), "both layers present a frame")
+	testing.expect(t, wait_for_covers(&service, covers[:]), "both layers present a frame")
 	testing.expect(
 		t,
 		stats(&service).reads == 2,
@@ -402,7 +476,7 @@ test_clearing_the_cover_stops_decoding :: proc(t: ^testing.T) {
 
 	update(&service, nil)
 	testing.expect(t, !step(&service, 0), "an uncovered slot is idle")
-	_, ok := layer(&service, 2)
+	_, ok := layer(&service, layer_id(2, 0))
 	testing.expect(t, !ok, "an uncovered layer is not drawn")
 	testing.expect(t, first.opened == 1, "one uncovered publish keeps the decoder")
 }
@@ -427,7 +501,7 @@ test_an_idle_slot_releases_its_reader_and_frames :: proc(t: ^testing.T) {
 	testing.expect(t, stats(&service).readers == 0, "no reader stays open")
 	testing.expect(t, texture_live(&textures) == 0, "the idle textures are destroyed")
 	testing.expect(t, textures.unknown == 0, "no texture is destroyed twice")
-	_, ok := layer(&service, 1)
+	_, ok := layer(&service, layer_id(1, 0))
 	testing.expect(t, !ok, "the released slot draws nothing")
 }
 
@@ -449,8 +523,8 @@ test_release_all_drops_every_slot :: proc(t: ^testing.T) {
 	testing.expect(t, first.closed == 1 && second.closed == 1, "both readers close")
 	testing.expect(t, stats(&service).readers == 0, "the pool holds no reader")
 	testing.expect(t, texture_live(&textures) == 0, "the pool holds no texture")
-	_, lower := layer(&service, 1)
-	_, upper := layer(&service, 2)
+	_, lower := layer(&service, layer_id(1, 0))
+	_, upper := layer(&service, layer_id(2, 0))
 	testing.expect(t, !lower && !upper, "no layer survives the drop")
 }
 
@@ -465,8 +539,8 @@ test_a_failed_read_retries_with_backoff_then_latches :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5)})
 	testing.expect(t, !step(&service, 0), "a failed read delivers nothing")
-	track, has_failure := failed(&service)
-	testing.expect(t, has_failure && track == 1, "the failed track is reported")
+	key, has_failure := failed(&service)
+	testing.expect(t, has_failure && key.track == 1, "the failed track is reported")
 	testing.expect(t, service.slots[0].attempts == 1, "the first attempt is counted")
 	testing.expect(t, !step(&service, 0), "the retry waits for its backoff")
 
@@ -484,7 +558,7 @@ test_a_failed_read_retries_with_backoff_then_latches :: proc(t: ^testing.T) {
 	first.read_ok = true
 	update(&service, []Cover{cover(1, 0, 0.54)})
 	testing.expect(t, step(&service, 0), "a new target clears the latch and decodes")
-	_, ok := layer(&service, 1)
+	_, ok := layer(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the recovered layer draws")
 	_, still_failed := failed(&service)
 	testing.expect(t, !still_failed, "a decoded frame clears the error")
@@ -522,10 +596,10 @@ test_a_follower_moves_to_the_slot_of_its_track :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(2, 0, 0.5)})
 	testing.expect(t, !step(&service, 0) && !step(&service, 1), "only the covered track stays due")
-	_, stale := layer(&service, 1)
+	_, stale := layer(&service, layer_id(1, 0))
 	testing.expect(t, !stale, "the dropped track is not drawn")
-	if survivor, ok := layer(&service, 2); ok {
-		testing.expect(t, survivor.track == 2, "the surviving track keeps its decoder")
+	if survivor, ok := layer(&service, layer_id(2, 0)); ok {
+		testing.expect(t, survivor.identity.track == 2, "the surviving track keeps its decoder")
 	} else {
 		testing.expect(t, false, "the surviving track still draws")
 	}
@@ -565,12 +639,12 @@ test_a_source_change_reuses_the_pooled_textures :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5)})
 	_ = step(&service, 0)
-	before, ok := layer(&service, 1)
+	before, ok := layer(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the first source draws")
 
 	update(&service, []Cover{cover(1, 1, 0.5)})
 	testing.expect(t, step(&service, 0), "the new source decodes")
-	after, ok_after := layer(&service, 1)
+	after, ok_after := layer(&service, layer_id(1, 0))
 	testing.expect(t, ok_after, "the new source draws")
 	testing.expect(t, after.key == before.key + 1 || after.key + 1 == before.key, "the pooled texture pair is reused across the source change")
 	testing.expect(t, first.opened == 2 && first.closed == 1, "the old reader is closed and the new one opened")
@@ -587,13 +661,13 @@ test_reassigning_a_slot_to_another_track_redraws :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5)})
 	_ = step(&service, 0)
-	before, _ := layer(&service, 1)
+	before, _ := layer(&service, layer_id(1, 0))
 
 	update(&service, []Cover{cover(2, 0, 0.5)})
 	testing.expect(t, step(&service, 0), "the new track decodes even at the same frame index")
-	_, stale := layer(&service, 1)
+	_, stale := layer(&service, layer_id(1, 0))
 	testing.expect(t, !stale, "the previous track no longer draws")
-	after, ok := layer(&service, 2)
+	after, ok := layer(&service, layer_id(2, 0))
 	testing.expect(t, ok && after.key != before.key, "the new track draws its own frame")
 }
 
@@ -610,6 +684,6 @@ test_shutdown_releases_the_reader :: proc(t: ^testing.T) {
 	testing.expect(t, first.closed == 1, "the layer reader is closed once")
 	testing.expect(t, texture_live(&textures) == 0, "the layer textures are destroyed once")
 	testing.expect(t, textures.unknown == 0, "no texture is destroyed twice")
-	_, ok := layer(&service, 1)
+	_, ok := layer(&service, layer_id(1, 0))
 	testing.expect(t, !ok, "no frame survives shutdown")
 }

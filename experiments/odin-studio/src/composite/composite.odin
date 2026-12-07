@@ -45,10 +45,23 @@ Hooks :: struct {
 	texture_destroy: proc(user: rawptr, texture: rawptr, key: u64),
 }
 
+// A layer's identity in the pool. A track can hold different clips over time,
+// so the track alone cannot name a slot; the clip changes at a cut. `z` is the
+// frame stack index and moves when a lower track appears, so it is not part of
+// the identity.
+Layer_Key :: struct {
+	track: int,
+	clip:  int,
+}
+
+layer_key :: proc(from: scene.Layer) -> Layer_Key {
+	return {track = from.track, clip = from.clip}
+}
+
 // A layer the editor wants composited, resolved to one output time. `path` is
 // borrowed for the call; the service clones it when the slot's source changes.
 Cover :: struct {
-	track:       int,
+	key:         Layer_Key,
 	source:      int,
 	source_time: f64,
 	fps:         f64,
@@ -60,11 +73,11 @@ Cover :: struct {
 
 // The decoded frame a layer draws, on the decoder's device.
 Layer :: struct {
-	track:   int,
-	texture: rawptr,
-	key:     u64,
-	width:   int,
-	height:  int,
+	identity: Layer_Key,
+	texture:  rawptr,
+	key:      u64,
+	width:    int,
+	height:   int,
 }
 
 Stats :: struct {
@@ -123,8 +136,8 @@ Service :: struct {
 	stat_reads:   int,
 	stat_readers: int,
 
-	error_track: int,
-	has_error:   bool,
+	error_key: Layer_Key,
+	has_error: bool,
 }
 
 init :: proc(
@@ -189,7 +202,7 @@ shutdown :: proc(service: ^Service) {
 	service.slots = {}
 	service.retired_count = 0
 	service.has_error = false
-	service.error_track = -1
+	service.error_key = {}
 	sync.unlock(&service.mutex)
 }
 
@@ -208,7 +221,7 @@ update :: proc(service: ^Service, covers: []Cover) {
 			if used[index] {
 				continue
 			}
-			if service.slots[index].wanted && service.slots[index].cover.track == cover.track {
+			if service.slots[index].wanted && service.slots[index].cover.key == cover.key {
 				slot_index = index
 				break
 			}
@@ -228,8 +241,9 @@ update :: proc(service: ^Service, covers: []Cover) {
 		slot := &service.slots[slot_index]
 		frame := preview_policy.frame_index(cover.source_time, cover.fps)
 		path_changed := slot.request_path != cover.path
-		retarget := !slot.wanted || slot.cover.track != cover.track ||
-			slot.cover.source != cover.source || path_changed
+		key_changed := slot.cover.key != cover.key
+		reader_changed := slot.cover.source != cover.source || path_changed
+		retarget := !slot.wanted || key_changed || reader_changed
 		resized := !retarget && cover.out_w > 0 && slot.request_w > 0 &&
 			preview_policy.width_step(slot.request_w, cover.out_w)
 		target := retarget || resized || slot.cover_frame != frame
@@ -241,9 +255,12 @@ update :: proc(service: ^Service, covers: []Cover) {
 		}
 		if retarget || target {
 			if retarget {
-				// A different layer may present the same frame index; never let
-				// the previous track's texture stand in for the new cover.
-				slot.valid = false
+				// A cut can land on the same frame index. Keep the presented
+				// pair when only the key moved; open_slot and retire_frames
+				// clear it when the reader or texture pair actually changes.
+				if !slot.wanted || reader_changed {
+					slot.valid = false
+				}
 				slot.presented_frame = -1
 			}
 			// The failed frame is behind us: a new target earns a fresh attempt.
@@ -320,17 +337,17 @@ release_all :: proc(service: ^Service) {
 		slot.failed = false
 	}
 	service.has_error = false
-	service.error_track = -1
+	service.error_key = {}
 	sync.cond_broadcast(&service.cond)
 	sync.unlock(&service.mutex)
 }
 
-layer :: proc(service: ^Service, track: int) -> (layer: Layer, ok: bool) {
+layer :: proc(service: ^Service, key: Layer_Key) -> (layer: Layer, ok: bool) {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
 	for index in 0 ..< FOLLOWERS {
 		slot := &service.slots[index]
-		if !slot.wanted || !slot.valid || slot.cover.track != track {
+		if !slot.wanted || !slot.valid || slot.cover.key != key {
 			continue
 		}
 		texture := slot.textures[slot.front]
@@ -338,22 +355,22 @@ layer :: proc(service: ^Service, track: int) -> (layer: Layer, ok: bool) {
 			continue
 		}
 		return {
-			track   = track,
-			texture = texture,
-			key     = slot.keys[slot.front],
-			width   = slot.width,
-			height  = slot.height,
+			identity = key,
+			texture  = texture,
+			key      = slot.keys[slot.front],
+			width    = slot.width,
+			height   = slot.height,
 		}, true
 	}
 	return {}, false
 }
 
-// The track whose layer could not be decoded and has no GPU frame. The editor
-// reports it; preview keeps the frames it has and never falls back to software.
-failed :: proc(service: ^Service) -> (track: int, ok: bool) {
+// The layer that could not be decoded and has no GPU frame. The editor reports
+// it; preview keeps the frames it has and never falls back to software.
+failed :: proc(service: ^Service) -> (key: Layer_Key, ok: bool) {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
-	return service.error_track, service.has_error
+	return service.error_key, service.has_error
 }
 
 // Counters for a measurement window. `readers` is live state, not a counter,
@@ -382,8 +399,8 @@ stats :: proc(service: ^Service) -> Stats {
 
 // The bounded layer list for one output time: the layers above the program
 // layer, which the player does not decode. A layer below the program is only
-// visible through a transparent layer above it, and no layer is transparent
-// until transitions exist, so the pool never spends a decoder on one.
+// visible through a layer above it, so the pool keeps the topmost ones and
+// drops the lower layer first.
 plan :: proc(
 	timeline: ^model.Timeline,
 	frame: scene.Frame,
@@ -401,19 +418,19 @@ plan :: proc(
 	}
 	count := 0
 	for index := frame.count - 1; index > program_z && count < FOLLOWERS; index -= 1 {
-		layer := frame.layers[index]
-		if layer.track == program_track || layer.source < 0 ||
-		   layer.source >= len(timeline.sources) {
+		stack_layer := frame.layers[index]
+		if stack_layer.track == program_track || stack_layer.source < 0 ||
+		   stack_layer.source >= len(timeline.sources) {
 			continue
 		}
-		source := timeline.sources[layer.source]
+		source := timeline.sources[stack_layer.source]
 		if source.path == "" {
 			continue
 		}
 		covers[count] = {
-			track       = layer.track,
-			source      = layer.source,
-			source_time = layer.source_time,
+			key         = layer_key(stack_layer),
+			source      = stack_layer.source,
+			source_time = stack_layer.source_time,
 			fps         = source.fps > 0 ? f64(source.fps) : 30,
 			src_w       = source.width,
 			src_h       = source.height,
@@ -521,7 +538,7 @@ step :: proc(service: ^Service, index: int) -> bool {
 
 	if reopen {
 		if !open_slot(service, slot, path, cover, request_w) {
-			mark_failed(service, slot, cover.track)
+			mark_failed(service, slot, cover.key)
 			return false
 		}
 	}
@@ -529,11 +546,11 @@ step :: proc(service: ^Service, index: int) -> bool {
 	texture := slot.textures[back]
 	pts, _, ok := read_at(slot, cover.source_time, texture)
 	if !ok {
-		mark_failed(service, slot, cover.track)
+		mark_failed(service, slot, cover.key)
 		return false
 	}
 	sync.lock(&service.mutex)
-	if slot.gen == gen && slot.wanted && slot.cover.track == cover.track {
+	if slot.gen == gen && slot.wanted && slot.cover.key == cover.key {
 		slot.front = back
 		slot.presented = f64(pts) / 1e7
 		slot.presented_frame = cover_frame
@@ -552,11 +569,11 @@ step :: proc(service: ^Service, index: int) -> bool {
 
 // Reports the layer while retries remain and latches only the frame that keeps
 // failing. The previous texture stays drawable through a transient failure.
-mark_failed :: proc(service: ^Service, slot: ^Slot, track: int) {
+mark_failed :: proc(service: ^Service, slot: ^Slot, key: Layer_Key) {
 	sync.lock(&service.mutex)
 	slot.attempts += 1
 	service.has_error = true
-	service.error_track = track
+	service.error_key = key
 	if slot.attempts >= RETRY_LIMIT {
 		slot.failed = true
 		slot.valid = false
@@ -568,12 +585,12 @@ mark_failed :: proc(service: ^Service, slot: ^Slot, track: int) {
 
 refresh_error_locked :: proc(service: ^Service) {
 	service.has_error = false
-	service.error_track = -1
+	service.error_key = {}
 	for index in 0 ..< FOLLOWERS {
 		slot := &service.slots[index]
 		if slot.failed || slot.attempts > 0 {
 			service.has_error = true
-			service.error_track = slot.cover.track
+			service.error_key = slot.cover.key
 			return
 		}
 	}

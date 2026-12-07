@@ -184,12 +184,18 @@ returns `{scale, centre, viewport}`; a key hit allocates nothing, and the cache
 returns identity when no region or layer owns the time. Preview, scrub and the
 GPU export host use it. `player.odin` resolves at the published output time
 before its draw: `scene.draw_spec` carries the frame, the resolved view and the
-normalized crop (inactive below the active-zoom threshold), and `render.build`
-receives it with `composite_width`/`composite_height` set to the decoded texture
-dimensions and output `width`/`height` set to
-`preview_policy.preview_target_size` so the Crop pass samples directly from the
-full decoded composite into exact 1:1 pane pixels (`BUI_IMAGE_NEAREST` in BUI)
-with no upscale-then-downscale blur; the scrub overlay
+normalized crop (inactive below the active-zoom threshold).
+`render.composite_anchor` owns the one sizing rule: the intermediate composite
+target is the first drawn layer at or above the program layer (the program
+itself, or the opaque layer that skips it), using that layer's decoded
+resolution. `render.build`
+honors `composite_width`/`composite_height` for that target and always adds a
+final Crop/scale pass when the composite differs from the output or a crop is
+active, so the last pass writes the exact output size. Preview sets the output
+to `preview_policy.preview_target_size` and export sets it to the encoded output
+size; either way the pass samples the full decoded composite into 1:1 output
+pixels (`BUI_IMAGE_NEAREST` in BUI) with no upscale-then-downscale blur. The
+scrub overlay
 (`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time` over the same
 preview layer its decode request used and passes
 `scene.crop_source_rect(spec.crop, spec.crop_active, w, h)` as the `src`
@@ -411,7 +417,8 @@ the scenes. A layout change therefore fails in about a second with an actual and
 diff PNG, instead of waiting for a human to open the app.
 
 The GPU render core is split at the purity boundary. `render` owns the pure
-per-frame plan: ordered layer draws, the topmost-opaque start, the zoom crop
+per-frame plan: ordered layer draws, the topmost-opaque start, the intermediate
+composite anchor, the zoom crop
 pass, adapter preference ranking, pool admission and the BT.709 matrix/range
 math. A draw carries the layer's `effect.Ref`; `src/effect` owns the versioned
 effect ids, normalized parameters and the capability matrix, and `render`
@@ -494,7 +501,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `recorder/session_engine` | capture start/stop sequence, cleanup and paths over a port table |
 | `recorder/session_state` | capture start/stop planning, output size and note precedence |
 | `recorder/wav` | WAV header and sample count |
-| `render` | pure per-frame render plan from a `scene.Draw_Spec`: layer draws, the topmost-opaque start, adapter preference and pool admission, and BT.709 matrix/range math |
+| `render` | pure per-frame render plan from a `scene.Draw_Spec`: layer draws, the topmost-opaque start, the intermediate composite anchor, adapter preference and pool admission, and BT.709 matrix/range math |
 | `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, adopted host/decoder texture sources, deferred-context pass execution and offscreen RGBA readback |
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |

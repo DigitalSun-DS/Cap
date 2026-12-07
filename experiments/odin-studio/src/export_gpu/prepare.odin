@@ -237,6 +237,7 @@ render_output_frame :: proc(
 			gpu_sources[layer_index].from = slots.from.view
 		}
 	}
+	render.apply_composite_anchor(&spec, spec.frame, plan.program_track, render_sources[:count])
 	graph, built := render.build(
 		{
 			spec = spec,

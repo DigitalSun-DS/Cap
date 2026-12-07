@@ -1036,19 +1036,17 @@ player_composed_sources :: proc(
 	plan_sources: []render.Source,
 ) -> (width, height: int, ok: bool) {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
-	program := -1
 	for index in 0 ..< count {
 		layer := frame.layers[index]
 		texture: rawptr
 		tex_w, tex_h: int
 		if layer.track == program_track {
-			program = index
 			if presented, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
 				texture = presented
 				tex_w = w
 				tex_h = h
 			}
-		} else if decoded, has_layer := composite.layer(&player.compositor, layer.track); has_layer {
+		} else if decoded, has_layer := composite.layer(&player.compositor, composite.layer_key(layer)); has_layer {
 			texture = decoded.texture
 			tex_w = decoded.width
 			tex_h = decoded.height
@@ -1066,21 +1064,11 @@ player_composed_sources :: proc(
 			gpu_sources[index].from = render_gpu.capture_source(device, player.transition_capture)
 		}
 	}
-	pick := -1
-	if program >= 0 && plan_sources[program].valid {
-		pick = program
-	} else {
-		for index in 0 ..< count {
-			if plan_sources[index].valid {
-				pick = index
-				break
-			}
-		}
-	}
-	if pick < 0 {
+	anchor := render.composite_anchor(frame, program_track, plan_sources[:count])
+	if anchor < 0 {
 		return 0, 0, false
 	}
-	return plan_sources[pick].width, plan_sources[pick].height, true
+	return plan_sources[anchor].width, plan_sources[anchor].height, true
 }
 
 player_ensure_render_device :: proc() -> ^render_gpu.Device {
@@ -1117,8 +1105,10 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 				effect_draws += 1
 			}
 		case .Crop:
-			player.zoom_src_min = min(player.zoom_src_min, f64(pass.src.w) * f64(pass.src.h))
-			player.zoom_draws += 1
+			if pass.src != render.FULL_RECT {
+				player.zoom_src_min = min(player.zoom_src_min, f64(pass.src.w) * f64(pass.src.h))
+				player.zoom_draws += 1
+			}
 		case .Fill, .Mix:
 		}
 	}

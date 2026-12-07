@@ -235,8 +235,36 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		)
 	}
 
-	if spec.crop_active {
-		crop := Rect{spec.crop[0], spec.crop[1], spec.crop[2], spec.crop[3]}
+	composite_width := spec.width
+	composite_height := spec.height
+	if spec.composite_width > 0 {
+		composite_width = spec.composite_width
+	}
+	if spec.composite_height > 0 {
+		composite_height = spec.composite_height
+	}
+	graph.target_width[TARGET_COMPOSITE] = composite_width
+	graph.target_height[TARGET_COMPOSITE] = composite_height
+	graph.target_width[TARGET_CROP] = spec.width
+	graph.target_height[TARGET_CROP] = spec.height
+
+	if has_transition {
+		graph.targets = MAX_TARGETS
+		graph.target_width[TARGET_MIX_A] = composite_width
+		graph.target_height[TARGET_MIX_A] = composite_height
+		graph.target_width[TARGET_MIX_B] = composite_width
+		graph.target_height[TARGET_MIX_B] = composite_height
+	}
+
+	// The final pass maps the intermediate composite onto the exact output
+	// size. It is the crop when a zoom is active and an identity scale
+	// otherwise, so an explicit composite size never leaves the graph output at
+	// the intermediate resolution.
+	if spec.crop_active || composite_width != spec.width || composite_height != spec.height {
+		crop := FULL_RECT
+		if spec.crop_active {
+			crop = Rect{spec.crop[0], spec.crop[1], spec.crop[2], spec.crop[3]}
+		}
 		append_pass(
 			&graph,
 			Pass {
@@ -251,29 +279,9 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 				blend = .Replace,
 			},
 		)
-		graph.targets = 2
 		graph.output = TARGET_CROP
-		graph.target_width[TARGET_COMPOSITE] = spec.width
-		graph.target_height[TARGET_COMPOSITE] = spec.height
-		if spec.composite_width > 0 {
-			graph.target_width[TARGET_COMPOSITE] = spec.composite_width
-		}
-		if spec.composite_height > 0 {
-			graph.target_height[TARGET_COMPOSITE] = spec.composite_height
-		}
-		graph.target_width[TARGET_CROP] = spec.width
-		graph.target_height[TARGET_CROP] = spec.height
-	}
-
-	if has_transition {
-		graph.targets = MAX_TARGETS
-		graph.target_width[TARGET_MIX_A] = graph.target_width[TARGET_COMPOSITE]
-		graph.target_height[TARGET_MIX_A] = graph.target_height[TARGET_COMPOSITE]
-		graph.target_width[TARGET_MIX_B] = graph.target_width[TARGET_COMPOSITE]
-		graph.target_height[TARGET_MIX_B] = graph.target_height[TARGET_COMPOSITE]
-		if !spec.crop_active {
-			graph.target_width[TARGET_CROP] = spec.width
-			graph.target_height[TARGET_CROP] = spec.height
+		if graph.targets < TARGET_CROP + 1 {
+			graph.targets = TARGET_CROP + 1
 		}
 	}
 
@@ -304,6 +312,61 @@ opaque_index :: proc(frame: scene.Frame) -> int {
 		}
 	}
 	return 0
+}
+
+// The layer that sizes the intermediate composite target: the first drawn layer
+// at or above the program layer. An opaque upper layer skips the program, so
+// anchoring to the program there would downscale then upscale the only visible
+// layer. `sources` is indexed by layer index; a layer with no usable source is
+// skipped and the first valid one wins.
+composite_anchor :: proc(frame: scene.Frame, program_track: int, sources: []Source) -> int {
+	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	program := -1
+	if index, has_program := scene.layer_index_for_track(frame, program_track); has_program {
+		program = index
+	}
+	anchor := max(program, opaque_index(frame))
+	for index in anchor ..< count {
+		if source_valid(sources, index) {
+			return index
+		}
+	}
+	for index in 0 ..< anchor {
+		if source_valid(sources, index) {
+			return index
+		}
+	}
+	return -1
+}
+
+// The decoded extent of the anchor layer, if there is one.
+composite_extent :: proc(
+	frame: scene.Frame,
+	program_track: int,
+	sources: []Source,
+) -> (
+	width, height: int,
+	ok: bool,
+) {
+	anchor := composite_anchor(frame, program_track, sources)
+	if anchor < 0 || anchor >= len(sources) {
+		return 0, 0, false
+	}
+	return sources[anchor].width, sources[anchor].height, true
+}
+
+// Applies the anchor extent to a draw spec. Every draw path calls this instead
+// of assigning the composite size itself, so the rule cannot drift.
+apply_composite_anchor :: proc(
+	spec: ^scene.Draw_Spec,
+	frame: scene.Frame,
+	program_track: int,
+	sources: []Source,
+) {
+	if width, height, ok := composite_extent(frame, program_track, sources); ok {
+		spec.composite_width = width
+		spec.composite_height = height
+	}
 }
 
 opaque_start :: proc(frame: scene.Frame, sources: []Source, count: int) -> int {

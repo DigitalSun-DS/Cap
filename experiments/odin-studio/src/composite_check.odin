@@ -98,7 +98,7 @@ run_composite_test :: proc(project_path: string) {
 	before: [composite.FOLLOWERS]u64
 	valid := 0
 	for index in 0 ..< count {
-		layer, has_layer := composite.layer(&service, covers[index].track)
+		layer, has_layer := composite.layer(&service, covers[index].key)
 		if has_layer && layer.texture != nil && layer.width > 0 && layer.height > 0 {
 			valid += 1
 		}
@@ -119,7 +119,7 @@ run_composite_test :: proc(project_path: string) {
 	swaps := 0
 	textures: [composite.FOLLOWERS]rawptr
 	for index in 0 ..< next_count {
-		layer, has_layer := composite.layer(&service, next_covers[index].track)
+		layer, has_layer := composite.layer(&service, next_covers[index].key)
 		if !has_layer {
 			continue
 		}

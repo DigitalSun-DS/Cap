@@ -382,6 +382,7 @@ export_parity_preview :: proc(
 		}
 	}
 
+	render.apply_composite_anchor(&spec, spec.frame, program_track, plan_sources[:count])
 	graph, built := render.build(
 		{
 			spec = spec,

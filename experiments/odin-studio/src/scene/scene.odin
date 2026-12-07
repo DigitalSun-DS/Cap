@@ -234,14 +234,22 @@ top_layer :: proc(frame: Frame) -> (Layer, bool) {
 	return frame.layers[frame.count - 1], true
 }
 
-layer_for_track :: proc(frame: Frame, track_index: int) -> (Layer, bool) {
-	for index in 0 ..< frame.count {
-		layer := frame.layers[index]
-		if layer.track == track_index {
-			return layer, true
+layer_index_for_track :: proc(frame: Frame, track_index: int) -> (index: int, ok: bool) {
+	count := clamp(frame.count, 0, MAX_LAYERS)
+	for i in 0 ..< count {
+		if frame.layers[i].track == track_index {
+			return i, true
 		}
 	}
-	return {}, false
+	return -1, false
+}
+
+layer_for_track :: proc(frame: Frame, track_index: int) -> (Layer, bool) {
+	index, found := layer_index_for_track(frame, track_index)
+	if !found {
+		return {}, false
+	}
+	return frame.layers[index], true
 }
 
 Audio_Frame :: struct {

@@ -362,7 +362,7 @@ test_build_sizes_the_composite_and_crop_targets_separately :: proc(t: ^testing.T
 }
 
 @(test)
-test_build_ignores_the_composite_size_without_a_zoom :: proc(t: ^testing.T) {
+test_build_keeps_the_composite_size_without_a_zoom :: proc(t: ^testing.T) {
 	frame: scene.Frame
 	frame.count = 1
 	frame.layers[0].opacity = 1
@@ -375,8 +375,79 @@ test_build_ignores_the_composite_size_without_a_zoom :: proc(t: ^testing.T) {
 		composite_height = 120,
 	})
 	testing.expect(t, ok, "the unzoomed graph builds")
-	testing.expect(t, graph.targets == 1 && graph.output == 0, "the composite is the output")
-	testing.expect(t, graph.target_width[0] == 80 && graph.target_height[0] == 60, "the composite is the output size")
+	testing.expect(t, graph.targets == 2 && graph.output == 1, "an explicit composite gets a final output pass")
+	testing.expect(t, graph.target_width[0] == 160 && graph.target_height[0] == 120, "the composite keeps its size")
+	testing.expect(t, graph.target_width[1] == 80 && graph.target_height[1] == 60, "the output target is the requested size")
+	identity := graph.passes[graph.count - 1]
+	testing.expect(t, identity.kind == .Crop, "the identity output pass is a crop")
+	testing.expect(t, identity.input == TARGET_COMPOSITE, "the identity output pass reads the composite")
+	testing.expect(t, identity.src == FULL_RECT, "the identity output pass samples the whole composite")
+}
+
+@(test)
+test_composite_anchor_follows_the_program_layer :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0] = scene.Layer{track = 2}
+	frame.layers[1] = scene.Layer{track = 5, opacity = 0.5}
+	sources := []Source{valid_source(), valid_source()}
+	testing.expect_value(t, composite_anchor(frame, 2, sources), 0)
+	testing.expect_value(t, composite_anchor(frame, 5, sources), 1)
+}
+
+@(test)
+test_composite_anchor_skips_an_opaque_covered_program :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0] = scene.Layer{track = 2, opacity = 1}
+	frame.layers[1] = scene.Layer{track = 5, opacity = 1}
+	sources := []Source{
+		{width = 320, height = 180, valid = true, opaque = true},
+		{width = 1920, height = 1080, valid = true, opaque = true},
+	}
+	width, height, ok := composite_extent(frame, 2, sources)
+	testing.expect(t, ok, "the opaque upper layer has an extent")
+	testing.expect(t, width == 1920 && height == 1080, "the anchor is the drawn layer, not the covered program")
+}
+
+@(test)
+test_composite_anchor_falls_forward_past_an_invalid_program :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0] = scene.Layer{track = 2}
+	frame.layers[1] = scene.Layer{track = 5, opacity = 0.5}
+	sources := []Source{
+		{width = 320, height = 180, valid = false},
+		{width = 1920, height = 1080, valid = true},
+	}
+	testing.expect_value(t, composite_anchor(frame, 2, sources), 1)
+}
+
+@(test)
+test_composite_anchor_handles_a_truncated_source_list :: proc(t: ^testing.T) {
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0] = scene.Layer{track = 2}
+	frame.layers[1] = scene.Layer{track = 5}
+	testing.expect_value(t, composite_anchor(frame, 2, []Source{valid_source()}), 0)
+	testing.expect_value(t, composite_anchor(frame, 2, []Source{}), -1)
+}
+
+@(test)
+test_build_fits_a_transition_at_an_explicit_composite :: proc(t: ^testing.T) {
+	frame := transition_frame(0.5)
+	graph, ok := test_build({
+		frame = frame,
+		sources = []Source{valid_source(), valid_source()},
+		width = 80,
+		height = 60,
+		composite_width = 160,
+		composite_height = 120,
+	})
+	testing.expect(t, ok, "a transition with an explicit composite builds")
+	testing.expect(t, graph.count <= MAX_PASSES, "the pass budget still holds")
+	testing.expect(t, graph.targets == MAX_TARGETS && graph.output == TARGET_CROP, "the output pass follows the mix")
+	testing.expect(t, graph.passes[graph.count - 1].kind == .Crop, "the output pass stays last")
 }
 
 @(test)

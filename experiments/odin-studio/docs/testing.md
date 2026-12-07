@@ -141,10 +141,13 @@ run without BUI, MSVC, a GPU or a window.
   because the export host has already shut MF down), resolves the frame and
   zoom view through `scene.frame_at`/`scene.zoom_view_for` (identity when the
   zoom is inactive, as the player does), decodes every frame layer at its
-  layer source time, and runs the same `render.build`/`render_gpu.render_frame`
-  the player runs before reading the target back. It therefore compares the
-  encoded picture against a preview-policy render at export resolution, not
-  against the player itself and not against the source pixels, and covers the
+  layer source time, sizes the intermediate composite through the same
+  `render.composite_anchor` rule the player uses (first drawn layer at or above
+  the program layer) and keeps the final pass at the export output size,
+  then runs the same `render.build`/`render_gpu.render_frame` the player runs
+  before reading the target back. It therefore compares the encoded picture
+  against a preview-policy render at export resolution, not against the player
+  itself and not against the source pixels, and covers the
   NV12 conversion, encoder and decoder as one chain. Both samples sit inside
   the instant zoom plateau; the non-instant spring tail is not compared.
   `export-parity-transition` runs the same comparison on the transition project
