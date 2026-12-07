@@ -272,7 +272,9 @@ normalized frame coordinates). The timeline carries output-time zoom regions:
 start, end, amount and an instant/glide flag. Version 3 adds the regions;
 version 4 adds an optional per-clip shader effect (a named id, a version and
 normalized parameters; `src/effect` owns the library and capability matrix).
-v1-v3 files load unchanged with no regions or effect. Paths are absolute, a
+Version 5 adds optional per-clip transition (crossfade) and camera effect
+references beside the grade effect. v1-v4 files load unchanged with the new
+slots inactive. Paths are absolute, a
 relative path is resolved
 against the project file, and saves are atomic. It deliberately copies the Rust
 clip semantics (`recordingSegment`, `timescale`, `start`, `end`, derived output
@@ -472,12 +474,13 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `model` | track timeline model, track/clip mutations, project JSON v4 (v1-v3 migrate) with timeline zoom regions and per-clip effects, the embedded-audio tri-state, structural validation, and playback selection |
+| `model` | track timeline model, track/clip mutations, project JSON v5 (v1-v4 migrate) with timeline zoom regions and per-clip grade/transition/camera effects, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
 | `player_state` | player queue selection, draining and stage matching |
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
+| `preview_transition` | preview crossfade capture identity (clip/track/source/from source), window end and mixed/missing counters |
 | `preview_policy` | preview/scrub sizing (quality caps, zoom ceiling, exact pane target), reopen deadband, rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
 | `project_io` | recording names, project paths and source metadata fill |

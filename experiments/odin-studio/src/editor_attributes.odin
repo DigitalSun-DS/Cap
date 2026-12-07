@@ -20,22 +20,36 @@ Attribute_Controls :: struct {
 	saturation:   ^bui.BKNode,
 	effect_add:   ^bui.BKNode,
 	effect_remove: ^bui.BKNode,
+	transition:   Attribute_Slot,
+	camera:       Attribute_Slot,
 	cache:        Attribute_Cache,
 }
 
+Attribute_Slot :: struct {
+	section: ^bui.BKNode,
+	params:  ^bui.BKNode,
+	add:     ^bui.BKNode,
+	remove:  ^bui.BKNode,
+	sliders: [effect.MAX_PARAMS]^bui.BKNode,
+}
+
 Attribute_Cache :: struct {
-	valid:      bool,
-	target:     editor_document.Attribute_Target,
-	item:       int,
-	duration:   f64,
-	amount:     f64,
-	instant:    bool,
-	start:      f64,
-	end:        f64,
-	effect_id:  effect.Id,
-	exposure:   f32,
-	contrast:   f32,
-	saturation: f32,
+	valid:             bool,
+	target:            editor_document.Attribute_Target,
+	item:              int,
+	duration:          f64,
+	amount:            f64,
+	instant:           bool,
+	start:             f64,
+	end:               f64,
+	effect_id:         effect.Id,
+	exposure:          f32,
+	contrast:          f32,
+	saturation:        f32,
+	transition_active: bool,
+	transition:        effect.Params,
+	camera_active:     bool,
+	camera:            effect.Params,
 }
 
 attribute_cache_equal :: proc(a, b: Attribute_Cache) -> bool {
@@ -49,7 +63,11 @@ attribute_cache_equal :: proc(a, b: Attribute_Cache) -> bool {
 	       a.effect_id == b.effect_id &&
 	       a.exposure == b.exposure &&
 	       a.contrast == b.contrast &&
-	       a.saturation == b.saturation
+	       a.saturation == b.saturation &&
+	       a.transition_active == b.transition_active &&
+	       a.transition == b.transition &&
+	       a.camera_active == b.camera_active &&
+	       a.camera == b.camera
 }
 
 attribute_set_visible :: proc(node: ^bui.BKNode, visible: bool) {
@@ -75,17 +93,21 @@ editor_refresh_attributes :: proc() {
 			cache.start = region.start
 			cache.end = region.end
 		}
-	case .Clip_Effect:
+	case .Clip_Effect, .Clip_Transition, .Clip_Camera, .None:
+	}
+	clips := editor_track_clips()
+	clip_selected := editor.selected >= 0 && editor.selected < len(clips)
+	if clip_selected {
+		clip := clips[editor.selected]
 		cache.item = editor.selected
-		clips := editor_track_clips()
-		if cache.item >= 0 && cache.item < len(clips) {
-			ref := clips[cache.item].effect
-			cache.effect_id = ref.id
-			cache.exposure = ref.params[effect.GRADE_EXPOSURE_PARAM]
-			cache.contrast = ref.params[effect.GRADE_CONTRAST_PARAM]
-			cache.saturation = ref.params[effect.GRADE_SATURATION_PARAM]
-		}
-	case .None:
+		cache.effect_id = clip.effect.id
+		cache.exposure = clip.effect.params[effect.GRADE_EXPOSURE_PARAM]
+		cache.contrast = clip.effect.params[effect.GRADE_CONTRAST_PARAM]
+		cache.saturation = clip.effect.params[effect.GRADE_SATURATION_PARAM]
+		cache.transition_active = clip.transition.id != .None
+		cache.transition = clip.transition.params
+		cache.camera_active = clip.camera.id != .None
+		cache.camera = clip.camera.params
 	}
 	if controls.cache.valid && attribute_cache_equal(controls.cache, cache) {
 		return
@@ -97,6 +119,10 @@ editor_refresh_attributes :: proc() {
 			bui.set_str(controls.target_label, "text", "Zoom region")
 		case .Clip_Effect:
 			bui.set_str(controls.target_label, "text", "Clip effect")
+		case .Clip_Transition:
+			bui.set_str(controls.target_label, "text", "Transition")
+		case .Clip_Camera:
+			bui.set_str(controls.target_label, "text", "Camera")
 		case .None:
 			bui.set_str(controls.target_label, "text", "Nothing selected")
 		}
@@ -104,6 +130,8 @@ editor_refresh_attributes :: proc() {
 	attribute_set_visible(controls.empty_label, target == .None)
 	attribute_set_visible(controls.zoom_section, target == .Zoom)
 	attribute_set_visible(controls.clip_section, target == .Clip_Effect)
+	attribute_refresh_slot(controls.transition, clip_selected, cache.transition_active, cache.transition)
+	attribute_refresh_slot(controls.camera, clip_selected, cache.camera_active, cache.camera)
 
 	switch target {
 	case .Zoom:
@@ -131,11 +159,26 @@ editor_refresh_attributes :: proc() {
 		if controls.saturation != nil {
 			bui.set_num(controls.saturation, "value", f64(cache.saturation))
 		}
-	case .None:
+	case .Clip_Transition, .Clip_Camera, .None:
 	}
 
 	cache.valid = true
 	controls.cache = cache
+}
+
+@(private)
+attribute_refresh_slot :: proc(slot: Attribute_Slot, shown, active: bool, values: effect.Params) {
+	attribute_set_visible(slot.section, shown)
+	attribute_set_visible(slot.add, !active)
+	attribute_set_visible(slot.remove, active)
+	attribute_set_visible(slot.params, active)
+	if active {
+		for node, index in slot.sliders {
+			if node != nil {
+				bui.set_num(node, "value", f64(values[index]))
+			}
+		}
+	}
 }
 
 attribute_apply :: proc(res: editor_document.Result, target: editor_document.Attribute_Target) {
@@ -150,7 +193,7 @@ attribute_apply :: proc(res: editor_document.Result, target: editor_document.Att
 	switch target {
 	case .Zoom:
 		editor_zoom_changed()
-	case .Clip_Effect:
+	case .Clip_Effect, .Clip_Transition, .Clip_Camera:
 		player_zoom_changed()
 		editor_invalidate_timeline()
 	case .None:
@@ -168,6 +211,48 @@ editor_remove_effect :: proc() {
 	editor_cancel_drag()
 	res := editor_document.remove_clip_effect(&editor.document, editor_document_ports())
 	attribute_apply(res, .Clip_Effect)
+}
+
+editor_add_transition :: proc() {
+	editor_cancel_drag()
+	res := editor_document.add_clip_transition(&editor.document, editor_document_ports())
+	attribute_apply(res, .Clip_Transition)
+}
+
+editor_remove_transition :: proc() {
+	editor_cancel_drag()
+	res := editor_document.remove_clip_transition(&editor.document, editor_document_ports())
+	attribute_apply(res, .Clip_Transition)
+}
+
+editor_add_camera :: proc() {
+	editor_cancel_drag()
+	res := editor_document.add_clip_camera(&editor.document, editor_document_ports())
+	attribute_apply(res, .Clip_Camera)
+}
+
+editor_remove_camera :: proc() {
+	editor_cancel_drag()
+	res := editor_document.remove_clip_camera(&editor.document, editor_document_ports())
+	attribute_apply(res, .Clip_Camera)
+}
+
+@(private)
+attribute_slot_click :: proc(
+	slot: Attribute_Slot,
+	node: ^bui.BKNode,
+	add: proc(),
+	remove: proc(),
+) -> bool {
+	if slot.add != nil && node == slot.add {
+		add()
+		return true
+	}
+	if slot.remove != nil && node == slot.remove {
+		remove()
+		return true
+	}
+	return false
 }
 
 editor_attributes_click :: proc(node: ^bui.BKNode) -> bool {
@@ -190,6 +275,31 @@ editor_attributes_click :: proc(node: ^bui.BKNode) -> bool {
 	if controls.effect_remove != nil && node == controls.effect_remove {
 		editor_remove_effect()
 		return true
+	}
+	if attribute_slot_click(controls.transition, node, editor_add_transition, editor_remove_transition) {
+		return true
+	}
+	if attribute_slot_click(controls.camera, node, editor_add_camera, editor_remove_camera) {
+		return true
+	}
+	return false
+}
+
+@(private)
+attribute_slot_change :: proc(
+	slot: Attribute_Slot,
+	node: ^bui.BKNode,
+	value: f64,
+	set: proc(^editor_document.Document, int, f32, editor_document.Ports) -> editor_document.Result,
+	target: editor_document.Attribute_Target,
+) -> bool {
+	for slider, index in slot.sliders {
+		if slider != nil && node == slider {
+			editor_cancel_drag()
+			res := set(&editor.document, index, f32(value), editor_document_ports())
+			attribute_apply(res, target)
+			return true
+		}
 	}
 	return false
 }
@@ -254,6 +364,24 @@ editor_attributes_change :: proc(node: ^bui.BKNode, value: f64) -> bool {
 			editor_document_ports(),
 		)
 		attribute_apply(res, .Clip_Effect)
+		return true
+	}
+	if attribute_slot_change(
+		controls.transition,
+		node,
+		value,
+		editor_document.set_clip_transition_param,
+		.Clip_Transition,
+	) {
+		return true
+	}
+	if attribute_slot_change(
+		controls.camera,
+		node,
+		value,
+		editor_document.set_clip_camera_param,
+		.Clip_Camera,
+	) {
 		return true
 	}
 	return false

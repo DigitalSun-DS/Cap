@@ -20,7 +20,7 @@ MIN_ZOOM_AMOUNT :: 1
 MAX_ZOOM_AMOUNT :: 5
 DEFAULT_ZOOM_AMOUNT :: 2
 MAX_ZOOM_REGIONS :: 256
-PROJECT_VERSION :: 4
+PROJECT_VERSION :: 5
 MAX_MEDIA_TRACKS :: 8
 MAX_AUDIO_TRACKS :: 12
 
@@ -86,6 +86,8 @@ Timeline_Clip :: struct {
 	source_out: f64,
 	speed:      f64,
 	name:       string,
+	transition: effect.Ref,
+	camera:     effect.Ref,
 	effect:     effect.Ref,
 }
 
@@ -443,8 +445,29 @@ timeline_clip_speed_invalid :: proc(speed: f64) -> bool {
 	return timeline_bad_number(speed) || speed < 0.01
 }
 
-timeline_clip_effect_invalid :: proc(ref: effect.Ref) -> bool {
-	return !effect.supported(ref.id, ref.version)
+Clip_Effect_Slot :: enum u8 {
+	Grade,
+	Transition,
+	Camera,
+}
+
+clip_slot_accepts :: proc(slot: Clip_Effect_Slot, id: effect.Id) -> bool {
+	switch slot {
+	case .Grade:
+		return id == .Grade
+	case .Transition:
+		return id == .Crossfade
+	case .Camera:
+		return id == .Camera
+	}
+	return false
+}
+
+clip_slot_invalid :: proc(slot: Clip_Effect_Slot, ref: effect.Ref) -> bool {
+	if ref.id == .None {
+		return false
+	}
+	return !clip_slot_accepts(slot, ref.id) || !effect.supported(ref.id, ref.version)
 }
 
 timeline_clip_range_invalid :: proc(source_in, source_out, source_duration: f64) -> bool {
@@ -511,7 +534,9 @@ timeline_validate :: proc(timeline: ^Timeline) -> [dynamic]Timeline_Error {
 			if timeline_clip_speed_invalid(clip.speed) {
 				append(&problems, timeline_problem(.Clip_Speed, track_index, clip_index))
 			}
-			if timeline_clip_effect_invalid(clip.effect) {
+			if clip_slot_invalid(.Grade, clip.effect) ||
+			   clip_slot_invalid(.Transition, clip.transition) ||
+			   clip_slot_invalid(.Camera, clip.camera) {
 				append(&problems, timeline_problem(.Clip_Effect, track_index, clip_index))
 			}
 			source_duration := 0.0
@@ -1046,40 +1071,124 @@ track_delete :: proc(track: ^Timeline_Track, index: int) -> bool {
 	return true
 }
 
-clip_effect_active :: proc(clip: Timeline_Clip) -> bool {
-	return clip.effect.id != .None
+clip_slot_ref :: proc(clip: ^Timeline_Clip, slot: Clip_Effect_Slot) -> ^effect.Ref {
+	switch slot {
+	case .Grade:
+		return &clip.effect
+	case .Transition:
+		return &clip.transition
+	case .Camera:
+		return &clip.camera
+	}
+	return nil
 }
 
-clip_effect_add :: proc(clip: ^Timeline_Clip, id: effect.Id) -> bool {
-	if clip == nil || clip.effect.id != .None {
+clip_slot_get :: proc(clip: Timeline_Clip, slot: Clip_Effect_Slot) -> effect.Ref {
+	switch slot {
+	case .Grade:
+		return clip.effect
+	case .Transition:
+		return clip.transition
+	case .Camera:
+		return clip.camera
+	}
+	return effect.none()
+}
+
+clip_slot_active :: proc(clip: Timeline_Clip, slot: Clip_Effect_Slot) -> bool {
+	return clip_slot_get(clip, slot).id != .None
+}
+
+clip_slot_add :: proc(clip: ^Timeline_Clip, slot: Clip_Effect_Slot, id: effect.Id) -> bool {
+	if clip == nil || !clip_slot_accepts(slot, id) {
 		return false
 	}
-	ref, ok := effect.resolve(effect.default_ref(id))
-	if !ok || ref.id == .None {
+	ref := clip_slot_ref(clip, slot)
+	if ref == nil || ref.id != .None {
 		return false
 	}
-	clip.effect = ref
+	resolved, ok := effect.resolve(effect.default_ref(id))
+	if !ok || resolved.id == .None {
+		return false
+	}
+	ref^ = resolved
 	return true
 }
 
-clip_effect_remove :: proc(clip: ^Timeline_Clip) -> bool {
-	if clip == nil || clip.effect.id == .None {
-		return false
-	}
-	clip.effect = effect.none()
-	return true
-}
-
-clip_effect_set :: proc(clip: ^Timeline_Clip, ref: effect.Ref) -> bool {
+clip_slot_remove :: proc(clip: ^Timeline_Clip, slot: Clip_Effect_Slot) -> bool {
 	if clip == nil {
 		return false
 	}
-	resolved, ok := effect.resolve(ref)
-	if !ok || resolved == clip.effect {
+	ref := clip_slot_ref(clip, slot)
+	if ref == nil || ref.id == .None {
 		return false
 	}
-	clip.effect = resolved
+	ref^ = effect.none()
 	return true
+}
+
+clip_slot_set :: proc(clip: ^Timeline_Clip, slot: Clip_Effect_Slot, value: effect.Ref) -> bool {
+	if clip == nil || (value.id != .None && !clip_slot_accepts(slot, value.id)) {
+		return false
+	}
+	ref := clip_slot_ref(clip, slot)
+	if ref == nil {
+		return false
+	}
+	resolved, ok := effect.resolve(value)
+	if !ok || resolved == ref^ {
+		return false
+	}
+	ref^ = resolved
+	return true
+}
+
+clip_effect_active :: proc(clip: Timeline_Clip) -> bool {
+	return clip_slot_active(clip, .Grade)
+}
+
+clip_effect_add :: proc(clip: ^Timeline_Clip, id: effect.Id) -> bool {
+	return clip_slot_add(clip, .Grade, id)
+}
+
+clip_effect_remove :: proc(clip: ^Timeline_Clip) -> bool {
+	return clip_slot_remove(clip, .Grade)
+}
+
+clip_effect_set :: proc(clip: ^Timeline_Clip, ref: effect.Ref) -> bool {
+	return clip_slot_set(clip, .Grade, ref)
+}
+
+clip_transition_active :: proc(clip: Timeline_Clip) -> bool {
+	return clip_slot_active(clip, .Transition)
+}
+
+clip_transition_add :: proc(clip: ^Timeline_Clip, id: effect.Id) -> bool {
+	return clip_slot_add(clip, .Transition, id)
+}
+
+clip_transition_remove :: proc(clip: ^Timeline_Clip) -> bool {
+	return clip_slot_remove(clip, .Transition)
+}
+
+clip_transition_set :: proc(clip: ^Timeline_Clip, ref: effect.Ref) -> bool {
+	return clip_slot_set(clip, .Transition, ref)
+}
+
+clip_camera_active :: proc(clip: Timeline_Clip) -> bool {
+	return clip_slot_active(clip, .Camera)
+}
+
+clip_camera_add :: proc(clip: ^Timeline_Clip, id: effect.Id) -> bool {
+	return clip_slot_add(clip, .Camera, id)
+}
+
+clip_camera_remove :: proc(clip: ^Timeline_Clip) -> bool {
+	return clip_slot_remove(clip, .Camera)
+}
+
+clip_camera_set :: proc(clip: ^Timeline_Clip, ref: effect.Ref) -> bool {
+	return clip_slot_set(clip, .Camera, ref)
 }
 
 track_trim_start :: proc(
@@ -1168,6 +1277,8 @@ track_copy :: proc(destination: ^Timeline_Track, source: ^Timeline_Track) {
 				speed = clip.speed,
 				name = strings.clone(clip.name),
 				effect = clip.effect,
+				transition = clip.transition,
+				camera = clip.camera,
 			},
 		)
 	}
@@ -1240,6 +1351,10 @@ Project_Effect :: struct {
 	params:  []f32  `json:"params"`,
 }
 
+Project_Effect_Field :: union {
+	Project_Effect,
+}
+
 Effect_Problem :: enum u8 {
 	None,
 	Multiple,
@@ -1277,6 +1392,22 @@ project_effects_ref :: proc(entries: []Project_Effect) -> (ref: effect.Ref, prob
 	return resolved, .None
 }
 
+project_effect_field_ref :: proc(field: Project_Effect_Field) -> (ref: effect.Ref, problem: Effect_Problem) {
+	entry, ok := field.(Project_Effect)
+	if !ok {
+		return effect.none(), .None
+	}
+	return project_effects_ref([]Project_Effect{entry})
+}
+
+project_effect_field_text :: proc(problem: Effect_Problem, field: Project_Effect_Field) -> string {
+	entry, ok := field.(Project_Effect)
+	if !ok {
+		return project_effect_problem_text(problem, nil)
+	}
+	return project_effect_problem_text(problem, []Project_Effect{entry})
+}
+
 project_effect_problem_text :: proc(problem: Effect_Problem, entries: []Project_Effect) -> string {
 	switch problem {
 	case .Multiple:
@@ -1293,12 +1424,37 @@ project_effect_problem_text :: proc(problem: Effect_Problem, entries: []Project_
 }
 
 Project_Clip :: struct {
-	recordingSegment: int             `json:"recordingSegment"`,
-	timescale:        f64             `json:"timescale"`,
-	start:            f64             `json:"start"`,
-	end:              f64             `json:"end"`,
-	name:             string          `json:"name,omitempty"`,
-	effects:          []Project_Effect `json:"effects,omitempty"`,
+	recordingSegment: int                  `json:"recordingSegment"`,
+	timescale:        f64                  `json:"timescale"`,
+	start:            f64                  `json:"start"`,
+	end:              f64                  `json:"end"`,
+	name:             string               `json:"name,omitempty"`,
+	effects:          []Project_Effect     `json:"effects,omitempty"`,
+	transition:       Project_Effect_Field `json:"transition,omitempty"`,
+	camera:           Project_Effect_Field `json:"camera,omitempty"`,
+}
+
+Project_Clip_Effects :: struct {
+	grade:      effect.Ref,
+	transition: effect.Ref,
+	camera:     effect.Ref,
+}
+
+project_clip_effects :: proc(clip: Project_Clip) -> (
+	refs: Project_Clip_Effects,
+	problem: Effect_Problem,
+	text: string,
+) {
+	if refs.grade, problem = project_effects_ref(clip.effects); problem != .None {
+		return refs, problem, project_effect_problem_text(problem, clip.effects)
+	}
+	if refs.transition, problem = project_effect_field_ref(clip.transition); problem != .None {
+		return refs, problem, project_effect_field_text(problem, clip.transition)
+	}
+	if refs.camera, problem = project_effect_field_ref(clip.camera); problem != .None {
+		return refs, problem, project_effect_field_text(problem, clip.camera)
+	}
+	return refs, .None, ""
 }
 
 Project_Track :: struct {
@@ -1386,30 +1542,50 @@ project_parse_kind :: proc(text: string) -> (kind: Track_Kind, ok: bool) {
 	return .Media, false
 }
 
-project_add_clip :: proc(track: ^Timeline_Track, source: int, clip: Project_Clip) -> Effect_Problem {
-	index := track_add_clip(track, source, clip.start, clip.end, clip.timescale, clip.name)
-	ref, problem := project_effects_ref(clip.effects)
-	if problem != .None {
-		return problem
+project_add_clip :: proc(
+	track: ^Timeline_Track,
+	source: int,
+	clip: Project_Clip,
+) -> (
+	problem: Effect_Problem,
+	text: string,
+) {
+	refs, p, t := project_clip_effects(clip)
+	if p != .None {
+		return p, t
 	}
-	track.clips[index].effect = ref
-	return .None
+	index := track_add_clip(track, source, clip.start, clip.end, clip.timescale, clip.name)
+	track.clips[index].effect = refs.grade
+	track.clips[index].transition = refs.transition
+	track.clips[index].camera = refs.camera
+	return .None, ""
 }
 
-project_file_effect_problem :: proc(file: ^Project_File) -> (problem: Effect_Problem, entries: []Project_Effect) {
+project_file_effect_problem :: proc(file: ^Project_File) -> (problem: Effect_Problem, text: string) {
 	for track in file.tracks {
 		for clip in track.clips {
-			if _, p := project_effects_ref(clip.effects); p != .None {
-				return p, clip.effects
+			if _, p, t := project_clip_effects(clip); p != .None {
+				return p, t
 			}
 		}
 	}
 	for clip in file.clips {
-		if _, p := project_effects_ref(clip.effects); p != .None {
-			return p, clip.effects
+		if _, p, t := project_clip_effects(clip); p != .None {
+			return p, t
 		}
 	}
-	return .None, nil
+	return .None, ""
+}
+
+project_effect_field :: proc(ref: ^effect.Ref) -> Project_Effect_Field {
+	if ref == nil || ref.id == .None {
+		return nil
+	}
+	return Project_Effect {
+		id      = effect.name(ref.id),
+		version = ref.version,
+		params  = ref.params[:],
+	}
 }
 
 project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bool, err: string) {
@@ -1502,6 +1678,8 @@ project_save :: proc(path: string, timeline: ^Timeline, name: string) -> (ok: bo
 				end              = clip.source_out,
 				name             = clip.name,
 				effects          = effects,
+				transition       = project_effect_field(&clip.transition),
+				camera           = project_effect_field(&clip.camera),
 			}
 		}
 		offset += len(track.clips)
@@ -1536,8 +1714,8 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	if len(file.sources) == 0 {
 		return {}, "", false, "the project has no media sources"
 	}
-	if problem, entries := project_file_effect_problem(&file); problem != .None {
-		return {}, "", false, project_effect_problem_text(problem, entries)
+	if problem, text := project_file_effect_problem(&file); problem != .None {
+		return {}, "", false, text
 	}
 	file_problems := project_validate_file(&file)
 	if len(file_problems) > 0 {
@@ -1605,8 +1783,7 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 				loaded.gain = track.gain
 			}
 			for clip in track.clips {
-				if problem := project_add_clip(loaded, source_map[clip.recordingSegment], clip); problem != .None {
-					text := project_effect_problem_text(problem, clip.effects)
+				if problem, text := project_add_clip(loaded, source_map[clip.recordingSegment], clip); problem != .None {
 					timeline_clear(&timeline)
 					return {}, "", false, text
 				}
@@ -1615,8 +1792,7 @@ project_load :: proc(path: string) -> (timeline: Timeline, name: string, ok: boo
 	} else if len(file.clips) > 0 {
 		track := timeline_track(&timeline, timeline_add_track(&timeline, .Media, "Video 1"))
 		for clip in file.clips {
-			if problem := project_add_clip(track, source_map[clip.recordingSegment], clip); problem != .None {
-				text := project_effect_problem_text(problem, clip.effects)
+			if problem, text := project_add_clip(track, source_map[clip.recordingSegment], clip); problem != .None {
 				timeline_clear(&timeline)
 				return {}, "", false, text
 			}

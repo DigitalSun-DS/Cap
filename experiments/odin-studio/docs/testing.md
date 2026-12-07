@@ -147,6 +147,10 @@ run without BUI, MSVC, a GPU or a window.
   against the player itself and not against the source pixels, and covers the
   NV12 conversion, encoder and decoder as one chain. Both samples sit inside
   the instant zoom plateau; the non-instant spring tail is not compared.
+  `export-parity-transition` runs the same comparison on the transition project
+  (adjacent clips with a crossfade and a camera), so the outgoing source decode,
+  the Mix pass and the camera crop are covered on both the export and
+  preview-policy hosts.
   `export-zoom` runs the two-media/two-audio project (its 2x glide is active for
   0.2–1.8 s) through the GPU host and compares the encoded picture with the same
   preview-policy render at 1.0 s and 1.5 s, gating `duration_s>=1.9`,
@@ -205,6 +209,12 @@ run without BUI, MSVC, a GPU or a window.
   `playhead_moves>=10`: the resolved view must leave identity, the anchor must
   follow the recorded cursor, the preview must apply the render-core Crop pass,
   and the crop actually passed to the graph must be smaller than the frame.
+  `player-transition` plays the transition project and gates
+  `transition_mixed>=1` and `composed_fallbacks=0`: the outgoing frame is
+  captured once at the cut and mixed through the crossfade window.
+  `transition_missing` is reported for any active transition without a capture
+  (an upper track's crossfade, or a window entered by seek) instead of drawing a
+  stale frame. Like the other windowed player rows it needs an active desktop.
 `tools/bench` is a separate `main` over `scrub`, `scrub_bench`, `scrub_source`,
 `mf` and the harness; it links no BUI and `build.ps1 -Bench` builds it in about
 5 s. It runs the same loop as the app row (request → `scrub.take`, before the

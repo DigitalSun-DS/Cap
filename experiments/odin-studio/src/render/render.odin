@@ -5,8 +5,13 @@ import "../scene"
 
 SUITE_PATH :: "src/render"
 
-MAX_PASSES :: scene.MAX_LAYERS + 3
-MAX_TARGETS :: 2
+MAX_PASSES :: scene.MAX_LAYERS * 5 + 2
+MAX_TARGETS :: 4
+
+TARGET_COMPOSITE :: 0
+TARGET_CROP :: 1
+TARGET_MIX_A :: 2
+TARGET_MIX_B :: 3
 
 Rect :: struct {
 	x, y, w, h: f32,
@@ -24,6 +29,7 @@ Pass_Kind :: enum {
 	Fill,
 	Draw,
 	Crop,
+	Mix,
 }
 
 Blend :: enum {
@@ -35,10 +41,13 @@ Pass :: struct {
 	kind:    Pass_Kind,
 	target:  int,
 	input:   int,
-	layer:   int,
-	src:     Rect,
-	dst:     Rect,
-	opacity: f32,
+	input2:  int,
+	layer:       int,
+	from_source: bool,
+	src:         Rect,
+	dst:         Rect,
+	opacity:     f32,
+	mix:         f32,
 	color:   [4]f32,
 	blend:   Blend,
 	effect:  effect.Ref,
@@ -87,7 +96,16 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 	start := opaque_start(spec.frame, input.sources, count)
 	first := first_drawable(spec.frame, input.sources, start, count)
 	first_opaque := first >= 0 && source_opaque(input.sources, first) &&
-		spec.frame.layers[first].opacity >= 1
+		spec.frame.layers[first].opacity >= 1 && !spec.frame.layers[first].transition.active
+
+	has_transition := false
+	for index in start ..< count {
+		layer := spec.frame.layers[index]
+		if layer.opacity > 0 && source_valid(input.sources, index) && transition_ready(layer) {
+			has_transition = true
+			break
+		}
+	}
 
 	for index in start ..< count {
 		if !source_valid(input.sources, index) && spec.frame.layers[index].opacity > 0 {
@@ -100,8 +118,9 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 			&graph,
 			Pass {
 				kind = .Fill,
-				target = 0,
+				target = TARGET_COMPOSITE,
 				input = -1,
+				input2 = -1,
 				layer = -1,
 				src = FULL_RECT,
 				dst = FULL_RECT,
@@ -116,22 +135,102 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 		if !source_valid(input.sources, index) {
 			continue
 		}
-		opacity := clamp(spec.frame.layers[index].opacity, 0, 1)
+		layer := spec.frame.layers[index]
+		opacity := clamp(layer.opacity, 0, 1)
 		if opacity <= 0 {
+			continue
+		}
+		if transition_ready(layer) {
+			mix := clamp(layer.transition.progress, 0, 1)
+			append_pass(
+				&graph,
+				Pass {
+					kind = .Fill,
+					target = TARGET_MIX_A,
+					input = -1,
+					input2 = -1,
+					layer = -1,
+					src = FULL_RECT,
+					dst = FULL_RECT,
+					opacity = 1,
+					blend = .Replace,
+				},
+			)
+			append_pass(
+				&graph,
+				Pass {
+					kind = .Draw,
+					target = TARGET_MIX_A,
+					input = -1,
+					input2 = -1,
+					layer = index,
+					from_source = true,
+					src = FULL_RECT,
+					dst = FULL_RECT,
+					opacity = opacity,
+					blend = .Replace,
+					effect = layer.transition.from_effect,
+				},
+			)
+			append_pass(
+				&graph,
+				Pass {
+					kind = .Fill,
+					target = TARGET_MIX_B,
+					input = -1,
+					input2 = -1,
+					layer = -1,
+					src = FULL_RECT,
+					dst = FULL_RECT,
+					opacity = 1,
+					blend = .Replace,
+				},
+			)
+			append_pass(
+				&graph,
+				Pass {
+					kind = .Draw,
+					target = TARGET_MIX_B,
+					input = -1,
+					input2 = -1,
+					layer = index,
+					src = FULL_RECT,
+					dst = FULL_RECT,
+					opacity = opacity,
+					blend = .Replace,
+					effect = layer.effect,
+				},
+			)
+			append_pass(
+				&graph,
+				Pass {
+					kind = .Mix,
+					target = TARGET_COMPOSITE,
+					input = TARGET_MIX_A,
+					input2 = TARGET_MIX_B,
+					layer = -1,
+					src = FULL_RECT,
+					dst = FULL_RECT,
+					opacity = 1,
+					mix = mix,
+					blend = .Alpha,
+				},
+			)
 			continue
 		}
 		append_pass(
 			&graph,
 			Pass {
 				kind = .Draw,
-				target = 0,
+				target = TARGET_COMPOSITE,
 				input = -1,
+				input2 = -1,
 				layer = index,
 				src = FULL_RECT,
 				dst = FULL_RECT,
 				opacity = opacity,
 				blend = index == first && first_opaque ? .Replace : .Alpha,
-				effect = spec.frame.layers[index].effect,
+				effect = layer.effect,
 			},
 		)
 	}
@@ -142,8 +241,9 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 			&graph,
 			Pass {
 				kind = .Crop,
-				target = 1,
-				input = 0,
+				target = TARGET_CROP,
+				input = TARGET_COMPOSITE,
+				input2 = -1,
 				layer = -1,
 				src = crop,
 				dst = FULL_RECT,
@@ -152,17 +252,29 @@ build :: proc(input: Build) -> (graph: Graph, ok: bool) {
 			},
 		)
 		graph.targets = 2
-		graph.output = 1
-		graph.target_width[0] = spec.width
-		graph.target_height[0] = spec.height
+		graph.output = TARGET_CROP
+		graph.target_width[TARGET_COMPOSITE] = spec.width
+		graph.target_height[TARGET_COMPOSITE] = spec.height
 		if spec.composite_width > 0 {
-			graph.target_width[0] = spec.composite_width
+			graph.target_width[TARGET_COMPOSITE] = spec.composite_width
 		}
 		if spec.composite_height > 0 {
-			graph.target_height[0] = spec.composite_height
+			graph.target_height[TARGET_COMPOSITE] = spec.composite_height
 		}
-		graph.target_width[1] = spec.width
-		graph.target_height[1] = spec.height
+		graph.target_width[TARGET_CROP] = spec.width
+		graph.target_height[TARGET_CROP] = spec.height
+	}
+
+	if has_transition {
+		graph.targets = MAX_TARGETS
+		graph.target_width[TARGET_MIX_A] = graph.target_width[TARGET_COMPOSITE]
+		graph.target_height[TARGET_MIX_A] = graph.target_height[TARGET_COMPOSITE]
+		graph.target_width[TARGET_MIX_B] = graph.target_width[TARGET_COMPOSITE]
+		graph.target_height[TARGET_MIX_B] = graph.target_height[TARGET_COMPOSITE]
+		if !spec.crop_active {
+			graph.target_width[TARGET_CROP] = spec.width
+			graph.target_height[TARGET_CROP] = spec.height
+		}
 	}
 
 	if _, valid := validate(graph); !valid {
@@ -184,6 +296,9 @@ append_pass :: proc(graph: ^Graph, pass: Pass) {
 opaque_index :: proc(frame: scene.Frame) -> int {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
 	for index := count - 1; index >= 0; index -= 1 {
+		if frame.layers[index].transition.active {
+			continue
+		}
 		if frame.layers[index].opacity >= 1 {
 			return index
 		}
@@ -193,6 +308,9 @@ opaque_index :: proc(frame: scene.Frame) -> int {
 
 opaque_start :: proc(frame: scene.Frame, sources: []Source, count: int) -> int {
 	for index := count - 1; index >= 0; index -= 1 {
+		if frame.layers[index].transition.active {
+			continue
+		}
 		if !source_valid(sources, index) || !source_opaque(sources, index) {
 			continue
 		}
@@ -201,6 +319,11 @@ opaque_start :: proc(frame: scene.Frame, sources: []Source, count: int) -> int {
 		}
 	}
 	return 0
+}
+
+transition_ready :: proc(layer: scene.Layer) -> bool {
+	transition := layer.transition
+	return transition.active && transition.from_source >= 0
 }
 
 source_opaque :: proc(sources: []Source, index: int) -> bool {
@@ -222,6 +345,28 @@ source_valid :: proc(sources: []Source, index: int) -> bool {
 	}
 	source := sources[index]
 	return source.valid && source.width > 0 && source.height > 0
+}
+
+next_draw :: proc(graph: Graph, start: int) -> int {
+	for index in start ..< graph.count {
+		if graph.passes[index].kind == .Draw {
+			return index
+		}
+	}
+	return -1
+}
+
+mix_reads :: proc(graph: Graph, start, a, b: int) -> bool {
+	for index in start ..< graph.count {
+		pass := graph.passes[index]
+		if pass.kind != .Mix {
+			continue
+		}
+		if (pass.input == a && pass.input2 == b) || (pass.input == b && pass.input2 == a) {
+			return true
+		}
+	}
+	return false
 }
 
 validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
@@ -247,6 +392,7 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 		return "graph output size does not match the output target", false
 	}
 	cropped := false
+	written: [MAX_TARGETS]bool
 	for index in 0 ..< graph.count {
 		pass := graph.passes[index]
 		if pass.target < 0 || pass.target >= graph.targets {
@@ -258,6 +404,9 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 		if !rect_valid(pass.src) || !rect_valid(pass.dst) {
 			return "pass rect is out of range", false
 		}
+		if pass.from_source && pass.kind != .Draw {
+			return "an outgoing source is only valid on a draw", false
+		}
 		if pass.effect.id != .None {
 			if pass.kind != .Draw {
 				return "effect is only valid on a draw pass", false
@@ -268,18 +417,64 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 		}
 		switch pass.kind {
 		case .Fill:
-			if pass.target != 0 || pass.input != -1 || index != 0 {
-				return "fill must be the first pass on target zero", false
+			if pass.input != -1 || pass.layer != -1 {
+				return "fill has an input", false
+			}
+			if pass.target == TARGET_COMPOSITE && written[pass.target] {
+				return "the background fill must be first on the composite", false
 			}
 		case .Draw:
 			if pass.input != -1 || pass.layer < 0 || pass.layer >= scene.MAX_LAYERS {
 				return "draw has no source layer", false
 			}
-			if pass.target != 0 || cropped {
-				return "draw must target the composite", false
+			if cropped {
+				return "draw must not follow the crop", false
+			}
+			if pass.target != TARGET_COMPOSITE && !written[pass.target] {
+				return "draw must target the composite or a filled temp", false
+			}
+			if pass.from_source {
+				if pass.target == TARGET_COMPOSITE {
+					return "an outgoing draw must target a temp", false
+				}
+				pair := next_draw(graph, index + 1)
+				if pair < 0 {
+					return "an outgoing draw has no incoming pair", false
+				}
+				incoming := graph.passes[pair]
+				if incoming.from_source || incoming.layer != pass.layer ||
+				   incoming.target == pass.target {
+					return "an outgoing draw is not paired with its incoming draw", false
+				}
+				if !mix_reads(graph, pair + 1, pass.target, incoming.target) {
+					return "an outgoing draw has no following mix", false
+				}
+			}
+		case .Mix:
+			if pass.layer != -1 {
+				return "mix has no source layer", false
+			}
+			if pass.target != TARGET_COMPOSITE {
+				return "mix must write the composite", false
+			}
+			if pass.input < 0 || pass.input >= graph.targets ||
+			   pass.input2 < 0 || pass.input2 >= graph.targets {
+				return "mix input is out of range", false
+			}
+			if pass.input == pass.input2 {
+				return "mix inputs are not distinct", false
+			}
+			if pass.input == pass.target || pass.input2 == pass.target {
+				return "mix reads the target it writes", false
+			}
+			if !written[pass.input] || !written[pass.input2] {
+				return "mix reads an unwritten target", false
+			}
+			if pass.mix < 0 || pass.mix > 1 {
+				return "mix is out of range", false
 			}
 		case .Crop:
-			if pass.input != 0 || pass.target != 1 || cropped || index == 0 {
+			if pass.input != TARGET_COMPOSITE || pass.target != TARGET_CROP || cropped || index == 0 {
 				return "crop must read the composite once", false
 			}
 			if index != graph.count - 1 {
@@ -287,6 +482,7 @@ validate :: proc(graph: Graph) -> (reason: string, ok: bool) {
 			}
 			cropped = true
 		}
+		written[pass.target] = true
 	}
 	last := graph.passes[graph.count - 1]
 	if last.kind == .Crop && graph.output != 1 {

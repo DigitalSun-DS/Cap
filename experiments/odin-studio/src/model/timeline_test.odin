@@ -468,6 +468,8 @@ test_project_round_trip :: proc(t: ^testing.T) {
 	_ = track_add_clip(audio, source, 0, 6, 1)
 	_ = track_add_clip(second_audio, second, 1, 3, 1)
 	media_track.clips[0].effect = effect.grade_ref({exposure = 0.5, contrast = 1.25, saturation = 0.75})
+	media_track.clips[0].transition = effect.crossfade_ref({duration = 0.75})
+	media_track.clips[0].camera = effect.camera_ref({zoom_start = 1.5, zoom_end = 2.5, centre_x = 0.25, centre_y = 0.75})
 	top_track.hidden = true
 	audio.gain = 0.75
 	audio.muted = true
@@ -511,6 +513,15 @@ test_project_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, loaded.tracks[0].clips[0].effect.version == effect.GRADE_VERSION, "the clip effect version round trips")
 	testing.expect(t, loaded.tracks[0].clips[0].effect.params == effect.grade_ref({exposure = 0.5, contrast = 1.25, saturation = 0.75}).params, "the clip effect params round trip")
 	testing.expect(t, loaded.tracks[0].clips[1].effect.id == .None, "a clip without an effect loads as none")
+	testing.expect(t, loaded.tracks[0].clips[0].transition.id == .Crossfade, "the clip transition id round trips")
+	testing.expect(t, loaded.tracks[0].clips[0].transition.params == effect.crossfade_ref({duration = 0.75}).params, "the clip transition params round trip")
+	testing.expect(t, loaded.tracks[0].clips[0].camera.id == .Camera, "the clip camera id round trips")
+	testing.expect(t, loaded.tracks[0].clips[0].camera.params == effect.camera_ref({zoom_start = 1.5, zoom_end = 2.5, centre_x = 0.25, centre_y = 0.75}).params, "the clip camera params round trip")
+	testing.expect(
+		t,
+		loaded.tracks[0].clips[1].transition.id == .None && loaded.tracks[0].clips[1].camera.id == .None,
+		"a clip without a transition or camera loads them inactive",
+	)
 	expect_near(t, track_duration(&loaded.tracks[0]), 6, "first media track duration")
 	expect_near(t, track_duration(&loaded.tracks[1]), 2, "second media track duration")
 	expect_near(t, timeline_duration(&loaded), 6, "project duration")
@@ -624,7 +635,7 @@ test_project_loads_v2_tracks :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_project_save_writes_v4_and_omits_empty_lists :: proc(t: ^testing.T) {
+test_project_save_writes_v5_and_omits_empty_lists :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
 	defer os2.remove_all(dir)
 	defer delete(dir)
@@ -655,9 +666,11 @@ test_project_save_writes_v4_and_omits_empty_lists :: proc(t: ^testing.T) {
 		return
 	}
 	text := string(data)
-	testing.expect(t, strings.contains(text, "\"version\": 4"), "new projects are version 4")
+	testing.expect(t, strings.contains(text, "\"version\": 5"), "new projects are version 5")
 	testing.expect(t, !strings.contains(text, "zoomRegions"), "an empty region list is omitted")
 	testing.expect(t, !strings.contains(text, "effects"), "a clip without an effect omits effects")
+	testing.expect(t, !strings.contains(text, "transition"), "a clip without a transition omits it")
+	testing.expect(t, !strings.contains(text, "camera"), "a clip without a camera omits it")
 }
 
 @(test)
@@ -701,6 +714,48 @@ test_project_loads_v3_without_effects :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_project_loads_v4_without_transition_or_camera :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-v4-load.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-v4-load.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	data := fmt.aprintf(
+		`{{"version":4,"name":"v4","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0,"effects":[{{"id":"grade","version":1,"params":[0,1,1,0]}}]}}]}}]}}`,
+		escaped,
+	)
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write v4 project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load v4 project: %s", err) {
+		return
+	}
+	testing.expect(t, name == "v4", "the v4 project name is kept")
+	testing.expect(t, loaded.tracks[0].clips[0].effect.id == .Grade, "the v4 clip effect loads")
+	testing.expect(t, loaded.tracks[0].clips[0].transition.id == .None, "a missing transition is inactive")
+	testing.expect(t, loaded.tracks[0].clips[0].camera.id == .None, "a missing camera is inactive")
+}
+
+@(test)
 test_project_rejects_bad_effects :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
 	defer os2.remove_all(dir)
@@ -727,6 +782,7 @@ test_project_rejects_bad_effects :: proc(t: ^testing.T) {
 		{`[{"id":"missing","version":1,"params":[]}]`, "unknown name", "unknown effect"},
 		{`[{"id":"grade","version":99,"params":[]}]`, "unsupported version", "unsupported effect"},
 		{`[{"id":"grade","version":1,"params":[]},{"id":"grade","version":1,"params":[]}]`, "multiple effects", "more than one effect"},
+		{`[{"id":"crossfade","version":1,"params":[]}]`, "a crossfade in the grade slot", "unsupported effect"},
 	}
 	for item, index in cases {
 		project_name := fmt.aprintf("model-test-bad-effect-%d.capodin.json", index)
@@ -747,6 +803,103 @@ test_project_rejects_bad_effects :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "%s is rejected", item.label)
 		testing.expectf(t, strings.contains(err, item.want), "%s: unexpected error %s", item.label, err)
 	}
+}
+
+@(test)
+test_project_rejects_bad_transition_and_camera :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-bad-slot.mp4")
+	defer delete(media)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+
+	cases := [?]struct {
+		field: string,
+		label: string,
+		want:  string,
+	} {
+		{`"transition":{"id":"missing","version":1,"params":[]}`, "unknown transition", "unknown effect"},
+		{`"transition":{"id":"crossfade","version":99,"params":[]}`, "unsupported transition", "unsupported effect"},
+		{`"transition":{"id":"crossfade","version":1,"params":[0,0,0,0,0]}`, "too many transition params", "more than"},
+		{`"transition":{"id":"grade","version":1,"params":[]}`, "wrong transition kind", "unsupported effect"},
+		{`"camera":{"id":"missing","version":1,"params":[]}`, "unknown camera", "unknown effect"},
+		{`"camera":{"id":"camera","version":99,"params":[]}`, "unsupported camera", "unsupported effect"},
+		{`"camera":{"id":"crossfade","version":1,"params":[]}`, "wrong camera kind", "unsupported effect"},
+	}
+	for item, index in cases {
+		project_name := fmt.aprintf("model-test-bad-slot-%d.capodin.json", index)
+		project := test_temp_path(dir, project_name)
+		delete(project_name)
+		defer delete(project)
+		defer os.remove(project)
+		data := fmt.aprintf(
+			`{{"version":5,"name":"bad","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0,%s}}]}}]}}`,
+			escaped,
+			item.field,
+		)
+		defer delete(data)
+		if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write project") {
+			continue
+		}
+		_, _, ok, err := project_load(project)
+		testing.expectf(t, !ok, "%s is rejected", item.label)
+		testing.expectf(t, strings.contains(err, item.want), "%s: unexpected error %s", item.label, err)
+	}
+}
+
+@(test)
+test_project_normalizes_transition_and_camera_on_load :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	media := test_temp_path(dir, "model-test-slot-normalize.mp4")
+	defer delete(media)
+	project := test_temp_path(dir, "model-test-slot-normalize.capodin.json")
+	defer delete(project)
+
+	if !testing.expect(t, os.write_entire_file(media, []u8{0}), "create placeholder media") {
+		return
+	}
+	defer os.remove(media)
+	defer os.remove(project)
+
+	escaped, escaped_ok := strings.replace_all(media, "\\", "\\\\")
+	defer delete(escaped)
+	if !testing.expect(t, escaped_ok, "escape the media path") {
+		return
+	}
+	data := fmt.aprintf(
+		`{{"version":5,"name":"norm","sources":[{{"path":"%s","duration":10,"width":1920,"height":1080}}],"tracks":[{{"kind":"media","name":"Video 1","gain":1,"clips":[{{"recordingSegment":0,"timescale":1.0,"start":0.0,"end":4.0,"transition":{{"id":"crossfade","version":1,"params":[0]}},"camera":{{"id":"camera","version":1,"params":[0,100,-1,2]}}}}]}}]}}`,
+		escaped,
+	)
+	defer delete(data)
+	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write project") {
+		return
+	}
+
+	loaded, name, ok, err := project_load(project)
+	defer timeline_clear(&loaded)
+	defer delete(name)
+	if !testing.expectf(t, ok, "load normalized project: %s", err) {
+		return
+	}
+	clip := loaded.tracks[0].clips[0]
+	testing.expect(t, clip.transition.params[effect.CROSSFADE_DURATION_PARAM] == effect.CROSSFADE_DURATION_MIN, "a zero transition duration clamps to the minimum")
+	testing.expect(t, clip.camera.params[effect.CAMERA_ZOOM_START_PARAM] == effect.CAMERA_ZOOM_MIN, "camera zoom clamps to the minimum")
+	testing.expect(t, clip.camera.params[effect.CAMERA_ZOOM_END_PARAM] == effect.CAMERA_ZOOM_MAX, "camera zoom clamps to the maximum")
+	testing.expect(t, clip.camera.params[effect.CAMERA_CENTRE_X_PARAM] == effect.CAMERA_CENTRE_MIN, "camera centre clamps low")
+	testing.expect(t, clip.camera.params[effect.CAMERA_CENTRE_Y_PARAM] == effect.CAMERA_CENTRE_MAX, "camera centre clamps high")
 }
 
 @(test)
@@ -788,7 +941,11 @@ test_project_rejects_bad_input :: proc(t: ^testing.T) {
 	project := test_temp_path(dir, "model-test-bad.capodin.json")
 	defer delete(project)
 
-	data := `{"version":999,"name":"future","sources":[{"path":"a.mp4","duration":1}],"clips":[]}`
+	data := fmt.aprintf(
+		`{{"version":%d,"name":"future","sources":[{{"path":"a.mp4","duration":1}}],"clips":[]}}`,
+		PROJECT_VERSION + 1,
+	)
+	defer delete(data)
 	if !testing.expect(t, os.write_entire_file(project, transmute([]u8)data), "write future version project") {
 		return
 	}
@@ -1602,6 +1759,14 @@ test_timeline_validate_clips :: proc(t: ^testing.T) {
 	_ = expect_problem(t, &timeline, .Clip_Speed, "a clip speed below the normalizer threshold")
 
 	track.clips[0].speed = 1
+	track.clips[0].transition = {id = .Crossfade, version = effect.CROSSFADE_VERSION + 1}
+	_ = expect_problem(t, &timeline, .Clip_Effect, "an unsupported transition version")
+	track.clips[0].transition = effect.grade_ref({})
+	_ = expect_problem(t, &timeline, .Clip_Effect, "a grade in the transition slot")
+	track.clips[0].transition = effect.crossfade_ref({})
+	track.clips[0].camera = effect.crossfade_ref({})
+	_ = expect_problem(t, &timeline, .Clip_Effect, "a crossfade in the camera slot")
+	track.clips[0].camera = effect.camera_ref({})
 	expect_no_problems(t, &timeline, "a valid clip")
 }
 
@@ -2395,6 +2560,8 @@ test_effect_survives_split_and_timeline_copy :: proc(t: ^testing.T) {
 	track := new_media_track(&timeline)
 	_ = track_add_clip(track, 0, 0, 4, 1)
 	track.clips[0].effect = effect.grade_ref({contrast = 1.5})
+	track.clips[0].transition = effect.crossfade_ref({duration = 1})
+	track.clips[0].camera = effect.camera_ref({zoom_start = 2})
 
 	_, split := track_split(track, 2)
 	testing.expect(t, split, "the clip splits")
@@ -2402,6 +2569,16 @@ test_effect_survives_split_and_timeline_copy :: proc(t: ^testing.T) {
 		t,
 		track.clips[0].effect.id == .Grade && track.clips[1].effect.id == .Grade,
 		"both halves keep the effect",
+	)
+	testing.expect(
+		t,
+		track.clips[0].transition.id == .Crossfade && track.clips[1].transition.id == .Crossfade,
+		"both halves keep the transition",
+	)
+	testing.expect(
+		t,
+		track.clips[0].camera.id == .Camera && track.clips[1].camera.id == .Camera,
+		"both halves keep the camera",
 	)
 
 	copied: Timeline
@@ -2411,6 +2588,16 @@ test_effect_survives_split_and_timeline_copy :: proc(t: ^testing.T) {
 		t,
 		copied.tracks[0].clips[0].effect.params == timeline.tracks[0].clips[0].effect.params,
 		"the copy keeps the effect",
+	)
+	testing.expect(
+		t,
+		copied.tracks[0].clips[0].transition.params == timeline.tracks[0].clips[0].transition.params,
+		"the copy keeps the transition",
+	)
+	testing.expect(
+		t,
+		copied.tracks[0].clips[0].camera.params == timeline.tracks[0].clips[0].camera.params,
+		"the copy keeps the camera",
 	)
 }
 
@@ -2424,10 +2611,12 @@ test_clip_effect_mutations :: proc(t: ^testing.T) {
 
 	testing.expect(t, !clip_effect_active(clip^), "a new clip has no effect")
 	testing.expect(t, !clip_effect_remove(clip), "removing a missing effect is rejected")
+	testing.expect(t, !clip_effect_add(clip, .Crossfade), "a crossfade is not a grade")
 
 	testing.expect(t, clip_effect_add(clip, .Grade), "a grade is added")
 	testing.expect(t, clip_effect_active(clip^), "the clip now has an effect")
 	testing.expect(t, !clip_effect_add(clip, .Grade), "a second effect is rejected")
+	testing.expect(t, !clip_effect_set(clip, effect.crossfade_ref({})), "a crossfade cannot replace the grade")
 
 	ref := clip.effect
 	ref.params[effect.GRADE_EXPOSURE_PARAM] = 100
@@ -2441,4 +2630,44 @@ test_clip_effect_mutations :: proc(t: ^testing.T) {
 
 	testing.expect(t, clip_effect_remove(clip), "the effect is removed")
 	testing.expect(t, !clip_effect_active(clip^), "the clip has no effect again")
+}
+
+@(test)
+test_clip_transition_and_camera_mutations :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	track := new_media_track(&timeline)
+	_ = track_add_clip(track, 0, 0, 4, 1)
+	clip := &track.clips[0]
+
+	testing.expect(t, !clip_transition_active(clip^), "a new clip has no transition")
+	testing.expect(t, !clip_transition_remove(clip), "removing a missing transition is rejected")
+	testing.expect(t, !clip_transition_add(clip, .Grade), "a grade is not a transition")
+	testing.expect(t, clip_transition_add(clip, .Crossfade), "a crossfade is added")
+	testing.expect(t, clip_transition_active(clip^), "the clip now has a transition")
+	testing.expect(t, !clip_transition_add(clip, .Crossfade), "a second transition is rejected")
+
+	transition := clip.transition
+	transition.params[effect.CROSSFADE_DURATION_PARAM] = 0
+	testing.expect(t, clip_transition_set(clip, transition), "the transition params are set")
+	testing.expect(
+		t,
+		clip.transition.params[effect.CROSSFADE_DURATION_PARAM] == effect.CROSSFADE_DURATION_MIN,
+		"the transition duration normalizes",
+	)
+	testing.expect(t, !clip_transition_set(clip, clip.transition), "setting the same transition is unchanged")
+	testing.expect(t, clip_transition_remove(clip), "the transition is removed")
+
+	testing.expect(t, !clip_camera_active(clip^), "a new clip has no camera")
+	testing.expect(t, !clip_camera_add(clip, .Crossfade), "a crossfade is not a camera")
+	testing.expect(t, clip_camera_add(clip, .Camera), "a camera is added")
+	camera := clip.camera
+	camera.params[effect.CAMERA_CENTRE_X_PARAM] = -1
+	testing.expect(t, clip_camera_set(clip, camera), "the camera params are set")
+	testing.expect(
+		t,
+		clip.camera.params[effect.CAMERA_CENTRE_X_PARAM] == effect.CAMERA_CENTRE_MIN,
+		"the camera centre normalizes",
+	)
+	testing.expect(t, clip_camera_remove(clip), "the camera is removed")
 }

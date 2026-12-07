@@ -4,6 +4,7 @@ import "core:math"
 import "core:slice"
 
 import "../cursor"
+import "../effect"
 import "../model"
 
 AUTO_START_MIN_MS :: 1.0
@@ -465,4 +466,30 @@ zoom_spring :: proc(elapsed: f64) -> f64 {
 
 clamp_point :: proc(x, y: f64) -> Zoom_Point {
 	return {x = clamp(x, 0, 1), y = clamp(y, 0, 1)}
+}
+
+// Folds a camera ref over a resolved zoom view: the zoom multiplies the
+// existing scale and the camera centre becomes the viewport centre, so the
+// sampled rect stays inside the source. An inactive camera is identity.
+camera_view :: proc(view: Zoom_View, camera: effect.Ref, progress: f32) -> Zoom_View {
+	if camera.id != .Camera {
+		return view
+	}
+	params := effect.camera_normalize(effect.camera_from_params(camera.params))
+	t := clamp(progress, 0, 1)
+	zoom := params.zoom_start + (params.zoom_end - params.zoom_start) * t
+	if zoom <= 1 {
+		return view
+	}
+	result := view
+	result.scale = max(view.scale * f64(zoom), 1)
+	result.centre = clamp_point(f64(params.centre_x), f64(params.centre_y))
+	width := 1 / result.scale
+	result.viewport = {
+		x      = result.centre.x * (1 - width),
+		y      = result.centre.y * (1 - width),
+		width  = width,
+		height = width,
+	}
+	return result
 }

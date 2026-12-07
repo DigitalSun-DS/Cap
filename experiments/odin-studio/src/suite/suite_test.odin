@@ -47,6 +47,7 @@ test_open_project_replaces_the_cut_project :: proc(t: ^testing.T) {
 	paths := resolve_paths("C:/studio", "", "C:/media/two-source.capodin.json")
 	testing.expect(t, strings.has_suffix(paths.open_project, "two-source.capodin.json"), "the open project is resolved")
 	testing.expect(t, paths.cut_project == paths.open_project, "the open project feeds cut_project")
+	testing.expect(t, paths.transition_project == paths.open_project, "the open project feeds transition_project")
 }
 
 @(test)

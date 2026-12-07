@@ -41,6 +41,7 @@ Test_Source :: enum u8 {
 	Tiny_Cut_Project,
 	Multi_Track_Project,
 	Tiny_File,
+	Transition_Project,
 }
 
 Test_Metric :: struct {
@@ -124,14 +125,16 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "decode", preferred = true, timeout = "{DecodeTimeoutSeconds}", gates = "frames>=7;?gradient_ratio_min>=0.6", bench_runner = .App},
 	{name = "decode-compare", preferred = true, timeout = "{DecodeCompareTimeoutSeconds}"},
 	{name = "composite-pool", preferred = true, timeout = "60", gates = "layers>=2;valid>=2;reads_after>=4;key_swaps>=2;distinct>=2;zoom_scale>=1.5;zoom_travel>=0.1;readers=0", bench_runner = .App},
-	{name = "render-core", preferred = true, timeout = "60", gates = "layers>=2;invalid_layers=0;passes>=6;draws>=4;fills>=1;crops>=1;effects>=1;pool_reuses>=1;render_core_layers_pct=0.35;render_core_zoom_pct=0.35;render_core_fill_pct=0.35;render_core_grade_pct=0.35"},
+	{name = "render-core", preferred = true, timeout = "60", gates = "layers>=2;invalid_layers=0;passes>=6;draws>=4;fills>=1;crops>=1;mixes>=1;effects>=1;pool_reuses>=1;render_core_layers_pct=0.35;render_core_zoom_pct=0.35;render_core_fill_pct=0.35;render_core_grade_pct=0.35;render_core_crossfade_pct=0.35"},
 	{name = "export-gpu", preferred = true, export_bpp = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;zoom_rmse=0.08;zoom_src_min=0.3;out_luma>=0.02;audio_db>=-40;audio_s>=1.9;cancel_clean>=1;live_cancel_clean>=1"},
 	{name = "export-parity", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0"},
+	{name = "export-parity-transition", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},
 	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
+	{name = "player-transition", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 2", gates = "transition_mixed>=1;composed_fallbacks=0;drop_pct=5;fps_ratio>=90"},
 	{name = "player-multi", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 1.5", gates = "layers>=2;layer_draws>=10;layer_draws_max>=1;composite_draws>=10;effect_draws>=1;composed_fallbacks=0;composite_reads_per_frame>=0.5;playhead_moves>=10;drop_pct=5;fps_ratio>=90"},
 	{name = "player-zoom", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 1.5", gates = "zoom_scale_max>=1.5;zoom_travel>=0.1;zoom_draws>=10;zoom_src_min=0.9;composed_fallbacks=0;playhead_moves>=10;drop_pct=5;fps_ratio>=90;resize_reopens=0"},
 	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
@@ -355,6 +358,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"audio-graph", "", .Pure, .Package, "src/audio_graph", "odin", "preview audio filter and mix graph strings", false, .None},
 	{"audio-ring", "", .Pure, .Package, "src/audio_ring", "odin", "ring wrap, zero-fill, starvation and discard", false, .None},
 	{"preview-policy", "", .Pure, .Package, "src/preview_policy", "odin", "preview sizing, rate and frame index", false, .None},
+	{"preview-transition", "", .Pure, .Package, "src/preview_transition", "odin", "transition capture identity, window and mixed/missing classification", false, .None},
 	{"scrub-cache", "", .Pure, .Package, "src/scrub", "odin", "scrub request, cache, prefetch and session reuse", false, .None},
 	{"scrub-bench", "", .Pure, .Package, "src/scrub_bench", "odin", "benchmark regions, percentiles and drag sizing", false, .None},
 	{"preview-audio", "", .Pure, .Package, "src/preview_audio_engine", "odin", "preview audio pump, slot activation and position", false, .None},
@@ -403,11 +407,13 @@ TEST_SPECS := [?]Test_Spec {
 	{"render-core", "--render-core-test", .Hardware, .App, "", "D3D11 GPU", "offscreen render core: layers, zoom crop and goldens", true, .None},
 	{"export-gpu", "--export-gpu-test", .Hardware, .App, "", "video file, D3D11 GPU, hardware H.264 encoder", "GPU export host: offscreen render, NV12 encode and staged MP4", true, .Tiny_File},
 	{"export-parity", "--export-parity-test", .Hardware, .App, "", "video file, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render at the same output time", true, .Tiny_File},
+	{"export-parity-transition", "", .Hardware, .App, "", "project with a crossfade and camera, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render across a crossfade and camera", true, .Transition_Project},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
 	{"scrub-perf", "", .Hardware, .App, "", "video file, DXVA", "scrub drag latency at acceptance length", true, .File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
 	{"player-perf", "", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing at acceptance length", true, .File_Or_Project},
 	{"player-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "preview playback across a source cut", true, .Tiny_Cut_Project},
+	{"player-transition", "", .Hardware, .App, "", "project with a crossfade, window, GPU, audio", "preview mixes the captured outgoing frame across a crossfade", true, .Transition_Project},
 	{"player-multi", "", .Hardware, .App, "", "project with two media tracks, window, GPU, audio", "preview composites two media tracks", true, .Multi_Track_Project},
 	{"player-zoom", "", .Hardware, .App, "", "project with a zoom region, window, GPU, audio", "preview resolves the cursor-follow zoom crop", true, .Multi_Track_Project},
 	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, .File_Or_Project},
@@ -771,6 +777,8 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "tiny_cut_project"
 	case .Multi_Track_Project:
 		return "multi_track_project"
+	case .Transition_Project:
+		return "transition_project"
 	case .Tiny_File:
 		return "tiny_file"
 	}

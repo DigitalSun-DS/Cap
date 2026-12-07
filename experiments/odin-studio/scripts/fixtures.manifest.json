@@ -68,6 +68,12 @@
                          "bytes":  7484,
                          "sha256":  "cbb235218765f599874bd5c96f872d3ac025f597ff8f4d4c559222dc6b1827e1",
                          "command":  "scripts/fixtures.ps1 New-MultiTrackProject"
+                     },
+                     {
+                         "name":  "transition-project.capodin.json",
+                         "bytes":  4443,
+                         "sha256":  "9e7631706ca7504ed7f60f82fd3a5e2d7f785e5c69448e120f2eb15e726e213f",
+                         "command":  "scripts/fixtures.ps1 New-TransitionProject"
                      }
                  ]
 }

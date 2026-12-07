@@ -195,3 +195,71 @@ test_draw_spec_round_trips_at_a_clip_boundary :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "the layer maps back to an output time")
 	expect_close(t, recovered, 2, "the boundary round-trips")
 }
+
+@(test)
+test_camera_view_is_identity_when_inactive :: proc(t: ^testing.T) {
+	view := zoom_identity()
+	testing.expect(t, camera_view(view, effect.none(), 0.5) == view, "no camera leaves the view")
+	testing.expect(
+		t,
+		camera_view(view, effect.Ref{}, 0.5) == view,
+		"a zero ref leaves the view",
+	)
+}
+
+@(test)
+test_camera_view_default_camera_preserves_zoom :: proc(t: ^testing.T) {
+	view := Zoom_View {
+		scale    = 2,
+		centre   = {x = 0.2, y = 0.3},
+		viewport = {x = 0.1, y = 0.15, width = 0.5, height = 0.5},
+	}
+	camera := effect.camera_ref(effect.DEFAULT_CAMERA)
+	testing.expect(
+		t,
+		camera_view(view, camera, 0.5) == view,
+		"a default camera leaves an existing zoom view unchanged",
+	)
+}
+
+@(test)
+test_camera_view_lerps_zoom_and_centres :: proc(t: ^testing.T) {
+	view := zoom_identity()
+	camera := effect.camera_ref({zoom_start = 1, zoom_end = 3, centre_x = 0.25, centre_y = 0.75})
+
+	half := camera_view(view, camera, 0.5)
+	expect_close(t, half.scale, 2, "the camera lerps its zoom")
+	expect_close(t, half.centre.x, 0.25, "the camera centre anchors x")
+	expect_close(t, half.centre.y, 0.75, "the camera centre anchors y")
+	expect_close(t, half.viewport.width, 0.5, "the viewport narrows with the scale")
+	expect_close(t, half.viewport.x, 0.125, "x keeps the camera centre at the viewport centre")
+	expect_close(t, half.viewport.y, 0.375, "y keeps the camera centre at the viewport centre")
+
+	start := camera_view(view, camera, 0)
+	expect_close(t, start.scale, 1, "progress clamps at the start zoom")
+	end := camera_view(view, camera, 5)
+	expect_close(t, end.scale, 3, "progress clamps at the end zoom")
+}
+
+@(test)
+test_draw_spec_folds_camera_into_the_crop :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	timeline.tracks[track].clips[0].camera = effect.camera_ref(
+		{zoom_start = 2, zoom_end = 2, centre_x = 0.25, centre_y = 0.25},
+	)
+	cache: Zoom_Cache
+	defer zoom_cache_destroy(&cache)
+
+	spec := draw_spec(&timeline, 1, track, &cache, 100, 100, 0, 0)
+	testing.expect(t, spec.valid, "the camera clip has a valid spec")
+	testing.expect(t, spec.crop_active, "a camera zoom crops")
+	expect_close(t, spec.zoom.scale, 2, "the camera multiplies the zoom scale")
+	expect_close(t, f64(spec.crop[0]), 0.125, "the crop follows the camera x")
+	expect_close(t, f64(spec.crop[1]), 0.125, "the crop follows the camera y")
+	expect_close(t, f64(spec.crop[2]), 0.5, "the crop spans the camera width")
+	expect_close(t, f64(spec.crop[3]), 0.5, "the crop spans the camera height")
+}
+

@@ -34,6 +34,14 @@ draw_spec :: proc(
 		program, has_layer = layer_for_track(frame, program_track)
 	}
 	view := zoom_view_for(timeline, frame, program, has_layer, output, cache)
+	anchor := program
+	has_anchor := has_layer
+	if !has_anchor {
+		anchor, has_anchor = top_layer(frame)
+	}
+	if has_anchor {
+		view = camera_view(view, anchor.camera, layer_clip_progress(timeline, anchor, output))
+	}
 	crop, active := normalized_crop(view)
 	return {
 		valid            = ok,

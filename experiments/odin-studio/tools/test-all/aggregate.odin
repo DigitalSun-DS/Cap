@@ -33,6 +33,7 @@ import "../../src/player_state"
 import "../../src/ppm"
 import "../../src/preview_audio_engine"
 import "../../src/preview_policy"
+import "../../src/preview_transition"
 import "../../src/project_io"
 import "../../src/recorder/audio_align"
 import "../../src/recorder/loop"
@@ -84,6 +85,7 @@ SUITE_PATHS := [?]string {
 	ppm.SUITE_PATH,
 	preview_audio_engine.SUITE_PATH,
 	preview_policy.SUITE_PATH,
+	preview_transition.SUITE_PATH,
 	project_io.SUITE_PATH,
 	audio_align.SUITE_PATH,
 	loop.SUITE_PATH,

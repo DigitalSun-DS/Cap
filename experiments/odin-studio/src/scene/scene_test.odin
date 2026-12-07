@@ -668,3 +668,104 @@ test_layer_output_time_inverts_the_clip_mapping :: proc(t: ^testing.T) {
 	_, missing := layer_output_time(&timeline, Layer{track = 9, clip = 0}, 0)
 	testing.expect(t, !missing, "a layer without a track does not map")
 }
+
+@(test)
+test_transition_needs_an_adjacent_previous_clip :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	timeline.tracks[track].clips[0].transition = effect.crossfade_ref({duration = 1})
+
+	frame, ok := frame_at(&timeline, 0.5)
+	testing.expect(t, ok, "the first clip has a frame")
+	layer := frame.layers[0]
+	testing.expect(t, !layer.transition.active, "a first clip has no outgoing side")
+	testing.expect(t, layer.transition.ref.id == .None, "an inactive transition carries no ref")
+	testing.expect(t, layer.transition.from_source == 0, "an inactive transition has a zero from source")
+}
+
+@(test)
+test_transition_window_and_outgoing_mapping :: proc(t: ^testing.T) {
+	timeline := make_timeline(2)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	_ = add_clip(&timeline, track, 1, 2, 6, 1)
+	grade := effect.grade_ref({exposure = 0.5})
+	timeline.tracks[track].clips[0].effect = grade
+	timeline.tracks[track].clips[1].transition = effect.crossfade_ref({duration = 2})
+
+	at_start, ok := frame_at(&timeline, 4)
+	testing.expect(t, ok, "the boundary has a frame")
+	layer := at_start.layers[0]
+	testing.expect(t, layer.clip == 1, "the incoming clip owns the boundary")
+	testing.expect(t, layer.transition.active, "an adjacent crossfade is active at its start")
+	expect_close(t, f64(layer.transition.progress), 0, "progress starts at zero")
+	testing.expect(t, layer.transition.from_source == 0, "the outgoing source is the previous clip")
+	expect_close(
+		t,
+		layer.transition.from_source_time,
+		4 - END_EPSILON,
+		"the outgoing time freezes at the previous last frame",
+	)
+	testing.expect(t, layer.transition.from_effect.id == .Grade, "the outgoing grade is carried")
+	expect_close(t, layer.source_time, 2, "the incoming source time is unchanged")
+
+	mid, _ := frame_at(&timeline, 5)
+	expect_close(t, f64(mid.layers[0].transition.progress), 0.5, "progress is linear")
+
+	at_end, _ := frame_at(&timeline, 6)
+	testing.expect(
+		t,
+		!at_end.layers[0].transition.active,
+		"the window is half-open at duration end",
+	)
+}
+
+@(test)
+test_transition_duration_guard :: proc(t: ^testing.T) {
+	timeline := make_timeline(2)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 0, 4, 1)
+	_ = add_clip(&timeline, track, 1, 2, 6, 1)
+
+	for duration in ([]f32{0, -1}) {
+		timeline.tracks[track].clips[1].transition = effect.Ref {
+			id      = .Crossfade,
+			version = effect.CROSSFADE_VERSION,
+			params  = {duration, 0, 0, 0},
+		}
+		frame, _ := frame_at(&timeline, 4.5)
+		testing.expectf(
+			t,
+			!frame.layers[0].transition.active,
+			"a duration of %v is inactive",
+			duration,
+		)
+		testing.expectf(
+			t,
+			frame.layers[0].transition.progress == 0,
+			"a guarded duration never divides",
+		)
+	}
+}
+
+@(test)
+test_transition_source_time_stays_inside_the_previous_clip :: proc(t: ^testing.T) {
+	timeline := make_timeline(2)
+	defer model.timeline_clear(&timeline)
+	track := model.timeline_add_track(&timeline, .Media)
+	_ = add_clip(&timeline, track, 0, 1, 3, 1)
+	_ = add_clip(&timeline, track, 1, 5, 9, 1)
+	timeline.tracks[track].clips[1].transition = effect.crossfade_ref({duration = 1})
+	previous := timeline.tracks[track].clips[0]
+
+	frame, _ := frame_at(&timeline, 2.5)
+	got := frame.layers[0].transition.from_source_time
+	testing.expect(t, got >= previous.source_in, "the outgoing time never precedes source_in")
+	testing.expect(t, got <= previous.source_out, "the outgoing time never passes source_out")
+	expect_close(t, got, previous.source_out - END_EPSILON, "the outgoing frame is the last one")
+}
+

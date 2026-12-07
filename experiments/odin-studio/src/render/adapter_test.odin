@@ -70,6 +70,18 @@ test_pool_budget_admits_and_rejects :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_pool_budget_covers_two_transition_targets :: proc(t: ^testing.T) {
+	one := pool_bytes(1920, 1080)
+	testing.expect(t, pool_keep(Pool_State{}, one), "the first 1080p target is pooled")
+	testing.expect(t, pool_keep(Pool_State{free_bytes = one}, one), "the second 1080p target is pooled")
+	testing.expect(t, pool_keep(Pool_State{free_bytes = POOL_BUDGET_BYTES - 2 * one}, 2 * one), "two transition targets fit together")
+	near := Pool_State {
+		free_bytes = POOL_BUDGET_BYTES - one,
+	}
+	testing.expect(t, !pool_keep(near, 2 * one), "two targets past the byte budget are rejected")
+}
+
+@(test)
 test_pool_bytes_uses_rgba8 :: proc(t: ^testing.T) {
 	testing.expect(t, pool_bytes(320, 180) == 320 * 180 * 4, "a target is four bytes per pixel")
 	testing.expect(t, pool_bytes(0, 180) == 0, "an empty target has no bytes")

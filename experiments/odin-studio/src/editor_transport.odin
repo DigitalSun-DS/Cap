@@ -504,6 +504,7 @@ editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 		editor_update_labels()
 		editor_invalidate_timeline()
 	case .Use_Prepared:
+		player_begin_transition(next.start)
 		outcome := editor_state.activate_prepared(
 			editor_handoff(),
 			editor_track(),

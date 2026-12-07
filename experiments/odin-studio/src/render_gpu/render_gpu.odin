@@ -19,6 +19,12 @@ Source :: struct {
 	height:  int,
 	valid:   bool,
 	owned:   bool,
+	opaque:  bool,
+}
+
+Layer_Sources :: struct {
+	primary: Source,
+	from:    Source,
 }
 
 Target :: struct {
@@ -33,6 +39,7 @@ Stats :: struct {
 	draws:           int,
 	fills:           int,
 	crops:           int,
+	mixes:           int,
 	effects:         int,
 	pool_acquires:   int,
 	pool_reuses:     int,
@@ -49,6 +56,12 @@ Blend_State :: enum {
 Effect_Shader :: struct {
 	id: effect.Id,
 	ps: ^d3d11.IPixelShader,
+}
+
+Shader_Status :: enum {
+	Ready,
+	No_Source,
+	Missing,
 }
 
 Pool_Slot :: struct {
@@ -79,6 +92,7 @@ Device :: struct {
 
 	vs:            ^d3d11.IVertexShader,
 	ps:            ^d3d11.IPixelShader,
+	mix_ps:        ^d3d11.IPixelShader,
 	cb:            ^d3d11.IBuffer,
 	sampler:       ^d3d11.ISamplerState,
 	raster:        ^d3d11.IRasterizerState,
@@ -97,6 +111,7 @@ Frame_Constants :: struct {
 	dst:    [4]f32,
 	src:    [4]f32,
 	params: [4]f32,
+	flags:  [4]f32,
 }
 
 VERTEX_SHADER :: `cbuffer Frame : register(b0)
@@ -104,6 +119,7 @@ VERTEX_SHADER :: `cbuffer Frame : register(b0)
 	float4 dst;
 	float4 src;
 	float4 params;
+	float4 flags;
 };
 
 struct VSOut
@@ -131,6 +147,7 @@ cbuffer Frame : register(b0)
 	float4 dst;
 	float4 src;
 	float4 params;
+	float4 flags;
 };
 
 struct VSOut
@@ -142,7 +159,9 @@ struct VSOut
 float4 PSMain(VSOut input) : SV_TARGET
 {
 	float4 color = tex0.Sample(samp0, input.uv);
-	return float4(color.rgb, color.a * params.x);
+	float alpha = params.x;
+	if (flags.x < 0.5) alpha *= color.a;
+	return float4(color.rgb, alpha);
 }
 `
 
@@ -154,6 +173,7 @@ cbuffer Frame : register(b0)
 	float4 dst;
 	float4 src;
 	float4 params;
+	float4 flags;
 };
 
 struct VSOut
@@ -169,7 +189,36 @@ float4 GradeMain(VSOut input) : SV_TARGET
 	rgb = (rgb - 0.5) * params.z + 0.5;
 	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
 	rgb = lerp(luma.xxx, rgb, params.w);
-	return float4(saturate(rgb), color.a * params.x);
+	float alpha = params.x;
+	if (flags.x < 0.5) alpha *= color.a;
+	return float4(saturate(rgb), alpha);
+}
+`
+
+MIX_PIXEL_SHADER :: `Texture2D tex0 : register(t0);
+Texture2D tex1 : register(t1);
+SamplerState samp0 : register(s0);
+SamplerState samp1 : register(s1);
+
+cbuffer Frame : register(b0)
+{
+	float4 dst;
+	float4 src;
+	float4 params;
+	float4 flags;
+};
+
+struct VSOut
+{
+	float4 pos : SV_POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+float4 MixMain(VSOut input) : SV_TARGET
+{
+	float4 a = tex0.Sample(samp0, input.uv);
+	float4 b = tex1.Sample(samp1, input.uv);
+	return lerp(a, b, params.x);
 }
 `
 
@@ -421,6 +470,7 @@ create_source :: proc(device: ^Device, width, height: int, rgba: []u8) -> (Sourc
 		height  = height,
 		valid   = true,
 		owned   = true,
+		opaque  = false,
 	}, true
 }
 
@@ -437,13 +487,103 @@ adopt_texture :: proc(device: ^Device, texture: rawptr, width, height: int) -> (
 	if _, ok := source_view(device, texture); !ok {
 		return {}, false
 	}
+	// The decoder's alpha is undefined (B8G8R8X8 content), so a draw takes its
+	// opacity from the pass instead of the sampled alpha.
 	return Source {
 		texture = texture,
 		width   = width,
 		height  = height,
 		valid   = true,
 		owned   = false,
+		opaque  = true,
 	}, true
+}
+
+// A retained copy of one presented frame, outside the per-frame pool so a
+// transition can read the outgoing frame while the pool is recycled.
+Capture :: struct {
+	texture: ^d3d11.ITexture2D,
+	width:   int,
+	height:  int,
+	valid:   bool,
+}
+
+// Copies `source` once into a texture this device owns. The source is borrowed
+// and the copy is serialized with the decoder on the shared immediate context.
+capture_create :: proc(device: ^Device, source: rawptr, width, height: int) -> (Capture, bool) {
+	if !device_retain(device) {
+		return {}, false
+	}
+	defer device_release_ref(device)
+	if source == nil || width <= 0 || height <= 0 || device.device == nil {
+		return {}, false
+	}
+	texture := cast(^d3d11.ITexture2D)source
+	desc: d3d11.TEXTURE2D_DESC
+	texture->GetDesc(&desc)
+	if int(desc.Width) != width || int(desc.Height) != height {
+		return {}, false
+	}
+	copied := desc
+	copied.MipLevels = 1
+	copied.ArraySize = 1
+	copied.Usage = .DEFAULT
+	copied.BindFlags = {.SHADER_RESOURCE}
+	copied.CPUAccessFlags = {}
+	copied.MiscFlags = {}
+	sync.lock(&device.mutex)
+	defer sync.unlock(&device.mutex)
+	captured: ^d3d11.ITexture2D
+	if !succeeded(device.device->CreateTexture2D(&copied, nil, &captured)) {
+		return {}, false
+	}
+	mf.context_lock()
+	device.ctx->CopyResource(cast(^d3d11.IResource)captured, cast(^d3d11.IResource)texture)
+	mf.context_unlock()
+	return Capture{texture = captured, width = width, height = height, valid = true}, true
+}
+
+// Returns a drawable view of the capture. The view is cached like any other
+// source, so repeated transition frames do no GPU work.
+capture_source :: proc(device: ^Device, capture: Capture) -> Source {
+	if !capture.valid {
+		return {}
+	}
+	if !device_retain(device) {
+		return {}
+	}
+	defer device_release_ref(device)
+	sync.lock(&device.mutex)
+	defer sync.unlock(&device.mutex)
+	if _, ok := source_view(device, rawptr(capture.texture)); !ok {
+		return {}
+	}
+	return {
+		texture = rawptr(capture.texture),
+		width = capture.width,
+		height = capture.height,
+		valid = true,
+		owned = false,
+		opaque = true,
+	}
+}
+
+capture_destroy :: proc(device: ^Device, capture: ^Capture) {
+	if capture == nil {
+		return
+	}
+	if capture.texture != nil {
+		if device != nil && device_retain(device) {
+			sync.lock(&device.mutex)
+			invalidate_source_locked(device, rawptr(capture.texture))
+			_ = capture.texture->Release()
+			sync.unlock(&device.mutex)
+			device_release_ref(device)
+		} else {
+			_ = capture.texture->Release()
+		}
+	}
+	capture^ = {}
 }
 
 forget_texture :: proc(device: ^Device, texture: rawptr) {
@@ -490,7 +630,7 @@ invalidate_source_locked :: proc(device: ^Device, texture: rawptr) {
 	}
 }
 
-render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) -> (target: Target, ok: bool) {
+render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Layer_Sources) -> (target: Target, ok: bool) {
 	if !device_retain(device) {
 		return {}, false
 	}
@@ -563,7 +703,10 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 				failed = true
 				break
 			}
-			source := sources[pass.layer]
+			source := sources[pass.layer].primary
+			if pass.from_source {
+				source = sources[pass.layer].from
+			}
 			if source.texture == nil || !source.valid || source.width <= 0 || source.height <= 0 {
 				failed = true
 				break
@@ -582,7 +725,7 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 			ctx->PSSetShaderResources(0, 1, &srv)
 			set_blend(device, ctx, pass.blend)
 			set_pixel_shader(device, ctx, ps)
-			update_constants(device, ctx, pass)
+			update_constants(device, ctx, pass, source.opaque)
 			ctx->Draw(4, 0)
 			device.stats.draws += 1
 			if pass.effect.id != .None {
@@ -601,10 +744,39 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Source) ->
 			update_constants(device, ctx, pass)
 			ctx->Draw(4, 0)
 			device.stats.crops += 1
+		case .Mix:
+			if pass.input < 0 || pass.input >= acquired_count ||
+			   pass.input2 < 0 || pass.input2 >= acquired_count {
+				failed = true
+				break
+			}
+			srvs := [2]^d3d11.IShaderResourceView {
+				device.pool[acquired[pass.input].slot].srv,
+				device.pool[acquired[pass.input2].slot].srv,
+			}
+			samplers := [2]^d3d11.ISamplerState{device.sampler, device.sampler}
+			ctx->OMSetRenderTargets(1, &rtv, nil)
+			ctx->PSSetShaderResources(0, 2, &srvs[0])
+			ctx->PSSetSamplers(0, 2, &samplers[0])
+			set_blend(device, ctx, .Alpha)
+			set_pixel_shader(device, ctx, device.mix_ps)
+			update_constants(device, ctx, pass)
+			ctx->Draw(4, 0)
+			device.stats.mixes += 1
+			empty_srv: ^d3d11.IShaderResourceView
+			empty_sampler: ^d3d11.ISamplerState
+			ctx->PSSetShaderResources(1, 1, &empty_srv)
+			ctx->PSSetSamplers(1, 1, &empty_sampler)
 		}
 	}
 
 	if failed {
+		// The deferred context has recorded commands that must not execute with
+		// the next frame's list; finish and discard them before releasing targets.
+		discarded: ^d3d11.ICommandList
+		if succeeded(ctx->FinishCommandList(false, &discarded)) {
+			_ = discarded->Release()
+		}
 		for index in 0 ..< acquired_count {
 			device_release_locked(device, acquired[index])
 		}
@@ -827,6 +999,10 @@ effect_shader :: proc(device: ^Device, id: effect.Id) -> ^d3d11.IPixelShader {
 	if id == .None {
 		return device.ps
 	}
+	_, _, status := effect_shader_source(id)
+	if status != .Ready {
+		return nil
+	}
 	for shader in device.effect_shaders {
 		if shader.id == id {
 			return shader.ps
@@ -835,13 +1011,16 @@ effect_shader :: proc(device: ^Device, id: effect.Id) -> ^d3d11.IPixelShader {
 	return nil
 }
 
-effect_shader_source :: proc(id: effect.Id) -> (source: string, entry: cstring, ok: bool) {
+effect_shader_source :: proc(id: effect.Id) -> (source: string, entry: cstring, status: Shader_Status) {
 	switch id {
 	case .Grade:
-		return GRADE_PIXEL_SHADER, "GradeMain", true
+		return GRADE_PIXEL_SHADER, "GradeMain", .Ready
+	case .Crossfade, .Camera:
+		return "", nil, .No_Source
 	case .None:
+		return "", nil, .No_Source
 	}
-	return "", nil, false
+	return "", nil, .Missing
 }
 
 effect_constants :: proc(ref: effect.Ref) -> [4]f32 {
@@ -849,13 +1028,23 @@ effect_constants :: proc(ref: effect.Ref) -> [4]f32 {
 	case .Grade:
 		grade := effect.grade_from_params(ref.params)
 		return {grade.exposure, grade.contrast, grade.saturation, 0}
+	case .Crossfade, .Camera:
+		return {}
 	case .None:
 	}
 	return {}
 }
 
-update_constants :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, pass: render.Pass) {
+update_constants :: proc(
+	device: ^Device,
+	ctx: ^d3d11.IDeviceContext,
+	pass: render.Pass,
+	force_opaque := false,
+) {
 	params := [4]f32{pass.opacity, 0, 0, 0}
+	if pass.kind == .Mix {
+		params.x = pass.mix
+	}
 	effect_params := effect_constants(pass.effect)
 	params.y = effect_params.x
 	params.z = effect_params.y
@@ -864,6 +1053,7 @@ update_constants :: proc(device: ^Device, ctx: ^d3d11.IDeviceContext, pass: rend
 		dst    = {pass.dst.x, pass.dst.y, pass.dst.w, pass.dst.h},
 		src    = {pass.src.x, pass.src.y, pass.src.w, pass.src.h},
 		params = params,
+		flags  = {force_opaque ? 1 : 0, 0, 0, 0},
 	}
 	ctx->UpdateSubresource(
 		cast(^d3d11.IResource)device.cb,
@@ -908,9 +1098,29 @@ init_pipeline :: proc(device: ^Device) -> (err: string) {
 	}
 	device.stats.shader_compiles += 1
 
+	mix_blob, mix_err := compile_blob(MIX_PIXEL_SHADER, "MixMain", "ps_5_0")
+	if mix_err != "" {
+		return mix_err
+	}
+	defer _ = mix_blob->Release()
+	mix_hr := device.device->CreatePixelShader(
+		mix_blob->GetBufferPointer(),
+		uint(mix_blob->GetBufferSize()),
+		nil,
+		&device.mix_ps,
+	)
+	if !succeeded(mix_hr) {
+		return fmt.aprintf("CreatePixelShader(mix): 0x%08x", u32(mix_hr))
+	}
+	device.stats.shader_compiles += 1
+
 	for cap in effect.CAPABILITIES {
-		source, entry, has_shader := effect_shader_source(cap.id)
-		if !has_shader {
+		source, entry, status := effect_shader_source(cap.id)
+		switch status {
+		case .Ready:
+		case .No_Source:
+			continue
+		case .Missing:
 			return fmt.aprintf("no shader for effect %q", effect.name(cap.id))
 		}
 		blob, shader_err := compile_blob(source, entry, "ps_5_0")
@@ -1066,6 +1276,9 @@ destroy_objects :: proc(device: ^Device) {
 		}
 	}
 	delete(device.effect_shaders)
+	if device.mix_ps != nil {
+		_ = device.mix_ps->Release()
+	}
 	if device.ps != nil {
 		_ = device.ps->Release()
 	}

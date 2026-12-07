@@ -144,7 +144,7 @@ render_output_frame :: proc(
 	resolved: []model.Timeline_Source,
 	device: ^render_gpu.Device,
 	readers: []Reader_Slot,
-	layer_slots: ^[scene.MAX_LAYERS]Layer_Slot,
+	layer_slots: ^[scene.MAX_LAYERS]Layer_Slots,
 	zoom_cache: ^scene.Zoom_Cache,
 	moment: f64,
 	width, height: int,
@@ -161,7 +161,7 @@ render_output_frame :: proc(
 	)
 	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
 	render_sources: [scene.MAX_LAYERS]render.Source
-	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
+	gpu_sources: [scene.MAX_LAYERS]render_gpu.Layer_Sources
 	for layer_index in render.opaque_index(spec.frame) ..< count {
 		layer := spec.frame.layers[layer_index]
 		source := timeline.sources[layer.source]
@@ -169,28 +169,73 @@ render_output_frame :: proc(
 		if !has_reader {
 			return {}, false, layer_reader_err
 		}
-		slot := &layer_slots[layer_index]
-		texture_ok, texture_err := ensure_layer_texture(device, slot, layer.source, source.path, info)
+		slots := &layer_slots[layer_index]
+		texture_ok, texture_err := ensure_layer_texture(
+			device,
+			&slots.primary,
+			layer.source,
+			source.path,
+			info,
+		)
 		if !texture_ok {
 			return {}, false, texture_err
 		}
 		_, _, read_ok := mf.read_frame_into(
 			&readers[layer.source].reader,
 			layer.source_time,
-			slot.texture,
-			slot.width,
-			slot.height,
+			slots.primary.texture,
+			slots.primary.width,
+			slots.primary.height,
 		)
 		if !read_ok {
 			return {}, false, fmt.aprintf("could not decode %s at %.3f", source.path, layer.source_time)
 		}
 		render_sources[layer_index] = {
-			width  = int(slot.width),
-			height = int(slot.height),
+			width  = int(slots.primary.width),
+			height = int(slots.primary.height),
 			valid  = true,
 			opaque = true,
 		}
-		gpu_sources[layer_index] = slot.view
+		gpu_sources[layer_index].primary = slots.primary.view
+		if layer.transition.active {
+			from_index := layer.transition.from_source
+			if from_index < 0 || from_index >= len(timeline.sources) {
+				return {}, false, fmt.aprintf(
+					"a transition at %.3fs references a missing source",
+					moment,
+				)
+			}
+			from_source := timeline.sources[from_index]
+			from_info, from_reader_ok, from_reader_err := ensure_reader(readers, resolved, from_index)
+			if !from_reader_ok {
+				return {}, false, from_reader_err
+			}
+			from_texture_ok, from_texture_err := ensure_layer_texture(
+				device,
+				&slots.from,
+				from_index,
+				from_source.path,
+				from_info,
+			)
+			if !from_texture_ok {
+				return {}, false, from_texture_err
+			}
+			_, _, from_read_ok := mf.read_frame_into(
+				&readers[from_index].reader,
+				layer.transition.from_source_time,
+				slots.from.texture,
+				slots.from.width,
+				slots.from.height,
+			)
+			if !from_read_ok {
+				return {}, false, fmt.aprintf(
+					"could not decode %s at %.3f",
+					from_source.path,
+					layer.transition.from_source_time,
+				)
+			}
+			gpu_sources[layer_index].from = slots.from.view
+		}
 	}
 	graph, built := render.build(
 		{

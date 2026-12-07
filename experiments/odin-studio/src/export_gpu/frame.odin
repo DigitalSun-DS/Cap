@@ -68,7 +68,7 @@ render_frame :: proc(
 	}
 	moment := export.snap_frame_time(seconds, prepared.duration, output_info.fps_n, output_info.fps_d)
 
-	layer_slots: [scene.MAX_LAYERS]Layer_Slot
+	layer_slots: [scene.MAX_LAYERS]Layer_Slots
 	defer destroy_layers(device, &layer_slots)
 	zoom_cache: scene.Zoom_Cache
 	defer scene.zoom_cache_destroy(&zoom_cache)

@@ -59,6 +59,14 @@ Layer_Slot :: struct {
 	view:    render_gpu.Source,
 }
 
+// The primary (incoming) and outgoing halves of a layer. They are separate
+// slots so a crossfade can decode both without one source key evicting the
+// other, even when both sides reference the same media.
+Layer_Slots :: struct {
+	primary: Layer_Slot,
+	from:    Layer_Slot,
+}
+
 run :: proc(
 	timeline: ^model.Timeline,
 	output: string,
@@ -213,7 +221,7 @@ run :: proc(
 		export.audio_pcm_close(&audio)
 	}
 
-	layer_slots: [scene.MAX_LAYERS]Layer_Slot
+	layer_slots: [scene.MAX_LAYERS]Layer_Slots
 	defer destroy_layers(device, &layer_slots)
 
 	zoom_cache: scene.Zoom_Cache
@@ -464,9 +472,10 @@ destroy_layer :: proc(device: ^render_gpu.Device, slot: ^Layer_Slot) {
 	slot^ = {}
 }
 
-destroy_layers :: proc(device: ^render_gpu.Device, slots: ^[scene.MAX_LAYERS]Layer_Slot) {
+destroy_layers :: proc(device: ^render_gpu.Device, slots: ^[scene.MAX_LAYERS]Layer_Slots) {
 	for index in 0 ..< scene.MAX_LAYERS {
-		destroy_layer(device, &slots[index])
+		destroy_layer(device, &slots[index].primary)
+		destroy_layer(device, &slots[index].from)
 	}
 }
 

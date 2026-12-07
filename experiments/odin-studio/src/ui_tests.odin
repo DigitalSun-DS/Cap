@@ -39,6 +39,7 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"export-ui", ui_export_test},
 	{"player", ui_player_test},
 	{"player-cut", ui_player_test},
+	{"player-transition", ui_player_test},
 	{"player-multi", ui_player_test},
 	{"player-zoom", ui_player_test},
 	{"player-seek", ui_player_seek_test},

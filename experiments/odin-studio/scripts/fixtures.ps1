@@ -64,6 +64,7 @@ $tinyBarsFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
 $tinyProjectFixture = "cut-tiny-project.capodin.json"
 $multiTrackProjectFixture = "multi-track-project.capodin.json"
+$transitionProjectFixture = "transition-project.capodin.json"
 
 $syncSpec = $videoFixtures | Where-Object { $_["name"] -eq "sync-a-1080p60.mp4" } | Select-Object -First 1
 if ($null -eq $syncSpec) {
@@ -455,6 +456,62 @@ function New-MultiTrackProject {
     return ($project | ConvertTo-Json -Depth 8)
 }
 
+function New-TransitionProject {
+    $sources = @()
+    foreach ($name in @("tiny-320x180-30.mp4", $tinyBarsFixture)) {
+        $sources += [ordered]@{
+            path = $name
+            duration = 2
+            width = 320
+            height = 180
+            fps = 30
+            hasAudio = $true
+        }
+    }
+    $tracks = @(
+        [ordered]@{
+            kind = "media"
+            name = "Video 1"
+            clips = @(
+                [ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 0.5; name = "base-a" },
+                [ordered]@{
+                    recordingSegment = 1
+                    timescale = 1
+                    start = 0.5
+                    end = 2
+                    name = "base-b"
+                    transition = [ordered]@{ id = "crossfade"; version = 1; params = @(1.2) }
+                    camera = [ordered]@{ id = "camera"; version = 1; params = @(1, 2, 0.5, 0.5) }
+                }
+            )
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 2"
+            clips = @(
+                [ordered]@{ recordingSegment = 1; timescale = 1; start = 0; end = 0.5; name = "overlay-a" },
+                [ordered]@{
+                    recordingSegment = 0
+                    timescale = 1
+                    start = 0.5
+                    end = 2
+                    name = "overlay-b"
+                    transition = [ordered]@{ id = "crossfade"; version = 1; params = @(1.2) }
+                }
+            )
+            gain = 1
+        }
+    )
+    $project = [ordered]@{
+        version = 5
+        name = "transition-project"
+        sources = $sources
+        tracks = $tracks
+    }
+    return ($project | ConvertTo-Json -Depth 8)
+}
+
 $fixtureDir = Resolve-UserPath $Dir $studio
 $ffmpeg = Resolve-Tool "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
 $ffprobe = Resolve-Tool "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
@@ -530,6 +587,13 @@ if ($Verify) {
         Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 4 -ExpectedTracks 4 -ExpectedClips 4
     }
 
+    $transitionPath = Join-Path $fixtureDir $transitionProjectFixture
+    if (-not (Test-Path -LiteralPath $transitionPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $transitionPath")
+    } else {
+        Add-ProjectProblems $transitionProjectFixture $transitionPath $problems -Version 5 -ExpectedTracks 2 -ExpectedClips 4
+    }
+
     Add-ManifestProblems (Join-Path $PSScriptRoot "fixtures.manifest.json") $fixtureDir $problems
 
     if ($problems.Count -gt 0) {
@@ -595,6 +659,15 @@ if ((Test-Path -LiteralPath $multiTrackPath -PathType Leaf) -and -not $Force) {
     $multiTrackJson = New-MultiTrackProject
     Write-TextFile $multiTrackPath ($multiTrackJson + [Environment]::NewLine)
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
+}
+
+$transitionPath = Join-Path $fixtureDir $transitionProjectFixture
+if ((Test-Path -LiteralPath $transitionPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $transitionProjectFixture exists, skipped (use -Force to regenerate) $transitionPath"
+} else {
+    $transitionJson = New-TransitionProject
+    Write-TextFile $transitionPath ($transitionJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $transitionProjectFixture, (Get-Item -LiteralPath $transitionPath).Length, $transitionPath))
 }
 
 $manifestFixtures = New-Object System.Collections.ArrayList
@@ -666,6 +739,13 @@ Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $tinyPr
         command = "scripts/fixtures.ps1 New-MultiTrackProject"
     })
 Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $multiTrackProjectFixture, (Get-Item -LiteralPath $multiTrackPath).Length, $multiTrackPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $transitionProjectFixture
+        bytes = (Get-Item -LiteralPath $transitionPath).Length
+        sha256 = (Get-FileHash -LiteralPath $transitionPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-TransitionProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $transitionProjectFixture, (Get-Item -LiteralPath $transitionPath).Length, $transitionPath))
 $generator = $PSCommandPath
 if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {
     $generator = $generator.Substring($studio.Length).TrimStart([char[]]@('\', '/')) -replace '\\', '/'

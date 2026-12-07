@@ -161,6 +161,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"export-gpu", export_gpu_runner},
 	{"export-zoom", export_zoom_runner},
 	{"export-parity", export_parity_runner},
+	{"export-parity-transition", export_parity_runner},
 	{"scrub", scrub_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},

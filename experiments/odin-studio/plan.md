@@ -150,8 +150,7 @@ Consequences:
   as a media file); the right-hand attributes dock owns zoom and clip-effect
   parameters instead of the zoom toolbar buttons; a zoom glide releases inside
   its region and is identity at the endpoint.
-- **Next: item 4.5 Slice F2 (F1 landed the effect library and one shader
-  effect; transitions and camera remain).**
+- **Next: item 4.6 (one frame contract for preview, exact scrub and export).**
 - Done so far: items 0-3, 1.5, 1.75 and 1.6, the export render plan (item 4),
   and the UI polish passes. Preview and export now share one GPU render core:
   preview presents one composed BUI quad and export runs a separate
@@ -342,7 +341,7 @@ input when tracks share a source; give the fixture a leading silent clip and a
 second clip at a non-zero start so `audio_db` can catch misplaced clips; the mix
 has no limiter, matching preview.
 
-### 4.5 GPU render core and one video pipeline (in progress)
+### 4.5 GPU render core and one video pipeline (done)
 
 Decision (2026-12-03): **GPU is a requirement.** Preview, scrub, the UI raster,
 export and capture run on hardware; there is no CPU/software fallback. A missing
@@ -470,7 +469,7 @@ Transitional removed in E1: the FFmpeg video filter graph and
 audio mix (`audio_graph`), and export orchestration (staging, cancel, progress,
 rename) survive.
 
-Next session starts at **Slice F2 (transitions and camera)**.
+All slices (A-F) are done; item 4.6 is next.
 
 Slices:
 
@@ -548,10 +547,28 @@ Slices:
   compiles one pixel shader per capability and packs params into the constant
   buffer. Preview and export run the same pass; `render-core` gates the grade
   golden.
-- **F2 — transitions and camera (next).** A transition is two inputs mixed by
-  output time; a camera is a transform on the composed target. Both add passes
-  to the same plan and reuse the effect library's ids/versions, with UI and
-  project editing for the effect parameters.
+- **F2 (done): transitions and camera.** A transition is two inputs mixed by
+  output time; a camera is a transform on the composed target. Both reuse the
+  effect library's ids/versions, with UI and project editing for the
+  parameters. `Crossfade` is owned by the incoming clip (duration param); the
+  outgoing frame is projected at the previous clip's clamped out point. `Camera`
+  is a per-clip zoom start/end plus centre, folded into the existing crop
+  transform so there is one resample. Project version 5 writes optional
+  `transition`/`camera` objects per clip (v4 files load inactive). `render` adds
+  a two-input `Mix` pass with explicit `from_source` pairing, four targets and a
+  computed pass budget. `render_gpu` executes it with a second SRV and a mix
+  shader; `Layer_Sources{primary, from}` is the host contract, and adopted
+  decoder textures are marked opaque because MF RGB32 leaves alpha 0. Export
+  and parity decode both sides; the `export-parity-transition`,
+  `render-core` crossfade and `player-transition` rows cover the chain.
+  - **F2f2 (preview transition source).** At a prepared cut the player copies
+    the presented outgoing frame once into a retained GPU texture
+    (`render_gpu.Capture`); `src/preview_transition` owns the capture identity
+    (clip/track/source/from source), the crossfade window and the
+    mixed/missing counters. Known limit: a transition entered by seek or
+    mid-window playback has no capture, so it draws the incoming side only and
+    counts `transition_missing` instead of mixing a stale frame. The
+    `player-transition` row covers the real mix but needs an active desktop.
 
 Testing for fast iterations:
 
@@ -605,8 +622,7 @@ never decoded.
   while export uses the first visible media track, and export builds the zoom
   intermediate at output size, which the parity row mirrors. Decide the
   program/anchor rule once, give the composite pool a layer key instead of a
-  track key, and add a mixed-resolution player-vs-export check. Recommended
-  before F2.
+  track key, and add a mixed-resolution player-vs-export check. Next after 4.5.
 - Next: bound export readers by concurrent frame demand (they open per source
   and stay open for the run) and pin composite slot textures while the UI
   samples them.

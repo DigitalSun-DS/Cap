@@ -568,3 +568,200 @@ test_track_mutations_and_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, res.message, "No track to remove")
 	testing.expect_value(t, len(doc.undo.items), depth)
 }
+
+@(test)
+test_transition_edit_add_set_remove_and_undo :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	res := add_clip_transition(&doc, ports)
+	testing.expect(t, res.changed, "adding a transition changes the document")
+	testing.expect_value(t, res.message, "Transition added")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].transition.id == .Crossfade, "the clip has a crossfade")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Transition)
+
+	res = set_clip_transition_param(&doc, effect.CROSSFADE_DURATION_PARAM, 1.5, ports)
+	testing.expect(t, res.changed, "the duration edit changes the document")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].transition.params[effect.CROSSFADE_DURATION_PARAM],
+		1.5,
+	)
+
+	res = set_clip_transition_param(&doc, effect.CROSSFADE_DURATION_PARAM, 100, ports)
+	testing.expect(t, res.changed, "an out-of-range duration still resolves")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].transition.params[effect.CROSSFADE_DURATION_PARAM],
+		effect.CROSSFADE_DURATION_MAX,
+	)
+
+	res = remove_clip_transition(&doc, ports)
+	testing.expect(t, res.changed, "removing the transition changes the document")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].transition.id == .None, "the transition is gone")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	res = undo(&doc, ports)
+	testing.expect(t, res.changed, "undo restores the transition")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].transition.id == .Crossfade, "the transition is back")
+}
+
+@(test)
+test_camera_edit_add_set_remove_and_undo :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	res := add_clip_camera(&doc, ports)
+	testing.expect(t, res.changed, "adding a camera changes the document")
+	testing.expect_value(t, res.message, "Camera added")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].camera.id == .Camera, "the clip has a camera")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.Clip_Camera)
+
+	res = set_clip_camera_param(&doc, effect.CAMERA_ZOOM_START_PARAM, 4, ports)
+	testing.expect(t, res.changed, "the zoom edit changes the document")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].camera.params[effect.CAMERA_ZOOM_START_PARAM],
+		4,
+	)
+
+	res = set_clip_camera_param(&doc, effect.CAMERA_ZOOM_START_PARAM, 100, ports)
+	testing.expect(t, res.changed, "an out-of-range zoom still resolves")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].camera.params[effect.CAMERA_ZOOM_START_PARAM],
+		effect.CAMERA_ZOOM_MAX,
+	)
+
+	res = set_clip_camera_param(&doc, effect.CAMERA_CENTRE_X_PARAM, 2, ports)
+	testing.expect(t, res.changed, "the centre edit changes the document")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].camera.params[effect.CAMERA_CENTRE_X_PARAM],
+		effect.CAMERA_CENTRE_MAX,
+	)
+
+	res = remove_clip_camera(&doc, ports)
+	testing.expect(t, res.changed, "removing the camera changes the document")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].camera.id == .None, "the camera is gone")
+	testing.expect_value(t, attribute_target(&doc), Attribute_Target.None)
+
+	res = undo(&doc, ports)
+	testing.expect(t, res.changed, "undo restores the camera")
+	testing.expect(t, doc.timeline.tracks[0].clips[0].camera.id == .Camera, "the camera is back")
+}
+
+@(test)
+test_attribute_slots_use_distinct_undo_keys :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	res := add_clip_effect(&doc, ports)
+	testing.expect(t, res.changed, "adding a grade changes the document")
+	res = add_clip_transition(&doc, ports)
+	testing.expect(t, res.changed, "adding a transition changes the document")
+	depth := len(doc.undo.items)
+
+	res = set_clip_effect_param(&doc, effect.GRADE_EXPOSURE_PARAM, 1, ports)
+	testing.expect(t, res.changed, "the grade edit changes the document")
+	testing.expect_value(t, len(doc.undo.items), depth + 1)
+
+	res = set_clip_transition_param(&doc, effect.CROSSFADE_DURATION_PARAM, 1, ports)
+	testing.expect(t, res.changed, "the transition edit changes the document")
+	testing.expect_value(t, len(doc.undo.items), depth + 2)
+
+	res = set_clip_camera_param(&doc, effect.CAMERA_ZOOM_END_PARAM, 2, ports)
+	testing.expect(t, !res.changed, "a missing camera slot rejects a parameter edit")
+	testing.expect_value(t, len(doc.undo.items), depth + 2)
+}
+
+@(test)
+test_attribute_abort_drops_the_snapshot_and_preserves_redo :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	_ = add_clip_effect(&doc, ports)
+	_ = undo(&doc, ports)
+	testing.expect_value(t, len(doc.redo.items), 1)
+	depth := len(doc.undo.items)
+
+	attribute_begin(&doc, .Clip_Transition, 0, 0)
+	testing.expect_value(t, len(doc.undo.items), depth + 1)
+	attribute_abort(&doc)
+	testing.expect_value(t, len(doc.undo.items), depth)
+	testing.expect_value(t, len(doc.redo.items), 1)
+}
+
+@(test)
+test_clip_slot_rejects_params_outside_the_effect :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	_ = add_clip_transition(&doc, ports)
+	depth := len(doc.undo.items)
+	res := set_clip_transition_param(&doc, 1, 2, ports)
+	testing.expect(t, !res.changed, "a crossfade has no second parameter")
+	testing.expect_value(t, len(doc.undo.items), depth)
+	testing.expect_value(t, doc.timeline.tracks[0].clips[0].transition.params[1], 0)
+
+	_ = add_clip_camera(&doc, ports)
+	res = set_clip_camera_param(&doc, effect.CAMERA_CENTRE_Y_PARAM, 0.25, ports)
+	testing.expect(t, res.changed, "the camera's fourth parameter is valid")
+	testing.expect_value(
+		t,
+		doc.timeline.tracks[0].clips[0].camera.params[effect.CAMERA_CENTRE_Y_PARAM],
+		0.25,
+	)
+
+	_ = add_clip_effect(&doc, ports)
+	depth = len(doc.undo.items)
+	res = set_clip_effect_param(&doc, 3, 1, ports)
+	testing.expect(t, !res.changed, "the grade padding parameter is rejected")
+	testing.expect_value(t, len(doc.undo.items), depth)
+}
+
+@(test)
+test_transition_and_camera_reject_audio_tracks :: proc(t: ^testing.T) {
+	doc := make_document()
+	defer clear(&doc)
+
+	recorder: Recorder
+	defer delete(recorder.events)
+	ports := ports_for(&recorder)
+
+	doc.track = 2
+	doc.selected = 0
+	testing.expect(t, doc.timeline.tracks[2].kind == .Audio, "the selected track is audio")
+	depth := len(doc.undo.items)
+
+	res := add_clip_transition(&doc, ports)
+	testing.expect(t, !res.changed, "an audio clip cannot have a transition")
+	testing.expect_value(t, res.message, "Transition applies to video clips")
+	testing.expect(t, doc.timeline.tracks[2].clips[0].transition.id == .None, "no transition was added")
+
+	res = add_clip_camera(&doc, ports)
+	testing.expect(t, !res.changed, "an audio clip cannot have a camera")
+	testing.expect_value(t, res.message, "Camera applies to video clips")
+	testing.expect(t, doc.timeline.tracks[2].clips[0].camera.id == .None, "no camera was added")
+	testing.expect_value(t, len(doc.undo.items), depth)
+}

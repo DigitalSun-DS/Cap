@@ -13,6 +13,7 @@ import "mf"
 import "model"
 import "playback_engine"
 import "preview_policy"
+import "preview_transition"
 import "render"
 import "render_gpu"
 import "scene"
@@ -140,6 +141,8 @@ Player :: struct {
 	render_target: render_gpu.Target,
 	render_target_valid: bool,
 	render_key: u64,
+	transition: preview_transition.State,
+	transition_capture: render_gpu.Capture,
 	render_error_shown: bool,
 	render_error_pending: bool,
 	initialized: bool,
@@ -392,6 +395,7 @@ player_shutdown_render :: proc() {
 		}
 		player.render_target = {}
 		player.render_target_valid = false
+		player_end_transition()
 		render_gpu.close(player.render_device)
 		player.render_device = nil
 	}
@@ -405,6 +409,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 	if !player.initialized {
 		return
 	}
+	player_end_transition()
 	player_start()
 	player_error_shown = false
 	preview_quality_active = preview_quality
@@ -425,6 +430,7 @@ player_pause :: proc() {
 	if !player.initialized {
 		return
 	}
+	player_end_transition()
 	playback_engine.pause(&player.engine)
 }
 
@@ -432,6 +438,7 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	if !player.initialized {
 		return
 	}
+	player_end_transition()
 	player_start()
 	player_error_shown = false
 	preview_quality_active = preview_quality
@@ -476,6 +483,7 @@ player_clear :: proc() {
 	if !player.initialized {
 		return
 	}
+	player_end_transition()
 	player_error_shown = false
 	playback_engine.clear(&player.engine)
 	composite.release_all(&player.compositor)
@@ -566,6 +574,7 @@ player_stats_reset :: proc() {
 	player.zoom_centre_max = 0
 	player.zoom_draws = 0
 	player.zoom_src_min = 1
+	preview_transition.reset_stats(&player.transition)
 }
 
 player_stats :: proc() -> Player_Stats {
@@ -886,6 +895,44 @@ player_node_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
 }
 
+// Captures the outgoing frame once at a cut. The transition's outgoing side is
+// frozen at the previous clip's last frame, so one retained copy serves the
+// whole window and normal playback never copies.
+player_begin_transition :: proc(output: f64) {
+	frame, frame_ok := scene.frame_at(&editor.timeline, output)
+	if !frame_ok {
+		return
+	}
+	layer, has_layer := editor_active_layer(frame)
+	if !has_layer || !layer.transition.active {
+		return
+	}
+	player_end_transition()
+	device := player_ensure_render_device()
+	if device == nil {
+		return
+	}
+	presented, _, width, height, ready := playback_engine.presented_texture(&player.engine)
+	if !ready {
+		return
+	}
+	capture, captured := render_gpu.capture_create(device, presented, width, height)
+	if !captured {
+		return
+	}
+	player.transition_capture = capture
+	preview_transition.begin(&player.transition, layer, output)
+}
+
+// Drops the capture on stop, seek, source change, window end or shutdown.
+player_end_transition :: proc() {
+	preview_transition.end(&player.transition)
+	if player.transition_capture.valid {
+		render_gpu.capture_destroy(player.render_device, &player.transition_capture)
+	}
+	player.transition_capture = {}
+}
+
 // The composed path keeps one pool target between frames: the previous target
 // is released only after the new frame rendered into a different slot, so a pool
 // reuse can never overwrite a texture BUI is still sampling.
@@ -908,7 +955,18 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	if device == nil {
 		return false
 	}
-	gpu_sources: [scene.MAX_LAYERS]render_gpu.Source
+	usable: [scene.MAX_LAYERS]bool
+	preview_transition.resolve(&player.transition, spec.frame, editor.playhead, usable[:])
+	if !player.transition.held && player.transition_capture.valid {
+		render_gpu.capture_destroy(device, &player.transition_capture)
+	}
+	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
+	for index in 0 ..< count {
+		if spec.frame.layers[index].transition.active && !usable[index] {
+			spec.frame.layers[index].transition = {}
+		}
+	}
+	gpu_sources: [scene.MAX_LAYERS]render_gpu.Layer_Sources
 	plan_sources: [scene.MAX_LAYERS]render.Source
 	src_w, src_h, has_source := player_composed_sources(
 		device,
@@ -921,7 +979,6 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 		return false
 	}
 	out_w, out_h := preview_policy.preview_target_size(int(rect[2]), int(rect[3]), src_w, src_h)
-	count := clamp(spec.frame.count, 0, scene.MAX_LAYERS)
 	spec.width = out_w
 	spec.height = out_h
 	spec.composite_width = src_w
@@ -972,7 +1029,7 @@ player_composed_sources :: proc(
 	device: ^render_gpu.Device,
 	frame: scene.Frame,
 	program_track: int,
-	gpu_sources: []render_gpu.Source,
+	gpu_sources: []render_gpu.Layer_Sources,
 	plan_sources: []render.Source,
 ) -> (width, height: int, ok: bool) {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
@@ -999,8 +1056,11 @@ player_composed_sources :: proc(
 			continue
 		}
 		if source, adopted := render_gpu.adopt_texture(device, texture, tex_w, tex_h); adopted {
-			gpu_sources[index] = source
+			gpu_sources[index].primary = source
 			plan_sources[index].valid = true
+		}
+		if layer.transition.active {
+			gpu_sources[index].from = render_gpu.capture_source(device, player.transition_capture)
 		}
 	}
 	pick := -1
@@ -1056,7 +1116,7 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 		case .Crop:
 			player.zoom_src_min = min(player.zoom_src_min, f64(pass.src.w) * f64(pass.src.h))
 			player.zoom_draws += 1
-		case .Fill:
+		case .Fill, .Mix:
 		}
 	}
 	player.gpu_draws += 1

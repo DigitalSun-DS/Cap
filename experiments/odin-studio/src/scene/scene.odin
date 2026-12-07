@@ -11,6 +11,18 @@ MAX_AUDIO_TRACKS :: model.MAX_AUDIO_TRACKS + 3
 
 END_EPSILON :: 1e-6
 
+// The outgoing half of a crossfade. `source`/`source_time` on the layer stay the
+// incoming clip; this carries the previous clip's frozen last frame so a
+// renderer can mix both without re-deriving the mapping.
+Layer_Transition :: struct {
+	active:           bool,
+	ref:              effect.Ref,
+	progress:         f32,
+	from_source:      int,
+	from_source_time: f64,
+	from_effect:      effect.Ref,
+}
+
 Layer :: struct {
 	clip:        int,
 	track:       int,
@@ -19,6 +31,8 @@ Layer :: struct {
 	speed:       f64,
 	opacity:     f32,
 	z:           int,
+	transition:  Layer_Transition,
+	camera:      effect.Ref,
 	effect:      effect.Ref,
 }
 
@@ -27,6 +41,11 @@ Frame :: struct {
 	count:  int,
 }
 
+// One clip's source span in output time. A crossfade only overlaps the
+// previous clip's tail inside the incoming clip's first `duration`, and the
+// previous segment already covers that tail up to this clip's start, so the
+// single-source segment chain loses no source. The render-time mix reads the
+// transition from `Layer`; export planning is unchanged by it.
 Segment :: struct {
 	clip:         int,
 	track:        int,
@@ -74,6 +93,57 @@ track_segments :: proc(
 	return projected, true
 }
 
+// A crossfade is projected onto the incoming clip only: it needs an adjacent
+// previous clip and a positive duration, and it is half-open on
+// `[clip_start, clip_start + duration)`. The outgoing time is clamped to the
+// previous clip's last frame so the mix never reads past its source_out.
+layer_transition :: proc(
+	timeline: ^model.Timeline,
+	track: ^model.Timeline_Track,
+	clip_index: int,
+	output: f64,
+) -> Layer_Transition {
+	if track == nil || clip_index <= 0 || clip_index >= len(track.clips) {
+		return {}
+	}
+	clip := track.clips[clip_index]
+	if !model.clip_transition_active(clip) {
+		return {}
+	}
+	start := model.track_clip_start(track, clip_index)
+	if abs(model.track_clip_end(track, clip_index - 1) - start) > END_EPSILON {
+		return {}
+	}
+	duration := f64(effect.crossfade_from_params(clip.transition.params).duration)
+	if !(duration > 0) || output < start || output >= start + duration {
+		return {}
+	}
+
+	previous := track.clips[clip_index - 1]
+	from_source := previous.source
+	from_time := previous.source_in
+	if from_source >= 0 && from_source < len(timeline.sources) {
+		previous_start := model.track_clip_start(track, clip_index - 1)
+		last := max(previous.source_in, previous.source_out - END_EPSILON)
+		from_time = clamp(
+			previous.source_in + (output - previous_start) * model.clip_speed(previous),
+			previous.source_in,
+			last,
+		)
+	} else {
+		from_source = -1
+		from_time = 0
+	}
+	return {
+		active           = true,
+		ref              = clip.transition,
+		progress         = f32(clamp((output - start) / duration, 0, 1)),
+		from_source      = from_source,
+		from_source_time = from_time,
+		from_effect      = previous.effect,
+	}
+}
+
 frame_at :: proc(timeline: ^model.Timeline, output: f64) -> (frame: Frame, ok: bool) {
 	if timeline == nil {
 		return {}, false
@@ -112,6 +182,8 @@ frame_at :: proc(timeline: ^model.Timeline, output: f64) -> (frame: Frame, ok: b
 			opacity     = 1,
 			z           = frame.count,
 			effect      = clip.effect,
+			transition  = layer_transition(timeline, track, clip_index, sample),
+			camera      = clip.camera,
 		}
 		frame.count += 1
 	}
@@ -136,6 +208,23 @@ layer_output_time :: proc(
 	clip := track.clips[layer.clip]
 	start := model.track_clip_start(track, layer.clip)
 	return start + max(source_time - clip.source_in, 0) / model.clip_speed(clip), true
+}
+
+// Where `output` sits inside the layer's clip, 0 at its start and 1 at its end.
+layer_clip_progress :: proc(timeline: ^model.Timeline, layer: Layer, output: f64) -> f32 {
+	if timeline == nil || layer.track < 0 || layer.track >= len(timeline.tracks) {
+		return 0
+	}
+	track := model.timeline_track(timeline, layer.track)
+	if track == nil || layer.clip < 0 || layer.clip >= len(track.clips) {
+		return 0
+	}
+	duration := model.clip_duration(track.clips[layer.clip])
+	if duration <= 0 {
+		return 0
+	}
+	start := model.track_clip_start(track, layer.clip)
+	return f32(clamp((output - start) / duration, 0, 1))
 }
 
 top_layer :: proc(frame: Frame) -> (Layer, bool) {

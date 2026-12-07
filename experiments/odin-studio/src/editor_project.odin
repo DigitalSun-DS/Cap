@@ -143,7 +143,8 @@ editor_save_project :: proc(path: string, quiet := false) -> bool {
 	editor.dirty = false
 	editor.autosave_failed = false
 	if !quiet {
-		set_status("Saved project %s", string(filepath.base(path)))
+		// path may alias editor.project_path, freed above; format from the clone.
+		set_status("Saved project %s", string(filepath.base(saved)))
 	}
 	return true
 }

@@ -15,6 +15,8 @@ Attribute_Target :: enum u8 {
 	None,
 	Zoom,
 	Clip_Effect,
+	Clip_Transition,
+	Clip_Camera,
 }
 
 Attribute_Key :: struct {
@@ -117,8 +119,15 @@ attribute_target :: proc(doc: ^Document) -> Attribute_Target {
 	if index := doc.zoom_selected; index >= 0 && index < len(doc.timeline.zoom_regions) {
 		return .Zoom
 	}
-	if clip, ok := selected_clip(doc); ok && model.clip_effect_active(clip^) {
-		return .Clip_Effect
+	if clip, ok := selected_clip(doc); ok {
+		switch {
+		case model.clip_effect_active(clip^):
+			return .Clip_Effect
+		case model.clip_transition_active(clip^):
+			return .Clip_Transition
+		case model.clip_camera_active(clip^):
+			return .Clip_Camera
+		}
 	}
 	return .None
 }
@@ -399,71 +408,39 @@ set_zoom_end :: proc(doc: ^Document, end: f64, ports: Ports) -> Result {
 }
 
 add_clip_effect :: proc(doc: ^Document, ports: Ports) -> Result {
-	edit_track := track(doc)
-	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
-		return {message = editor_core.LOCKED_MESSAGE}
-	}
-	clip, ok := selected_clip(doc)
-	if !ok {
-		return {message = "Select a clip first"}
-	}
-	if model.clip_effect_active(clip^) {
-		return {message = "The clip already has an effect"}
-	}
-	pause(ports)
-	push_undo(doc)
-	if !model.clip_effect_add(clip, .Grade) {
-		drop_undo(doc)
-		return {}
-	}
-	res := commit_changed(doc, ports)
-	res.message = "Grade added"
-	return res
+	return add_clip_slot(doc, .Grade, ports)
 }
 
 remove_clip_effect :: proc(doc: ^Document, ports: Ports) -> Result {
-	edit_track := track(doc)
-	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
-		return {message = editor_core.LOCKED_MESSAGE}
-	}
-	clip, ok := selected_clip(doc)
-	if !ok || !model.clip_effect_active(clip^) {
-		return {message = "The clip has no effect"}
-	}
-	pause(ports)
-	push_undo(doc)
-	if !model.clip_effect_remove(clip) {
-		drop_undo(doc)
-		return {}
-	}
-	res := commit_changed(doc, ports)
-	res.message = "Grade removed"
-	return res
+	return remove_clip_slot(doc, .Grade, ports)
 }
 
 set_clip_effect_param :: proc(doc: ^Document, param: int, value: f32, ports: Ports) -> Result {
-	edit_track := track(doc)
-	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
-		return {message = editor_core.LOCKED_MESSAGE}
-	}
-	clip, ok := selected_clip(doc)
-	if !ok || !model.clip_effect_active(clip^) || param < 0 || param >= effect.MAX_PARAMS {
-		return {}
-	}
-	ref := clip.effect
-	ref.params[param] = value
-	resolved, resolves := effect.resolve(ref)
-	if !resolves || resolved.params == clip.effect.params {
-		return {}
-	}
-	attribute_begin(doc, .Clip_Effect, doc.selected, param)
-	if !model.clip_effect_set(clip, resolved) {
-		attribute_abort(doc)
-		return {}
-	}
-	res := commit_changed(doc, ports)
-	res.message = "Effect updated"
-	return res
+	return set_clip_slot_param(doc, .Grade, param, value, ports)
+}
+
+add_clip_transition :: proc(doc: ^Document, ports: Ports) -> Result {
+	return add_clip_slot(doc, .Transition, ports)
+}
+
+remove_clip_transition :: proc(doc: ^Document, ports: Ports) -> Result {
+	return remove_clip_slot(doc, .Transition, ports)
+}
+
+set_clip_transition_param :: proc(doc: ^Document, param: int, value: f32, ports: Ports) -> Result {
+	return set_clip_slot_param(doc, .Transition, param, value, ports)
+}
+
+add_clip_camera :: proc(doc: ^Document, ports: Ports) -> Result {
+	return add_clip_slot(doc, .Camera, ports)
+}
+
+remove_clip_camera :: proc(doc: ^Document, ports: Ports) -> Result {
+	return remove_clip_slot(doc, .Camera, ports)
+}
+
+set_clip_camera_param :: proc(doc: ^Document, param: int, value: f32, ports: Ports) -> Result {
+	return set_clip_slot_param(doc, .Camera, param, value, ports)
 }
 
 add_track :: proc(doc: ^Document, kind: model.Track_Kind, ports: Ports) -> Result {
@@ -646,6 +623,145 @@ selected_clip :: proc(doc: ^Document) -> (^model.Timeline_Clip, bool) {
 		return nil, false
 	}
 	return &edit_track.clips[doc.selected], true
+}
+
+@(private = "file")
+slot_target :: proc(slot: model.Clip_Effect_Slot) -> Attribute_Target {
+	switch slot {
+	case .Grade:
+		return .Clip_Effect
+	case .Transition:
+		return .Clip_Transition
+	case .Camera:
+		return .Clip_Camera
+	}
+	return .None
+}
+
+@(private = "file")
+slot_name :: proc(slot: model.Clip_Effect_Slot) -> string {
+	switch slot {
+	case .Grade:
+		return "Grade"
+	case .Transition:
+		return "Transition"
+	case .Camera:
+		return "Camera"
+	}
+	return ""
+}
+
+@(private = "file")
+slot_effect_id :: proc(slot: model.Clip_Effect_Slot) -> effect.Id {
+	switch slot {
+	case .Grade:
+		return .Grade
+	case .Transition:
+		return .Crossfade
+	case .Camera:
+		return .Camera
+	}
+	return .None
+}
+
+@(private = "file")
+effect_param_count :: proc(id: effect.Id) -> int {
+	switch id {
+	case .Grade:
+		return 3
+	case .Crossfade:
+		return 1
+	case .Camera:
+		return 4
+	case .None:
+	}
+	return 0
+}
+
+@(private = "file")
+add_clip_slot :: proc(doc: ^Document, slot: model.Clip_Effect_Slot, ports: Ports) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok {
+		return {message = "Select a clip first"}
+	}
+	if slot != .Grade {
+		if edit_track != nil && edit_track.kind == .Audio {
+			return {message = format_message(doc, "%s applies to video clips", slot_name(slot))}
+		}
+	}
+	if model.clip_slot_active(clip^, slot) {
+		return {message = "The clip already has an effect"}
+	}
+	pause(ports)
+	push_undo(doc)
+	if !model.clip_slot_add(clip, slot, slot_effect_id(slot)) {
+		drop_undo(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = format_message(doc, "%s added", slot_name(slot))
+	return res
+}
+
+@(private = "file")
+remove_clip_slot :: proc(doc: ^Document, slot: model.Clip_Effect_Slot, ports: Ports) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok || !model.clip_slot_active(clip^, slot) {
+		return {message = "The clip has no effect"}
+	}
+	pause(ports)
+	push_undo(doc)
+	if !model.clip_slot_remove(clip, slot) {
+		drop_undo(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = format_message(doc, "%s removed", slot_name(slot))
+	return res
+}
+
+@(private = "file")
+set_clip_slot_param :: proc(
+	doc: ^Document,
+	slot: model.Clip_Effect_Slot,
+	param: int,
+	value: f32,
+	ports: Ports,
+) -> Result {
+	edit_track := track(doc)
+	if edit_track != nil && editor_core.track_edit_blocked(edit_track) {
+		return {message = editor_core.LOCKED_MESSAGE}
+	}
+	clip, ok := selected_clip(doc)
+	if !ok || !model.clip_slot_active(clip^, slot) {
+		return {}
+	}
+	current := model.clip_slot_get(clip^, slot)
+	if param < 0 || param >= effect_param_count(current.id) {
+		return {}
+	}
+	ref := current
+	ref.params[param] = value
+	resolved, resolves := effect.resolve(ref)
+	if !resolves || resolved.params == current.params {
+		return {}
+	}
+	attribute_begin(doc, slot_target(slot), doc.selected, param)
+	if !model.clip_slot_set(clip, slot, resolved) {
+		attribute_abort(doc)
+		return {}
+	}
+	res := commit_changed(doc, ports)
+	res.message = slot == .Grade ? "Effect updated" : format_message(doc, "%s updated", slot_name(slot))
+	return res
 }
 
 @(private = "file")

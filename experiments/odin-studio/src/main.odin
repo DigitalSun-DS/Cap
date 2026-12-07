@@ -549,6 +549,47 @@ build_editor :: proc() -> ^bui.BKNode {
 	return p
 }
 
+Attribute_Slider :: struct {
+	param: int,
+	label: cstring,
+	min:   f64,
+	max:   f64,
+	value: f64,
+}
+
+build_attribute_slot :: proc(
+	parent: ^bui.BKNode,
+	title: cstring,
+	specs: []Attribute_Slider,
+) -> Attribute_Slot {
+	slot: Attribute_Slot
+	slot.section = bui.node("column")
+	bui.set_num(slot.section, "spacing", 4)
+	bui.add(parent, slot.section)
+	bui.add(slot.section, label(title))
+
+	slot.params = bui.node("column")
+	bui.set_num(slot.params, "spacing", 4)
+	bui.add(slot.section, slot.params)
+	for spec in specs {
+		if spec.param < 0 || spec.param >= effect.MAX_PARAMS {
+			continue
+		}
+		node := slider(spec.label, spec.min, spec.max, spec.value)
+		slot.sliders[spec.param] = node
+		bui.add(slot.params, node)
+	}
+
+	row := bui.node("row")
+	bui.set_num(row, "spacing", 4)
+	slot.add = button("Add")
+	bui.add(row, slot.add)
+	slot.remove = button("Remove")
+	bui.add(row, slot.remove)
+	bui.add(slot.section, row)
+	return slot
+}
+
 build_attributes :: proc() -> ^bui.BKNode {
 	p, body := panel("Attributes")
 	if body == nil {
@@ -636,6 +677,54 @@ build_attributes :: proc() -> ^bui.BKNode {
 	editor.attributes.effect_remove = button("Remove effect")
 	bui.add(effect_row, editor.attributes.effect_remove)
 	bui.add(clip, effect_row)
+
+	editor.attributes.transition = build_attribute_slot(
+		column,
+		"Transition",
+		[]Attribute_Slider {
+			{
+				param = effect.CROSSFADE_DURATION_PARAM,
+				label = "Duration",
+				min = f64(effect.CROSSFADE_DURATION_MIN),
+				max = f64(effect.CROSSFADE_DURATION_MAX),
+				value = f64(effect.DEFAULT_CROSSFADE.duration),
+			},
+		},
+	)
+	editor.attributes.camera = build_attribute_slot(
+		column,
+		"Camera",
+		[]Attribute_Slider {
+			{
+				param = effect.CAMERA_ZOOM_START_PARAM,
+				label = "Zoom start",
+				min = f64(effect.CAMERA_ZOOM_MIN),
+				max = f64(effect.CAMERA_ZOOM_MAX),
+				value = f64(effect.DEFAULT_CAMERA.zoom_start),
+			},
+			{
+				param = effect.CAMERA_ZOOM_END_PARAM,
+				label = "Zoom end",
+				min = f64(effect.CAMERA_ZOOM_MIN),
+				max = f64(effect.CAMERA_ZOOM_MAX),
+				value = f64(effect.DEFAULT_CAMERA.zoom_end),
+			},
+			{
+				param = effect.CAMERA_CENTRE_X_PARAM,
+				label = "Centre X",
+				min = f64(effect.CAMERA_CENTRE_MIN),
+				max = f64(effect.CAMERA_CENTRE_MAX),
+				value = f64(effect.DEFAULT_CAMERA.centre_x),
+			},
+			{
+				param = effect.CAMERA_CENTRE_Y_PARAM,
+				label = "Centre Y",
+				min = f64(effect.CAMERA_CENTRE_MIN),
+				max = f64(effect.CAMERA_CENTRE_MAX),
+				value = f64(effect.DEFAULT_CAMERA.centre_y),
+			},
+		},
+	)
 
 	bui.add(column, bui.node("separator"))
 	editor.attributes.zoom_add = button("Add zoom at playhead")
