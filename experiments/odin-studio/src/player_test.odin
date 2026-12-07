@@ -49,8 +49,8 @@ run_player_seek_test :: proc(
 	target := clamp(seconds, 0, max(editor_duration() - 0.1, 0))
 	editor_show_time(target, true)
 	expected := 0.0
-	if frame, frame_ok := scene.frame_at(&editor.timeline, target); frame_ok {
-		if layer, layer_ok := scene.layer_for_track(frame, editor.track); layer_ok {
+	if _, frame_ok := scene.frame_at(&editor.timeline, target); frame_ok {
+		if layer, layer_ok := editor_player_layer(); layer_ok {
 			expected = layer.source_time
 		}
 	}

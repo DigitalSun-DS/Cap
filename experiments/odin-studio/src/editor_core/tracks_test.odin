@@ -234,18 +234,18 @@ test_clamp_media_track_and_edit_block :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_first_visible_media_track_skips_the_hidden_lane :: proc(t: ^testing.T) {
+test_other_visible_media_track_skips_the_excluded_lane :: proc(t: ^testing.T) {
 	timeline := make_media_timeline([]f64{2})
 	defer model.timeline_clear(&timeline)
 	second := model.timeline_add_track(&timeline, .Media)
 	_ = model.timeline_add_track(&timeline, .Audio)
 
-	testing.expect_value(t, first_visible_media_track(&timeline, 0), second)
-	testing.expect_value(t, first_visible_media_track(&timeline, second), 0)
+	testing.expect_value(t, other_visible_media_track(&timeline, 0), second)
+	testing.expect_value(t, other_visible_media_track(&timeline, second), 0)
 
 	model.timeline_track(&timeline, 0).hidden = true
-	testing.expect_value(t, first_visible_media_track(&timeline, second), -1)
-	testing.expect_value(t, first_visible_media_track(nil, 0), -1)
+	testing.expect_value(t, other_visible_media_track(&timeline, second), -1)
+	testing.expect_value(t, other_visible_media_track(nil, 0), -1)
 }
 
 @(test)

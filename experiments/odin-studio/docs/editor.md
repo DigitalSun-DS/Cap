@@ -59,36 +59,42 @@ source(t)  = source_in_i + (t - start_i) * speed_i
 
 Tracks all start at output zero; track order is composite order for media
 tracks (first media track is the bottom layer) and mix order for audio tracks.
-`timeline_duration` is the longest media track. A track that ends earlier than
-the program simply has no layer/audio after its end, so a shorter upper track
+`timeline_duration` is the longest media track and is the seek range: the
+playhead can move over the whole timeline, while playback follows the program
+track and ends at its end. A track that ends earlier than the
+program simply has no layer/audio after its end, so a shorter upper track
 reveals the track below it.
 
 A playhead is global output time. `track_at` finds the clip containing that time
 on one track and returns the source time; at exactly a clip boundary the next
-clip wins. The playhead, scrub and transport use the program duration (the
-longest media track), while lane-local selection uses the active lane's clips.
+clip wins. Lane-local selection uses the active lane's clips, but the rendered
+frame, zoom anchor and audio mapping follow the program track and never the
+selection.
 `scene.frame_at` returns every visible media track's layer
-bottom-to-top (with its `track` index), `scene.layer_for_track` selects the
-active editor track and `scene.top_layer` the topmost one.
-`scene.audio_at` returns the embedded audio of the primary media track plus one
+bottom-to-top (with its `track` index), `scene.program_track` owns the program
+selector (the first visible media track with clips), `scene.layer_for_track`
+selects the program track and `scene.top_layer` the topmost one.
+`scene.audio_at` returns the embedded audio of the program track plus one
 track per unmuted audio track, each with its gain.
 
 The editor draws every track as a lane with a header and edits one **active**
 media track (the first media track on open, or the lane you click). Clips can be
 dragged between media tracks or reordered inside one, and header drags reorder
 tracks; a clip's new position is its insertion slot because the track is
-gapless. The playhead and transport use the program duration (the longest media
-track); the active lane is used only for lane-local clip selection. Preview
-decodes the active track as the program layer and composites the visible layers
+gapless. The playhead seeks the full timeline; playback follows the program
+track and ends at its end. The active lane is used only for lane-local clip
+selection. Preview
+renders the **program track** - the first visible media track with clips, the
+same `scene.program_track` rule export uses - and composites the visible layers
 above it, bottom to top, with `src/composite`: a bounded pool of two extra MF
 readers, each decoded to the output time the program frame presents
-(`scene.layer_output_time`). The program layer is the active lane's layer
-whenever it has a clip; without one there is no program layer and the pool
-covers the stack from the top. A stack taller than the pool keeps its top
-layers, and a layer under an opaque one is never decoded, so the active lane
-alone costs nothing extra. Playback needs an active-lane clip at the playhead.
-Export renders
-the same visible media tracks above the primary track through the GPU host, and
+(`scene.layer_output_time`). Selection never changes the rendered frame, the
+zoom anchor or the program audio mapping. The program layer is that track's
+layer at the playhead; without one there is no program layer and the pool covers
+the stack from the top. A stack taller than the pool keeps its top layers, and a
+layer under an opaque one is never decoded. Playback needs a program-track clip
+at the playhead. Export renders
+the same visible media tracks above the program track through the GPU host, and
 `export-zoom` is the multi-track acceptance row. The project model and the scene
 projection carry every track.
 
@@ -101,7 +107,7 @@ a plain running sum.
   During a drag the preview
   holds the paused player frame, then shows exact decoded frames at the drawn
   preview size; release commits one exact `player_show` seek after the player
-  presents the final position. The scrub resolves the layer for the active track
+  presents the final position. The scrub resolves the program track's layer
   at that time, and the overlay applies the same cursor-followed zoom crop as
   playback.
 - **Clip move / reorder**: drag a clip body. A click without movement seeks to the
@@ -192,7 +198,8 @@ queues, and `src/composite` owns the pooled decoders for the layers above the
 program layer. `scene.frame_at` returns the visible media layers bottom-to-top;
 `editor_player_layer`, `editor_show_time` and `editor_scrub_to` consume that
 plan instead of re-deriving the mapping.
-`scene.segments` maps the primary media track to clip ranges for export, and a
+`scene.segments` maps the first visible media track with clips to clip ranges
+for export, and a
 parity test samples both projections at segment boundaries and midpoints.
 
 Playback:

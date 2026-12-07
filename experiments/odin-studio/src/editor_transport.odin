@@ -26,9 +26,10 @@ editor_sync_playhead :: proc() {
 		return
 	}
 	lower := 0.0
-	if editor.transport.playing && editor.active_clip >= 0 &&
-	   editor.active_clip < editor_clip_count() {
-		lower = model.track_clip_start(editor_track(), editor.active_clip)
+	if editor.transport.playing && editor.active_clip >= 0 {
+		if track := editor_program_track_ptr(); track != nil && editor.active_clip < len(track.clips) {
+			lower = model.track_clip_start(track, editor.active_clip)
+		}
 	}
 	position, ok := editor_state.playhead_sample(
 		editor.transport.playing,
@@ -44,12 +45,65 @@ editor_sync_playhead :: proc() {
 	}
 }
 
+// The track the transport, preview, scrub and audio mapping follow. Selection
+// is an editing concern and never changes it.
+editor_program_track :: proc() -> (track: int, ok: bool) {
+	return scene.program_track(&editor.timeline)
+}
+
+editor_program_track_ptr :: proc() -> ^model.Timeline_Track {
+	if track, ok := editor_program_track(); ok {
+		return model.timeline_track(&editor.timeline, track)
+	}
+	return nil
+}
+
+editor_program_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
+	track, ok := editor_program_track()
+	if !ok {
+		return {}, false
+	}
+	return scene.layer_for_track(frame, track)
+}
+
+editor_program_clip_count :: proc() -> int {
+	track := editor_program_track_ptr()
+	if track == nil {
+		return 0
+	}
+	return len(track.clips)
+}
+
+// The program clip at an output time, or -1 when the program track has no clip
+// there. `editor.active_clip` always carries this value.
+editor_program_clip_at :: proc(output: f64) -> int {
+	frame, ok := scene.frame_at(&editor.timeline, output)
+	if !ok {
+		return -1
+	}
+	layer, has_layer := editor_program_layer(frame)
+	if !has_layer {
+		return -1
+	}
+	return layer.clip
+}
+
+// A track mutation can move the program to another track. The transport is
+// anchored to the old program clip, so it stops and the shown clip is
+// re-derived on the new track, independent of the edit selection.
+editor_reconcile_program :: proc() {
+	if editor.transport.playing {
+		editor_pause()
+	}
+	editor.active_clip = editor_program_clip_at(editor.playhead)
+}
+
 editor_player_layer :: proc() -> (scene.Layer, bool) {
 	frame, ok := scene.frame_at(&editor.timeline, editor.playhead)
 	if !ok {
 		return {}, false
 	}
-	return editor_active_layer(frame)
+	return editor_program_layer(frame)
 }
 
 editor_show_time :: proc(
@@ -75,8 +129,8 @@ editor_show_time :: proc(
 	}
 	clip_index = layer.clip
 	source_time = layer.source_time
-	editor_set_active_source(layer.source)
-	if layer.track == editor.track {
+	program_track, has_program := editor_program_track()
+	if has_program && layer.track == program_track {
 		editor.active_clip = clip_index
 	} else {
 		editor.active_clip = -1
@@ -124,7 +178,8 @@ editor_scrub_time_to :: proc(t: f64) {
 		return
 	}
 	editor_set_active_source(layer.source)
-	if layer.track == editor.track {
+	program_track, has_program := editor_program_track()
+	if has_program && layer.track == program_track {
 		editor.active_clip = layer.clip
 	} else {
 		editor.active_clip = -1
@@ -226,9 +281,19 @@ editor_settle_scrub_release :: proc(node: ^bui.BKNode) -> bool {
 	return false
 }
 
-editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bool {
-	run_end := editor_state.run_end(editor_track(), output)
-	tracks := scene.audio_at(&editor.timeline, editor.track, output, run_end)
+editor_preview_audio :: proc(
+	output: f64,
+	wait: bool,
+	start_audio: bool,
+	program_track: int,
+	track: ^model.Timeline_Track,
+) -> bool {
+	if program_track < 0 || track == nil {
+		preview_audio_stop()
+		return false
+	}
+	run_end := editor_state.run_end(track, output)
+	tracks := scene.audio_at(&editor.timeline, program_track, output, run_end)
 	if tracks.count == 0 {
 		preview_audio_stop()
 		return false
@@ -238,7 +303,7 @@ editor_preview_audio :: proc(output: f64, wait: bool, start_audio := true) -> bo
 		preview_audio_stop()
 		return false
 	}
-	layer, has_layer := editor_active_layer(frame)
+	layer, has_layer := editor_program_layer(frame)
 	if !has_layer {
 		preview_audio_stop()
 		return false
@@ -264,10 +329,17 @@ editor_clear_prepared :: proc() {
 	editor.prepared = {}
 }
 
-editor_prepare_candidate :: proc(candidate: editor_state.Prepare_Candidate) {
-	clip := editor_track_clips()[candidate.clip]
+editor_prepare_candidate :: proc(
+	candidate: editor_state.Prepare_Candidate,
+	program_track: int,
+	track: ^model.Timeline_Track,
+) {
+	if program_track < 0 || track == nil || candidate.clip < 0 || candidate.clip >= len(track.clips) {
+		return
+	}
+	clip := track.clips[candidate.clip]
 	source := &editor.timeline.sources[clip.source]
-	tracks := scene.audio_at(&editor.timeline, editor.track, candidate.start, candidate.end)
+	tracks := scene.audio_at(&editor.timeline, program_track, candidate.start, candidate.end)
 	has_audio := tracks.count > 0
 	arm_start := time.tick_now()
 	cut_timing_mark(
@@ -314,7 +386,7 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor_clear_prepared()
 	player_hold_clock(false)
 	duration := editor_duration()
-	start, can_play := editor_core.play_start(output, duration, editor_clip_count())
+	start, can_play := editor_core.play_start(output, duration, editor_program_clip_count())
 	if !can_play {
 		diag_log("editor_play_from: empty timeline")
 		return
@@ -325,8 +397,9 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	if !ok {
 		return
 	}
-	layer, has_layer := editor_active_layer(frame)
+	layer, has_layer := editor_program_layer(frame)
 	if !has_layer {
+		set_status("The program track has no clip at the playhead")
 		return
 	}
 	set_source_start := time.tick_now()
@@ -341,7 +414,13 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 	editor.audio_run_end = 0
 	audio_start := time.tick_now()
 	diag_mark_stage(.Play_From_Audio)
-	audio_ready := editor_preview_audio(editor.playhead, wait_audio, false)
+	audio_ready := editor_preview_audio(
+		editor.playhead,
+		wait_audio,
+		false,
+		layer.track,
+		editor_program_track_ptr(),
+	)
 	cut_timing_span("editor.preview_audio", audio_start)
 	diag_log(
 		"editor_play_from audio ready=%v in %.1f ms",
@@ -402,9 +481,9 @@ editor_toggle_play :: proc() {
 	diag_mark_ui()
 	diag_mark_stage(.Toggle_Play)
 	diag_log("editor_toggle_play playing=%v scrubbing=%v", editor.transport.playing, editor.scrubbing)
-	if editor_clip_count() == 0 {
-		diag_log("editor_toggle_play: empty lane")
-		set_status("The active lane has no clips")
+	if editor_program_clip_count() == 0 {
+		diag_log("editor_toggle_play: empty program track")
+		set_status("The program track has no clips")
 		return
 	}
 	if editor.scrubbing {
@@ -425,8 +504,8 @@ editor_toggle_play :: proc() {
 			set_status("The timeline has no clips")
 			return
 		}
-		if _, has_layer := editor_active_layer(frame); !has_layer {
-			set_status("The active lane has no clip at the playhead")
+		if _, has_layer := editor_program_layer(frame); !has_layer {
+			set_status("The program track has no clip at the playhead")
 			return
 		}
 		editor_play_from(editor.playhead, true)
@@ -470,8 +549,7 @@ editor_handoff :: proc() -> editor_state.Handoff {
 	}
 }
 
-editor_cut_observations :: proc() -> (staged_ready: bool, pending_ready: bool) {
-	track := editor_track()
+editor_cut_observations :: proc(track: ^model.Timeline_Track) -> (staged_ready: bool, pending_ready: bool) {
 	next := editor_state.next_clip(track, editor.timeline.sources[:], editor.active_clip)
 	if !editor.prepared.valid || !next.ok {
 		return
@@ -485,7 +563,7 @@ editor_cut_observations :: proc() -> (staged_ready: bool, pending_ready: bool) {
 editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 	diag_log("editor_advance_playing clip=%d action=%v", editor.active_clip, action)
 	cut_timing_mark("editor.advance_playing clip=%d action=%v", editor.active_clip, action)
-	next := editor_state.next_clip(editor_track(), editor.timeline.sources[:], editor.active_clip)
+	next := editor_state.next_clip(editor_program_track_ptr(), editor.timeline.sources[:], editor.active_clip)
 	switch action {
 	case .Finish:
 		editor_state.transport_stop(&editor.transport)
@@ -494,7 +572,7 @@ editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 		editor_clear_prepared()
 		preview_audio_stop()
 		player_pause()
-		editor.playhead = editor_lane_duration()
+		editor.playhead = model.track_duration(editor_program_track_ptr())
 		editor_update_play_button()
 		editor_update_labels()
 		editor_invalidate_timeline()
@@ -507,7 +585,7 @@ editor_advance_playing :: proc(action: editor_state.Cut_Action) {
 		player_begin_transition(next.start)
 		outcome := editor_state.activate_prepared(
 			editor_handoff(),
-			editor_track(),
+			editor_program_track_ptr(),
 			editor.timeline.sources[:],
 			editor.active_clip,
 			editor.prepared,
@@ -579,8 +657,12 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 
 	if editor.transport.playing {
 		now := time.now()
-		staged_ready, pending_ready := editor_cut_observations()
-		track := editor_track()
+		program_track, has_program := editor_program_track()
+		track := model.timeline_track(&editor.timeline, program_track)
+		if !has_program {
+			program_track = -1
+		}
+		staged_ready, pending_ready := editor_cut_observations(track)
 		plan := editor_state.tick_plan(
 			track,
 			editor.timeline.sources[:],
@@ -626,7 +708,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 		}
 
 		if plan.has_prepare {
-			editor_prepare_candidate(plan.prepare)
+			editor_prepare_candidate(plan.prepare, program_track, track)
 		}
 		if plan.start_audio {
 			editor_state.transport_audio_began(&editor.transport)
@@ -646,7 +728,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 			editor.playhead = plan.step.playhead
 			if plan.step.restart_audio {
 				editor_state.transport_mark_restart(&editor.transport, now)
-				_ = editor_preview_audio(editor.playhead, true, true)
+				_ = editor_preview_audio(editor.playhead, true, true, program_track, track)
 			}
 		case .Follow_Wall:
 			editor.playhead = plan.step.playhead

@@ -120,6 +120,7 @@ editor_toggle_track_mute :: proc(index: int) {
 	}
 	editor_record_edit()
 	set_status(res.message)
+	editor_reconcile_program()
 }
 
 editor_toggle_track_hidden :: proc(index: int) {
@@ -133,12 +134,13 @@ editor_toggle_track_hidden :: proc(index: int) {
 	editor_record_edit()
 	track := model.timeline_track(&editor.timeline, index)
 	if track != nil && track.hidden && index == editor.track {
-		if next := editor_core.first_visible_media_track(&editor.timeline, index); next >= 0 {
+		if next := editor_core.other_visible_media_track(&editor.timeline, index); next >= 0 {
 			editor_select_track(next)
 		}
 	} else {
 		_, _ = editor_show_time(editor.playhead, true)
 	}
+	editor_reconcile_program()
 	set_status(res.message)
 }
 
@@ -177,6 +179,7 @@ editor_add_track :: proc(kind: model.Track_Kind) {
 	}
 	editor_record_edit()
 	set_status(res.message)
+	editor_reconcile_program()
 }
 
 editor_remove_track :: proc(index: int) {
@@ -194,6 +197,7 @@ editor_remove_track :: proc(index: int) {
 		_, _ = editor_show_time(editor.playhead, true)
 	}
 	editor_record_edit()
+	editor_reconcile_program()
 	set_status(res.message)
 }
 
@@ -208,6 +212,7 @@ editor_move_track :: proc(from, to: int) {
 	}
 	editor_record_edit()
 	_, _ = editor_show_time(editor.playhead, true)
+	editor_reconcile_program()
 	set_status(res.message)
 }
 
@@ -229,6 +234,7 @@ editor_move_clip :: proc(from_track, from_clip, to_track, to_clip: int) -> bool 
 	}
 	editor_record_edit()
 	_, _ = editor_show_time(model.track_clip_start(editor_track(), to_clip), true)
+	editor_reconcile_program()
 	set_status(res.message)
 	return true
 }

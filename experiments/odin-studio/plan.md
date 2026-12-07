@@ -616,13 +616,17 @@ probes before `editor_unload`; the `-SkipBuild` fingerprint covers embedded
 `assets/*.svg`; export decodes from `render.opaque_index`, so covered layers are
 never decoded.
 
-- Next: one frame contract for preview, exact scrub and export. Exact scrub
-  still draws one decoded texture instead of the composed frame (so a grade and
-  upper layers disappear), playback anchors zoom on the selected edit track
-  while export uses the first visible media track, and export builds the zoom
-  intermediate at output size, which the parity row mirrors. Decide the
-  program/anchor rule once, give the composite pool a layer key instead of a
-  track key, and add a mixed-resolution player-vs-export check. Next after 4.5.
+- Done: the program/anchor track rule is one `scene.program_track` (the first
+  visible media track with clips) for preview, exact scrub, audio mapping and
+  export; selection no longer changes the rendered frame or zoom anchor.
+  `active_clip` is the program clip only, a program-identity change pauses the
+  transport and re-derives it, the tick resolves the program track once, and
+  `active_source` stays the selected source.
+- Next: exact scrub still draws one decoded texture instead of the composed
+  frame (so a grade and upper layers disappear), and export builds the zoom
+  intermediate at output size, which the parity row mirrors. Give the composite
+  pool a layer key instead of a track key, and add a mixed-resolution
+  player-vs-export check. Next after 4.5.
 - Next: bound export readers by concurrent frame demand (they open per source
   and stay open for the run) and pin composite slot textures while the UI
   samples them.

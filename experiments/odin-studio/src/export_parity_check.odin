@@ -5,7 +5,6 @@ import "core:os"
 
 import d3d11 "vendor:directx/d3d11"
 
-import "export"
 import "export_gpu"
 import "ffmpeg"
 import "harness"
@@ -37,11 +36,12 @@ export_parity_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 			harness.test_abort("the fixture must be at least 1.8 s for the zoom sample")
 			return .Done
 		}
-		program_track = export.first_visible_media_track(&timeline)
-		if program_track < 0 {
+		track, has_program := scene.program_track(&timeline)
+		if !has_program {
 			harness.test_abort("the project has no visible media track")
 			return .Done
 		}
+		program_track = track
 	} else if args.open_path != "" {
 		duration, width, height, fps, has_audio, probe_err := ffmpeg.probe_media(args.open_path)
 		if probe_err != "" {

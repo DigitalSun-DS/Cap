@@ -52,7 +52,8 @@ change the Rust desktop app; it adds a parallel implementation under
   overlay both draw through the region's cursor-followed source crop. Editing
   targets one
   active media track (the first media track on
-  open, or the lane you click); preview draws the active track as the program
+  open, or the lane you click) for edits; preview draws the program track (the
+  first visible media track with clips) as the program
   layer and composites the visible layers above it with a bounded two-reader
   pool (`src/composite`), so an upper lane covers the one below;
   every track and its state survive save/open and undo.
@@ -113,15 +114,17 @@ Auto-generation from clicks is not wired to a button yet. The timeline
 draws every media and audio track and edits the active media lane; a clip can
 move between media tracks. Preview composites the visible media tracks bottom to
 top with a bounded pool of two extra decoders, so an upper lane draws over the
-active one; a stack taller than the pool keeps its top layers and drops the
-bottom ones, and a layer under an opaque one is never decoded. The preview
-decoder follows the active track, falling back to the top visible lane when the
-active lane has no clip at that time. Layers are transparent-free today: opacity
-comes from `scene` and is always 1 until transitions exist. The playhead and
-scrub span the program duration, not the active lane. Export renders the primary
-media track. Odin projects save
+program one; a stack taller than the pool keeps its top layers and drops the
+bottom ones, and a layer under an opaque one is never decoded. The program is the
+first visible media track with clips (`scene.program_track`); selection is an
+editing concern and never changes the preview, zoom anchor or audio mapping. The
+program decoder falls back to the top visible lane when that track has no clip at
+that time. Layers are transparent-free today: opacity
+comes from `scene` and is always 1 until transitions exist. The playhead seeks
+the full timeline; playback follows the program track and ends at its end.
+Export renders the same program track. Odin projects save
 as `.capodin.json` (v4; v1-v3 files migrate on load). Preview audio is
-audio-mastered and mixes the primary media track's embedded audio and any
+audio-mastered and mixes the program track's embedded audio and any
 unmuted audio-track clips; contiguous
 same-source cuts are gapless, and a prepared source-changing cut swaps in a
 second prebuffered session plus a staged MF reader at the boundary without a

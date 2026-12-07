@@ -23,12 +23,12 @@ prepare_plan :: proc(timeline: ^model.Timeline) -> (prepared: Prepared_Plan, ok:
 	if timeline == nil || len(timeline.tracks) == 0 || len(timeline.sources) == 0 {
 		return {}, false, fmt.aprintf("the timeline is empty")
 	}
-	program_track := export.first_visible_media_track(timeline)
-	if program_track < 0 {
+	program_track, has_program := scene.program_track(timeline)
+	if !has_program {
 		return {}, false, fmt.aprintf("the timeline has no visible media track")
 	}
 	track := model.timeline_track(timeline, program_track)
-	if track == nil || len(track.clips) == 0 {
+	if track == nil {
 		return {}, false, fmt.aprintf("the timeline has no visible media track")
 	}
 	duration := export.timeline_visible_duration(timeline)

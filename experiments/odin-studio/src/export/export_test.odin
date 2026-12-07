@@ -380,10 +380,11 @@ test_plan_excludes_a_hidden_track_from_the_duration :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_plan_uses_the_first_visible_media_track :: proc(t: ^testing.T) {
+test_plan_uses_the_scene_program_track :: proc(t: ^testing.T) {
 	timeline: model.Timeline
 	defer model.timeline_clear(&timeline)
 	_ = model.timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	_ = model.timeline_add_track(&timeline, .Audio)
 	hidden := model.timeline_track(&timeline, model.timeline_add_track(&timeline, .Media))
 	_ = model.track_add_clip(hidden, 0, 0, 2, 1)
 	hidden.hidden = true
@@ -393,7 +394,10 @@ test_plan_uses_the_first_visible_media_track :: proc(t: ^testing.T) {
 	plan, ok := plan_build(&timeline)
 	defer plan_destroy(&plan)
 	testing.expect(t, ok, "the plan builds")
-	testing.expect_value(t, plan.program_track, 1)
+	program, has_program := scene.program_track(&timeline)
+	testing.expect(t, has_program, "the scene names a program track")
+	testing.expect_value(t, plan.program_track, program)
+	testing.expect_value(t, plan.program_track, 2)
 }
 
 @(test)

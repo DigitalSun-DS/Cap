@@ -129,7 +129,10 @@ clamp_media_track :: proc(timeline: ^model.Timeline, index: int) -> int {
 	return model.timeline_media_track(timeline)
 }
 
-first_visible_media_track :: proc(timeline: ^model.Timeline, except: int) -> int {
+// A visible media track other than `except`, ignoring clips: used when the
+// removed or hidden selection needs a replacement edit lane. This is not the
+// program selector; `scene.program_track` owns that.
+other_visible_media_track :: proc(timeline: ^model.Timeline, except: int) -> int {
 	if timeline == nil {
 		return -1
 	}

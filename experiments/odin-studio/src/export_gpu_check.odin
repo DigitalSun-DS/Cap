@@ -341,7 +341,7 @@ export_gpu_test_timeline :: proc(
 	)
 	track := model.timeline_add_track(timeline, .Media)
 	_ = model.track_add_clip(model.timeline_track(timeline, track), source, 0, duration, 1)
-	program_track = export.first_visible_media_track(timeline)
+	program_track, _ = scene.program_track(timeline)
 	_, zoom_added = model.timeline_zoom_add(
 		timeline,
 		model.Zoom_Region{start = 1.2, end = 1.8, amount = 2, instant = true},

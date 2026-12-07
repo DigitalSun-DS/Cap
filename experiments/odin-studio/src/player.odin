@@ -903,7 +903,7 @@ player_begin_transition :: proc(output: f64) {
 	if !frame_ok {
 		return
 	}
-	layer, has_layer := editor_active_layer(frame)
+	layer, has_layer := editor_program_layer(frame)
 	if !has_layer || !layer.transition.active {
 		return
 	}
@@ -945,8 +945,11 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 		}
 		spec.valid = true
 		spec.frame = scene.Frame{count = 1}
-		spec.frame.layers[0] = scene.Layer{track = 0, opacity = 1}
-		program_track = 0
+		program_track, _ = editor_program_track()
+		if program_track < 0 {
+			program_track = 0
+		}
+		spec.frame.layers[0] = scene.Layer{track = program_track, opacity = 1}
 	}
 	if spec.frame.count <= 0 {
 		return false

@@ -357,7 +357,7 @@ editor_drag_trim :: proc(x: f32) {
 		return
 	}
 	editor.playhead = update.playhead
-	editor.active_clip = editor.trim.clip
+	editor.active_clip = editor_program_clip_at(update.playhead)
 	editor.scrub_time = update.source_time
 	clips := editor_track_clips()
 	editor_set_active_source(clips[editor.trim.clip].source)

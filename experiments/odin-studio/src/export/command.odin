@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 
 import "../model"
+import "../scene"
 
 DEFAULT_OUTPUT_STEM :: "timeline"
 
@@ -66,8 +67,8 @@ snap_project_time :: proc(timeline: ^model.Timeline, requested: f64) -> f64 {
 	if timeline == nil {
 		return requested
 	}
-	track_index := first_visible_media_track(timeline)
-	if track_index < 0 {
+	track_index, has_program := scene.program_track(timeline)
+	if !has_program {
 		return requested
 	}
 	track := model.timeline_track(timeline, track_index)

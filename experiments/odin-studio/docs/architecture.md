@@ -154,8 +154,10 @@ adopts the program and pooled textures as `render_gpu` sources, runs the plan,
 and presents the composed target as one BUI quad; there is no per-layer BUI
 draw path.
 
-The engine and the compositor agree on one program selector: the active media
-lane's layer at the playhead. When it has no clip, there is no program layer and
+The engine and the compositor agree on one program selector:
+`scene.program_track`, the first visible media track with clips (the lowest
+visible media track index). Selection is an editing concern and never changes
+it. When that track has no clip at the playhead, there is no program layer and
 the pool covers the stack from the top, so a stale player texture is never
 labelled as another track. Each slot carries its own request generation, so a
 layer whose target did not change keeps its in-flight read. The worker never
@@ -496,7 +498,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `render_gpu` | D3D11 executor over the shared `mf` device: HLSL compile/state cache, BGRA8 target pool, adopted host/decoder texture sources, deferred-context pass execution and offscreen RGBA readback |
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
-| `scene` | per-track output-time frame layers (bottom-to-top), the per-output draw spec (frame, resolved zoom view, gated crop, target sizes), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the normalized/source-pixel crop rect |
+| `scene` | per-track output-time frame layers (bottom-to-top), the program-track selector (first visible media track with clips), the per-output draw spec (frame, resolved zoom view, gated crop, target sizes), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the normalized/source-pixel crop rect |
 | `scrub` | scrub request, cache, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF scrub cell and its `media.Source` adapters |

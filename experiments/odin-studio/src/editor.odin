@@ -160,10 +160,6 @@ editor_clip_count :: proc() -> int {
 	return len(track.clips)
 }
 
-editor_active_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
-	return scene.layer_for_track(frame, editor.track)
-}
-
 // A document edit is open between pointer-down and commit/cancel. Autosave and
 // any other reader of the document must wait for the session to settle.
 editor_editing :: proc() -> bool {
@@ -176,7 +172,7 @@ editor_editing :: proc() -> bool {
 }
 
 editor_preview_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
-	if layer, ok := editor_active_layer(frame); ok {
+	if layer, ok := editor_program_layer(frame); ok {
 		return layer, true
 	}
 	return scene.top_layer(frame)
@@ -184,10 +180,6 @@ editor_preview_layer :: proc(frame: scene.Frame) -> (scene.Layer, bool) {
 
 editor_duration :: proc() -> f64 {
 	return model.timeline_duration(&editor.timeline)
-}
-
-editor_lane_duration :: proc() -> f64 {
-	return model.track_duration(editor_track())
 }
 
 editor_display_time :: proc() -> f64 {

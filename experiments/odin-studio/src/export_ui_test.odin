@@ -10,6 +10,7 @@ import "bui"
 import "export"
 import "harness"
 import "model"
+import "scene"
 import "testargs"
 
 export_ui_button_text :: proc() -> string {
@@ -50,8 +51,8 @@ export_ui_wait :: proc(timeout: time.Duration) -> (finished: bool, progress_peak
 }
 
 export_ui_project_size :: proc() -> (width, height: int) {
-	track_index := export.first_visible_media_track(&editor.timeline)
-	if track_index < 0 {
+	track_index, has_program := scene.program_track(&editor.timeline)
+	if !has_program {
 		return 0, 0
 	}
 	track := model.timeline_track(&editor.timeline, track_index)

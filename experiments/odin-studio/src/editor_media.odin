@@ -170,10 +170,14 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		key = editor.scrub_key,
 		format = bui.BUI_PIXMAP_TEXTURE,
 	}
+	program_track := -1
+	if track, ok := scene.program_track(&editor.timeline); ok {
+		program_track = track
+	}
 	spec := scene.draw_spec(
 		&editor.timeline,
 		editor.scrub_time,
-		editor.track,
+		program_track,
 		&editor.scrub_zoom,
 		int(width),
 		int(height),

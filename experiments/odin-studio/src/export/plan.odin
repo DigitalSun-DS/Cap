@@ -43,8 +43,8 @@ Span :: struct {
 SPAN_EPSILON :: 1e-9
 
 plan_build :: proc(timeline: ^model.Timeline) -> (plan: Render_Plan, ok: bool) {
-	program_track := first_visible_media_track(timeline)
-	if program_track < 0 {
+	program_track, has_program := scene.program_track(timeline)
+	if !has_program {
 		return plan, false
 	}
 	segments, segments_ok := scene.track_segments(timeline, program_track)
@@ -66,16 +66,6 @@ plan_build :: proc(timeline: ^model.Timeline) -> (plan: Render_Plan, ok: bool) {
 	)
 	plan.audio = plan_audio(timeline)
 	return plan, true
-}
-
-// The first media track preview can draw as its program layer.
-first_visible_media_track :: proc(timeline: ^model.Timeline) -> int {
-	for &track, index in timeline.tracks {
-		if track.kind == .Media && !track.hidden && len(track.clips) > 0 {
-			return index
-		}
-	}
-	return -1
 }
 
 // The export runs until the longest visible media track ends, not only until
