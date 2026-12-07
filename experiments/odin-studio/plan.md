@@ -25,12 +25,44 @@ building a different editor and will diverge freely:
   UI, capture and export. Big features wait for that polish pass.
 - **Performance is a product feature.** Scrubbing and preview rendering stay
   best in class. A new capability ships with a measured loop, not after one.
+  Latency is hidden by streaming and prefetch, never by blocking the frame; see
+  [Media pipeline direction](#media-pipeline-direction).
 - **Hardware or error.** Preview, scrub, the UI raster and capture are hardware
   paths. A machine that cannot run them gets a clear error; there is no silent
   CPU/software fallback. Transient device loss may recover within a bounded
   retry budget; unsupported media is an error, not a reason to switch decoders.
   Export, thumbnails and diagnostics may use software. The full rule is in
   [`AGENTS.md`](AGENTS.md#failure-policy-hardware-or-error).
+
+## Media pipeline direction
+
+Goal: an editor with the performance and design of a game engine. The frame
+loop runs at display rate and never blocks on a decoder; media is streamed and
+cached like GPU assets, not fetched synchronously. Decoding is a hard constraint
+(serial GOP dependency, expensive random access), not the greatest obstacle: the
+obstacle is a request-driven pipeline that stalls on seeks.
+
+- **Decode is an asynchronous producer.** A per-source decode agent fills a
+  frame cache ahead of demand; the UI presents the closest ready frame and
+  drops or duplicates instead of stalling.
+- **Budgeted residency.** One global VRAM budget, not a per-reader cap, holds
+  decoded frames around the playhead, shared by the program layer and the
+  composite followers with program priority.
+- **Keyframe index.** Each source records sync-sample timestamps and GOP spans
+  at open or lazily, so prefetch and eviction know what a seek costs and no
+  seek is rewound blindly into an earlier GOP.
+- **Scheduler.** Playhead direction and velocity drive prefetch and
+  cancellation; a playhead jump cancels speculative work. All readers share one
+  D3D11 immediate context, so the scheduler owns priority and prevents
+  prefetch from starving the foreground.
+- **GPU-resident frames.** Frames stay on the GPU; effects are render passes on
+  resident frames, never a reason to reopen a decoder.
+- **Determinism.** What frame is needed when stays in pure, testable packages;
+  only streaming, ownership and scheduling live in workers.
+
+This generalizes today's single scrub session (one reader, a 48-entry/64 MiB
+texture cache) and the bounded two-follower composite pool. It does not change
+the hardware-or-error policy: there is still no software preview fallback.
 
 ## Rendering stack decision
 
@@ -257,6 +289,10 @@ scrub overlay zoom crop) and `--export-gpu-test` pass as recorded in
   requires a same-size draw to be a bit-exact copy of a checkerboard. Arrow
   keys step exactly one frame at the preview rate; Shift keeps the one-second
   step.
+- Scrubbing still holds one active media session and the preview pools two
+  follower readers. That per-reader model is a stepping stone, not the target:
+  the streaming media graph above moves it to one budgeted, prioritized frame
+  cache.
 
 ## Roadmap
 
@@ -1492,6 +1528,28 @@ the verification ladder were reviewed in parallel subagents.
   only `live_leaks`. The installed `dev-2025-12-nightly` leaks the
   `CreateProcessW` thread handle; `dev-2026-12` closes it. Upgrade, then gate
   handle growth after warmup.
+
+### 4.7 Streaming media graph (planned)
+
+The direction in [Media pipeline direction](#media-pipeline-direction), sliced so
+each step is measurable on its own:
+
+1. **Keyframe index.** Probe sync-sample timestamps and GOP spans per source
+   into a pure, tested table; the reader consults it for seek and eviction
+   instead of guessing. Low risk, no behavior change beyond less wasted decode.
+2. **Async prefetch for the scrub session.** A decode agent fills the retained
+   window toward the drag direction while the UI serves the closest ready
+   frame; every request becomes non-blocking. Gate on UI frame time (no block),
+   misses below a threshold, and memory under the budget.
+3. **Global frame budget and scheduler.** Replace per-reader caps with one
+   budget and program-first priority across the program reader and the
+   composite followers; the shared immediate context gets an explicit owner.
+4. **Multi-layer scrub.** Composite scrub across visible tracks with per-layer
+   priority and cancellation, reusing the same budget.
+
+Each slice keeps the decision logic out of `editor*.odin`, measures
+forward/backward p95, miss count, mean stall and peak memory, and never
+introduces a decoder reopen, a software fallback or a UI-thread wait.
 
 ### 5. Capture polish
 
