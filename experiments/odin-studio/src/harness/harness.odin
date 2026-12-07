@@ -56,8 +56,7 @@ Test_Result :: struct {
 	skipped: bool,
 	detail:  [1024]u8,
 	detail_len: int,
-	metrics: [32]Test_Metric,
-	count:   int,
+	metrics: [dynamic]Test_Metric,
 	started: time.Tick,
 }
 
@@ -507,6 +506,7 @@ test_active: bool
 test_failed: bool
 
 test_begin :: proc(name: string, tier: Test_Tier) {
+	delete(test_result.metrics)
 	test_result = {
 		name    = name,
 		tier    = tier,
@@ -516,13 +516,12 @@ test_begin :: proc(name: string, tier: Test_Tier) {
 	test_active = true
 }
 
+result_metric :: proc(result: ^Test_Result, name: string, value: f64) {
+	append(&result.metrics, Test_Metric{name = name, value = value})
+}
+
 test_metric :: proc(name: string, value: f64) {
-	if test_result.count >= len(test_result.metrics) {
-		_ = test_fail("test_metric overflow: %s does not fit", name)
-		return
-	}
-	test_result.metrics[test_result.count] = {name = name, value = value}
-	test_result.count += 1
+	result_metric(&test_result, name, value)
 }
 
 WINDOW_MIN_CALLBACK_RATE :: 20.0
@@ -598,11 +597,10 @@ write_result_json :: proc(result: ^Test_Result, seconds: f64, builder: ^strings.
 	json_escape(builder, result.name)
 	fmt.sbprintf(builder, ",\"tier\":%d,\"ok\":%v,\"seconds\":%.3f", int(result.tier), result.ok, seconds)
 	strings.write_string(builder, ",\"metrics\":{")
-	for index in 0 ..< result.count {
+	for metric, index in result.metrics {
 		if index > 0 {
 			strings.write_byte(builder, ',')
 		}
-		metric := result.metrics[index]
 		json_escape(builder, metric.name)
 		fmt.sbprintf(builder, ":%.6f", metric.value)
 	}
@@ -631,7 +629,7 @@ apply_gates :: proc(result: ^Test_Result, gate_list: []Gate) -> bool {
 	}
 	ok := true
 	for gate in gate_list {
-		value, found := find_metric(result.metrics[:result.count], gate.name)
+		value, found := find_metric(result.metrics[:], gate.name)
 		if !found {
 			ok = result_fail(result, "gate %s missing", gate.name)
 			continue
@@ -662,7 +660,7 @@ test_skip :: proc(reason: string) {
 	}
 	test_result.skipped = true
 	test_result.ok = true
-	test_result.count = 0
+	clear(&test_result.metrics)
 	test_result.detail_len = 0
 	test_detail("%s", reason)
 	print_result()

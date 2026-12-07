@@ -1,5 +1,6 @@
 package harness
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -41,6 +42,37 @@ test_find_metric_reports_missing_names :: proc(t: ^testing.T) {
 	testing.expect(t, value == 0, "a zero metric value is returned")
 	_, missing := find_metric(metrics, "latency")
 	testing.expect(t, !missing, "an absent metric is not found")
+}
+
+@(test)
+test_metrics_past_the_old_capacity_are_kept_and_gated :: proc(t: ^testing.T) {
+	METRIC_COUNT :: 40
+	result := Test_Result{name = "many-metrics", tier = .Hardware, ok = true}
+	defer delete(result.metrics)
+	buffers: [METRIC_COUNT][16]u8
+	for index in 0 ..< METRIC_COUNT {
+		result_metric(&result, fmt.bprintf(buffers[index][:], "metric_%d", index), f64(index))
+	}
+	testing.expect_value(t, len(result.metrics), METRIC_COUNT)
+
+	gate_list := [3]Gate {
+		{name = "metric_0", min = 0, has_min = true},
+		{name = "metric_31", min = 31, has_min = true},
+		{name = "metric_39", max = 39, has_max = true},
+	}
+	testing.expect(t, apply_gates(&result, gate_list[:]), "metrics past the old capacity are gated")
+
+	for index in 0 ..< METRIC_COUNT {
+		value, found := find_metric(result.metrics[:], fmt.bprintf(buffers[index][:], "metric_%d", index))
+		testing.expectf(t, found && value == f64(index), "metric %d is preserved", index)
+	}
+
+	builder := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&builder)
+	write_result_json(&result, 0, &builder)
+	text := strings.to_string(builder)
+	testing.expect(t, strings.contains(text, "\"metric_32\":32.000000"), "the JSON keeps metric 32")
+	testing.expect(t, strings.contains(text, "\"metric_39\":39.000000"), "the JSON keeps the last metric")
 }
 
 @(test)
