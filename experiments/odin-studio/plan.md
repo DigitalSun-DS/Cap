@@ -740,6 +740,29 @@ retention change is proven by the property test rather than observed at runtime.
   1080p multi-layer scrub VRAM behavior is unproven; the missing-layer gate is
   the guard.
 
+Follow-up (next session): real-media scrub latency. 4.7 delivered the streaming
+plumbing but no measured user-visible win. The scrub bench runs a 320x180
+fixture with a forward drag and mostly reports `seeks=0`/`retained=0`, so it
+never exercises the expensive path; scrubbing `.build\rust-social.mp4`
+(full-resolution, long-GOP H.264) is still as laggy as before. Do the
+measurement first, then fix the dominant cost:
+
+1. Instrument the real file at the editor's preview width: per request target to
+   presented latency p50/p95/p99, seek count and duration, frames decoded per
+   request, session restarts, retention hits/misses, texture copy and composite
+   time. Classify forward small step, backward small step and jump-to-click.
+2. Target the dominant cost, in likely payoff order: seek to the indexed GOP
+   keyframe and never re-seek inside a known GOP; decode ahead of demand in the
+   drag direction on a separate agent while the UI presents the closest ready
+   frame; size the retention window from the real frame size and the index;
+   keep upper-layer composites inside the budget so they cannot outrun the
+   program/scrub layer.
+3. Add a committed capture-like benchmark fixture (item 7) so the gate measures
+   a real source instead of a synthetic small one.
+4. Acceptance: a measured before/after on the real file, p95 request-to-frame
+   under one display interval for small steps and a large cut for backward
+   jumps, with `resize_reopens=0` and no software fallback.
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or
