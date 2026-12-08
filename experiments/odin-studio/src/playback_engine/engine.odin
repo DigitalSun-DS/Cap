@@ -7,6 +7,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../frame_budget"
 import "../media"
 import "../model"
 import "../player_state"
@@ -47,6 +48,7 @@ Slot :: struct {
 	texture_w:     int,
 	texture_h:     int,
 	texture_valid: bool,
+	texture_reserved: int,
 }
 
 Stats :: struct {
@@ -141,6 +143,9 @@ Engine :: struct {
 	stat_lag:       [dynamic]f64,
 	stat_queue_max: int,
 
+	budget:       ^frame_budget.Shared,
+	local_budget: frame_budget.Shared,
+
 	staged_reader: Reader,
 	staged_owned:  bool,
 	staged_path:   string,
@@ -167,6 +172,7 @@ init :: proc(
 	active: Reader,
 	staged: Reader,
 	hooks: Hooks,
+	budget: ^frame_budget.Shared = nil,
 ) {
 	engine.config = config
 	engine.stage_enabled = stage
@@ -175,9 +181,23 @@ init :: proc(
 	engine.staged_reader = staged
 	engine.queue = player_state.init()
 	engine.fps = 60
+	if budget != nil {
+		engine.budget = budget
+	} else {
+		engine.local_budget = frame_budget.shared_init_default()
+	}
 	reserve(&engine.stat_decode, 8192)
 	reserve(&engine.stat_interval, 8192)
 	reserve(&engine.stat_lag, 8192)
+}
+
+// A nil budget means the engine's own ledger. Never store &local_budget in
+// engine.budget: a copied Engine would then point at the old copy.
+budget_of :: proc(engine: ^Engine) -> ^frame_budget.Shared {
+	if engine.budget != nil {
+		return engine.budget
+	}
+	return &engine.local_budget
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +317,10 @@ shutdown :: proc(engine: ^Engine) {
 				engine.slots[index].texture,
 				engine.slots[index].texture_key,
 			)
+		}
+		if engine.slots[index].texture_reserved > 0 {
+			frame_budget.shared_release(budget_of(engine), .Program, engine.slots[index].texture_reserved)
+			engine.slots[index].texture_reserved = 0
 		}
 		delete(engine.slots[index].argb)
 	}
@@ -1378,12 +1402,19 @@ prepare_slot_texture :: proc(engine: ^Engine, slot: ^Slot, out_w, out_h: int) {
 			engine.hooks.texture_destroy(slot.texture, slot.texture_key)
 		}
 		slot.texture = nil
+		if slot.texture_reserved > 0 {
+			frame_budget.shared_release(budget_of(engine), .Program, slot.texture_reserved)
+			slot.texture_reserved = 0
+		}
 	}
 	slot.texture = engine.hooks.texture_create(out_w, out_h)
 	slot.texture_valid = false
 	if slot.texture == nil {
 		return
 	}
+	bytes := max(out_w, 0) * max(out_h, 0) * size_of(u32)
+	_ = frame_budget.shared_reserve(budget_of(engine), .Program, bytes)
+	slot.texture_reserved = bytes
 	engine.texture_next_key += 1
 	slot.texture_key = engine.texture_next_key
 	slot.texture_w = out_w

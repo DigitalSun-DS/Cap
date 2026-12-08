@@ -112,8 +112,8 @@ test_registry_scrub_gates_match_the_baseline :: proc(t: ^testing.T) {
 	if !ok {
 		return
 	}
-	testing.expect(t, len(gates) == 5, "the zero seek gate is omitted")
-	if len(gates) != 5 {
+	testing.expect(t, len(gates) == 6, "the zero seek gate is omitted")
+	if len(gates) != 6 {
 		return
 	}
 	testing.expect(t, tests_has_gate(gates, "drag_p95_ms", false, DEFAULT_THRESHOLDS.mf_drag_p95_ms), "the MF drag ceiling is the baseline")
@@ -121,6 +121,7 @@ test_registry_scrub_gates_match_the_baseline :: proc(t: ^testing.T) {
 	testing.expect(t, tests_has_gate(gates, "cache_peak_bytes", false, DEFAULT_THRESHOLDS.scrub_cache_budget_bytes + DEFAULT_THRESHOLDS.scrub_cache_handoff_bytes), "the live cache peak allows the handoff frame")
 	testing.expect(t, tests_has_gate(gates, "ui_block_max_ms", false, DEFAULT_THRESHOLDS.scrub_ui_block_gate_ms), "the UI thread stays bounded")
 	testing.expect(t, tests_has_gate(gates, "scrub_misses", false, DEFAULT_THRESHOLDS.scrub_miss_gate), "served frames match requests")
+	testing.expect(t, tests_has_gate(gates, "budget_bytes", false, DEFAULT_THRESHOLDS.scrub_cache_budget_bytes + DEFAULT_THRESHOLDS.scrub_cache_handoff_bytes), "the budget includes the release handoff")
 }
 
 @(test)

@@ -1,7 +1,6 @@
 package mf
 
 import "core:fmt"
-import "core:sync"
 
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
@@ -76,8 +75,10 @@ nv12_target_init :: proc(
 	}
 
 	color := d3d11.VIDEO_PROCESSOR_COLOR_SPACE{.YCbCr_Matrix, .Nominal_Range}
+	context_lock(current_context_class())
 	d3d_video_context->VideoProcessorSetOutputColorSpace(t.processor, &color)
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(t.processor, 0, .PROGRESSIVE)
+	context_unlock()
 
 	desc := d3d11.TEXTURE2D_DESC {
 		Width      = width,
@@ -150,11 +151,6 @@ nv12_target_convert :: proc(
 		_ = source->AddRef()
 		t.input_texture = source
 	}
-	if rect, has_rect := crop.?; has_rect {
-		d3d_video_context->VideoProcessorSetStreamSourceRect(t.processor, 0, true, &rect)
-	} else {
-		d3d_video_context->VideoProcessorSetStreamSourceRect(t.processor, 0, false, nil)
-	}
 	stream := d3d11.VIDEO_PROCESSOR_STREAM {
 		Enable            = dxgi.BOOL(1),
 		OutputIndex       = 0,
@@ -163,12 +159,17 @@ nv12_target_convert :: proc(
 	}
 	target := t.textures[t.ring]
 	view := t.output_views[t.ring]
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
+	if rect, has_rect := crop.?; has_rect {
+		d3d_video_context->VideoProcessorSetStreamSourceRect(t.processor, 0, true, &rect)
+	} else {
+		d3d_video_context->VideoProcessorSetStreamSourceRect(t.processor, 0, false, nil)
+	}
 	hr := d3d_video_context->VideoProcessorBlt(t.processor, view, 0, 1, &stream)
 	if succeeded(hr) {
 		d3d_context->Flush()
 	}
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 	if !succeeded(hr) {
 		return nil, false
 	}

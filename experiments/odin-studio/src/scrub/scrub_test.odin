@@ -4,6 +4,7 @@ import "core:math"
 import "core:sync"
 import "core:testing"
 
+import "../frame_budget"
 import "../media"
 import "../preview_policy"
 
@@ -525,7 +526,10 @@ test_pending_request_is_deduplicated :: proc(t: ^testing.T) {
 
 @(test)
 test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
+	fake: Fake
 	service: Service
+	budget := frame_budget.shared_init({limit = CACHE_BYTES})
+	init(&service, fake_source(&fake), {}, &budget)
 	defer clear_cache(&service)
 
 	small_w :: 32
@@ -566,6 +570,7 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		CACHE_BYTES,
 	)
 	testing.expectf(t, len(service.cache) < CACHE_LIMIT, "the byte budget bounds %d entries", len(service.cache))
+	testing.expect_value(t, service.budget_denied, 0)
 	testing.expect(t, cache_find(&service, 0, 0, 0) == nil, "the oldest small frame was evicted")
 
 	entry := cache_find(&service, 1, count - 1, 0)

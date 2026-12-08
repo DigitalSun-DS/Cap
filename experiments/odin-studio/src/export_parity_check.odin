@@ -81,7 +81,7 @@ export_parity_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	_ = os.remove(output)
 
 	before := mf.user_count()
-	result, ran, run_err := export_gpu.run(&timeline, output, nil)
+	result, ran, run_err := export_gpu.run(&timeline, output, nil, {}, frame_budget_get())
 	if !ran {
 		harness.test_fail("gpu export: %s", run_err)
 		if run_err != "" {
@@ -143,6 +143,7 @@ export_parity_verify :: proc(
 	ok: bool,
 	err: string,
 ) {
+	mf.set_context_class(.Export)
 	init_ok, init_err := mf.thread_init()
 	if !init_ok {
 		if init_err == "" {

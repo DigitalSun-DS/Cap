@@ -7,6 +7,7 @@ import "core:thread"
 
 import "base:runtime"
 
+import "../frame_budget"
 import "../media"
 import "../model"
 import "../preview_policy"
@@ -109,11 +110,14 @@ Stats :: struct {
 	reads:   int,
 	live:    int,
 	readers: int,
+	budget_composite_bytes: int,
+	budget_exhausted:       int,
 }
 
 Retired :: struct {
-	texture: rawptr,
-	key:     u64,
+	texture:  rawptr,
+	key:      u64,
+	reserved: int,
 }
 
 Slot :: struct {
@@ -138,6 +142,7 @@ Slot :: struct {
 	height:          int,
 	textures:        [2]rawptr,
 	keys:            [2]u64,
+	reserved:        [2]int,
 	front:           int,
 	presented:       f64,
 	presented_frame: int,
@@ -165,6 +170,10 @@ Service :: struct {
 
 	stat_reads:   int,
 	stat_readers: int,
+	stat_budget_exhausted: int,
+
+	budget:       ^frame_budget.Shared,
+	local_budget: frame_budget.Shared,
 
 	error_key: Layer_Key,
 	has_error: bool,
@@ -174,12 +183,27 @@ init :: proc(
 	service: ^Service,
 	readers: [FOLLOWERS]media.Source,
 	hooks: Hooks,
+	budget: ^frame_budget.Shared = nil,
 ) {
 	service.hooks = hooks
+	if budget != nil {
+		service.budget = budget
+	} else {
+		service.local_budget = frame_budget.shared_init_default()
+	}
 	for index in 0 ..< FOLLOWERS {
 		service.slots[index].reader = readers[index]
 		service.slots[index].presented_frame = -1
 	}
+}
+
+// A nil budget means the service's own ledger. Never store &local_budget in
+// service.budget: a copied Service would then point at the old copy.
+budget_of :: proc(service: ^Service) -> ^frame_budget.Shared {
+	if service.budget != nil {
+		return service.budget
+	}
+	return &service.local_budget
 }
 
 start :: proc(service: ^Service) -> bool {
@@ -505,6 +529,8 @@ stats :: proc(service: ^Service) -> Stats {
 		reads   = service.stat_reads,
 		live    = live,
 		readers = service.stat_readers,
+		budget_composite_bytes = frame_budget.shared_usage(budget_of(service), .Composite),
+		budget_exhausted       = sync.atomic_load(&service.stat_budget_exhausted),
 	}
 }
 
@@ -748,15 +774,24 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover, re
 	if slot.textures[0] == nil || slot.width != info.out_w || slot.height != info.out_h {
 		retire_frames(service, slot)
 		keys := alloc_keys(service, 2)
+		bytes := info.out_w * info.out_h * size_of(u32)
 		for index in 0 ..< 2 {
+			if !frame_budget.shared_reserve(budget_of(service), .Composite, bytes).admitted {
+				sync.atomic_add(&service.stat_budget_exhausted, 1)
+				retire_frames(service, slot)
+				media.close_source(&slot.reader)
+				return false
+			}
 			texture := service.hooks.texture_create(service.hooks.user, info.out_w, info.out_h)
 			if texture == nil {
+				frame_budget.shared_release(budget_of(service), .Composite, bytes)
 				retire_frames(service, slot)
 				media.close_source(&slot.reader)
 				return false
 			}
 			slot.textures[index] = texture
 			slot.keys[index] = keys + u64(index)
+			slot.reserved[index] = bytes
 		}
 	}
 	slot.opened = true
@@ -813,7 +848,7 @@ retire_frames :: proc(service: ^Service, slot: ^Slot) {
 		if texture == nil {
 			continue
 		}
-		entry := Retired{texture = texture, key = slot.keys[index]}
+		entry := Retired{texture = texture, key = slot.keys[index], reserved = slot.reserved[index]}
 		if pinned_locked(service, texture) {
 			// The pin owns the texture now; hold it until a collect runs after
 			// the unpin. Held entries do not consume retire capacity.
@@ -875,6 +910,9 @@ collect_retired :: proc(service: ^Service) {
 		if service.hooks.texture_destroy != nil {
 			service.hooks.texture_destroy(service.hooks.user, batch[index].texture, batch[index].key)
 		}
+		if batch[index].reserved > 0 {
+			frame_budget.shared_release(budget_of(service), .Composite, batch[index].reserved)
+		}
 	}
 }
 
@@ -903,16 +941,20 @@ destroy_frames :: proc(service: ^Service, slot: ^Slot) {
 			// reason to free something the UI may still sample. `shutdown`
 			// reports it once after this pass.
 		} else {
-			pending[count] = {texture = texture, key = slot.keys[index]}
+			pending[count] = {texture = texture, key = slot.keys[index], reserved = slot.reserved[index]}
 			count += 1
 		}
 		slot.textures[index] = nil
 		slot.keys[index] = 0
+		slot.reserved[index] = 0
 	}
 	sync.unlock(&service.mutex)
 	for index in 0 ..< count {
 		if service.hooks.texture_destroy != nil {
 			service.hooks.texture_destroy(service.hooks.user, pending[index].texture, pending[index].key)
+		}
+		if pending[index].reserved > 0 {
+			frame_budget.shared_release(budget_of(service), .Composite, pending[index].reserved)
 		}
 	}
 	slot.width = 0

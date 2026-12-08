@@ -19,6 +19,7 @@ Thresholds :: struct {
 	scrub_cache_handoff_bytes:      f64,
 	scrub_ui_block_gate_ms:         f64,
 	scrub_miss_gate:                f64,
+	context_program_wait_gate_ms:   f64,
 	export_max_wall_seconds:        f64,
 	bench_steps:                    int,
 	bench_steps_perf:               int,
@@ -48,6 +49,7 @@ DEFAULT_THRESHOLDS :: Thresholds {
 	scrub_cache_handoff_bytes      = 32.0 * 1024 * 1024,
 	scrub_ui_block_gate_ms         = 5.0,
 	scrub_miss_gate                = 5.0,
+	context_program_wait_gate_ms   = 100.0,
 	export_max_wall_seconds        = 30.0,
 	bench_steps                    = 30,
 	bench_steps_perf               = 60,
@@ -94,6 +96,8 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 		return DEFAULT_THRESHOLDS.scrub_ui_block_gate_ms, true
 	case "ScrubMissGate":
 		return DEFAULT_THRESHOLDS.scrub_miss_gate, true
+	case "CtxProgramWaitMs":
+		return DEFAULT_THRESHOLDS.context_program_wait_gate_ms, true
 	case "ExportMaxWallSeconds":
 		return DEFAULT_THRESHOLDS.export_max_wall_seconds, true
 	case "BenchSteps":

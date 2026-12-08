@@ -18,12 +18,14 @@ import "../../src/editor_state"
 import "../../src/effect"
 import "../../src/export"
 import "../../src/ffmpeg"
+import "../../src/frame_budget"
 import "../../src/harness"
 import "../../src/history"
 import "../../src/job"
 import "../../src/jsonfile"
 import "../../src/media"
 import "../../src/media_ffmpeg"
+import "../../src/mf/context_owner"
 import "../../src/mf/format"
 import "../../src/mf/keyframe"
 import "../../src/mf/window"
@@ -71,12 +73,14 @@ SUITE_PATHS := [?]string {
 	effect.SUITE_PATH,
 	export.SUITE_PATH,
 	ffmpeg.SUITE_PATH,
+	frame_budget.SUITE_PATH,
 	harness.SUITE_PATH,
 	history.SUITE_PATH,
 	job.SUITE_PATH,
 	jsonfile.SUITE_PATH,
 	media.SUITE_PATH,
 	media_ffmpeg.SUITE_PATH,
+	context_owner.SUITE_PATH,
 	format.SUITE_PATH,
 	keyframe.SUITE_PATH,
 	window.SUITE_PATH,

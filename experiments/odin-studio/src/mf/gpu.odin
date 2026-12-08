@@ -1,7 +1,6 @@
 package mf
 
 import "core:fmt"
-import "core:sync"
 
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
@@ -195,7 +194,7 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		gpu_fail(r, "CreateVideoProcessor", hr)
 		return false
 	}
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(g.processor, 0, .PROGRESSIVE)
 	if desc.Width > r.out_w || desc.Height > r.out_h {
 		rect := d3d11.RECT {
@@ -204,7 +203,7 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		}
 		d3d_video_context->VideoProcessorSetStreamSourceRect(g.processor, 0, true, &rect)
 	}
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 
 	g.width, g.height = r.out_w, r.out_h
 	g.input_width, g.input_height = desc.Width, desc.Height
@@ -282,9 +281,9 @@ gpu_blit :: proc(r: ^Reader) -> HRESULT {
 		InputFrameOrField = 0,
 		pInputSurface     = g.input_view,
 	}
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	hr := d3d_video_context->VideoProcessorBlt(g.processor, g.output_view, 0, 1, &stream)
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 	return hr
 }
 
@@ -293,9 +292,9 @@ gpu_copy :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32, desc: d3d11.TEXTU
 	if desc.Format != .B8G8R8A8_UNORM || desc.Width != g.width || desc.Height != g.height {
 		return false
 	}
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	d3d_context->CopySubresourceRegion(cast(^d3d11.IResource)target, 0, 0, 0, 0, cast(^d3d11.IResource)tex, sub, nil)
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 	return true
 }
 

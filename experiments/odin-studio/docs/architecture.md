@@ -483,6 +483,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text, the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) and the pure LRU reader-pool table |
 | `export_gpu` | GPU export host and still renderer: encoder-adapter pinning, layer decode over a bounded `mf` reader pool, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs a saved project, and the `--render-frame` PNG still at the snapped export time |
 | `ffmpeg` | tool paths and encoder arguments |
+| `frame_budget` | the shared reservation ledger: priority caps, Program commits over budget, lower classes admitted only inside the remainder, no cross-owner eviction; the mutex-guarded `Shared` is the process-wide instance |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
 | `history` | undo/redo snapshots of the whole document via `model.timeline_copy` |
@@ -490,7 +491,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the shared immediate-context lock and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
+| `mf/context_owner` | immediate-context turns: class priority, bounded aging and FIFO tickets, with the holder never preempted |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `mf/keyframe` | bounded sync-sample table: GOP spans, same-GOP forward reads and retained-span queries |
 | `model` | track timeline model, track/clip mutations, project JSON v5 (v1-v4 migrate) with timeline zoom regions and per-clip grade/transition/camera effects, the embedded-audio tri-state, structural validation, and playback selection |
@@ -516,7 +518,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | per-track output-time frame layers (bottom-to-top), the program-track selector (first visible media track with clips), the per-output draw spec (frame, resolved zoom view, gated crop, target sizes), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the normalized/source-pixel crop rect |
-| `scrub` | scrub request, cache, prefetch and session reuse |
+| `scrub` | scrub request, cache admission through the frame budget, prefetch and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF scrub cell and its `media.Source` adapters |
 | `settings` | settings persistence and `CAP_SETTINGS_PATH` |

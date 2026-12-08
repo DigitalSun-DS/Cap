@@ -53,7 +53,7 @@ run_composite_test :: proc(project_path: string) {
 		&service,
 		readers,
 		{
-			thread_init = mf_thread_init,
+			thread_init = mf_composite_thread_init,
 			thread_shutdown = mf_thread_shutdown,
 			texture_create = composite_texture_create,
 			texture_destroy = composite_texture_destroy,
@@ -153,6 +153,11 @@ run_composite_test :: proc(project_path: string) {
 	harness.test_metric("zoom_scale", zoom_scale)
 	harness.test_metric("zoom_travel", zoom_travel)
 	harness.test_metric("readers", f64(readers_after))
+	ctx := mf.context_stats()
+	harness.test_metric("ctx_program_wait_max_ms", ctx.program.wait_max_ms)
+	harness.test_metric("ctx_composite_wait_max_ms", ctx.composite.wait_max_ms)
+	harness.test_metric("ctx_scrub_wait_max_ms", ctx.scrub.wait_max_ms)
+	harness.test_metric("ctx_export_wait_max_ms", ctx.export.wait_max_ms)
 	fmt.printf(
 		"composite-test layers=%d valid=%d reads=%d/%d swaps=%d readers=%d\n",
 		count,

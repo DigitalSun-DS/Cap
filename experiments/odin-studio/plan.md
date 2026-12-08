@@ -705,6 +705,27 @@ retention change is proven by the property test rather than observed at runtime.
   `ui_block_max_ms=0.021`; the default-scale bench is p95 6.761 ms (-10.0%),
   p99 7.482 ms (-16.5%) and first seek 32.98 ms (-69.6%) against the baseline.
 
+- 4.7.3 frame budget and context owner: `src/frame_budget` is one shared
+  reservation ledger with priority caps. Owners reserve for memory they hold
+  and release when it is destroyed; Program commits over budget, lower classes
+  are denied without mutation, and the ledger never evicts for another owner.
+  `Shared` is mutex-guarded and created once at process start. The app passes it
+  to `playback_engine` (per player-slot texture, Program), `composite` (per
+  follower texture, Composite; denial is reported as exhaustion), `scrub` (per
+  cached frame, Scrub; queued textures stay counted until `drain_release`), and
+  the export host (per reader, Export). `scrub` evicts its own LRU on denial.
+  `src/mf/context_owner` orders immediate-context turns (Program first, bounded
+  aging, FIFO tickets, holder never preempted); threads declare Program,
+  Composite, Scrub or Export at entry, and an undeclared thread runs at the
+  lowest class. `mf` exposes per-class waits, grants and worst wait, reset per
+  row with monotonic ticks. Admission retries once after draining a queued
+  eviction instead of dropping the decoded frame. Measured: scrub row
+  `budget_bytes=66355200` of `budget_limit=301989888`, `budget_denied=0`;
+  decode row `budget_scrub_bytes=22118400`, `budget_total_bytes=22118400`;
+  composite-pool `ctx_program_wait_max_ms=0`. Default-scale bench scrub p50
+  4.593 ms (-3.6%), p95 6.385 ms (-15.0%), p99 7.504 ms (-16.3%), first seek
+  36.687 ms (-66.2%); tier 0 1116 tests pass.
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or

@@ -1,8 +1,11 @@
 package mf
 
 import "core:sync"
+import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
+
+import context_owner "./context_owner"
 
 app_owned: bool
 
@@ -14,12 +17,115 @@ d3d_ready :: proc() -> bool {
 	return d3d_device != nil && d3d_context != nil
 }
 
-context_lock :: proc() {
+Context_Class :: context_owner.Class
+
+Class_Stats :: struct {
+	waits:       u64,
+	grants:      u64,
+	wait_max_ms: f64,
+}
+
+Context_Stats :: struct {
+	program:   Class_Stats,
+	composite: Class_Stats,
+	scrub:     Class_Stats,
+	export:    Class_Stats,
+}
+
+context_state: context_owner.Policy
+context_initialized: bool
+context_cond: sync.Cond
+context_waits: [context_owner.CLASS_COUNT]u64
+context_wait_max_ns: [context_owner.CLASS_COUNT]i64
+
+// The class of the work on this thread. Each worker's thread_init hook declares
+// its role once; an undeclared thread runs at the lowest class rather than
+// silently outranking everyone.
+@(thread_local) context_class: context_owner.Class
+@(thread_local) context_declared: bool
+
+context_initialize :: proc() {
 	sync.lock(&d3d_context_mutex)
+	if !context_initialized {
+		context_state = context_owner.init()
+		context_initialized = true
+	}
+	sync.unlock(&d3d_context_mutex)
+}
+
+set_context_class :: proc(class: context_owner.Class) {
+	context_class = class
+	context_declared = true
+}
+
+current_context_class :: proc() -> context_owner.Class {
+	if !context_declared {
+		return .Export
+	}
+	return context_class
+}
+
+context_stats_reset :: proc() {
+	sync.lock(&d3d_context_mutex)
+	defer sync.unlock(&d3d_context_mutex)
+	context_waits = {}
+	context_wait_max_ns = {}
+	context_state.grants = {}
+	context_state.skipped = {}
+}
+
+// Serializes the shared immediate context and hands it to the highest-priority
+// waiter. A holder is never preempted, so the D3D11 section stays atomic; the
+// policy orders the next owner and the mutex guards the policy.
+context_lock :: proc(class: context_owner.Class) {
+	sync.lock(&d3d_context_mutex)
+	if !context_initialized {
+		context_state = context_owner.init()
+		context_initialized = true
+	}
+	ticket := context_owner.enter(&context_state, class)
+	started := time.tick_now()
+	blocked := false
+	for !context_owner.take(&context_state, ticket) {
+		blocked = true
+		sync.cond_wait(&context_cond, &d3d_context_mutex)
+	}
+	if blocked {
+		waited := i64(time.tick_since(started))
+		context_waits[class] += 1
+		context_wait_max_ns[class] = max(context_wait_max_ns[class], waited)
+	}
+	sync.unlock(&d3d_context_mutex)
 }
 
 context_unlock :: proc() {
+	sync.lock(&d3d_context_mutex)
+	class, held := context_owner.owner(&context_state)
+	if held {
+		context_owner.release(&context_state, class)
+	}
+	sync.cond_broadcast(&context_cond)
 	sync.unlock(&d3d_context_mutex)
+}
+
+context_stats :: proc() -> Context_Stats {
+	sync.lock(&d3d_context_mutex)
+	defer sync.unlock(&d3d_context_mutex)
+	stats: Context_Stats
+	raw: [context_owner.CLASS_COUNT]Class_Stats
+	for rank in 0 ..< context_owner.CLASS_COUNT {
+		class := context_owner.Class(rank)
+		raw[rank] = {
+			waits       = context_waits[class],
+			grants      = context_owner.grants(&context_state, class),
+			wait_max_ms = f64(context_wait_max_ns[class]) / 1e6,
+		}
+	}
+	stats.program = raw[context_owner.Class.Program]
+	stats.composite = raw[context_owner.Class.Composite]
+	stats.scrub = raw[context_owner.Class.Scrub]
+	stats.export = raw[context_owner.Class.Export]
+	return stats
 }
 
 user_count :: proc() -> int {
@@ -32,6 +138,7 @@ user_count :: proc() -> int {
 // it. The reserved user keeps thread shutdown from releasing a device the
 // window still uses; balance it with shutdown_device.
 init_device :: proc() -> bool {
+	context_initialize()
 	sync.lock(&mf_mutex)
 	defer sync.unlock(&mf_mutex)
 	if app_owned {

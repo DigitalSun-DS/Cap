@@ -307,6 +307,12 @@ player_cell_reader :: proc(cell: ^Player_Cell) -> playback_engine.Reader {
 }
 
 mf_thread_init :: proc() -> (bool, string) {
+	mf.set_context_class(.Program)
+	return mf.thread_init()
+}
+
+mf_composite_thread_init :: proc() -> (bool, string) {
+	mf.set_context_class(.Composite)
 	return mf.thread_init()
 }
 
@@ -332,6 +338,7 @@ player_init :: proc(win: ^bui.BKWindow) {
 		_ = player_cell_reader(cell)
 		player.reader_cells[index] = cell
 	}
+	budget := frame_budget_get()
 	playback_engine.init(
 		&player.engine,
 		playback_config,
@@ -344,6 +351,7 @@ player_init :: proc(win: ^bui.BKWindow) {
 			texture_create = mf_texture_create,
 			texture_destroy = mf_texture_destroy,
 		},
+		budget,
 	)
 	readers: [composite.FOLLOWERS]media.Source
 	for index in 0 ..< composite.FOLLOWERS {
@@ -356,11 +364,12 @@ player_init :: proc(win: ^bui.BKWindow) {
 		&player.compositor,
 		readers,
 		{
-			thread_init = mf_thread_init,
+			thread_init = mf_composite_thread_init,
 			thread_shutdown = mf_thread_shutdown,
 			texture_create = composite_texture_create,
 			texture_destroy = composite_texture_destroy,
 		},
+		budget,
 	)
 	player.initialized = true
 }
@@ -1231,6 +1240,7 @@ player_ensure_render_device :: proc() -> ^render_gpu.Device {
 	if player.render_error_shown {
 		return nil
 	}
+	mf.set_context_class(.Program)
 	device, err := render_gpu.open(.Auto)
 	if device == nil {
 		player.render_error_shown = true

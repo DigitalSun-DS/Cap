@@ -80,7 +80,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	opts := options.from_env()
 	defer options.destroy(&opts)
 	gpu_options := export_gpu.Options{bits_per_pixel = opts.export_bpp}
-	result, ran, run_err := export_gpu.run(&timeline, output, nil, gpu_options)
+	result, ran, run_err := export_gpu.run(&timeline, output, nil, gpu_options, frame_budget_get())
 	after_normal := mf.user_count()
 	if !ran {
 		harness.test_fail("gpu export: %s", run_err)
@@ -93,7 +93,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 
 	cancel_control: export.Render_Control
 	export.control_cancel(&cancel_control)
-	_, cancel_ran, cancel_err := export_gpu.run(&timeline, cancel_output, &cancel_control, gpu_options)
+	_, cancel_ran, cancel_err := export_gpu.run(&timeline, cancel_output, &cancel_control, gpu_options, frame_budget_get())
 	after_cancel := mf.user_count()
 	if cancel_err != "" {
 		delete(cancel_err)
@@ -109,7 +109,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		cancel_thread.data = &live_control
 		thread.start(cancel_thread)
 	}
-	_, live_ran, live_err := export_gpu.run(&timeline, live_output, &live_control, gpu_options)
+	_, live_ran, live_err := export_gpu.run(&timeline, live_output, &live_control, gpu_options, frame_budget_get())
 	if cancel_thread != nil {
 		thread.join(cancel_thread)
 		thread.destroy(cancel_thread)
@@ -227,6 +227,7 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		output,
 		nil,
 		export_gpu.Options{bits_per_pixel = opts.export_bpp},
+		frame_budget_get(),
 	)
 	after := mf.user_count()
 	if !ran {
@@ -391,6 +392,7 @@ export_gpu_verify :: proc(
 	ok: bool,
 	err: string,
 ) {
+	mf.set_context_class(.Export)
 	init_ok, init_err := mf.thread_init()
 	if !init_ok {
 		if init_err == "" {

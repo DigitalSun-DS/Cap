@@ -36,6 +36,7 @@ core_spec :: proc(
 render_core_runner :: proc(_: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_begin("render-core", .Hardware)
 	mf_users_before := mf.user_count()
+	mf.set_context_class(.Program)
 	device, err := render_gpu.open(.Auto)
 	if err != "" {
 		harness.test_fail("render core: %s", err)

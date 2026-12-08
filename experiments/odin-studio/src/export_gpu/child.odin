@@ -2,17 +2,35 @@ package export_gpu
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
 import "core:thread"
 
 import "base:runtime"
 
 import "../export"
+import "../frame_budget"
 import "../model"
 
 // The cancel watcher outlives run_project's frame by a scheduling window, so
 // the control it signals lives with the package for the one-shot child process.
 @(private)
 child_control: export.Render_Control
+
+@(private)
+child_budget_state: frame_budget.Shared
+@(private)
+child_budget_once: sync.Once
+
+@(private)
+child_budget_create :: proc() {
+	child_budget_state = frame_budget.shared_init_default()
+}
+
+@(private)
+child_budget :: proc() -> ^frame_budget.Shared {
+	sync.once_do(&child_budget_once, child_budget_create)
+	return &child_budget_state
+}
 
 run_project :: proc(
 	project_path, output: string,
@@ -40,7 +58,7 @@ run_project :: proc(
 		fps_n          = fps_n,
 		fps_d          = fps_d,
 		bits_per_pixel = bits_per_pixel,
-	})
+	}, child_budget())
 	if ok {
 		return 0, ""
 	}

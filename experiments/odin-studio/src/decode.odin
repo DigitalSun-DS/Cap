@@ -3,10 +3,10 @@ package main
 import "core:fmt"
 import "core:sync"
 import "core:time"
-
 import d3d11 "vendor:directx/d3d11"
 
 import "ffmpeg"
+import "frame_budget"
 import "harness"
 import "media"
 import "mf"
@@ -18,6 +18,20 @@ decode_scrub: scrub.Service
 decode_cell: ^scrub_source.Cell
 decode_running: b32
 
+frame_budget_shared: frame_budget.Shared
+frame_budget_once: sync.Once
+
+frame_budget_create :: proc() {
+	frame_budget_shared = frame_budget.shared_init_default()
+}
+
+// One process-wide budget. Owners reserve from it; tests keep their own
+// instance so tier-0 packages stay isolated.
+frame_budget_get :: proc() -> ^frame_budget.Shared {
+	sync.once_do(&frame_budget_once, frame_budget_create)
+	return &frame_budget_shared
+}
+
 scrub_rate :: preview_policy.rate
 scrub_frame_index :: preview_policy.frame_index
 
@@ -25,6 +39,7 @@ decode_start :: proc() {
 	if bool(sync.atomic_load(&decode_running)) {
 		return
 	}
+	mf.context_stats_reset()
 	if decode_cell == nil {
 		cell := new(scrub_source.Cell)
 		decode_cell = cell
@@ -37,6 +52,7 @@ decode_start :: proc() {
 				texture_create = mf_texture_create,
 				texture_destroy = mf_texture_destroy,
 			},
+			frame_budget_get(),
 		)
 	}
 	_ = scrub.start(&decode_scrub)
@@ -257,10 +273,28 @@ decode_test :: proc(path: string) {
 			delete(pixels)
 			elapsed := time.duration_milliseconds(time.since(started))
 			stats := decode_stats()
+			ctx := mf.context_stats()
+			scrub_stats := scrub.stats(&decode_scrub)
 			harness.test_metric("frames", f64(frames))
 			harness.test_metric("cache_ms", elapsed)
 			harness.test_metric("restarts", f64(stats.restarts))
 			harness.test_metric("seeks", f64(stats.seeks))
+			harness.test_metric("ctx_program_wait_max_ms", ctx.program.wait_max_ms)
+			harness.test_metric("ctx_program_waits", f64(ctx.program.waits))
+			harness.test_metric("ctx_program_grants", f64(ctx.program.grants))
+			harness.test_metric("ctx_composite_wait_max_ms", ctx.composite.wait_max_ms)
+			harness.test_metric("ctx_scrub_wait_max_ms", ctx.scrub.wait_max_ms)
+			harness.test_metric("ctx_export_wait_max_ms", ctx.export.wait_max_ms)
+			harness.test_metric("budget_bytes", f64(scrub_stats.budget_bytes))
+			harness.test_metric("budget_limit", f64(scrub_stats.budget_limit))
+			harness.test_metric("budget_trims", f64(scrub_stats.budget_trims))
+			harness.test_metric("budget_denied", f64(scrub_stats.budget_denied))
+			shared := frame_budget_get()
+			harness.test_metric("budget_program_bytes", f64(frame_budget.shared_usage(shared, .Program)))
+			harness.test_metric("budget_composite_bytes", f64(frame_budget.shared_usage(shared, .Composite)))
+			harness.test_metric("budget_scrub_bytes", f64(frame_budget.shared_usage(shared, .Scrub)))
+			harness.test_metric("budget_export_bytes", f64(frame_budget.shared_usage(shared, .Export)))
+			harness.test_metric("budget_total_bytes", f64(frame_budget.shared_total(shared)))
 			fmt.println("decode-test cache ms", elapsed)
 			fmt.println(
 				"decode-test decoder",

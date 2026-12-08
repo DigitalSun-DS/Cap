@@ -94,6 +94,7 @@ reader_source :: proc(reader: ^mf.Reader) -> media.Source {
 }
 
 thread_init :: proc() -> (bool, string) {
+	mf.set_context_class(.Scrub)
 	return mf.thread_init()
 }
 

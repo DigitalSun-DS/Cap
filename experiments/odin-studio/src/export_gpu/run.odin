@@ -7,6 +7,7 @@ import "core:time"
 import d3d11 "vendor:directx/d3d11"
 
 import "../export"
+import "../frame_budget"
 import "../mf"
 import "../model"
 import "../render"
@@ -46,13 +47,17 @@ open_device :: proc(preference: render.Preference) -> (device: ^render_gpu.Devic
 	if chosen == .Auto {
 		chosen = .Discrete
 	}
+	mf.set_context_class(.Export)
 	return render_gpu.open(chosen)
 }
 
 Reader_Slot :: struct {
-	opened: bool,
-	reader: mf.Reader,
+	opened:   bool,
+	reserved: int,
+	reader:   mf.Reader,
 }
+
+EXPORT_READER_BYTES :: 4 << 20
 
 // Capacity is concurrent frame demand, not the timeline source count: one
 // primary reader per drawn layer plus one outgoing reader per active
@@ -61,8 +66,9 @@ Reader_Slot :: struct {
 EXPORT_READER_CAP :: export.READER_POOL_MAX
 
 Reader_Set :: struct {
-	slots: [EXPORT_READER_CAP]Reader_Slot,
-	pool:  export.Reader_Pool,
+	slots:  [EXPORT_READER_CAP]Reader_Slot,
+	pool:   export.Reader_Pool,
+	budget: ^frame_budget.Shared,
 }
 
 init_reader_set :: proc(readers: ^Reader_Set) {
@@ -91,6 +97,7 @@ run :: proc(
 	output: string,
 	control: ^export.Render_Control,
 	options := Options{},
+	budget: ^frame_budget.Shared = nil,
 ) -> (
 	result: Result,
 	ok: bool,
@@ -140,6 +147,7 @@ run :: proc(
 
 	readers: Reader_Set
 	init_reader_set(&readers)
+	readers.budget = budget
 	defer destroy_readers(&readers)
 
 	output_info, output_ok, output_err := prepare_output(
@@ -450,24 +458,38 @@ ensure_reader :: proc(
 	}
 	slot = &readers.slots[acquired.slot]
 	if acquired.kind == .Evict_Open {
-		close_reader(slot)
+		close_reader(readers, slot)
 	}
 	if !slot.opened {
+		if readers.budget != nil {
+			if !frame_budget.shared_reserve(readers.budget, .Export, EXPORT_READER_BYTES).admitted {
+				export.reader_pool_abort(&readers.pool, acquired.slot)
+				return nil, {}, false, fmt.aprintf("frame budget exhausted for an export reader")
+			}
+		}
 		opened, open_err := mf.open(&slot.reader, source.path, u32(source.width))
 		if !opened {
 			export.reader_pool_abort(&readers.pool, acquired.slot)
+			if readers.budget != nil {
+				frame_budget.shared_release(readers.budget, .Export, EXPORT_READER_BYTES)
+			}
 			return nil, {}, false, fmt.aprintf("%s", open_err)
 		}
 		slot.opened = true
+		slot.reserved = readers.budget != nil ? EXPORT_READER_BYTES : 0
 		export.reader_pool_opened(&readers.pool)
 	}
 	return slot, mf.info(&slot.reader), true, ""
 }
 
-close_reader :: proc(slot: ^Reader_Slot) {
+close_reader :: proc(readers: ^Reader_Set, slot: ^Reader_Slot) {
 	if slot.opened {
 		mf.close(&slot.reader)
 		slot.opened = false
+	}
+	if slot.reserved > 0 {
+		frame_budget.shared_release(readers.budget, .Export, slot.reserved)
+		slot.reserved = 0
 	}
 	slot.reader = {}
 }
@@ -528,7 +550,7 @@ destroy_layers :: proc(device: ^render_gpu.Device, slots: ^[scene.MAX_LAYERS]Lay
 
 destroy_readers :: proc(readers: ^Reader_Set) {
 	for &slot in readers.slots {
-		close_reader(&slot)
+		close_reader(readers, &slot)
 	}
 	export.reader_pool_clear(&readers.pool)
 }
@@ -538,7 +560,7 @@ destroy_readers :: proc(readers: ^Reader_Set) {
 end_reader_frame :: proc(readers: ^Reader_Set) {
 	trim := export.reader_pool_end_frame(&readers.pool)
 	for index in 0 ..< trim.count {
-		close_reader(&readers.slots[trim.slots[index]])
+		close_reader(readers, &readers.slots[trim.slots[index]])
 	}
 }
 

@@ -71,6 +71,7 @@ decode_compare_test :: proc(path: string) {
 		return
 	}
 
+	mf.set_context_class(.Scrub)
 	thread_ok, thread_err := mf.thread_init()
 	if !thread_ok {
 		if thread_err != "" {

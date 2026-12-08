@@ -8,6 +8,7 @@ import "core:time"
 
 import "base:runtime"
 
+import "../frame_budget"
 import "../media"
 import "../preview_policy"
 
@@ -15,6 +16,10 @@ SUITE_PATH :: "src/scrub"
 
 CACHE_LIMIT :: 48
 CACHE_BYTES :: 64 * 1024 * 1024
+// Evicted textures stay in the release queue until the next drain. The budget
+// keeps counting them until they are destroyed, so the cache needs this
+// headroom or the live entries would shrink by one handoff.
+RELEASE_HANDOFF :: 32 * 1024 * 1024
 PREFETCH_FRAMES :: 8
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
@@ -33,11 +38,14 @@ Hooks :: struct {
 // the cache entry; `key` is the BUI image key, released through
 // Hooks.texture_destroy on eviction after the overlay has moved on.
 Frame :: struct {
-	pixels:  []u32,
-	texture: rawptr,
-	key:     u64,
-	width:   int,
-	height:  int,
+	pixels:   []u32,
+	texture:  rawptr,
+	key:      u64,
+	width:    int,
+	height:   int,
+	// Bytes this frame holds in the shared budget; 0 when it was never
+	// reserved. Queued textures release it only when they are destroyed.
+	reserved: int,
 }
 
 Stats :: struct {
@@ -58,6 +66,13 @@ Stats :: struct {
 	cache_peak_bytes:   int,
 	misses:             int,
 	ui_block_max_ms:    f64,
+	// budget_bytes includes queued textures until they are destroyed;
+	// budget_denied counts frames dropped because eviction could only queue, so
+	// it is reported thrash, not a gate.
+	budget_bytes:       int,
+	budget_limit:       int,
+	budget_trims:       int,
+	budget_denied:      int,
 }
 
 Key :: struct {
@@ -127,6 +142,10 @@ Service :: struct {
 	cache:        [dynamic]Entry,
 	cache_bytes:  int,
 	cache_peak_bytes: int,
+	budget:       ^frame_budget.Shared,
+	local_budget: frame_budget.Shared,
+	budget_trims: int,
+	budget_denied: int,
 	release_queue: [dynamic]Frame,
 	queued_bytes: int,
 	session:      Session,
@@ -153,12 +172,36 @@ Service :: struct {
 	last_error:   media.Error,
 }
 
-init :: proc(service: ^Service, source: media.Source, hooks := Hooks{}) {
+init :: proc(
+	service: ^Service,
+	source: media.Source,
+	hooks := Hooks{},
+	budget: ^frame_budget.Shared = nil,
+) {
 	service.source = source
 	service.hooks = hooks
 	service.cache_peak_bytes = 0
 	service.misses = 0
 	service.ui_block_max_ns = 0
+	if budget != nil {
+		service.budget = budget
+	} else {
+		config := frame_budget.default_config()
+		config.limit = CACHE_BYTES + RELEASE_HANDOFF
+		config.caps[frame_budget.Priority.Scrub] = CACHE_BYTES + RELEASE_HANDOFF
+		service.local_budget = frame_budget.shared_init(config)
+	}
+	service.budget_trims = 0
+	service.budget_denied = 0
+}
+
+// A nil budget means the service's own ledger. Never store &local_budget in
+// service.budget: a copied Service would then point at the old copy.
+budget_of :: proc(service: ^Service) -> ^frame_budget.Shared {
+	if service.budget != nil {
+		return service.budget
+	}
+	return &service.local_budget
 }
 
 is_running :: proc(service: ^Service) -> bool {
@@ -213,6 +256,7 @@ shutdown :: proc(service: ^Service) {
 	}
 	entries := service.cache
 	service.cache = nil
+	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
 	service.cache_bytes = 0
 	service.ready = false
 	service.has_pin = false
@@ -484,6 +528,7 @@ invalidate_all :: proc(service: ^Service) {
 	stop_session_locked(service)
 	entries := service.cache
 	service.cache = nil
+	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
 	service.cache_bytes = 0
 	if service.has_request {
 		delete(service.request.path)
@@ -527,6 +572,10 @@ stats :: proc(service: ^Service) -> Stats {
 		cache_peak_bytes   = service.cache_peak_bytes,
 		misses             = service.misses,
 		ui_block_max_ms    = f64(service.ui_block_max_ns) / 1e6,
+		budget_bytes       = frame_budget.shared_usage(budget_of(service), .Scrub),
+		budget_limit       = frame_budget.shared_limit(budget_of(service)),
+		budget_trims       = service.budget_trims,
+		budget_denied      = service.budget_denied,
 	}
 }
 
@@ -570,6 +619,7 @@ worker :: proc(t: ^thread.Thread) {
 	service.has_pin = false
 	entries := service.cache
 	service.cache = nil
+	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
 	service.cache_bytes = 0
 	sync.unlock(&service.mutex)
 	release_entries(service, entries)
@@ -861,24 +911,14 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		}
 		copy(pixels, buffer)
 
-		sync.lock(&service.mutex)
-		service.reads += 1
-		if generation == service.generation && !service.session.killed {
-			cache_add(service, req, label, Frame {
-				pixels = pixels,
-				width  = width,
-				height = height,
-			})
-			service.session.next_frame = label + 1
-			if label == req.frame {
-				if entry := cache_find(service, req.source, req.frame, req.out_w); entry != nil {
-					mark_ready(service, entry)
-				}
-			}
-		} else {
-			delete(pixels)
-		}
-		sync.unlock(&service.mutex)
+		cache_store(
+			service,
+			req,
+			label,
+			Frame{pixels = pixels, width = width, height = height},
+			generation,
+			.Exact,
+		)
 		drain_release(service)
 
 		if label >= req.frame {
@@ -953,25 +993,15 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 		copy(pixels, buffer)
 
 		delivered := false
-		sync.lock(&service.mutex)
-		service.reads += 1
-		if generation == service.generation && !service.session.killed {
-			cache_add(service, req, label, Frame {
-				pixels = pixels,
-				width  = width,
-				height = height,
-			})
-			service.session.next_frame = label + 1
-			if label >= req.frame {
-				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
-					mark_ready(service, entry)
-					delivered = true
-				}
-			}
-		} else {
-			delete(pixels)
-		}
-		sync.unlock(&service.mutex)
+		cache_store(
+			service,
+			req,
+			label,
+			Frame{pixels = pixels, width = width, height = height},
+			generation,
+			.At_Or_After,
+			&delivered,
+		)
 		drain_release(service)
 		if delivered {
 			return .Done
@@ -1064,21 +1094,7 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		last = label
 
 		frame := Frame{texture = texture, key = key, width = width, height = height}
-		sync.lock(&service.mutex)
-		service.reads += 1
-		if generation == service.generation && !service.session.killed {
-			cache_add(service, req, label, frame)
-			service.session.next_frame = label + 1
-			if !delivered && label >= req.frame {
-				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
-					mark_ready(service, entry)
-					delivered = true
-				}
-			}
-		} else {
-			release_frame_locked(service, frame)
-		}
-		sync.unlock(&service.mutex)
+		cache_store(service, req, label, frame, generation, .At_Or_After, &delivered)
 		drain_release(service)
 		if delivered {
 			prefetched += 1
@@ -1141,6 +1157,9 @@ drain_release :: proc(service: ^Service) {
 		sync.unlock(&service.mutex)
 		for index in 0 ..< count {
 			release_frame(service, batch[index])
+			if batch[index].reserved > 0 {
+				frame_budget.shared_release(budget_of(service), .Scrub, batch[index].reserved)
+			}
 		}
 	}
 }
@@ -1203,7 +1222,7 @@ cache_victim :: proc(used: []u64, pinned: []bool) -> int {
 	return victim
 }
 
-cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) {
+cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) -> bool {
 	key := key_of(req.source, frame, req.out_w)
 	at := entry_time(req, frame)
 	exact := frame == req.frame
@@ -1215,35 +1234,133 @@ cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) {
 			entry.fps = req.fps
 			entry.exact = exact
 			service.clock += 1
-			return
+			return true
 		}
 	}
+	bytes := frame_bytes(value)
+	for {
+		if frame_budget.shared_reserve(budget_of(service), .Scrub, bytes).admitted {
+			break
+		}
+		freed, ok := cache_evict_one(service, key)
+		if !ok {
+			return false
+		}
+		if freed == 0 {
+			// The victim is queued for the UI thread; only drain_release can
+			// return its bytes. The caller drains and retries.
+			return false
+		}
+		service.budget_trims += 1
+	}
+	cached := value
+	cached.reserved = bytes
 	append(&service.cache, Entry{
 		key = key,
-		frame = value,
+		frame = cached,
 		used = service.clock,
 		at = at,
 		fps = req.fps,
 		exact = exact,
 	})
-	service.cache_bytes += frame_bytes(value)
+	service.cache_bytes += bytes
 	service.clock += 1
 	service.cache_peak_bytes = max(service.cache_peak_bytes, service.cache_bytes + service.queued_bytes)
 	for len(service.cache) > CACHE_LIMIT || service.cache_bytes > CACHE_BYTES {
-		if !cache_evict_one(service, key) {
+		if _, ok := cache_evict_one(service, key); !ok {
 			break
+		}
+	}
+	return true
+}
+
+Store_Ready :: enum {
+	Exact,
+	At_Or_After,
+}
+
+// Stores one decoded frame, draining the release queue and retrying once when a
+// queued victim has to be destroyed first. A second denial is reported.
+cache_store :: proc(
+	service: ^Service,
+	req: Request,
+	label: int,
+	frame: Frame,
+	generation: u64,
+	ready: Store_Ready,
+	delivered: ^bool = nil,
+) {
+	sync.lock(&service.mutex)
+	service.reads += 1
+	if generation != service.generation || service.session.killed {
+		release_frame_locked(service, frame)
+		sync.unlock(&service.mutex)
+		drain_release(service)
+		return
+	}
+	admitted := cache_add(service, req, label, frame)
+	if admitted {
+		cache_store_finish(service, req, label, ready, delivered)
+	}
+	sync.unlock(&service.mutex)
+	drain_release(service)
+	if admitted {
+		return
+	}
+	sync.lock(&service.mutex)
+	if generation == service.generation && !service.session.killed &&
+	   cache_add(service, req, label, frame) {
+		cache_store_finish(service, req, label, ready, delivered)
+	} else {
+		release_frame_locked(service, frame)
+		service.budget_denied += 1
+	}
+	sync.unlock(&service.mutex)
+	drain_release(service)
+}
+
+cache_store_finish :: proc(
+	service: ^Service,
+	req: Request,
+	label: int,
+	ready: Store_Ready,
+	delivered: ^bool,
+) {
+	service.session.next_frame = label + 1
+	if delivered != nil && delivered^ {
+		return
+	}
+	ready_now := ready == .Exact ? label == req.frame : label >= req.frame
+	if !ready_now {
+		return
+	}
+	if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
+		mark_ready(service, entry)
+		if delivered != nil {
+			delivered^ = true
 		}
 	}
 }
 
 frame_bytes :: proc(frame: Frame) -> int {
 	if frame.texture != nil {
-		return frame.width * frame.height * size_of(u32)
+		if frame.width <= 0 || frame.height <= 0 {
+			return 0
+		}
+		pixels := frame.width
+		if pixels > max(int) / frame.height {
+			return max(int)
+		}
+		pixels *= frame.height
+		if pixels > max(int) / size_of(u32) {
+			return max(int)
+		}
+		return pixels * size_of(u32)
 	}
 	return len(frame.pixels) * size_of(u32)
 }
 
-cache_evict_one :: proc(service: ^Service, keep: Key) -> bool {
+cache_evict_one :: proc(service: ^Service, keep: Key) -> (freed: int, ok: bool) {
 	count := min(len(service.cache), CACHE_LIMIT + 1)
 	used: [CACHE_LIMIT + 1]u64
 	pinned: [CACHE_LIMIT + 1]bool
@@ -1256,12 +1373,20 @@ cache_evict_one :: proc(service: ^Service, keep: Key) -> bool {
 	}
 	oldest := cache_victim(used[:count], pinned[:count])
 	if oldest < 0 {
-		return false
+		return 0, false
 	}
-	service.cache_bytes -= frame_bytes(service.cache[oldest].frame)
+	bytes := frame_bytes(service.cache[oldest].frame)
+	service.cache_bytes -= bytes
+	queued := service.cache[oldest].frame.texture != nil && service.hooks.texture_destroy != nil
 	release_frame_locked(service, service.cache[oldest].frame)
+	if queued {
+		// The bytes stay reserved until drain_release destroys the texture.
+		ordered_remove(&service.cache, oldest)
+		return 0, true
+	}
+	frame_budget.shared_release(budget_of(service), .Scrub, bytes)
 	ordered_remove(&service.cache, oldest)
-	return true
+	return bytes, true
 }
 
 release_entries :: proc(service: ^Service, entries: [dynamic]Entry) {
@@ -1274,6 +1399,7 @@ release_entries :: proc(service: ^Service, entries: [dynamic]Entry) {
 clear_cache :: proc(service: ^Service) {
 	entries := service.cache
 	service.cache = nil
+	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
 	service.cache_bytes = 0
 	release_entries(service, entries)
 	drain_release(service)

@@ -1,7 +1,5 @@
 package mf
 
-import "core:sync"
-
 import d3d11 "vendor:directx/d3d11"
 
 import "window"
@@ -169,7 +167,7 @@ retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
 	   source_desc.Format != target_desc.Format {
 		return false
 	}
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)target,
 		0,
@@ -180,7 +178,7 @@ retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
 		0,
 		nil,
 	)
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 	return true
 }
 
@@ -216,7 +214,7 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		r.retention_failures += 1
 		return false
 	}
-	sync.lock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)owned,
 		0,
@@ -227,7 +225,7 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		sub,
 		nil,
 	)
-	sync.unlock(&d3d_context_mutex)
+	context_unlock()
 	outcome := window.push(
 		&ret.store,
 		ts,

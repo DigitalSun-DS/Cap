@@ -311,7 +311,9 @@ d3d_video_device: ^d3d11.IVideoDevice
 d3d_video_context: ^d3d11.IVideoContext
 d3d_manager: ^IMFDXGIDeviceManager
 d3d_attempted: bool
-// The immediate context is shared by the player, staging and scrub readers.
+// The immediate context is shared by the player, staging, scrub, composite and
+// export readers. `context_lock` in device.odin owns the priority handoff; this
+// mutex guards that policy and the serialized D3D11 section.
 d3d_context_mutex: sync.Mutex
 
 mf_mutex: sync.Mutex
@@ -817,15 +819,21 @@ texture_argb :: proc(
 		r.staging.format = desc.Format
 	}
 
-	sync.lock(&d3d_context_mutex)
-	defer sync.unlock(&d3d_context_mutex)
+	context_lock(current_context_class())
 	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
-
 	mapped: d3d11.MAPPED_SUBRESOURCE
-	if !succeeded(d3d_context->Map(r.staging.tex, 0, .READ, {}, &mapped)) {
+	mapped_ok := succeeded(d3d_context->Map(r.staging.tex, 0, .READ, {}, &mapped))
+	context_unlock()
+	if !mapped_ok {
 		return .Failed
 	}
-	defer d3d_context->Unmap(r.staging.tex, 0)
+	// The staging texture is privately owned, so the CPU pack runs without the
+	// shared immediate context; only Unmap goes back under it.
+	defer {
+		context_lock(current_context_class())
+		d3d_context->Unmap(r.staging.tex, 0)
+		context_unlock()
+	}
 
 	if mapped.RowPitch < u32(width * 4) {
 		return .Failed
