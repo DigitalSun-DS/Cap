@@ -688,6 +688,15 @@ Each slice keeps the decision logic out of `editor*.odin`, measures
 forward/backward p95, miss count, mean stall and peak memory, and never
 introduces a decoder reopen, a software fallback or a UI-thread wait.
 
+Done: 1. Keyframe index. `src/mf/keyframe` owns the bounded sync-sample table
+(GOP spans, same-GOP forward reads, retention keep); the MF reader records clean
+points and the first sample after a seek, skips a forward seek inside a known
+GOP and keeps a retained span when the target's GOP keyframe is inside it. The
+retention rule is a strict superset of the old frame tolerance, so the index can
+only add keeps. 18 pure tests; tier 0 1077 tests pass; the decode and scrub rows
+pass. The scrub row is a forward drag (`seeks=0`, `retained=0`), so the
+retention change is proven by the property test rather than observed at runtime.
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or

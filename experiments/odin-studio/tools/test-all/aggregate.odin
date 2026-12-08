@@ -25,6 +25,7 @@ import "../../src/jsonfile"
 import "../../src/media"
 import "../../src/media_ffmpeg"
 import "../../src/mf/format"
+import "../../src/mf/keyframe"
 import "../../src/mf/window"
 import "../../src/model"
 import "../../src/options"
@@ -77,6 +78,7 @@ SUITE_PATHS := [?]string {
 	media.SUITE_PATH,
 	media_ffmpeg.SUITE_PATH,
 	format.SUITE_PATH,
+	keyframe.SUITE_PATH,
 	window.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,

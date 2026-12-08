@@ -413,6 +413,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"capture-geometry", "", .Pure, .Package, "src/capture_geometry", "odin", "capture and area-selection rect math, crop and RGBA fit", false, .None},
 	{"mf-format", "", .Pure, .Package, "src/mf/format", "odin", "MF frame index, PAR output size and row packing", false, .None},
 	{"mf-window", "", .Pure, .Package, "src/mf/window", "odin", "backward retention window bookkeeping", false, .None},
+	{"mf-keyframe", "", .Pure, .Package, "src/mf/keyframe", "odin", "sync-sample index, GOP spans and retention queries", false, .None},
 	{"queue", "", .Pure, .Package, "src/recorder/queue", "odin", "bounded capture queue eviction and release", false, .None},
 	{"session-engine", "", .Pure, .Package, "src/recorder/session_engine", "odin", "capture session start/stop sequence, cleanup and paths", false, .None},
 	{"job", "", .Pure, .Package, "src/job", "odin", "background job lifecycle and autosave policy", false, .None},

@@ -23,6 +23,7 @@ $packageRows = [ordered]@{
     "mf" = @("decode", "decode-compare", "scrub", "export-gpu", "export-parity", "export-parity-transition", "export-zoom")
     "mf/format" = @("decode", "decode-compare")
     "mf/window" = @("scrub")
+    "mf/keyframe" = @("scrub", "decode")
     "scrub" = @("scrub")
     "scrub_bench" = @("scrub")
     "scrub_source" = @("scrub", "decode")

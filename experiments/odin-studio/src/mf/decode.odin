@@ -8,6 +8,7 @@ import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
 
 import "format"
+import "keyframe"
 import "window"
 
 foreign import mfplat "system:mfplat.lib"
@@ -32,6 +33,7 @@ MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED :: u32(0x0000_0020)
 MF_SOURCE_READERF_STREAMTICK :: u32(0x0000_0100)
 
 FRAME_SEEK_THRESHOLD :: i64(20)
+KEYFRAME_CAPACITY :: 4096
 MF_E_INVALID_POSITION :: u32(0xC00D36E5)
 RPC_E_CHANGED_MODE :: i32(-2147417850)
 
@@ -228,6 +230,7 @@ MF_MT_VIDEO_ROTATION := GUID{0xC380465D, 0x2271, 0x428C, {0x9B, 0x83, 0xEC, 0xEA
 MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING := GUID{0x0F81DA2C, 0xB537, 0x4672, {0xA8, 0xB2, 0xA6, 0x81, 0xB1, 0x73, 0x07, 0xA3}}
 MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS := GUID{0xA634A91C, 0x822B, 0x41B9, {0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0}}
 MF_PD_DURATION := GUID{0x6C990D33, 0xBB8E, 0x477A, {0x85, 0x98, 0x0D, 0x5D, 0x96, 0xFC, 0xD8, 0x8A}}
+MFSampleExtension_CleanPoint := GUID{0x9CDF01D8, 0xA0F0, 0x43BA, {0xB0, 0x77, 0xEA, 0xA0, 0x6C, 0xBD, 0x72, 0x8A}}
 
 IID_IMFDXGIBuffer := GUID{0xE7174CFA, 0x1C9E, 0x48B1, {0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58}}
 IID_ID3D10Multithread := GUID{0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}}
@@ -271,6 +274,8 @@ Reader :: struct {
 	retention_enabled:  bool,
 	retained_frames:    int,
 	retention_failures: int,
+	keyframes:          keyframe.Index,
+	after_seek:         bool,
 }
 
 Info :: struct {
@@ -525,6 +530,7 @@ close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
 	retain_destroy(&r.retained)
+	keyframe.destroy(&r.keyframes)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -545,6 +551,7 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	// A reopen must not leak the previous reader, GPU session, staging texture
 	// or retained window; close owns every one of those releases.
 	close(r)
+	keyframe.configure(&r.keyframes, KEYFRAME_CAPACITY)
 	if d3d_manager == nil {
 		return false, fmt.aprintf("DXVA is unavailable")
 	}
@@ -680,6 +687,7 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	r.pending_ts = -1
 	r.eos = false
 	r.error = false
+	r.after_seek = true
 	r.seeks += 1
 	return true
 }
@@ -689,13 +697,13 @@ retain_keeps_seek :: proc(r: ^Reader, target: i64) -> bool {
 	if len(store.slots) == 0 {
 		return false
 	}
-	return window.keep_on_seek(
+	return keyframe.keep_on_seek(
+		&r.keyframes,
+		target,
 		store.slots[0].ts,
 		store.slots[len(store.slots) - 1].ts,
-		len(store.slots),
 		window.SEEK_KEEP_FRAMES,
 		window.frame_100ns(r.fps_n, r.fps_d),
-		target,
 	)
 }
 
@@ -858,6 +866,21 @@ Frame_Source :: struct {
 	dur:     i64,
 }
 
+// Records a sync sample. MF lands on a keyframe after every seek, so the first
+// sample then counts even when the source does not set the clean-point
+// attribute on it.
+note_sample :: proc(r: ^Reader, sample: ^IMFSample, ts: i64) {
+	first := r.after_seek
+	if first {
+		r.after_seek = false
+	}
+	clean: u32
+	if first ||
+	   (succeeded(sample->GetUINT32(&MFSampleExtension_CleanPoint, &clean)) && clean != 0) {
+		keyframe.record(&r.keyframes, ts)
+	}
+}
+
 read_frame_sample :: proc(
 	r: ^Reader,
 	target_seconds: f64,
@@ -880,13 +903,19 @@ read_frame_sample :: proc(
 		return Frame_Source{sample = r.held, ts = r.held_ts, dur = sample_duration(r.held)}, true
 	}
 
-	position_frame := i64(-1)
+	position_ts := i64(-1)
 	if r.pending != nil {
-		position_frame = format.frame_index(r.fps_n, r.fps_d, r.pending_ts)
-	} else if r.held != nil {
-		position_frame = format.frame_index(r.fps_n, r.fps_d, r.held_ts)
-	} else if r.position >= 0 {
-		position_frame = format.frame_index(r.fps_n, r.fps_d, r.position)
+		position_ts = max(position_ts, r.pending_ts)
+	}
+	if r.held != nil {
+		position_ts = max(position_ts, r.held_ts)
+	}
+	if r.position >= 0 {
+		position_ts = max(position_ts, r.position)
+	}
+	position_frame := i64(-1)
+	if position_ts >= 0 {
+		position_frame = format.frame_index(r.fps_n, r.fps_d, position_ts)
 	}
 	backward := position_frame >= 0 && target_frame < position_frame
 	retaining := allow_retention && r.retention_enabled && !r.eos
@@ -898,8 +927,13 @@ read_frame_sample :: proc(
 		}
 	}
 	filling := false
-	if r.eos || position_frame < 0 || backward ||
-	   target_frame > position_frame + FRAME_SEEK_THRESHOLD {
+	needs_seek := r.eos || position_frame < 0 || backward
+	if !needs_seek && target_frame > position_frame + FRAME_SEEK_THRESHOLD {
+		// A forward target inside a known GOP decodes forward from the current
+		// keyframe; an unknown GOP keeps the threshold seek.
+		needs_seek = !keyframe.forward_same_gop(&r.keyframes, position_ts, target)
+	}
+	if needs_seek {
 		// A backward miss seeks straight to the target: MF lands on its
 		// keyframe and decodes only keyframe..target, so the retained span
 		// stays contiguous with no artificial rewind and no redundant decode.
@@ -970,6 +1004,7 @@ read_frame_sample :: proc(
 			break
 		}
 		r.position = actual
+		note_sample(r, frame_sample, actual)
 		if actual > target {
 			release_sample(&r.pending)
 			r.pending = frame_sample
@@ -1084,6 +1119,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 			return nil, 0, 0, false
 		}
 		r.position = actual
+		r.after_seek = false
 		duration: i64
 		if succeeded(sample->GetSampleDuration(&duration)) {
 			return sample, actual, duration, true
