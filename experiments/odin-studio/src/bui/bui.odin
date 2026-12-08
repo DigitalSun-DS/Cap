@@ -15,6 +15,14 @@ BuiRaster :: struct {}
 BKVideo :: struct {}
 BKImBuf :: struct {}
 
+BKImageStats :: struct {
+	bytes, budget:      c.size_t,
+	entries, pending:   c.int,
+	decoded, failed:    c.int,
+	cancelled, evicted: c.int,
+	decode_ms:          f64,
+}
+
 BK_FIT_FILL :: 0
 BK_FIT_CONTAIN :: 1
 BK_FIT_COVER :: 2
@@ -184,6 +192,8 @@ foreign bui_kit {
 	BK_video_time :: proc "c" (video: ^BKVideo) -> f64 ---
 	BK_video_duration :: proc "c" (video: ^BKVideo) -> f64 ---
 	BK_video_size :: proc "c" (video: ^BKVideo, w, h: ^c.int) -> c.int ---
+	BK_image_poll :: proc "c" () -> c.int ---
+	BK_image_stats :: proc "c" (stats: ^BKImageStats) ---
 	BK_custom_set :: proc "c" (node: ^BKNode, cls: ^BKCustomClass, data: rawptr) -> c.int ---
 	BK_custom_data :: proc "c" (node: ^BKNode) -> rawptr ---
 	BK_custom_request_frame :: proc "c" (node: ^BKNode, ms: c.int) ---

@@ -170,6 +170,7 @@ Player :: struct {
 	zoom_draws: u64,
 	zoom_src_min: f64,
 	composite_error_shown: bool,
+	pin_error_shown: bool,
 	render_device: ^render_gpu.Device,
 	render_target: render_gpu.Target,
 	render_target_valid: bool,
@@ -412,6 +413,7 @@ player_shutdown :: proc() {
 	player.program_valid = false
 	player_error_shown = false
 	player.composite_error_shown = false
+	player.pin_error_shown = false
 	player.opened_without_box = false
 	player.last_box_w = 0
 	player.last_box_h = 0
@@ -820,6 +822,10 @@ player_publish_covers :: proc(frame: scene.Frame, program_track: int) {
 		player.composite_error_shown = true
 		set_status("An upper video track needs a hardware decoder that is not available")
 	}
+	if composite.pin_exhausted(&player.compositor) && !player.pin_error_shown {
+		player.pin_error_shown = true
+		set_status("An upper video track could not be pinned for preview; a composite texture was not released")
+	}
 }
 
 // True when every upper layer the published scrub frame plans has a resolved
@@ -837,7 +843,11 @@ player_covers_ready :: proc() -> bool {
 			continue
 		}
 		covered += 1
-		if _, has_layer := composite.layer(&player.compositor, composite.layer_key(layer)); !has_layer {
+		decoded, has_layer := composite.layer(&player.compositor, composite.layer_key(layer))
+		if has_layer {
+			composite.unpin(&player.compositor, decoded.pin)
+		}
+		if !has_layer {
 			return false
 		}
 	}
@@ -1072,14 +1082,23 @@ player_draw_composed :: proc(
 	}
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Layer_Sources
 	plan_sources: [scene.MAX_LAYERS]render.Source
-	src_w, src_h, has_source, override_used := player_composed_sources(
+	pins: [scene.MAX_LAYERS]composite.Pin
+	src_w, src_h, has_source, override_used, pin_count := player_composed_sources(
 		device,
 		spec.frame,
 		program_track,
 		program_override,
 		gpu_sources[:],
 		plan_sources[:],
+		pins[:],
 	)
+	// Every path below (failed build, failed render, early return) releases the
+	// composite textures it sampled.
+	defer {
+		for index in 0 ..< pin_count {
+			composite.unpin(&player.compositor, pins[index])
+		}
+	}
 	if !has_source {
 		player.composed_failure = .No_Source
 		return false
@@ -1157,7 +1176,8 @@ player_composed_sources :: proc(
 	program_override: Program_Override,
 	gpu_sources: []render_gpu.Layer_Sources,
 	plan_sources: []render.Source,
-) -> (width, height: int, ok: bool, override_used: bool) {
+	pins: []composite.Pin,
+) -> (width, height: int, ok: bool, override_used: bool, pin_count: int) {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
 	for index in 0 ..< count {
 		layer := frame.layers[index]
@@ -1177,6 +1197,9 @@ player_composed_sources :: proc(
 			texture = decoded.texture
 			tex_w = decoded.width
 			tex_h = decoded.height
+			// `count` is clamped to len(pins), so there is always room.
+			pins[pin_count] = decoded.pin
+			pin_count += 1
 		}
 		plan_sources[index] = {width = tex_w, height = tex_h, valid = false, opaque = true}
 		gpu_sources[index] = {}
@@ -1196,9 +1219,9 @@ player_composed_sources :: proc(
 	}
 	anchor := render.composite_anchor(frame, program_track, plan_sources[:count])
 	if anchor < 0 {
-		return 0, 0, false, override_used
+		return 0, 0, false, override_used, pin_count
 	}
-	return plan_sources[anchor].width, plan_sources[anchor].height, true, override_used
+	return plan_sources[anchor].width, plan_sources[anchor].height, true, override_used, pin_count
 }
 
 player_ensure_render_device :: proc() -> ^render_gpu.Device {

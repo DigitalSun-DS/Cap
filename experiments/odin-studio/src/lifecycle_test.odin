@@ -23,12 +23,39 @@ LIFECYCLE_CYCLES :: 4
 LIFECYCLE_MULTI_CYCLES :: 2
 LIFECYCLE_MULTI_OPEN_MS :: 3000
 
+LIFECYCLE_HANDLE_POLL_MS :: 10
+LIFECYCLE_HANDLE_STABLE_MS :: 250
+LIFECYCLE_HANDLE_DEADLINE_MS :: 3000
+
 lifecycle_handles :: proc() -> int {
 	count: win32.DWORD
 	if !bool(get_process_handle_count(win32.GetCurrentProcess(), &count)) {
 		return -1
 	}
 	return int(count)
+}
+
+// Decoder teardown finishes on worker threads after unload, so the count right
+// after editor_unload is not the steady state. Wait for the decode worker to be
+// idle and the handle count to stop changing; the criterion is the state, the
+// sleeps are only the polling interval.
+lifecycle_handles_settled :: proc(deadline: time.Duration) -> int {
+	last := lifecycle_handles()
+	stable := time.now()
+	started := time.now()
+	for time.since(started) < deadline {
+		time.sleep(LIFECYCLE_HANDLE_POLL_MS * time.Millisecond)
+		now := lifecycle_handles()
+		if now != last || decode_live_sessions() != 0 {
+			last = now
+			stable = time.now()
+			continue
+		}
+		if time.since(stable) >= LIFECYCLE_HANDLE_STABLE_MS * time.Millisecond {
+			return now
+		}
+	}
+	return last
 }
 
 lifecycle_leaks :: proc() -> int {
@@ -63,6 +90,26 @@ lifecycle_wait_quiet :: proc() -> int {
 	return leaks
 }
 
+// A headless row never runs BUI's window loop, so nothing polls the image
+// loader after BK_video_free orphans a cache entry. Poll until the cache settles:
+// no decode pending and the entry count has stopped falling.
+lifecycle_reap :: proc() -> bui.BKImageStats {
+	stats: bui.BKImageStats
+	bui.BK_image_stats(&stats)
+	previous := stats.entries
+	started := time.now()
+	for time.since(started) < time.Second {
+		_ = bui.BK_image_poll()
+		bui.BK_image_stats(&stats)
+		if stats.pending == 0 && stats.entries >= previous {
+			return stats
+		}
+		previous = stats.entries
+		time.sleep(2 * time.Millisecond)
+	}
+	return stats
+}
+
 lifecycle_media_count :: proc() -> int {
 	count := 0
 	for media in editor.media {
@@ -93,6 +140,7 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 		return
 	}
 	editor_unload()
+	_ = lifecycle_reap()
 
 	loaded := 1
 	for _ in 0 ..< LIFECYCLE_WARMUP {
@@ -100,26 +148,35 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 			loaded += 1
 		}
 		editor_unload()
+		_ = lifecycle_reap()
 		if leaks := lifecycle_wait_quiet(); leaks != 0 {
 			fmt.printf("lifecycle: warmup leaked %d resources\n", leaks)
 		}
 	}
-	baseline := lifecycle_handles()
+	baseline := lifecycle_handles_settled(LIFECYCLE_HANDLE_DEADLINE_MS * time.Millisecond)
 
 	worst_leaks := lifecycle_wait_quiet()
-	for _ in 0 ..< LIFECYCLE_CYCLES {
+	stats: bui.BKImageStats
+	samples: [LIFECYCLE_CYCLES]int
+	for cycle in 0 ..< LIFECYCLE_CYCLES {
 		if lifecycle_open(args) {
 			loaded += 1
 		}
 		editor_unload()
+		stats = lifecycle_reap()
 		leaks := lifecycle_wait_quiet()
 		worst_leaks = max(worst_leaks, leaks)
 		if leaks != 0 {
 			fmt.printf("lifecycle: cycle leaked %d resources\n", leaks)
 		}
+		samples[cycle] = lifecycle_handles_settled(LIFECYCLE_HANDLE_DEADLINE_MS * time.Millisecond)
 	}
 
-	end := lifecycle_handles()
+	end := samples[LIFECYCLE_CYCLES - 1]
+	steady := max(
+		samples[LIFECYCLE_CYCLES - 1] - samples[LIFECYCLE_CYCLES - 2],
+		samples[LIFECYCLE_CYCLES - 2] - samples[LIFECYCLE_CYCLES - 3],
+	)
 	expected := 1 + LIFECYCLE_WARMUP + LIFECYCLE_CYCLES
 	harness.test_metric("cycles", f64(LIFECYCLE_CYCLES))
 	harness.test_metric("loaded", f64(loaded))
@@ -127,6 +184,15 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 	harness.test_metric("handles_start", f64(baseline))
 	harness.test_metric("handles_end", f64(end))
 	harness.test_metric("handle_delta", f64(end - baseline))
+	harness.test_metric("handle_steady", f64(steady))
+	for sample, cycle in samples {
+		harness.test_metric(fmt.tprintf("handle_cycle_%d", cycle), f64(sample))
+	}
+	for step in 1 ..< LIFECYCLE_CYCLES {
+		harness.test_metric(fmt.tprintf("handle_step_%d", step), f64(samples[step] - samples[step - 1]))
+	}
+	harness.test_metric("image_entries", f64(stats.entries))
+	harness.test_metric("image_bytes", f64(stats.bytes))
 	_ = harness.test_require(loaded == expected, "every open cycle must load a timeline")
 	harness.test_end()
 }

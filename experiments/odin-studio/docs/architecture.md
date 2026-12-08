@@ -163,7 +163,12 @@ labelled as another track. Each slot carries its own request generation, so a
 layer whose target did not change keeps its in-flight read. The worker never
 destroys a texture: a slot whose source or output size changes moves the old
 pair to a retire queue and the UI thread destroys it at the start of the next
-publish, before the new plan is drawn. An uncovered slot releases its reader and
+publish, before the new plan is drawn. `layer()` hands the UI a pin on the
+texture it returns and `unpin` releases it; a pinned texture is never destroyed
+by a collect nor used as the worker's write target, and a pinned retire is held
+until a collect after its unpin. Pins are UI-thread-only, the worker only reads
+the table under the mutex, and shutdown reports an unreleased pin instead of
+blocking. An uncovered slot releases its reader and
 pair after a few publishes, `player_clear` drops the whole pool, and a read
 failure is retried a bounded number of times before it latches for that frame. `main.odin` gates startup on `mf.init_device()` (D3D11 device, video
 processor and `SHADER_RESOURCE` support) and on `window_wait_gpu` (BUI's GPU
@@ -571,6 +576,22 @@ PowerShell process, and a helper process would add a second failure mode.
   so each spawn costs one handle until the process exits; `child.run_capture`
   at least closes the process handle, which `os2.process_exec` did not, and the
   `lifecycle` row gates application-owned resources rather than total handles.
+  That row also polls `BK_image_poll` after every unload (`lifecycle_reap`, from
+  `src/lifecycle_test.odin`) because a headless run has no BUI window loop to
+  hand finished decodes back to the cache; it reports `image_entries` and
+  `image_bytes` (both 0 in this row). Total handle growth stays ungated.
+  `lifecycle_handles_settled` waits for the decode worker to be idle
+  (`decode_live_sessions() == 0`) and the handle count to hold for 250 ms (3 s
+  deadline). The row samples that count after every measured cycle and reports
+  `handle_cycle_N`, the consecutive `handle_step_N`, and `handle_steady` (the
+  larger of the last two steps) so a one-time lazy initialization cannot be
+  mistaken for growth. Three 4-cycle runs gave cycles 482/484/487/488 (steps
+  2/3/1), 484/485/489/490 (1/4/1) and 482/483/486/489 (1/3/3): `handle_steady`
+  was 3/4/3; an 8-cycle probe gave steps 1/1/1/1/3/3/1. The steady step sits
+  above the ~1-per-spawn `os2` `CreateProcessW` allowance and still varies, so
+  it is ungated: a bound of 2 would fail today and a looser bound would not
+  catch a new per-open leak. Tighten after the Odin `CreateProcessW`
+  thread-handle fix.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - The `src/editor*.odin` app files (editor state, timeline, transport, media and

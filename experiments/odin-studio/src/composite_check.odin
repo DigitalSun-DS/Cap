@@ -103,6 +103,9 @@ run_composite_test :: proc(project_path: string) {
 			valid += 1
 		}
 		before[index] = layer.key
+		if has_layer {
+			composite.unpin(&service, layer.pin)
+		}
 	}
 	reads_before := composite.stats(&service).reads
 
@@ -127,6 +130,7 @@ run_composite_test :: proc(project_path: string) {
 			swaps += 1
 		}
 		textures[index] = layer.texture
+		composite.unpin(&service, layer.pin)
 	}
 	reads_after := composite.stats(&service).reads
 

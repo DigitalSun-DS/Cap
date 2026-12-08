@@ -641,10 +641,18 @@ never decoded.
   measured peak 1 (peak 2 with a transition), and a longer multi-source project
   peaks at its per-frame layer demand, not its source count.
 - Next: pin composite slot textures while the UI samples them.
-- Handle gate: the lifecycle row reports `handles_start`/`handles_end` but gates
-  only `live_leaks`. The installed `dev-2025-12-nightly` leaks the
-  `CreateProcessW` thread handle; `dev-2026-12` closes it. Upgrade, then gate
-  handle growth after warmup.
+- Handle gate: not added. `src/bui` binds `BK_image_poll`/`BK_image_stats` and
+  the `lifecycle` row polls the cache after every unload (`lifecycle_reap`,
+  reporting `image_entries`/`image_bytes`, both 0). `lifecycle_handles_settled`
+  waits for the decode worker to be idle and the handle count to hold for
+  250 ms (3 s deadline); the row samples it after each measured cycle and
+  reports `handle_cycle_N`, `handle_step_N` and `handle_steady` (max of the last
+  two steps). Three 4-cycle runs: cycles 482/484/487/488 (steps 2/3/1),
+  484/485/489/490 (1/4/1), 482/483/486/489 (1/3/3) -> `handle_steady` 3/4/3; an
+  8-cycle probe gave steps 1/1/1/1/3/3/1. The steady step is above the
+  ~1-per-spawn `os2` allowance and still varies, so the row keeps gating
+  `live_leaks` only: a 2-bound would fail today, a looser one would not catch a
+  new per-open leak. Tighten after the Odin `CreateProcessW` thread-handle fix.
 
 ### 4.7 Streaming media graph (planned)
 

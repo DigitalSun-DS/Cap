@@ -37,6 +37,18 @@ RETRY_LIMIT :: 3
 // space rather than freeing early.
 RETIRE_CAPACITY :: FOLLOWERS * 4
 
+// A pin keeps a presented texture alive, and out of the worker's write target,
+// until the UI is done sampling it. `layer` and `unpin` are UI-thread calls; the
+// worker only reads the table under the mutex, so no pin lock is ever held
+// across a GPU call. One UI frame pins at most one layer per slot, so the table
+// is exactly FOLLOWERS: a leaked pin exhausts it and is reported, instead of
+// being absorbed by slack.
+PIN_CAPACITY :: FOLLOWERS
+
+// Held textures are pinned textures the worker retired; one entry per distinct
+// pinned texture, plus room for entries that were unpinned but not collected.
+HELD_CAPACITY :: PIN_CAPACITY + RETIRE_CAPACITY
+
 Hooks :: struct {
 	user:            rawptr,
 	thread_init:     proc() -> (bool, string),
@@ -71,13 +83,26 @@ Cover :: struct {
 	path:        string,
 }
 
-// The decoded frame a layer draws, on the decoder's device.
+// A live claim on one texture. `serial` is unique per claim, so a stale or
+// double unpin names no entry and is ignored.
+Pin :: struct {
+	serial: u64,
+}
+
+Pin_Entry :: struct {
+	serial:  u64,
+	texture: rawptr,
+}
+
+// The decoded frame a layer draws, on the decoder's device. `pin` must be
+// released with `unpin` once the UI stops sampling `texture`.
 Layer :: struct {
 	identity: Layer_Key,
 	texture:  rawptr,
 	key:      u64,
 	width:    int,
 	height:   int,
+	pin:      Pin,
 }
 
 Stats :: struct {
@@ -132,6 +157,11 @@ Service :: struct {
 	next_key:      u64,
 	retired:       [RETIRE_CAPACITY]Retired,
 	retired_count: int,
+	held:          [HELD_CAPACITY]Retired,
+	held_count:    int,
+	pins:          [PIN_CAPACITY]Pin_Entry,
+	next_pin:      u64,
+	pin_latched:   bool,
 
 	stat_reads:   int,
 	stat_readers: int,
@@ -190,6 +220,27 @@ shutdown :: proc(service: ^Service) {
 		destroy_frames(service, &service.slots[index])
 	}
 	sync.lock(&service.mutex)
+	stale_pins := 0
+	for entry in service.pins {
+		if entry.serial != 0 {
+			stale_pins += 1
+		}
+	}
+	if stale_pins > 0 || service.held_count > 0 {
+		// A pin outlived the UI that owned it. Destroying the texture could be
+		// a use-after-free, so report and leak it instead of blocking.
+		fmt.eprintf(
+			"composite: shutdown with %d unreleased pin(s) and %d held texture(s)\n",
+			stale_pins,
+			service.held_count,
+		)
+	}
+	// `next_pin` stays monotonic across shutdown so a retained stale token
+	// cannot alias a pin issued after re-init.
+	service.pins = {}
+	service.pin_latched = false
+	service.held = {}
+	service.held_count = 0
 	for index in 0 ..< FOLLOWERS {
 		slot := &service.slots[index]
 		if slot.request_path != "" {
@@ -354,15 +405,75 @@ layer :: proc(service: ^Service, key: Layer_Key) -> (layer: Layer, ok: bool) {
 		if texture == nil || slot.width <= 0 || slot.height <= 0 {
 			continue
 		}
+		pin, pinned := pin_locked(service, texture)
+		if !pinned {
+			// Handing out an unpinned texture would reintroduce the hidden
+			// lifetime dependency, so refuse to draw rather than risk it. A
+			// leaked pin is the only way to get here; latch it for the UI.
+			service.pin_latched = true
+			return {}, false
+		}
 		return {
 			identity = key,
 			texture  = texture,
 			key      = slot.keys[slot.front],
 			width    = slot.width,
 			height   = slot.height,
+			pin      = pin,
 		}, true
 	}
 	return {}, false
+}
+
+pin_locked :: proc(service: ^Service, texture: rawptr) -> (Pin, bool) {
+	for &entry in service.pins {
+		if entry.serial != 0 {
+			continue
+		}
+		service.next_pin += 1
+		entry = {serial = service.next_pin, texture = texture}
+		return {serial = service.next_pin}, true
+	}
+	return {}, false
+}
+
+// Releases one claim taken by `layer`. UI thread only. A stale or double unpin
+// names no live entry and returns false without touching another pin.
+unpin :: proc(service: ^Service, pin: Pin) -> bool {
+	if pin.serial == 0 {
+		return false
+	}
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	for &entry in service.pins {
+		if entry.serial != pin.serial {
+			continue
+		}
+		entry = {}
+		sync.cond_broadcast(&service.cond)
+		return true
+	}
+	return false
+}
+
+// True once a `layer` call found no free pin. It latches until shutdown: the
+// status path reports a leaked pin even if a later frame recovers.
+pin_exhausted :: proc(service: ^Service) -> bool {
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	return service.pin_latched
+}
+
+pinned_locked :: proc(service: ^Service, texture: rawptr) -> bool {
+	if texture == nil {
+		return false
+	}
+	for entry in service.pins {
+		if entry.serial != 0 && entry.texture == texture {
+			return true
+		}
+	}
+	return false
 }
 
 // The layer that could not be decoded and has no GPU frame. The editor reports
@@ -496,7 +607,12 @@ pump :: proc(service: ^Service) {
 any_pending_locked :: proc(service: ^Service) -> bool {
 	for index in 0 ..< FOLLOWERS {
 		slot := &service.slots[index]
-		if slot.release_pending || due_locked(slot) {
+		if slot.release_pending {
+			return true
+		}
+		// A pinned write target is not pending: the worker sleeps until the
+		// UI unpins and broadcasts instead of spinning on a blocked step.
+		if due_locked(slot) && !pinned_locked(service, slot.textures[1 - slot.front]) {
 			return true
 		}
 	}
@@ -527,6 +643,11 @@ step :: proc(service: ^Service, index: int) -> bool {
 	request_w := slot.request_w
 	gen := slot.gen
 	back := 1 - slot.front
+	if pinned_locked(service, slot.textures[back]) {
+		// Never decode over a texture the UI is sampling; retry once it unpins.
+		sync.unlock(&service.mutex)
+		return false
+	}
 	reopen := !slot.opened || slot.open_source != cover.source ||
 		slot.open_path != slot.request_path || slot.width <= 0 ||
 		(request_w > 0 && slot.width != request_w)
@@ -692,14 +813,30 @@ retire_frames :: proc(service: ^Service, slot: ^Slot) {
 		if texture == nil {
 			continue
 		}
-		for service.retired_count >= RETIRE_CAPACITY {
-			sync.cond_wait(&service.cond, &service.mutex)
+		entry := Retired{texture = texture, key = slot.keys[index]}
+		if pinned_locked(service, texture) {
+			// The pin owns the texture now; hold it until a collect runs after
+			// the unpin. Held entries do not consume retire capacity.
+			if service.held_count < len(service.held) {
+				service.held[service.held_count] = entry
+				service.held_count += 1
+			} else {
+				fmt.eprintln("composite: pinned retire overflow; leaking a texture")
+			}
+		} else {
+			for service.retired_count >= RETIRE_CAPACITY &&
+			   !bool(sync.atomic_load(&service.stop)) {
+				sync.cond_wait(&service.cond, &service.mutex)
+			}
+			if service.retired_count < RETIRE_CAPACITY {
+				service.retired[service.retired_count] = entry
+				service.retired_count += 1
+			} else {
+				// Shutdown with a full queue: the UI can no longer collect, so
+				// leak loudly rather than deadlock the worker.
+				fmt.eprintln("composite: retire queue full at shutdown; leaking a texture")
+			}
 		}
-		service.retired[service.retired_count] = {
-			texture = texture,
-			key     = slot.keys[index],
-		}
-		service.retired_count += 1
 		slot.textures[index] = nil
 		slot.keys[index] = 0
 	}
@@ -710,29 +847,73 @@ retire_frames :: proc(service: ^Service, slot: ^Slot) {
 	sync.unlock(&service.mutex)
 }
 
-// Frees the queued textures on the thread that owns the raster.
+// Frees the queued textures on the thread that owns the raster. A pinned entry
+// stays held and is destroyed by a later collect after its unpin.
 collect_retired :: proc(service: ^Service) {
+	batch: [HELD_CAPACITY + RETIRE_CAPACITY]Retired
+	count := 0
 	sync.lock(&service.mutex)
-	count := service.retired_count
-	entries := service.retired
+	for index in 0 ..< service.retired_count {
+		collect_add(batch[:], &count, service.retired[index])
+	}
 	service.retired = {}
 	service.retired_count = 0
+	kept := 0
+	for index in 0 ..< service.held_count {
+		entry := service.held[index]
+		if pinned_locked(service, entry.texture) {
+			service.held[kept] = entry
+			kept += 1
+			continue
+		}
+		collect_add(batch[:], &count, entry)
+	}
+	service.held_count = kept
 	sync.cond_broadcast(&service.cond)
 	sync.unlock(&service.mutex)
 	for index in 0 ..< count {
 		if service.hooks.texture_destroy != nil {
-			service.hooks.texture_destroy(service.hooks.user, entries[index].texture, entries[index].key)
+			service.hooks.texture_destroy(service.hooks.user, batch[index].texture, batch[index].key)
 		}
 	}
 }
 
+// Bounded by construction, but a guard keeps a bookkeeping bug a loud leak
+// instead of a stack overwrite.
+collect_add :: proc(batch: []Retired, count: ^int, entry: Retired) {
+	if count^ >= len(batch) {
+		fmt.eprintln("composite: collect overflow; leaking a texture")
+		return
+	}
+	batch[count^] = entry
+	count^ += 1
+}
+
 destroy_frames :: proc(service: ^Service, slot: ^Slot) {
+	pending: [2]Retired
+	count := 0
+	sync.lock(&service.mutex)
 	for index in 0 ..< 2 {
-		if slot.textures[index] != nil && service.hooks.texture_destroy != nil {
-			service.hooks.texture_destroy(service.hooks.user, slot.textures[index], slot.keys[index])
+		texture := slot.textures[index]
+		if texture == nil {
+			continue
+		}
+		if pinned_locked(service, texture) {
+			// Shutdown is the last owner; a live pin here is a bug, not a
+			// reason to free something the UI may still sample. `shutdown`
+			// reports it once after this pass.
+		} else {
+			pending[count] = {texture = texture, key = slot.keys[index]}
+			count += 1
 		}
 		slot.textures[index] = nil
 		slot.keys[index] = 0
+	}
+	sync.unlock(&service.mutex)
+	for index in 0 ..< count {
+		if service.hooks.texture_destroy != nil {
+			service.hooks.texture_destroy(service.hooks.user, pending[index].texture, pending[index].key)
+		}
 	}
 	slot.width = 0
 	slot.height = 0

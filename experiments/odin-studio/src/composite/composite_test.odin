@@ -223,12 +223,22 @@ layer_id :: proc(track, clip: int) -> Layer_Key {
 	return {track = track, clip = clip}
 }
 
+// Reads a layer and releases its pin immediately; the returned texture and key
+// stay valid as values for comparison.
+probe :: proc(service: ^Service, key: Layer_Key) -> (Layer, bool) {
+	read, ok := layer(service, key)
+	if ok {
+		unpin(service, read.pin)
+	}
+	return read, ok
+}
+
 wait_for_covers :: proc(service: ^Service, covers: []Cover) -> bool {
 	deadline := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(deadline)) < 3000 {
 		live := 0
 		for cover in covers {
-			if _, ok := layer(service, cover.key); ok {
+			if _, ok := probe(service, cover.key); ok {
 				live += 1
 			}
 		}
@@ -321,7 +331,7 @@ test_a_covered_layer_decodes_once_per_frame :: proc(t: ^testing.T) {
 	testing.expect(t, step(&service, 0), "the layer decodes")
 	testing.expect(t, first.opened == 1 && first.reads == 1, "one open and one read")
 
-	decoded, ok := layer(&service, layer_id(1, 0))
+	decoded, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the decoded frame is presented")
 	testing.expect(t, decoded.width == 320 && decoded.height == 180, "the frame reports its size")
 	testing.expect(t, decoded.key > KEY_BASE, "compositor keys sit above the player's range")
@@ -334,12 +344,12 @@ test_a_covered_layer_decodes_once_per_frame :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 1.001)})
 	testing.expect(t, !step(&service, 0), "a target inside the same frame is not decoded again")
-	again, _ := layer(&service, layer_id(1, 0))
+	again, _ := probe(&service, layer_id(1, 0))
 	testing.expect(t, again.key == first_key, "the frame stays presented")
 
 	update(&service, []Cover{cover(1, 0, 1.04)})
 	testing.expect(t, step(&service, 0), "the next frame decodes")
-	next, _ := layer(&service, layer_id(1, 0))
+	next, _ := probe(&service, layer_id(1, 0))
 	testing.expect(t, next.key != first_key, "the next frame swaps to the other texture")
 	testing.expect(
 		t,
@@ -374,17 +384,17 @@ test_a_same_track_clip_change_retargets_the_slot :: proc(t: ^testing.T) {
 	clip_b := Layer_Key{track = 1, clip = 1}
 	update(&service, []Cover{cover_for(clip_a, 0, 0.5)})
 	testing.expect(t, step(&service, 0), "the first clip decodes")
-	before, ok_before := layer(&service, clip_a)
+	before, ok_before := probe(&service, clip_a)
 	testing.expect(t, ok_before, "the first clip draws")
 
 	update(&service, []Cover{cover_for(clip_b, 0, 0.5)})
-	kept, kept_ok := layer(&service, clip_b)
+	kept, kept_ok := probe(&service, clip_b)
 	testing.expect(t, kept_ok, "the layer stays drawable across a same-source cut")
 	testing.expect(t, kept.texture == before.texture, "the front texture is kept")
-	_, stale := layer(&service, clip_a)
+	_, stale := probe(&service, clip_a)
 	testing.expect(t, !stale, "the previous clip no longer draws")
 	testing.expect(t, step(&service, 0), "the next clip decodes even at the same frame index")
-	after, ok_after := layer(&service, clip_b)
+	after, ok_after := probe(&service, clip_b)
 	testing.expect(t, ok_after, "the new clip draws")
 	testing.expect(t, after.texture != before.texture, "the new clip presents its own frame")
 	testing.expect(t, first.opened == 1, "the reader is not reopened")
@@ -402,12 +412,12 @@ test_a_layer_key_reuses_its_slot_across_output_times :: proc(t: ^testing.T) {
 	key := Layer_Key{track = 1, clip = 0}
 	update(&service, []Cover{cover_for(key, 0, 0.5)})
 	testing.expect(t, step(&service, 0), "the layer decodes")
-	before, _ := layer(&service, key)
+	before, _ := probe(&service, key)
 	pair := service.slots[0].textures
 
 	update(&service, []Cover{cover_for(key, 0, 0.54)})
 	testing.expect(t, step(&service, 0), "the next frame decodes")
-	after, ok := layer(&service, key)
+	after, ok := probe(&service, key)
 	testing.expect(t, ok, "the layer still draws")
 	testing.expect(t, after.key != before.key, "the next frame swaps textures")
 	testing.expect(t, service.slots[0].textures == pair, "the texture pair is reused")
@@ -425,8 +435,8 @@ test_two_slots_keep_distinct_keys :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5), cover(2, 0, 0.5)})
 	testing.expect(t, step(&service, 0) && step(&service, 1), "both layers decode")
-	lower, has_lower := layer(&service, layer_id(1, 0))
-	upper, has_upper := layer(&service, layer_id(2, 0))
+	lower, has_lower := probe(&service, layer_id(1, 0))
+	upper, has_upper := probe(&service, layer_id(2, 0))
 	testing.expect(t, has_lower && has_upper, "both frames are presented")
 	testing.expect(t, lower.key != upper.key, "each slot owns its own key")
 	testing.expect(t, lower.key > KEY_BASE && upper.key > KEY_BASE, "both sit above the player's range")
@@ -476,7 +486,7 @@ test_clearing_the_cover_stops_decoding :: proc(t: ^testing.T) {
 
 	update(&service, nil)
 	testing.expect(t, !step(&service, 0), "an uncovered slot is idle")
-	_, ok := layer(&service, layer_id(2, 0))
+	_, ok := probe(&service, layer_id(2, 0))
 	testing.expect(t, !ok, "an uncovered layer is not drawn")
 	testing.expect(t, first.opened == 1, "one uncovered publish keeps the decoder")
 }
@@ -501,7 +511,7 @@ test_an_idle_slot_releases_its_reader_and_frames :: proc(t: ^testing.T) {
 	testing.expect(t, stats(&service).readers == 0, "no reader stays open")
 	testing.expect(t, texture_live(&textures) == 0, "the idle textures are destroyed")
 	testing.expect(t, textures.unknown == 0, "no texture is destroyed twice")
-	_, ok := layer(&service, layer_id(1, 0))
+	_, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, !ok, "the released slot draws nothing")
 }
 
@@ -523,8 +533,8 @@ test_release_all_drops_every_slot :: proc(t: ^testing.T) {
 	testing.expect(t, first.closed == 1 && second.closed == 1, "both readers close")
 	testing.expect(t, stats(&service).readers == 0, "the pool holds no reader")
 	testing.expect(t, texture_live(&textures) == 0, "the pool holds no texture")
-	_, lower := layer(&service, layer_id(1, 0))
-	_, upper := layer(&service, layer_id(2, 0))
+	_, lower := probe(&service, layer_id(1, 0))
+	_, upper := probe(&service, layer_id(2, 0))
 	testing.expect(t, !lower && !upper, "no layer survives the drop")
 }
 
@@ -558,7 +568,7 @@ test_a_failed_read_retries_with_backoff_then_latches :: proc(t: ^testing.T) {
 	first.read_ok = true
 	update(&service, []Cover{cover(1, 0, 0.54)})
 	testing.expect(t, step(&service, 0), "a new target clears the latch and decodes")
-	_, ok := layer(&service, layer_id(1, 0))
+	_, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the recovered layer draws")
 	_, still_failed := failed(&service)
 	testing.expect(t, !still_failed, "a decoded frame clears the error")
@@ -596,9 +606,9 @@ test_a_follower_moves_to_the_slot_of_its_track :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(2, 0, 0.5)})
 	testing.expect(t, !step(&service, 0) && !step(&service, 1), "only the covered track stays due")
-	_, stale := layer(&service, layer_id(1, 0))
+	_, stale := probe(&service, layer_id(1, 0))
 	testing.expect(t, !stale, "the dropped track is not drawn")
-	if survivor, ok := layer(&service, layer_id(2, 0)); ok {
+	if survivor, ok := probe(&service, layer_id(2, 0)); ok {
 		testing.expect(t, survivor.identity.track == 2, "the surviving track keeps its decoder")
 	} else {
 		testing.expect(t, false, "the surviving track still draws")
@@ -639,12 +649,12 @@ test_a_source_change_reuses_the_pooled_textures :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5)})
 	_ = step(&service, 0)
-	before, ok := layer(&service, layer_id(1, 0))
+	before, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, ok, "the first source draws")
 
 	update(&service, []Cover{cover(1, 1, 0.5)})
 	testing.expect(t, step(&service, 0), "the new source decodes")
-	after, ok_after := layer(&service, layer_id(1, 0))
+	after, ok_after := probe(&service, layer_id(1, 0))
 	testing.expect(t, ok_after, "the new source draws")
 	testing.expect(t, after.key == before.key + 1 || after.key + 1 == before.key, "the pooled texture pair is reused across the source change")
 	testing.expect(t, first.opened == 2 && first.closed == 1, "the old reader is closed and the new one opened")
@@ -661,14 +671,273 @@ test_reassigning_a_slot_to_another_track_redraws :: proc(t: ^testing.T) {
 
 	update(&service, []Cover{cover(1, 0, 0.5)})
 	_ = step(&service, 0)
-	before, _ := layer(&service, layer_id(1, 0))
+	before, _ := probe(&service, layer_id(1, 0))
 
 	update(&service, []Cover{cover(2, 0, 0.5)})
 	testing.expect(t, step(&service, 0), "the new track decodes even at the same frame index")
-	_, stale := layer(&service, layer_id(1, 0))
+	_, stale := probe(&service, layer_id(1, 0))
 	testing.expect(t, !stale, "the previous track no longer draws")
-	after, ok := layer(&service, layer_id(2, 0))
+	after, ok := probe(&service, layer_id(2, 0))
 	testing.expect(t, ok && after.key != before.key, "the new track draws its own frame")
+}
+
+@(test)
+test_a_pin_defers_destruction_until_unpin :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	decoded, ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the layer is pinned")
+	testing.expect(t, decoded.pin.serial != 0, "the pin has a serial")
+
+	release_all(&service)
+	pump(&service)
+	collect_retired(&service)
+	testing.expect(t, texture_live(&textures) == 1, "only the unpinned texture is destroyed")
+
+	testing.expect(t, unpin(&service, decoded.pin), "the pin releases")
+	collect_retired(&service)
+	testing.expect(t, texture_live(&textures) == 0, "the held texture is destroyed after unpin")
+	testing.expect(t, textures.unknown == 0, "nothing is destroyed twice")
+}
+
+@(test)
+test_a_pinned_texture_is_not_a_write_target :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the first frame decodes")
+	front, ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the front texture is pinned")
+
+	update(&service, []Cover{cover(1, 0, 0.54)})
+	testing.expect(t, step(&service, 0), "the next frame writes the other texture")
+	reads := first.reads
+
+	update(&service, []Cover{cover(1, 0, 0.58)})
+	testing.expect(t, !step(&service, 0), "the pinned texture is not overwritten")
+	testing.expect(t, first.reads == reads, "no read targeted the pinned texture")
+
+	_ = unpin(&service, front.pin)
+	testing.expect(t, step(&service, 0), "the decode resumes after unpin")
+}
+
+@(test)
+test_a_double_unpin_is_ignored :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	first_pin, first_ok := layer(&service, layer_id(1, 0))
+	second_pin, second_ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, first_ok && second_ok, "the same texture can be claimed twice")
+	testing.expect(t, first_pin.pin.serial != second_pin.pin.serial, "each claim has its serial")
+
+	testing.expect(t, unpin(&service, first_pin.pin), "the first pin releases")
+	testing.expect(t, !unpin(&service, first_pin.pin), "the second release is rejected")
+	release_all(&service)
+	pump(&service)
+	collect_retired(&service)
+	testing.expect(t, texture_live(&textures) == 1, "the other claim still owns the texture")
+
+	_ = unpin(&service, second_pin.pin)
+	collect_retired(&service)
+	testing.expect(t, texture_live(&textures) == 0, "the last unpin frees it")
+}
+
+@(test)
+test_shutdown_with_a_live_pin_does_not_hang :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	_, ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the texture stays pinned")
+
+	shutdown(&service)
+	testing.expect(t, texture_live(&textures) == 1, "the pinned texture is leaked, not freed")
+	testing.expect(t, textures.unknown == 0, "nothing is destroyed twice")
+}
+
+@(test)
+test_pin_exhaustion_refuses_to_hand_out_a_texture :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	claimed_a, ok_a := layer(&service, layer_id(1, 0))
+	claimed_b, ok_b := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok_a && ok_b, "the table admits a full frame's pins")
+	testing.expect(t, !pin_exhausted(&service), "a full table is not yet an error")
+
+	refused, ok_c := layer(&service, layer_id(1, 0))
+	testing.expect(t, !ok_c, "an exhausted table refuses the layer")
+	testing.expect(t, refused.texture == nil, "no unpinned texture is handed out")
+	testing.expect(t, pin_exhausted(&service), "the exhaustion is latched for the UI")
+
+	_ = unpin(&service, claimed_a.pin)
+	_ = unpin(&service, claimed_b.pin)
+	recovered, ok_d := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok_d && recovered.texture != nil, "released pins admit the layer again")
+	_ = unpin(&service, recovered.pin)
+}
+
+@(test)
+test_a_pinned_write_target_is_not_pending :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the first frame decodes")
+	front, ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the front texture is pinned")
+
+	update(&service, []Cover{cover(1, 0, 0.54)})
+	testing.expect(t, step(&service, 0), "the next frame swaps")
+	update(&service, []Cover{cover(1, 0, 0.58)})
+
+	sync.lock(&service.mutex)
+	pending := any_pending_locked(&service)
+	sync.unlock(&service.mutex)
+	testing.expect(t, !pending, "the worker has nothing it may do while the target is pinned")
+
+	_ = unpin(&service, front.pin)
+	sync.lock(&service.mutex)
+	pending = any_pending_locked(&service)
+	sync.unlock(&service.mutex)
+	testing.expect(t, pending, "the work is pending again after unpin")
+}
+
+@(test)
+test_a_stale_pin_does_not_alias_after_shutdown_and_reuse :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the first layer decodes")
+	old, old_ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, old_ok, "the first pin is live")
+	shutdown(&service)
+
+	init(&service, {fake_source(&first), fake_source(&second)}, service.hooks)
+	defer shutdown(&service)
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	testing.expect(t, step(&service, 0), "the reused service decodes")
+	fresh, fresh_ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, fresh_ok, "a new pin is issued")
+	testing.expect(t, fresh.pin.serial > old.pin.serial, "serials stay monotonic across shutdown")
+	testing.expect(t, !unpin(&service, old.pin), "the stale token names no live pin")
+	testing.expect(t, unpin(&service, fresh.pin), "the new token still releases")
+}
+
+@(test)
+test_retire_full_at_shutdown_leaks_instead_of_waiting :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	_ = step(&service, 0)
+	sync.atomic_store(&service.stop, true)
+	service.retired_count = RETIRE_CAPACITY
+	retire_frames(&service, &service.slots[0])
+	testing.expect_value(t, service.retired_count, RETIRE_CAPACITY)
+	testing.expect(t, service.slots[0].textures[0] == nil, "the slot is dropped anyway")
+
+	sync.atomic_store(&service.stop, false)
+	service.retired_count = 0
+	shutdown(&service)
+}
+
+@(test)
+test_held_overflow_leaks_instead_of_overwriting :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	_ = step(&service, 0)
+	pin, ok := layer(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the texture is pinned")
+	service.held_count = HELD_CAPACITY
+
+	release_all(&service)
+	pump(&service)
+	testing.expect_value(t, service.held_count, HELD_CAPACITY)
+
+	_ = unpin(&service, pin.pin)
+	service.held_count = 0
+	shutdown(&service)
+}
+
+wait_for_pin :: proc(service: ^Service, key: Layer_Key) -> (Layer, bool) {
+	deadline := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(deadline)) < 3000 {
+		if read, ok := layer(service, key); ok {
+			return read, true
+		}
+		thread.yield()
+	}
+	return {}, false
+}
+
+wait_for_reads :: proc(service: ^Service, want: int) -> bool {
+	deadline := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(deadline)) < 3000 {
+		if stats(service).reads >= want {
+			return true
+		}
+		thread.yield()
+	}
+	return false
+}
+
+@(test)
+test_unpin_wakes_the_worker :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	testing.expect(t, start(&service), "the worker starts")
+	defer shutdown(&service)
+
+	update(&service, []Cover{cover(1, 0, 0.5)})
+	front, ok := wait_for_pin(&service, layer_id(1, 0))
+	testing.expect(t, ok, "the first frame presents")
+	update(&service, []Cover{cover(1, 0, 0.54)})
+	testing.expect(t, wait_for_reads(&service, 2), "the next frame decodes")
+	update(&service, []Cover{cover(1, 0, 0.58)})
+
+	// No update follows: only unpin's broadcast can wake the blocked worker.
+	_ = unpin(&service, front.pin)
+	testing.expect(t, wait_for_reads(&service, 3), "the worker resumes after unpin")
 }
 
 @(test)
@@ -684,6 +953,6 @@ test_shutdown_releases_the_reader :: proc(t: ^testing.T) {
 	testing.expect(t, first.closed == 1, "the layer reader is closed once")
 	testing.expect(t, texture_live(&textures) == 0, "the layer textures are destroyed once")
 	testing.expect(t, textures.unknown == 0, "no texture is destroyed twice")
-	_, ok := layer(&service, layer_id(1, 0))
+	_, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, !ok, "no frame survives shutdown")
 }
