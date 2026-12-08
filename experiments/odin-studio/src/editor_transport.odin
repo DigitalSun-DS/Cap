@@ -161,6 +161,7 @@ editor_scrub_to :: proc(x: f32) {
 }
 
 editor_scrub_time_to :: proc(t: f64) {
+	direction := preview_policy.scrub_direction(editor.scrub_time, t)
 	editor.playhead = t
 	editor.scrub_time = t
 	frame, ok := scene.frame_at(&editor.timeline, t)
@@ -184,7 +185,7 @@ editor_scrub_time_to :: proc(t: f64) {
 	} else {
 		editor.active_clip = -1
 	}
-	editor_request_scrub_frame()
+	editor_request_scrub_frame(direction)
 	if !editor_scrub_exact_current(layer.source_time) {
 		editor_state.scrub_reset_exact(&editor.scrub)
 	}

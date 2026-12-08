@@ -22,6 +22,15 @@ sample_session_state :: proc() -> Session_State {
 }
 
 @(test)
+test_closer_frame_prefers_distance_then_the_earlier_frame :: proc(t: ^testing.T) {
+	testing.expect(t, closer_frame(8, 4, 7), "a nearer frame wins")
+	testing.expect(t, !closer_frame(4, 8, 7), "a farther frame loses")
+	testing.expect(t, closer_frame(4, 8, 6), "an equidistant frame prefers the earlier one")
+	testing.expect(t, !closer_frame(8, 4, 6), "the later equidistant frame loses")
+	testing.expect(t, closer_frame(9, -1, 0), "the first candidate is always accepted")
+}
+
+@(test)
 test_session_serves_lifecycle :: proc(t: ^testing.T) {
 	state := sample_session_state()
 	state.active = false

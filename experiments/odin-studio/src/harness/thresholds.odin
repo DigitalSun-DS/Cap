@@ -1,6 +1,7 @@
 package harness
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 import "../testargs"
@@ -14,6 +15,10 @@ Thresholds :: struct {
 	av_sync_audio_limit_ms:         f64,
 	av_sync_video_limit_ms:         f64,
 	scrub_seek_gate_ms:             f64,
+	scrub_cache_budget_bytes:       f64,
+	scrub_cache_handoff_bytes:      f64,
+	scrub_ui_block_gate_ms:         f64,
+	scrub_miss_gate:                f64,
 	export_max_wall_seconds:        f64,
 	bench_steps:                    int,
 	bench_steps_perf:               int,
@@ -37,6 +42,12 @@ DEFAULT_THRESHOLDS :: Thresholds {
 	av_sync_audio_limit_ms         = 50.0,
 	av_sync_video_limit_ms         = 50.0,
 	scrub_seek_gate_ms             = 0.0,
+	scrub_cache_budget_bytes       = 64.0 * 1024 * 1024,
+	// Evicted textures wait in the release queue until the next drain, so live
+	// bytes can exceed the resident budget by one handoff frame (4K RGBA).
+	scrub_cache_handoff_bytes      = 32.0 * 1024 * 1024,
+	scrub_ui_block_gate_ms         = 5.0,
+	scrub_miss_gate                = 5.0,
 	export_max_wall_seconds        = 30.0,
 	bench_steps                    = 30,
 	bench_steps_perf               = 60,
@@ -74,6 +85,15 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 		return DEFAULT_THRESHOLDS.av_sync_video_limit_ms, true
 	case "ScrubSeekGateMs":
 		return DEFAULT_THRESHOLDS.scrub_seek_gate_ms, true
+	case "ScrubCacheBudgetBytes":
+		return DEFAULT_THRESHOLDS.scrub_cache_budget_bytes, true
+	case "ScrubCachePeakBytes":
+		return DEFAULT_THRESHOLDS.scrub_cache_budget_bytes +
+			DEFAULT_THRESHOLDS.scrub_cache_handoff_bytes, true
+	case "ScrubUiBlockGateMs":
+		return DEFAULT_THRESHOLDS.scrub_ui_block_gate_ms, true
+	case "ScrubMissGate":
+		return DEFAULT_THRESHOLDS.scrub_miss_gate, true
 	case "ExportMaxWallSeconds":
 		return DEFAULT_THRESHOLDS.export_max_wall_seconds, true
 	case "BenchSteps":
@@ -106,6 +126,16 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 	return 0, false
 }
 
+// Whole values are printed as integers so a byte budget stays readable and
+// exact (67108864, not 6.71089e+07); fractional values keep %g.
+format_threshold :: proc(builder: ^strings.Builder, value: f64) {
+	if value == math.trunc(value) && abs(value) < 9.0e15 {
+		fmt.sbprintf(builder, "%d", i64(value))
+		return
+	}
+	fmt.sbprintf(builder, "%g", value)
+}
+
 expand_list_text :: proc(text: string, args: ^testargs.Args) -> (expanded: string, ok: bool) {
 	if text == "" {
 		return "", true
@@ -130,7 +160,7 @@ expand_list_text :: proc(text: string, args: ^testargs.Args) -> (expanded: strin
 		if !found {
 			return "", false
 		}
-		fmt.sbprintf(&builder, "%g", value)
+		format_threshold(&builder, value)
 		rest = rest[open + close + 1:]
 	}
 	return strings.clone(strings.to_string(builder), context.temp_allocator), true

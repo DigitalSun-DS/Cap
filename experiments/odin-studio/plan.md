@@ -697,6 +697,14 @@ only add keeps. 18 pure tests; tier 0 1077 tests pass; the decode and scrub rows
 pass. The scrub row is a forward drag (`seeks=0`, `retained=0`), so the
 retention change is proven by the property test rather than observed at runtime.
 
+- 4.7.2 scrub prefetch: `src/scrub` prefetches only forward past the request (CPU
+  and texture paths), keeps a session that already delivered a frame at EOF or a
+  size change, drains its release queue under the mutex in batches, and reports
+  the live cache peak, misses beyond a one-frame tolerance and the UI block
+  time. Measured on the perf row: `scrub_misses=0`, `cache_peak_bytes=70041600`,
+  `ui_block_max_ms=0.021`; the default-scale bench is p95 6.761 ms (-10.0%),
+  p99 7.482 ms (-16.5%) and first seek 32.98 ms (-69.6%) against the baseline.
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or

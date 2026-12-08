@@ -65,7 +65,13 @@ decode_stop :: proc() {
 	sync.atomic_store(&decode_running, false)
 }
 
-decode_request :: proc(source: int, path: string, at, fps: f64, out_w: int) {
+decode_request :: proc(
+	source: int,
+	path: string,
+	at, fps: f64,
+	out_w: int,
+	direction: preview_policy.Scrub_Direction = .None,
+) {
 	if path == "" || source < 0 {
 		return
 	}
@@ -73,7 +79,7 @@ decode_request :: proc(source: int, path: string, at, fps: f64, out_w: int) {
 	if !bool(sync.atomic_load(&decode_running)) {
 		return
 	}
-	scrub.request(&decode_scrub, source, path, at, fps, out_w)
+	scrub.request(&decode_scrub, source, path, at, fps, out_w, direction)
 }
 
 Decode_Stats :: struct {

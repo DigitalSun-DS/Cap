@@ -336,7 +336,7 @@ editor_scrub_width :: proc(src_w, src_h: int) -> int {
 	return preview_policy.zoom_ceiling_width(width, src_w, scene.timeline_max_zoom(&editor.timeline))
 }
 
-editor_request_scrub_frame :: proc() {
+editor_request_scrub_frame :: proc(direction: preview_policy.Scrub_Direction = .None) {
 	frame, ok := scene.frame_at(&editor.timeline, editor.scrub_time)
 	if !ok {
 		return
@@ -352,6 +352,7 @@ editor_request_scrub_frame :: proc() {
 		layer.source_time,
 		f64(source.fps),
 		editor_scrub_width(int(source.width), int(source.height)),
+		direction,
 	)
 }
 

@@ -179,3 +179,19 @@ frame_index :: proc(at: f64, fps: f64) -> int {
 	}
 	return int(at * rate(fps))
 }
+
+Scrub_Direction :: enum u8 {
+	None,
+	Forward,
+	Backward,
+}
+
+scrub_direction :: proc(previous, next: f64) -> Scrub_Direction {
+	if next > previous {
+		return .Forward
+	}
+	if next < previous {
+		return .Backward
+	}
+	return .None
+}

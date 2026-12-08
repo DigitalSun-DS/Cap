@@ -250,6 +250,14 @@ test_frame_index :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_scrub_direction_follows_the_delta :: proc(t: ^testing.T) {
+	testing.expect(t, scrub_direction(4, 5) == .Forward, "a later time is forward")
+	testing.expect(t, scrub_direction(5, 4) == .Backward, "an earlier time is backward")
+	testing.expect(t, scrub_direction(5, 5) == .None, "an unchanged time has no direction")
+	testing.expect(t, scrub_direction(0, 0) == .None, "the start has no direction")
+}
+
+@(test)
 test_zoom_ceiling_width_guards :: proc(t: ^testing.T) {
 	expect_equal(t, zoom_ceiling_width(742, 1920, 1), 742, "identity keeps the width")
 	expect_equal(t, zoom_ceiling_width(742, 1920, 0.5), 742, "a sub-1 amount keeps the width")

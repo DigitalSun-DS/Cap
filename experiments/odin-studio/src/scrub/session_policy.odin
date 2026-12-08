@@ -13,6 +13,16 @@ Session_State :: struct {
 	catchup_frames: int,
 }
 
+closer_frame :: proc(candidate, best, target: int) -> bool {
+	if best < 0 {
+		return true
+	}
+	candidate_distance := abs(candidate - target)
+	best_distance := abs(best - target)
+	return candidate_distance < best_distance ||
+		(candidate_distance == best_distance && candidate < best)
+}
+
 session_serves :: proc(
 	s: Session_State,
 	path: string,

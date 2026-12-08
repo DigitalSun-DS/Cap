@@ -70,6 +70,10 @@ direction_name :: proc(direction: Direction) -> string {
 	return direction == .Backward ? "backward" : "forward"
 }
 
+policy_direction :: proc(direction: Direction) -> preview_policy.Scrub_Direction {
+	return direction == .Backward ? .Backward : .Forward
+}
+
 frame_ready :: proc(requested, ready, tolerance: int) -> bool {
 	return ready >= requested && ready <= requested + max(tolerance, 0)
 }
@@ -111,6 +115,7 @@ wait_frame :: proc(
 	last_frame: int,
 	out_w: int,
 	tolerance := 1,
+	direction: preview_policy.Scrub_Direction = .None,
 ) -> (
 	milliseconds: f64,
 	size: Frame_Size,
@@ -120,7 +125,7 @@ wait_frame :: proc(
 	started := time.now()
 	expected := f64(frame) / fps
 	request_at := min(expected + 0.5 / fps, f64(last_frame) / fps)
-	scrub.request(service, 0, path, request_at, fps, out_w)
+	scrub.request(service, 0, path, request_at, fps, out_w, direction)
 	deadline := time.now()
 	for time.since(deadline) < 20 * time.Second {
 		if !scrub.wait(service, 20 * time.Second) {
@@ -222,7 +227,7 @@ run :: proc(
 		defer delete(region)
 		for step in 1 ..= steps {
 			frame := drag_frame(start, step, step_frames, direction)
-			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w)
+			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w, 1, policy_direction(direction))
 			if !ok {
 				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
@@ -311,6 +316,11 @@ run :: proc(
 	harness.test_metric("retained", f64(stats.retained))
 	harness.test_metric("retention_failures", f64(stats.retention_failures))
 	harness.test_metric("ring_peak_bytes", f64(stats.ring_bytes))
+	harness.test_metric("cache_entries", f64(stats.cache_entries))
+	harness.test_metric("cache_bytes", f64(stats.cache_bytes))
+	harness.test_metric("cache_peak_bytes", f64(stats.cache_peak_bytes))
+	harness.test_metric("scrub_misses", f64(stats.misses))
+	harness.test_metric("ui_block_max_ms", stats.ui_block_max_ms)
 	harness.test_metric("backend_mf", backend == "mf" ? 1 : 0)
 	harness.test_metric("backend_ffmpeg", backend == "ffmpeg" ? 1 : 0)
 	harness.test_metric("source_width", f64(width))

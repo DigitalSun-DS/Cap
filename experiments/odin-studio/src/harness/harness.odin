@@ -131,8 +131,8 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "export-parity", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0"},
 	{name = "export-parity-transition", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0"},
 	{name = "export-parity-mixed", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0;out_w=320;out_w>=320;out_h=180;out_h>=180", variant_of = "export-parity"},
-	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
-	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
+	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate}"},
+	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate}", variant_of = "scrub", perf_scale = true},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},
 	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
@@ -846,13 +846,13 @@ write_gate_array_json :: proc(builder: ^strings.Builder, gates: []Gate) {
 		json_escape(builder, gate.name)
 		strings.write_string(builder, ",\"min\":")
 		if gate.has_min {
-			fmt.sbprintf(builder, "%g", gate.min)
+			format_threshold(builder, gate.min)
 		} else {
 			strings.write_string(builder, "null")
 		}
 		strings.write_string(builder, ",\"max\":")
 		if gate.has_max {
-			fmt.sbprintf(builder, "%g", gate.max)
+			format_threshold(builder, gate.max)
 		} else {
 			strings.write_string(builder, "null")
 		}

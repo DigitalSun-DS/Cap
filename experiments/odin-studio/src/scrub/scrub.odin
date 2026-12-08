@@ -18,6 +18,9 @@ CACHE_BYTES :: 64 * 1024 * 1024
 PREFETCH_FRAMES :: 8
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
+// The editor accepts one frame of overshoot from a seek, so a served frame
+// within this distance of the request is a hit, not a miss.
+MISS_TOLERANCE_FRAMES :: 1
 
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
@@ -50,6 +53,11 @@ Stats :: struct {
 	retained:           int,
 	retention_failures: int,
 	ring_bytes:         int,
+	cache_entries:      int,
+	cache_bytes:        int,
+	cache_peak_bytes:   int,
+	misses:             int,
+	ui_block_max_ms:    f64,
 }
 
 Key :: struct {
@@ -66,15 +74,21 @@ Entry :: struct {
 	key:   Key,
 	frame: Frame,
 	used:  u64,
+	// The request time and rate that produced this entry. `at` is the raw
+	// request time only when `exact`; otherwise it is the frame's own time.
+	at:    f64,
+	fps:   f64,
+	exact: bool,
 }
 
 Request :: struct {
-	path:   string,
-	source: int,
-	at:     f64,
-	fps:    f64,
-	out_w:  int,
-	frame:  int,
+	path:      string,
+	source:    int,
+	at:        f64,
+	fps:       f64,
+	out_w:     int,
+	frame:     int,
+	direction: preview_policy.Scrub_Direction,
 }
 
 Session :: struct {
@@ -112,6 +126,9 @@ Service :: struct {
 	clock:        u64,
 	cache:        [dynamic]Entry,
 	cache_bytes:  int,
+	cache_peak_bytes: int,
+	release_queue: [dynamic]Frame,
+	queued_bytes: int,
 	session:      Session,
 	generation:   u64,
 	texture_key:  u64,
@@ -120,10 +137,16 @@ Service :: struct {
 	close_pending: bool,
 	last_key:      Key,
 	has_last_key:  bool,
+	latest_at:     f64,
+	latest_frame:  int,
+	latest_w:      int,
+	latest_source: int,
+	has_latest:    bool,
+	misses:        int,
+	ui_block_max_ns: i64,
 	opened_any:    bool,
 	last_hardware: bool,
 	ready_key:     Key,
-	ready_at:     f64,
 	ready:        bool,
 	pinned:       Key,
 	has_pin:      bool,
@@ -133,6 +156,9 @@ Service :: struct {
 init :: proc(service: ^Service, source: media.Source, hooks := Hooks{}) {
 	service.source = source
 	service.hooks = hooks
+	service.cache_peak_bytes = 0
+	service.misses = 0
+	service.ui_block_max_ns = 0
 }
 
 is_running :: proc(service: ^Service) -> bool {
@@ -185,26 +211,48 @@ shutdown :: proc(service: ^Service) {
 		service.request = {}
 		service.has_request = false
 	}
-	clear_cache(service)
+	entries := service.cache
+	service.cache = nil
+	service.cache_bytes = 0
 	service.ready = false
 	service.has_pin = false
 	service.pinned = {}
 	service.has_last_key = false
 	service.last_key = {}
+	service.has_latest = false
 	service.generation += 1
 	sync.unlock(&service.mutex)
+	release_entries(service, entries)
+	drain_release(service)
+	delete(service.release_queue)
+	service.release_queue = nil
+	service.queued_bytes = 0
 	sync.atomic_store(&service.running, false)
 }
 
-request :: proc(service: ^Service, source: int, path: string, at, fps: f64, out_w: int) {
+request :: proc(
+	service: ^Service,
+	source: int,
+	path: string,
+	at, fps: f64,
+	out_w: int,
+	direction: preview_policy.Scrub_Direction = .None,
+) {
 	if path == "" || source < 0 {
 		return
 	}
 	frame := preview_policy.frame_index(at, fps)
 	key := key_of(source, frame, out_w)
 
+	started := time.now()
 	sync.lock(&service.mutex)
+	service.latest_at = at
+	service.latest_frame = frame
+	service.latest_w = out_w
+	service.latest_source = source
+	service.has_latest = true
 	if service.has_last_key && service.last_key == key {
+		service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
 		sync.unlock(&service.mutex)
 		return
 	}
@@ -214,14 +262,16 @@ request :: proc(service: ^Service, source: int, path: string, at, fps: f64, out_
 	service.last_key = key
 	service.has_last_key = true
 	service.request = Request {
-		path   = strings.clone(path),
-		source = source,
-		at     = at,
-		fps    = fps,
-		out_w  = out_w,
-		frame  = frame,
+		path      = strings.clone(path),
+		source    = source,
+		at        = at,
+		fps       = fps,
+		out_w     = out_w,
+		frame     = frame,
+		direction = direction,
 	}
 	service.has_request = true
+	service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
 	sync.cond_signal(&service.request_cond)
 	sync.unlock(&service.mutex)
 }
@@ -255,7 +305,7 @@ step :: proc(service: ^Service) -> bool {
 
 	sync.lock(&service.mutex)
 	if entry := cache_find(service, req.source, req.frame, req.out_w); entry != nil {
-		mark_ready(service, req, entry)
+		mark_ready(service, entry)
 		sync.unlock(&service.mutex)
 		return true
 	}
@@ -283,10 +333,16 @@ step :: proc(service: ^Service) -> bool {
 
 finish_step :: proc(service: ^Service) {
 	sync.lock(&service.mutex)
-	// The worker owns the reader here, so refreshing the retention counters is
-	// safe; they are published under the mutex for stats().
-	if service.session.active && service.source.info != nil {
-		info := service.source.info(service.source.data)
+	active := service.session.active
+	sync.unlock(&service.mutex)
+	info := media.Info{}
+	if active && service.source.info != nil {
+		// The worker owns the reader here, so refreshing the retention counters
+		// is safe outside the mutex; they are published under it for stats().
+		info = service.source.info(service.source.data)
+	}
+	sync.lock(&service.mutex)
+	if active && service.session.active {
 		service.session.retained = info.retained
 		service.session.retention_failures = info.retention_failures
 		service.session.ring_bytes = info.ring_bytes
@@ -299,28 +355,32 @@ finish_step :: proc(service: ^Service) {
 }
 
 take :: proc(service: ^Service) -> (frame: Frame, source: int, at: f64, ok: bool) {
+	started := time.now()
 	sync.lock(&service.mutex)
-	defer sync.unlock(&service.mutex)
-	return take_locked(service, service.ready_key.source, false, false)
+	frame, source, at, ok = take_locked(service, service.ready_key.source, false, false)
+	service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
+	sync.unlock(&service.mutex)
+	return
 }
 
 take_source :: proc(service: ^Service, source: int) -> (frame: Frame, at: f64, ok: bool) {
+	started := time.now()
 	sync.lock(&service.mutex)
-	defer sync.unlock(&service.mutex)
-	frame_value, _, frame_at, taken := take_locked(service, source, true, false)
-	if !taken {
-		return {}, 0, false
-	}
-	return frame_value, frame_at, true
+	frame, _, at, ok = take_locked(service, source, true, false)
+	service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
+	sync.unlock(&service.mutex)
+	return
 }
 
 // The single overlay consumer replaces its pin atomically: a frame it is still
 // drawing stays pinned until the replacement is ready, and no window exists
 // where the texture it draws is evictable.
 take_source_replace :: proc(service: ^Service, source: int) -> (frame: Frame, at: f64, ok: bool) {
+	started := time.now()
 	sync.lock(&service.mutex)
-	defer sync.unlock(&service.mutex)
 	frame_value, _, frame_at, taken := take_locked(service, source, true, true)
+	service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
+	sync.unlock(&service.mutex)
 	if !taken {
 		return {}, 0, false
 	}
@@ -331,24 +391,63 @@ take_locked :: proc(service: ^Service, source: int, filter, replace: bool) -> (F
 	if !service.ready || (service.has_pin && !replace) {
 		return {}, 0, 0, false
 	}
-	if filter && service.ready_key.source != source {
-		return {}, 0, 0, false
+	target_source := source
+	if !filter {
+		target_source = service.ready_key.source
 	}
-	for &entry in service.cache {
-		if entry.key != service.ready_key {
+	best := -1
+	target_frame := 0
+	target_w := 0
+	if service.has_latest {
+		target_frame = service.latest_frame
+		target_w = service.latest_w
+	}
+	for &entry, index in service.cache {
+		if entry.key.source != target_source {
 			continue
 		}
-		entry.used = service.clock
-		service.clock += 1
-		service.ready = false
-		service.pinned = entry.key
-		service.has_pin = true
-		service.has_last_key = false
-		service.last_key = {}
-		return entry.frame, entry.key.source, service.ready_at, true
+		if service.has_latest &&
+		   entry.key.source == service.latest_source &&
+		   entry.key.out_w != target_w {
+			continue
+		}
+		if best < 0 || closer_frame(entry.key.frame, service.cache[best].key.frame, target_frame) {
+			best = index
+		}
 	}
+	// A resize must not hide a frame that is already ready for this source: fall
+	// back to the ready entry when the width filter rejected everything.
+	if best < 0 && service.ready_key.source == target_source {
+		for &entry, index in service.cache {
+			if entry.key == service.ready_key {
+				best = index
+				break
+			}
+		}
+	}
+	if best < 0 {
+		return {}, 0, 0, false
+	}
+	entry := &service.cache[best]
+	entry.used = service.clock
+	service.clock += 1
 	service.ready = false
-	return {}, 0, 0, false
+	service.pinned = entry.key
+	service.has_pin = true
+	service.has_last_key = false
+	service.last_key = {}
+	at := entry.exact ? entry.at : frame_time(entry.key.frame, entry.fps)
+	exact := service.has_latest &&
+		entry.key.source == service.latest_source &&
+		entry.key.frame == service.latest_frame &&
+		entry.key.out_w == service.latest_w
+	if exact {
+		at = service.latest_at
+	} else if service.has_latest && entry.key.source == service.latest_source &&
+	   abs(entry.key.frame - service.latest_frame) > MISS_TOLERANCE_FRAMES {
+		service.misses += 1
+	}
+	return entry.frame, entry.key.source, at, true
 }
 
 release :: proc(service: ^Service) {
@@ -379,11 +478,13 @@ wait :: proc(service: ^Service, timeout: time.Duration) -> bool {
 }
 
 invalidate_all :: proc(service: ^Service) {
+	started := time.now()
 	sync.lock(&service.mutex)
-	defer sync.unlock(&service.mutex)
 	service.generation += 1
 	stop_session_locked(service)
-	clear_cache(service)
+	entries := service.cache
+	service.cache = nil
+	service.cache_bytes = 0
 	if service.has_request {
 		delete(service.request.path)
 		service.request = {}
@@ -394,6 +495,15 @@ invalidate_all :: proc(service: ^Service) {
 	service.pinned = {}
 	service.has_last_key = false
 	service.last_key = {}
+	service.has_latest = false
+	sync.unlock(&service.mutex)
+	release_entries(service, entries)
+	drain_release(service)
+	// The release of the detached textures is part of the UI-facing cost this
+	// call reports, so it belongs in the measurement.
+	sync.lock(&service.mutex)
+	service.ui_block_max_ns = max(service.ui_block_max_ns, i64(time.since(started)))
+	sync.unlock(&service.mutex)
 }
 
 stats :: proc(service: ^Service) -> Stats {
@@ -412,6 +522,11 @@ stats :: proc(service: ^Service) -> Stats {
 		retained           = service.session.retained,
 		retention_failures = service.session.retention_failures,
 		ring_bytes         = service.session.ring_bytes,
+		cache_entries      = len(service.cache),
+		cache_bytes        = service.cache_bytes,
+		cache_peak_bytes   = service.cache_peak_bytes,
+		misses             = service.misses,
+		ui_block_max_ms    = f64(service.ui_block_max_ns) / 1e6,
 	}
 }
 
@@ -453,8 +568,12 @@ worker :: proc(t: ^thread.Thread) {
 	sync.lock(&service.mutex)
 	service.ready = false
 	service.has_pin = false
-	clear_cache(service)
+	entries := service.cache
+	service.cache = nil
+	service.cache_bytes = 0
 	sync.unlock(&service.mutex)
+	release_entries(service, entries)
+	drain_release(service)
 }
 
 open_source :: proc(service: ^Service, path: string, out_w: int) -> (bool, media.Error) {
@@ -717,7 +836,7 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 			if eof && last >= 0 {
 				sync.lock(&service.mutex)
 				if entry := cache_find(service, req.source, last, req.out_w); entry != nil {
-					mark_ready(service, req, entry)
+					mark_ready(service, entry)
 				}
 				sync.unlock(&service.mutex)
 			}
@@ -745,7 +864,7 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, req.out_w, Frame {
+			cache_add(service, req, label, Frame {
 				pixels = pixels,
 				width  = width,
 				height = height,
@@ -753,17 +872,18 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 			service.session.next_frame = label + 1
 			if label == req.frame {
 				if entry := cache_find(service, req.source, req.frame, req.out_w); entry != nil {
-					mark_ready(service, req, entry)
+					mark_ready(service, entry)
 				}
 			}
 		} else {
 			delete(pixels)
 		}
 		sync.unlock(&service.mutex)
+		drain_release(service)
 
 		if label >= req.frame {
 			prefetched += 1
-			if prefetched > prefetch_limit {
+			if req.direction != .Forward || prefetched > prefetch_limit {
 				return .Done
 			}
 		}
@@ -836,7 +956,7 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, req.out_w, Frame {
+			cache_add(service, req, label, Frame {
 				pixels = pixels,
 				width  = width,
 				height = height,
@@ -844,7 +964,7 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 			service.session.next_frame = label + 1
 			if label >= req.frame {
 				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
-					mark_ready(service, req, entry)
+					mark_ready(service, entry)
 					delivered = true
 				}
 			}
@@ -852,6 +972,7 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 			delete(pixels)
 		}
 		sync.unlock(&service.mutex)
+		drain_release(service)
 		if delivered {
 			return .Done
 		}
@@ -863,8 +984,11 @@ deliver_at :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result
 deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 	last := -1
 	backoff := false
+	prefetched := 0
+	delivered := false
 	target := (f64(req.frame) + 0.5) / rate
-	for _ in 0 ..< 8 {
+	prefetch_limit := PREFETCH_FRAMES
+	for _ in 0 ..< 8 + prefetch_limit {
 		sync.lock(&service.mutex)
 		superseded := service.has_request
 		killed := service.session.killed
@@ -874,7 +998,9 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		hardware := service.session.hardware
 		sync.unlock(&service.mutex)
 		if superseded {
-			mark_cached_ready(service, req, last)
+			if !delivered {
+				mark_cached_ready(service, req, last)
+			}
 			return .Done
 		}
 		if killed || width <= 0 || height <= 0 {
@@ -894,8 +1020,14 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 			info := source_info(service)
 			if info.out_w > 0 &&
 			   (info.out_w != width || info.out_h != height || info.hardware != hardware) {
+				if delivered {
+					return .Done
+				}
 				close_session(service)
 				return .Restart
+			}
+			if delivered {
+				return .Done
 			}
 			eof := source_eof(service)
 			if eof && last < 0 && !backoff && req.frame > 0 {
@@ -915,36 +1047,44 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		info := source_info(service)
 		if info.out_w != width || info.out_h != height || info.hardware != hardware {
 			release_frame(service, Frame{texture = texture, key = key, width = width, height = height})
+			if delivered {
+				return .Done
+			}
 			close_session(service)
 			return .Restart
 		}
 		label := int(math.round(f64(pts) / 1e7 * rate))
 		if label <= last {
 			release_frame(service, Frame{texture = texture, key = key, width = width, height = height})
-			mark_cached_ready(service, req, last)
+			if !delivered {
+				mark_cached_ready(service, req, last)
+			}
 			return .Done
 		}
 		last = label
 
 		frame := Frame{texture = texture, key = key, width = width, height = height}
-		delivered := false
 		sync.lock(&service.mutex)
 		service.reads += 1
 		if generation == service.generation && !service.session.killed {
-			cache_add(service, req.source, label, req.out_w, frame)
+			cache_add(service, req, label, frame)
 			service.session.next_frame = label + 1
-			if label >= req.frame {
+			if !delivered && label >= req.frame {
 				if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
-					mark_ready(service, req, entry)
+					mark_ready(service, entry)
 					delivered = true
 				}
 			}
 		} else {
-			release_frame(service, frame)
+			release_frame_locked(service, frame)
 		}
 		sync.unlock(&service.mutex)
+		drain_release(service)
 		if delivered {
-			return .Done
+			prefetched += 1
+			if req.direction != .Forward || prefetched > prefetch_limit {
+				return .Done
+			}
 		}
 		target = (f64(label + 1) + 0.5) / rate
 	}
@@ -966,23 +1106,58 @@ release_frame :: proc(service: ^Service, frame: Frame) {
 	delete(frame.pixels)
 }
 
+// Texture destruction is not safe under the service mutex: queue it and let the
+// caller drain the queue after unlocking. CPU pixels are plain heap frees.
+// The caller holds service.mutex; the queue is only touched under it.
+release_frame_locked :: proc(service: ^Service, frame: Frame) {
+	if frame.texture != nil && service.hooks.texture_destroy != nil {
+		append(&service.release_queue, frame)
+		service.queued_bytes += frame_bytes(frame)
+		service.cache_peak_bytes = max(
+			service.cache_peak_bytes,
+			service.cache_bytes + service.queued_bytes,
+		)
+		return
+	}
+	release_frame(service, frame)
+}
+
+// Pops frames under the mutex in batches, then destroys them outside the lock.
+// Two drainers can never take the same frame, and the UI thread only contends
+// with one short critical section per batch.
+drain_release :: proc(service: ^Service) {
+	batch: [16]Frame
+	for {
+		sync.lock(&service.mutex)
+		count := min(len(service.release_queue), len(batch))
+		if count == 0 {
+			sync.unlock(&service.mutex)
+			return
+		}
+		for index in 0 ..< count {
+			batch[index] = pop(&service.release_queue)
+			service.queued_bytes -= frame_bytes(batch[index])
+		}
+		sync.unlock(&service.mutex)
+		for index in 0 ..< count {
+			release_frame(service, batch[index])
+		}
+	}
+}
+
 mark_cached_ready :: proc(service: ^Service, req: Request, label: int) {
 	if label < 0 {
 		return
 	}
 	sync.lock(&service.mutex)
 	if entry := cache_find(service, req.source, label, req.out_w); entry != nil {
-		mark_ready(service, req, entry)
+		mark_ready(service, entry)
 	}
 	sync.unlock(&service.mutex)
 }
 
-mark_ready :: proc(service: ^Service, req: Request, entry: ^Entry) {
+mark_ready :: proc(service: ^Service, entry: ^Entry) {
 	service.ready_key = entry.key
-	service.ready_at = req.at
-	if entry.key.frame != req.frame {
-		service.ready_at = frame_time(entry.key.frame, req.fps)
-	}
 	service.ready = true
 	sync.cond_signal(&service.ready_cond)
 }
@@ -990,6 +1165,16 @@ mark_ready :: proc(service: ^Service, req: Request, entry: ^Entry) {
 // Mid-frame so `preview_policy.frame_index` maps it back to `frame` despite truncation.
 frame_time :: proc(frame: int, fps: f64) -> f64 {
 	return (f64(frame) + 0.5) / preview_policy.rate(fps)
+}
+
+// The time a cached frame describes: the exact request time when the frame is
+// the one that request asked for, otherwise the frame's own mid-frame time at
+// the producing rate.
+entry_time :: proc(req: Request, frame: int) -> f64 {
+	if frame == req.frame {
+		return req.at
+	}
+	return frame_time(frame, req.fps)
 }
 
 cache_find :: proc(service: ^Service, source, frame, out_w: int) -> ^Entry {
@@ -1018,19 +1203,32 @@ cache_victim :: proc(used: []u64, pinned: []bool) -> int {
 	return victim
 }
 
-cache_add :: proc(service: ^Service, source, frame, out_w: int, value: Frame) {
-	key := key_of(source, frame, out_w)
+cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) {
+	key := key_of(req.source, frame, req.out_w)
+	at := entry_time(req, frame)
+	exact := frame == req.frame
 	for &entry in service.cache {
 		if entry.key == key {
-			release_frame(service, value)
+			release_frame_locked(service, value)
 			entry.used = service.clock
+			entry.at = at
+			entry.fps = req.fps
+			entry.exact = exact
 			service.clock += 1
 			return
 		}
 	}
-	append(&service.cache, Entry{key = key, frame = value, used = service.clock})
+	append(&service.cache, Entry{
+		key = key,
+		frame = value,
+		used = service.clock,
+		at = at,
+		fps = req.fps,
+		exact = exact,
+	})
 	service.cache_bytes += frame_bytes(value)
 	service.clock += 1
+	service.cache_peak_bytes = max(service.cache_peak_bytes, service.cache_bytes + service.queued_bytes)
 	for len(service.cache) > CACHE_LIMIT || service.cache_bytes > CACHE_BYTES {
 		if !cache_evict_one(service, key) {
 			break
@@ -1061,16 +1259,22 @@ cache_evict_one :: proc(service: ^Service, keep: Key) -> bool {
 		return false
 	}
 	service.cache_bytes -= frame_bytes(service.cache[oldest].frame)
-	release_frame(service, service.cache[oldest].frame)
+	release_frame_locked(service, service.cache[oldest].frame)
 	ordered_remove(&service.cache, oldest)
 	return true
 }
 
-clear_cache :: proc(service: ^Service) {
-	for &entry in service.cache {
+release_entries :: proc(service: ^Service, entries: [dynamic]Entry) {
+	for &entry in entries {
 		release_frame(service, entry.frame)
 	}
-	delete(service.cache)
+	delete(entries)
+}
+
+clear_cache :: proc(service: ^Service) {
+	entries := service.cache
 	service.cache = nil
 	service.cache_bytes = 0
+	release_entries(service, entries)
+	drain_release(service)
 }

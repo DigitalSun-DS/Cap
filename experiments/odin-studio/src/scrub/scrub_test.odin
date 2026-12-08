@@ -1,6 +1,7 @@
 package scrub
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 import "../media"
@@ -32,6 +33,8 @@ Fake :: struct {
 	service:           ^Service,
 	supersede_on_read: bool,
 	supersede_at:      f64,
+	cancel_at_read:    int,
+	invalidate_at_read: int,
 }
 
 Fake_Texture :: struct {
@@ -73,7 +76,7 @@ fake_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error)
 }
 
 fake_dims :: proc(fake: ^Fake) -> (width, height: int) {
-	if fake.change_at > 0 && fake.reads >= fake.change_at {
+	if fake.change_at > 0 && fake.reads + fake.texture_reads >= fake.change_at {
 		return fake.width2, fake.height2
 	}
 	return fake.width, fake.height
@@ -107,6 +110,18 @@ fake_seek :: proc(data: rawptr, seconds: f64) -> bool {
 fake_read :: proc(data: rawptr, dst: []u32) -> (pts, dur: i64, ok: bool) {
 	fake := cast(^Fake)data
 	fake.reads += 1
+	if fake.cancel_at_read > 0 && fake.reads >= fake.cancel_at_read {
+		fake.cancel_at_read = 0
+		if fake.service != nil {
+			request(fake.service, 0, "fake.mp4", fake.supersede_at, 30, 16)
+		}
+	}
+	if fake.invalidate_at_read > 0 && fake.reads >= fake.invalidate_at_read {
+		fake.invalidate_at_read = 0
+		if fake.service != nil {
+			invalidate_all(fake.service)
+		}
+	}
 	if fake.fail_first_read {
 		fake.fail_first_read = false
 		return 0, 0, false
@@ -243,7 +258,7 @@ test_prefetched_frames_come_from_the_cache :: proc(t: ^testing.T) {
 	init(&service, fake_source(&fake))
 	defer shutdown(&service)
 
-	request(&service, 0, "fake.mp4", 0, 30, 16)
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
 	testing.expect(t, step(&service), "the first request is processed")
 	_, _, _, ok := take(&service)
 	testing.expect(t, ok, "the first frame is ready")
@@ -520,7 +535,7 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		if !testing.expect(t, pixels != nil, "the small frame allocates") {
 			return
 		}
-		cache_add(&service, 0, index, 0, Frame {pixels = pixels, width = small_w, height = small_h})
+		cache_add(&service, Request{source = 0, frame = index, fps = 30, at = f64(index)/30.0}, index, Frame {pixels = pixels, width = small_w, height = small_h})
 	}
 
 	big_w :: 1280
@@ -535,7 +550,7 @@ test_oversized_frame_evicts_to_the_byte_budget :: proc(t: ^testing.T) {
 		for &pixel in pixels {
 			pixel = 0xFF00_0000 | u32(index)
 		}
-		cache_add(&service, 1, index, 0, Frame {pixels = pixels, width = big_w, height = big_h})
+		cache_add(&service, Request{source = 1, frame = index, fps = 30, at = f64(index)/30.0}, index, Frame {pixels = pixels, width = big_w, height = big_h})
 	}
 
 	total := 0
@@ -709,6 +724,78 @@ test_superseded_read_delivers_its_decoded_frame :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_closest_ready_serves_the_nearest_cached_frame :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	service: Service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 7.0 / 30.0, 30, 16)
+	for frame in ([2]int{4, 8}) {
+		pixels := make([]u32, 32 * 18)
+		pixels[0] = u32(frame)
+		cache_add(&service, Request{source = 0, frame = frame, fps = 30, at = f64(frame)/30.0, out_w = 16}, frame, Frame {pixels = pixels, width = 32, height = 18})
+	}
+	entry := cache_find(&service, 0, 4, 16)
+	testing.expect(t, entry != nil, "the seeded frame is cached")
+	mark_ready(&service, entry)
+
+	taken, source, at, ok := take(&service)
+	if !testing.expect(t, ok, "the nearest frame is served") {
+		return
+	}
+	testing.expectf(t, taken.pixels[0] == 8, "the frame is the seeded one: %d", taken.pixels[0])
+	testing.expectf(t, source == 0, "source %d", source)
+	testing.expectf(
+		t,
+		preview_policy.frame_index(at, 30) == 8,
+		"the served time %.4f describes frame 8",
+		at,
+	)
+	testing.expectf(t, stats(&service).misses == 0, "a one-frame overshoot is within tolerance")
+	release(&service)
+}
+
+@(test)
+test_miss_counts_beyond_the_tolerance :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	service: Service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 7.0 / 30.0, 30, 16)
+	for frame in ([2]int{1, 12}) {
+		pixels := make([]u32, 32 * 18)
+		pixels[0] = u32(frame)
+		cache_add(&service, Request{source = 0, frame = frame, fps = 30, at = f64(frame)/30.0, out_w = 16}, frame, Frame {pixels = pixels, width = 32, height = 18})
+	}
+	entry := cache_find(&service, 0, 12, 16)
+	testing.expect(t, entry != nil, "the far frame is cached")
+	mark_ready(&service, entry)
+
+	_, _, _, ok := take(&service)
+	testing.expect(t, ok, "the far frame is served")
+	testing.expectf(t, stats(&service).misses == 1, "a miss beyond the tolerance is counted")
+	release(&service)
+}
+
+@(test)
+test_exact_ready_frame_is_not_a_miss :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	service: Service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16)
+	testing.expect(t, step(&service), "the request is processed")
+	_, _, at, ok := take(&service)
+	testing.expect(t, ok, "the exact frame is served")
+	testing.expectf(t, at == 0, "request time %.3f", at)
+	testing.expectf(t, stats(&service).misses == 0, "an exact serve is not a miss")
+	release(&service)
+}
+
+@(test)
 test_cache_keys_by_output_width :: proc(t: ^testing.T) {
 	fake := make_fake(true)
 	service: Service
@@ -732,5 +819,184 @@ test_cache_keys_by_output_width :: proc(t: ^testing.T) {
 
 	_, _, _, ok := take(&service)
 	testing.expect(t, ok, "the wider frame is ready")
+	release(&service)
+}
+
+run_sequential_prefetch_case :: proc(
+	t: ^testing.T,
+	direction: preview_policy.Scrub_Direction,
+	expected_reads: int,
+) {
+	fake := make_fake(false)
+	service: Service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, direction)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expectf(
+		t,
+		stats(&service).reads == expected_reads,
+		"%v: reads %d, want %d",
+		direction,
+		stats(&service).reads,
+		expected_reads,
+	)
+}
+
+@(test)
+test_forward_prefetch_stops_at_the_limit :: proc(t: ^testing.T) {
+	run_sequential_prefetch_case(t, .Forward, PREFETCH_FRAMES + 1)
+}
+
+@(test)
+test_backward_and_none_do_not_prefetch :: proc(t: ^testing.T) {
+	run_sequential_prefetch_case(t, .Backward, 1)
+	run_sequential_prefetch_case(t, .None, 1)
+}
+
+run_texture_prefetch_case :: proc(
+	t: ^testing.T,
+	direction: preview_policy.Scrub_Direction,
+	expected_reads: int,
+) {
+	fake := make_fake(true)
+	fake.use_texture = true
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, direction)
+	testing.expect(t, step(&service), "the texture request is processed")
+	testing.expectf(
+		t,
+		fake.texture_reads == expected_reads,
+		"%v: texture reads %d, want %d",
+		direction,
+		fake.texture_reads,
+		expected_reads,
+	)
+}
+
+@(test)
+test_texture_prefetch_only_runs_forward :: proc(t: ^testing.T) {
+	run_texture_prefetch_case(t, .Forward, PREFETCH_FRAMES + 1)
+	run_texture_prefetch_case(t, .Backward, 1)
+	run_texture_prefetch_case(t, .None, 1)
+}
+
+@(test)
+test_newer_request_cancels_prefetch :: proc(t: ^testing.T) {
+	fake := make_fake(false)
+	fake.cancel_at_read = 3
+	fake.supersede_at = 30.0 / 30.0
+	service: Service
+	fake.service = &service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expectf(t, stats(&service).reads == 3, "prefetch stopped at %d reads", stats(&service).reads)
+	testing.expect(t, stats(&service).reads < PREFETCH_FRAMES + 1, "prefetch did not run to the limit")
+	testing.expect(t, service.has_request, "the newer request is pending")
+}
+
+@(test)
+test_release_queue_drains_exactly_once :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+	defer shutdown(&service)
+
+	sync.lock(&service.mutex)
+	for index in 0 ..< 3 {
+		texture := fake_texture_create(32, 18)
+		tex := cast(^Fake_Texture)texture
+		tex.fake = &fake
+		release_frame_locked(
+			&service,
+			Frame{texture = texture, key = u64(index + 1), width = 32, height = 18},
+		)
+	}
+	testing.expectf(t, len(service.release_queue) == 3, "queued %d", len(service.release_queue))
+	sync.unlock(&service.mutex)
+
+	drain_release(&service)
+	testing.expectf(t, fake.textures_freed == 3, "freed %d", fake.textures_freed)
+	testing.expectf(t, len(service.release_queue) == 0, "the queue holds %d", len(service.release_queue))
+	testing.expectf(t, service.queued_bytes == 0, "queued bytes %d", service.queued_bytes)
+	drain_release(&service)
+	testing.expectf(t, fake.textures_freed == 3, "a second drain frees nothing: %d", fake.textures_freed)
+}
+
+@(test)
+test_invalidate_during_delivery_discards_the_read :: proc(t: ^testing.T) {
+	fake := make_fake(false)
+	fake.invalidate_at_read = 2
+	service: Service
+	fake.service = &service
+	init(&service, fake_source(&fake))
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expectf(t, len(service.cache) == 0, "the in-flight frame is discarded: %d entries", len(service.cache))
+	testing.expect(t, !step(&service), "the pending close is processed")
+	testing.expect(t, !stats(&service).has_session, "the invalidated session is closed")
+	testing.expectf(t, fake.closed == 1, "closed %d times", fake.closed)
+}
+
+@(test)
+test_delivered_texture_keeps_its_session_at_eof :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	fake.use_texture = true
+	fake.end = 1
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expectf(t, fake.closed == 0, "a delivered session is not closed: %d", fake.closed)
+	testing.expect(t, stats(&service).has_session, "the session stays open")
+	_, _, _, ok := take(&service)
+	testing.expect(t, ok, "the delivered frame is ready")
+	release(&service)
+}
+
+@(test)
+test_delivered_texture_keeps_its_session_on_a_size_change :: proc(t: ^testing.T) {
+	fake := make_fake(true)
+	fake.use_texture = true
+	fake.width2 = 16
+	fake.height2 = 10
+	fake.change_at = 2
+	service: Service
+	init(
+		&service,
+		fake_source(&fake),
+		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expectf(t, fake.closed == 0, "a delivered session is not closed: %d", fake.closed)
+	testing.expect(t, stats(&service).has_session, "the session stays open")
+	_, _, _, ok := take(&service)
+	testing.expect(t, ok, "the delivered frame is ready")
 	release(&service)
 }

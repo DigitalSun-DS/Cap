@@ -262,6 +262,14 @@ reuse ring high-water mark `ring_peak_bytes`; do not
 read p95 alone as a regression. The window bookkeeping is the pure `mf-window`
 suite (`odin test src/mf/window`), registered as `mf-window` in `TEST_SPECS`.
 
+The scrub rows also report the cache's `cache_entries`, `cache_bytes` and
+`cache_peak_bytes` (live bytes, including textures waiting in the release
+handoff queue), `scrub_misses` (a served frame more than one frame from the
+request; the editor deliberately accepts a one-frame overshoot) and
+`ui_block_max_ms` (the worst request/`take`/invalidate critical section). The
+perf gates bound `cache_peak_bytes` by the 64 MiB cache budget plus a one-frame
+handoff allowance, `ui_block_max_ms` by 5 ms and `scrub_misses` by 5.
+
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
   `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `render`, `mux`, `list-sources`) in
   about 30 s. It passes `-DenySkips` to the windowless app invocation, so a row

@@ -77,6 +77,10 @@ test_expansion_formats_whole_and_fractional_values :: proc(t: ^testing.T) {
 	text, ok = expand_list_text("--player-seconds {PlayerSeconds}", &args)
 	testing.expect(t, ok, "the decimal template expands")
 	testing.expect(t, text == "--player-seconds 2.5", "fractional values keep their decimals")
+
+	text, ok = expand_list_text("{ScrubCacheBudgetBytes}", &args)
+	testing.expect(t, ok, "the byte budget expands")
+	testing.expect(t, text == "67108864", "a whole byte budget prints as an exact integer, not %g")
 }
 
 @(test)
@@ -108,12 +112,15 @@ test_registry_scrub_gates_match_the_baseline :: proc(t: ^testing.T) {
 	if !ok {
 		return
 	}
-	testing.expect(t, len(gates) == 2, "the zero seek gate is omitted")
-	if len(gates) != 2 {
+	testing.expect(t, len(gates) == 5, "the zero seek gate is omitted")
+	if len(gates) != 5 {
 		return
 	}
 	testing.expect(t, tests_has_gate(gates, "drag_p95_ms", false, DEFAULT_THRESHOLDS.mf_drag_p95_ms), "the MF drag ceiling is the baseline")
 	testing.expect(t, tests_has_gate(gates, "backend_mf", true, 1.0), "the MF backend must be used")
+	testing.expect(t, tests_has_gate(gates, "cache_peak_bytes", false, DEFAULT_THRESHOLDS.scrub_cache_budget_bytes + DEFAULT_THRESHOLDS.scrub_cache_handoff_bytes), "the live cache peak allows the handoff frame")
+	testing.expect(t, tests_has_gate(gates, "ui_block_max_ms", false, DEFAULT_THRESHOLDS.scrub_ui_block_gate_ms), "the UI thread stays bounded")
+	testing.expect(t, tests_has_gate(gates, "scrub_misses", false, DEFAULT_THRESHOLDS.scrub_miss_gate), "served frames match requests")
 }
 
 @(test)
