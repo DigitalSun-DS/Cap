@@ -132,10 +132,12 @@ run_composite_test :: proc(project_path: string) {
 		textures[index] = layer.texture
 		composite.unpin(&service, layer.pin)
 	}
-	reads_after := composite.stats(&service).reads
+	pool_stats := composite.stats(&service)
+	reads_after := pool_stats.reads
 
 	composite.shutdown(&service)
-	readers_after := composite.stats(&service).readers
+	after_stats := composite.stats(&service)
+	readers_after := after_stats.readers
 
 	harness.test_metric("layers", f64(count))
 	harness.test_metric("valid", f64(valid))
@@ -150,6 +152,10 @@ run_composite_test :: proc(project_path: string) {
 	}
 	harness.test_metric("key_swaps", f64(swaps))
 	harness.test_metric("distinct", f64(distinct_textures))
+	harness.test_metric("layer_serves", f64(pool_stats.serves[0] + pool_stats.serves[1]))
+	harness.test_metric("cancels", f64(pool_stats.cancels))
+	harness.test_metric("budget_bytes", f64(pool_stats.budget_composite_bytes))
+	harness.test_metric("budget_after", f64(after_stats.budget_composite_bytes))
 	harness.test_metric("zoom_scale", zoom_scale)
 	harness.test_metric("zoom_travel", zoom_travel)
 	harness.test_metric("readers", f64(readers_after))
@@ -174,5 +180,12 @@ run_composite_test :: proc(project_path: string) {
 	_ = harness.test_require(zoom_scale >= 1.5, "the project resolves a zoomed source view")
 	_ = harness.test_require(zoom_travel >= 0.1, "the zoom anchor follows the recorded cursor")
 	_ = harness.test_require(readers_after == 0, "shutdown released both readers")
+	_ = harness.test_require(pool_stats.serves[0] == 2 && pool_stats.serves[1] == 2, "each slot served both targets")
+	_ = harness.test_require(pool_stats.cancels == 0, "the row is single-threaded, so nothing is cancelled")
+	_ = harness.test_require(
+		pool_stats.slot_budget_bytes[0] + pool_stats.slot_budget_bytes[1] == pool_stats.budget_composite_bytes,
+		"the slot reservations are the composite ledger",
+	)
+	_ = harness.test_require(after_stats.budget_composite_bytes == 0, "shutdown returned the budget")
 	harness.test_end()
 }

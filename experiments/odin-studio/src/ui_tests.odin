@@ -6,6 +6,7 @@ import "core:strings"
 import "core:time"
 
 import "bui"
+import "composite"
 import "editor_state"
 import "effect"
 import "harness"
@@ -244,6 +245,19 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		harness.test_metric("scrub_program_effect_draws", f64(editor.scrub_program_effect_draws))
 		harness.test_metric("scrub_program_override", f64(editor.scrub_program_override))
 		harness.test_metric("scrub_fallbacks", f64(editor.scrub_fallbacks))
+		composite_stats := composite.stats(&player.compositor)
+		layer_serves := 0
+		for index in 0 ..< composite.FOLLOWERS {
+			layer_serves += composite_stats.serves[index]
+		}
+		harness.test_metric("scrub_layer_serves", f64(layer_serves))
+		harness.test_metric("scrub_cancels", f64(composite_stats.cancels))
+		harness.test_metric("composite_budget_bytes", f64(composite_stats.budget_composite_bytes))
+		harness.test_metric("scrub_missing_layers", f64(player.cover_missing))
+		harness.test_require(
+			composite_stats.cancels <= steps,
+			"cancels stay within one per drag step",
+		)
 		editor_end_scrub()
 		for _ in 0 ..< 100 {
 			timeline_frame(nil, editor.timeline_node)

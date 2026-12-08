@@ -73,6 +73,8 @@ layer_key :: proc(from: scene.Layer) -> Layer_Key {
 
 // A layer the editor wants composited, resolved to one output time. `path` is
 // borrowed for the call; the service clones it when the slot's source changes.
+// `priority` is the decode rank: 0 is nearest the program layer and decodes
+// first, so a scarce follower slot goes to the layer a viewer sees first.
 Cover :: struct {
 	key:         Layer_Key,
 	source:      int,
@@ -81,6 +83,7 @@ Cover :: struct {
 	src_w:       int,
 	src_h:       int,
 	out_w:       int,
+	priority:    int,
 	path:        string,
 }
 
@@ -112,6 +115,14 @@ Stats :: struct {
 	readers: int,
 	budget_composite_bytes: int,
 	budget_exhausted:       int,
+	// Per-slot accounting, indexed like `slots`: how many frames the slot
+	// delivered, the decode rank of the layer it currently serves, and the
+	// texture bytes it holds in the shared budget.
+	serves:            [FOLLOWERS]int,
+	priority:          [FOLLOWERS]int,
+	slot_budget_bytes: [FOLLOWERS]int,
+	// In-flight decodes whose result was discarded because the target moved on.
+	cancels: int,
 }
 
 Retired :: struct {
@@ -132,6 +143,9 @@ Slot :: struct {
 	release_pending: bool,
 	attempts:        int,
 	retry_in:        int,
+	priority:        int,
+	serves:          int,
+	slot_budget:     int,
 
 	// The decode, owned by the worker thread.
 	reader:          media.Source,
@@ -171,6 +185,7 @@ Service :: struct {
 	stat_reads:   int,
 	stat_readers: int,
 	stat_budget_exhausted: int,
+	stat_cancels: int,
 
 	budget:       ^frame_budget.Shared,
 	local_budget: frame_budget.Shared,
@@ -194,6 +209,7 @@ init :: proc(
 	for index in 0 ..< FOLLOWERS {
 		service.slots[index].reader = readers[index]
 		service.slots[index].presented_frame = -1
+		service.slots[index].priority = -1
 	}
 }
 
@@ -354,6 +370,7 @@ update :: proc(service: ^Service, covers: []Cover) {
 		slot.wanted = true
 		slot.cover = cover
 		slot.cover.path = ""
+		slot.priority = cover.priority
 		slot.cover_frame = frame
 		slot.uncovered = 0
 		slot.release_pending = false
@@ -372,6 +389,7 @@ update :: proc(service: ^Service, covers: []Cover) {
 		if slot.wanted {
 			slot.wanted = false
 			slot.gen += 1
+			slot.priority = -1
 			changed = true
 		}
 		if slot.attempts != 0 || slot.failed {
@@ -404,6 +422,7 @@ release_all :: proc(service: ^Service) {
 		if slot.wanted {
 			slot.wanted = false
 			slot.gen += 1
+			slot.priority = -1
 		}
 		slot.release_pending = true
 		slot.uncovered = 0
@@ -513,6 +532,10 @@ failed :: proc(service: ^Service) -> (key: Layer_Key, ok: bool) {
 reset_stats :: proc(service: ^Service) {
 	sync.lock(&service.mutex)
 	service.stat_reads = 0
+	service.stat_cancels = 0
+	for index in 0 ..< FOLLOWERS {
+		service.slots[index].serves = 0
+	}
 	sync.unlock(&service.mutex)
 }
 
@@ -520,60 +543,125 @@ stats :: proc(service: ^Service) -> Stats {
 	sync.lock(&service.mutex)
 	defer sync.unlock(&service.mutex)
 	live := 0
-	for slot in service.slots {
+	result: Stats
+	for slot, index in service.slots {
 		if slot.valid {
 			live += 1
 		}
+		result.serves[index] = slot.serves
+		result.priority[index] = slot.priority
+		result.slot_budget_bytes[index] = slot.slot_budget
+	}
+	result.reads = service.stat_reads
+	result.live = live
+	result.readers = service.stat_readers
+	result.budget_composite_bytes = frame_budget.shared_usage(budget_of(service), .Composite)
+	result.budget_exhausted = sync.atomic_load(&service.stat_budget_exhausted)
+	result.cancels = service.stat_cancels
+	return result
+}
+
+// The decode order for one frame. Rank 0 is the topmost drawable layer: it is
+// drawn last and is the most visible, so it always gets a slot. The remaining
+// ranks go nearest the program, the layer that blends first with the program.
+// `order` receives layer indices up to its length; `visible` is how many
+// drawable layers the frame has, so a layer that got no slot can be reported.
+scrub_order :: proc(frame: scene.Frame, program_track: int, order: []int) -> (ranked, visible: int) {
+	count := clamp(frame.count, 0, scene.MAX_LAYERS)
+	start := scene.visible_start(frame, program_track)
+	program_z, _ := scene.layer_index_for_track(frame, program_track)
+	indices: [scene.MAX_LAYERS]int
+	for index := start; index < count; index += 1 {
+		if index == program_z {
+			continue
+		}
+		indices[visible] = index
+		visible += 1
+	}
+	if visible == 0 || len(order) == 0 {
+		return 0, visible
+	}
+	order[ranked] = indices[visible - 1]
+	ranked += 1
+	for index in 0 ..< visible - 1 {
+		if ranked >= len(order) {
+			break
+		}
+		order[ranked] = indices[index]
+		ranked += 1
+	}
+	return
+}
+
+cover_of :: proc(timeline: ^model.Timeline, stack_layer: scene.Layer) -> (Cover, bool) {
+	if stack_layer.source < 0 || stack_layer.source >= len(timeline.sources) {
+		return {}, false
+	}
+	source := timeline.sources[stack_layer.source]
+	if source.path == "" {
+		return {}, false
 	}
 	return {
-		reads   = service.stat_reads,
-		live    = live,
-		readers = service.stat_readers,
-		budget_composite_bytes = frame_budget.shared_usage(budget_of(service), .Composite),
-		budget_exhausted       = sync.atomic_load(&service.stat_budget_exhausted),
-	}
+		key         = layer_key(stack_layer),
+		source      = stack_layer.source,
+		source_time = stack_layer.source_time,
+		fps         = source.fps > 0 ? f64(source.fps) : 30,
+		src_w       = source.width,
+		src_h       = source.height,
+		path        = source.path,
+	}, true
 }
 
 // The bounded layer list for one output time: the layers above the program
-// layer, which the player does not decode. A layer below the program is only
-// visible through a layer above it, so the pool keeps the topmost ones and
-// drops the lower layer first.
+// layer, which the player does not decode. Playback keeps the topmost layers and
+// drops the lower one first. `nearest_first` is the scrub policy: the topmost
+// drawable layer always gets a slot, the rest go nearest the program, and
+// `missing` reports a drawable layer that got no slot.
 plan :: proc(
 	timeline: ^model.Timeline,
 	frame: scene.Frame,
 	program_track: int,
 	covers: ^[FOLLOWERS]Cover,
+	nearest_first := false,
+	missing: ^int = nil,
 ) -> int {
 	if timeline == nil || frame.count <= 0 {
+		if missing != nil {
+			missing^ = 0
+		}
 		return 0
 	}
-	program_z := -1
-	for index in 0 ..< frame.count {
-		if frame.layers[index].track == program_track {
-			program_z = index
-		}
-	}
 	count := 0
+	if nearest_first {
+		order: [scene.MAX_LAYERS]int
+		ranked, visible := scrub_order(frame, program_track, order[:FOLLOWERS])
+		for index in 0 ..< ranked {
+			stack_layer := frame.layers[order[index]]
+			if cover, ok := cover_of(timeline, stack_layer); ok {
+				cover.priority = count
+				covers[count] = cover
+				count += 1
+			}
+		}
+		if missing != nil {
+			missing^ = visible - count
+		}
+		return count
+	}
+	program_z, _ := scene.layer_index_for_track(frame, program_track)
 	for index := frame.count - 1; index > program_z && count < FOLLOWERS; index -= 1 {
 		stack_layer := frame.layers[index]
-		if stack_layer.track == program_track || stack_layer.source < 0 ||
-		   stack_layer.source >= len(timeline.sources) {
+		if stack_layer.track == program_track {
 			continue
 		}
-		source := timeline.sources[stack_layer.source]
-		if source.path == "" {
-			continue
+		if cover, ok := cover_of(timeline, stack_layer); ok {
+			cover.priority = count
+			covers[count] = cover
+			count += 1
 		}
-		covers[count] = {
-			key         = layer_key(stack_layer),
-			source      = stack_layer.source,
-			source_time = stack_layer.source_time,
-			fps         = source.fps > 0 ? f64(source.fps) : 30,
-			src_w       = source.width,
-			src_h       = source.height,
-			path        = source.path,
-		}
-		count += 1
+	}
+	if missing != nil {
+		missing^ = 0
 	}
 	return count
 }
@@ -625,9 +713,29 @@ pump :: proc(service: ^Service) {
 	for index in 0 ..< FOLLOWERS {
 		release_slot(service, index)
 	}
+	order: [FOLLOWERS]int
+	sync.lock(&service.mutex)
 	for index in 0 ..< FOLLOWERS {
+		order[index] = index
+	}
+	for i in 1 ..< FOLLOWERS {
+		value := order[i]
+		j := i
+		for j > 0 && rank_before(service.slots[value].priority, service.slots[order[j - 1]].priority) {
+			order[j] = order[j - 1]
+			j -= 1
+		}
+		order[j] = value
+	}
+	sync.unlock(&service.mutex)
+	for index in order {
 		_ = step(service, index)
 	}
+}
+
+// Lower rank decodes first; an unranked slot (-1) sorts last.
+rank_before :: proc(a, b: int) -> bool {
+	return (a < 0 ? max(int) : a) < (b < 0 ? max(int) : b)
 }
 
 any_pending_locked :: proc(service: ^Service) -> bool {
@@ -705,11 +813,13 @@ step :: proc(service: ^Service, index: int) -> bool {
 		slot.failed = false
 		slot.attempts = 0
 		slot.retry_in = 0
+		slot.serves += 1
 		service.stat_reads += 1
 		refresh_error_locked(service)
 		sync.unlock(&service.mutex)
 		return true
 	}
+	service.stat_cancels += 1
 	sync.unlock(&service.mutex)
 	return false
 }
@@ -803,6 +913,7 @@ open_slot :: proc(service: ^Service, slot: ^Slot, path: string, cover: Cover, re
 	sync.lock(&service.mutex)
 	slot.width = info.out_w
 	slot.height = info.out_h
+	slot.slot_budget = slot.reserved[0] + slot.reserved[1]
 	service.stat_readers += 1
 	sync.unlock(&service.mutex)
 	return true
@@ -874,9 +985,11 @@ retire_frames :: proc(service: ^Service, slot: ^Slot) {
 		}
 		slot.textures[index] = nil
 		slot.keys[index] = 0
+		slot.reserved[index] = 0
 	}
 	slot.width = 0
 	slot.height = 0
+	slot.slot_budget = 0
 	slot.front = 0
 	slot.valid = false
 	sync.unlock(&service.mutex)
@@ -959,6 +1072,7 @@ destroy_frames :: proc(service: ^Service, slot: ^Slot) {
 	}
 	slot.width = 0
 	slot.height = 0
+	slot.slot_budget = 0
 	slot.front = 0
 }
 

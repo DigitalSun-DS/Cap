@@ -214,6 +214,7 @@ editor_begin_scrub :: proc(x: f32) {
 	if editor.scrub_shown {
 		editor_show_video()
 	}
+	player_composite_stats_reset()
 	pause := editor_state.scrub_begin(&editor.scrub, editor.transport.playing)
 	if pause {
 		editor_sync_playhead()

@@ -252,6 +252,27 @@ layer_for_track :: proc(frame: Frame, track_index: int) -> (Layer, bool) {
 	return frame.layers[index], true
 }
 
+// The first layer a frame can draw: nothing under a fully opaque layer shows,
+// and the program layer is always part of the stack. A transition never counts
+// as opaque because it mixes two sources. Returns 0 for an empty frame or when
+// no layer is fully opaque.
+visible_start :: proc(frame: Frame, program_track: int) -> int {
+	count := clamp(frame.count, 0, MAX_LAYERS)
+	start := 0
+	if index, ok := layer_index_for_track(frame, program_track); ok {
+		start = index
+	}
+	for index := count - 1; index >= 0; index -= 1 {
+		if frame.layers[index].transition.active {
+			continue
+		}
+		if frame.layers[index].opacity >= 1 {
+			return max(start, index)
+		}
+	}
+	return start
+}
+
 Audio_Frame :: struct {
 	tracks: [MAX_AUDIO_TRACKS]audio_graph.Track,
 	count:  int,

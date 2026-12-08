@@ -997,3 +997,199 @@ test_shutdown_releases_the_reader :: proc(t: ^testing.T) {
 	_, ok := probe(&service, layer_id(1, 0))
 	testing.expect(t, !ok, "no frame survives shutdown")
 }
+
+make_stack :: proc(program_track: int, opacities: []f32) -> scene.Frame {
+	frame: scene.Frame
+	frame.count = len(opacities)
+	for opacity, index in opacities {
+		frame.layers[index] = {
+			track   = index == 1 && program_track >= 0 ? program_track : index,
+			opacity = opacity,
+		}
+	}
+	return frame
+}
+
+@(test)
+test_priority_keeps_the_topmost_then_goes_nearest :: proc(t: ^testing.T) {
+	frame := make_stack(-1, []f32{0.5, 0.5, 0.5, 0.5})
+	order: [scene.MAX_LAYERS]int
+	ranked, visible := scrub_order(frame, 0, order[:])
+	testing.expect_value(t, ranked, 3)
+	testing.expect_value(t, visible, 3)
+	testing.expect_value(t, order[0], 3)
+	testing.expect_value(t, order[1], 1)
+	testing.expect_value(t, order[2], 2)
+}
+
+@(test)
+test_priority_stops_at_the_topmost_opaque_layer :: proc(t: ^testing.T) {
+	frame := make_stack(-1, []f32{0.5, 0.5, 1, 0.5})
+	order: [scene.MAX_LAYERS]int
+	ranked, visible := scrub_order(frame, 0, order[:])
+	testing.expect_value(t, ranked, 2)
+	testing.expect_value(t, visible, 2)
+	testing.expect_value(t, order[0], 3)
+	testing.expect_value(t, order[1], 2)
+}
+
+@(test)
+test_priority_skips_a_program_layer_in_the_middle :: proc(t: ^testing.T) {
+	frame := make_stack(7, []f32{0.5, 0.5, 0.5, 0.5})
+	order: [scene.MAX_LAYERS]int
+	ranked, visible := scrub_order(frame, 7, order[:])
+	testing.expect_value(t, ranked, 2)
+	testing.expect_value(t, visible, 2)
+	testing.expect_value(t, order[0], 3)
+	testing.expect_value(t, order[1], 2)
+}
+
+@(test)
+test_plan_nearest_first_keeps_the_topmost_then_the_nearest :: proc(t: ^testing.T) {
+	timeline := make_timeline(3)
+	defer model.timeline_clear(&timeline)
+	frame: scene.Frame
+	frame.count = 3
+	frame.layers[0] = {track = 0, source = 0, opacity = 1}
+	frame.layers[1] = {track = 1, source = 1, opacity = 0.5}
+	frame.layers[2] = {track = 2, source = 2, opacity = 0.5}
+
+	covers: [FOLLOWERS]Cover
+	missing := -1
+	count := plan(&timeline, frame, 0, &covers, nearest_first = true, missing = &missing)
+	testing.expect_value(t, count, 2)
+	testing.expect_value(t, covers[0].key.track, 2)
+	testing.expect_value(t, covers[0].priority, 0)
+	testing.expect_value(t, covers[1].key.track, 1)
+	testing.expect_value(t, covers[1].priority, 1)
+	testing.expect_value(t, missing, 0)
+}
+
+@(test)
+test_plan_reports_a_drawable_layer_that_got_no_slot :: proc(t: ^testing.T) {
+	timeline := make_timeline(5)
+	defer model.timeline_clear(&timeline)
+	frame: scene.Frame
+	frame.count = 5
+	frame.layers[0] = {track = 0, source = 0, opacity = 1}
+	for index in 1 ..< 5 {
+		frame.layers[index] = {track = index, source = index, opacity = 0.5}
+	}
+
+	covers: [FOLLOWERS]Cover
+	missing := -1
+	count := plan(&timeline, frame, 0, &covers, nearest_first = true, missing = &missing)
+	testing.expect_value(t, count, FOLLOWERS)
+	testing.expect_value(t, covers[0].key.track, 4)
+	testing.expect_value(t, covers[1].key.track, 1)
+	testing.expect_value(t, missing, 4 - FOLLOWERS)
+}
+
+@(test)
+test_plan_nearest_first_stops_at_the_opaque_layer :: proc(t: ^testing.T) {
+	timeline := make_timeline(5)
+	defer model.timeline_clear(&timeline)
+	frame: scene.Frame
+	frame.count = 5
+	frame.layers[0] = {track = 0, source = 0, opacity = 1}
+	frame.layers[1] = {track = 1, source = 1, opacity = 0.5}
+	frame.layers[2] = {track = 2, source = 2, opacity = 0.5}
+	frame.layers[3] = {track = 3, source = 3, opacity = 1}
+	frame.layers[4] = {track = 4, source = 4, opacity = 0.5}
+
+	covers: [FOLLOWERS]Cover
+	missing := -1
+	count := plan(&timeline, frame, 0, &covers, nearest_first = true, missing = &missing)
+	testing.expect_value(t, count, 2)
+	testing.expect_value(t, covers[0].key.track, 4)
+	testing.expect_value(t, covers[1].key.track, 3)
+	testing.expect_value(t, missing, 0)
+}
+
+@(test)
+test_plan_nearest_first_without_a_program :: proc(t: ^testing.T) {
+	timeline := make_timeline(4)
+	defer model.timeline_clear(&timeline)
+	frame: scene.Frame
+	frame.count = 4
+	for index in 0 ..< 4 {
+		frame.layers[index] = {track = index, source = index, opacity = 0.5}
+	}
+
+	covers: [FOLLOWERS]Cover
+	missing := -1
+	count := plan(&timeline, frame, -1, &covers, nearest_first = true, missing = &missing)
+	testing.expect_value(t, count, FOLLOWERS)
+	testing.expect_value(t, covers[0].key.track, 3)
+	testing.expect_value(t, covers[1].key.track, 0)
+	testing.expect_value(t, missing, 4 - FOLLOWERS)
+}
+
+@(test)
+test_playback_order_is_unchanged :: proc(t: ^testing.T) {
+	timeline := make_timeline(4)
+	defer model.timeline_clear(&timeline)
+	frame: scene.Frame
+	frame.count = 4
+	frame.layers[0] = {track = 0, source = 0, opacity = 1}
+	for index in 1 ..< 4 {
+		frame.layers[index] = {track = index, source = index, opacity = 0.5}
+	}
+
+	covers: [FOLLOWERS]Cover
+	count := plan(&timeline, frame, 0, &covers)
+	testing.expect_value(t, count, FOLLOWERS)
+	testing.expect_value(t, covers[0].key.track, 3)
+	testing.expect_value(t, covers[1].key.track, 2)
+}
+
+@(test)
+test_a_retarget_cancels_the_in_flight_read :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	gate := Gate{block = true}
+	first.gate = &gate
+	service := make_service(&first, &second, &textures)
+	testing.expect(t, start(&service), "the worker starts")
+	defer shutdown(&service)
+
+	old := cover(1, 0, 0.5)
+	update(&service, []Cover{old})
+	gate_wait_entered(&gate)
+
+	next := cover(2, 0, 0.5)
+	update(&service, []Cover{next})
+	gate_release(&gate)
+
+	testing.expect(t, wait_for_covers(&service, []Cover{next}), "the new target presents")
+	_, stale := probe(&service, old.key)
+	testing.expect(t, !stale, "the superseded layer does not present")
+	result := stats(&service)
+	testing.expect(t, result.cancels >= 1, "the in-flight read is counted as cancelled")
+	testing.expect_value(t, result.serves[0], 1)
+}
+
+@(test)
+test_serves_and_budget_are_reported_per_slot :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+
+	wanted := cover_for(layer_id(4, 2), 0, 0.5)
+	wanted.priority = 0
+	update(&service, []Cover{wanted})
+	testing.expect(t, step(&service, 0), "the layer decodes")
+	result := stats(&service)
+	testing.expect_value(t, result.serves[0], 1)
+	testing.expect_value(t, result.priority[0], 0)
+	testing.expect_value(t, result.slot_budget_bytes[0], 320 * 180 * size_of(u32) * 2)
+	testing.expect_value(t, result.cancels, 0)
+	testing.expect_value(t, result.budget_composite_bytes, result.slot_budget_bytes[0])
+
+	shutdown(&service)
+	after := stats(&service)
+	testing.expect_value(t, after.budget_composite_bytes, 0)
+	testing.expect_value(t, after.slot_budget_bytes[0], 0)
+}

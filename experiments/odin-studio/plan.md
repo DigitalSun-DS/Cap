@@ -666,7 +666,7 @@ never decoded.
   tight without a loose total-delta gate. Four cycles were flaky on the first
   run after a build (steps 2/2/2), hence 8.
 
-### 4.7 Streaming media graph (planned)
+### 4.7 Streaming media graph
 
 The direction in [Media pipeline direction](#media-pipeline-direction), sliced so
 each step is measurable on its own:
@@ -725,6 +725,20 @@ retention change is proven by the property test rather than observed at runtime.
   composite-pool `ctx_program_wait_max_ms=0`. Default-scale bench scrub p50
   4.593 ms (-3.6%), p95 6.385 ms (-15.0%), p99 7.504 ms (-16.3%), first seek
   36.687 ms (-66.2%); tier 0 1116 tests pass.
+
+- 4.7.4 multi-layer scrub: `scene.visible_start` is the one opaque rule shared by
+  `render` and `composite`; `composite.scrub_order` ranks the topmost drawable
+  layer first (it always gets a slot) then nearest-to-program, reports layers
+  that got no slot, and the pump steps slots in rank order (playback keeps its
+  topmost-first order). `cancels` counts only a completed read discarded by a
+  retarget, and the program/scrub layer is outside the follower pool. Followers
+  reserve from the same `frame_budget` as the scrub cache. `shot-composite`
+  resets composite stats at scrub begin and gates `scrub_missing_layers=0` with
+  `cancels <= steps`; measured serves 27, cancels 17, budget 460800, fallbacks 0.
+  The scrub bench is p95 6.740 ms (-10.3%), p99 7.478 ms (-16.6%), first seek
+  31.251 ms (-71.2%); tier 0 1126 tests pass. Open: the fixture is 320x180, so
+  1080p multi-layer scrub VRAM behavior is unproven; the missing-layer gate is
+  the guard.
 
 ### 5. Capture polish
 

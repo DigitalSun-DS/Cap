@@ -160,6 +160,9 @@ Player :: struct {
 	last_composed:   Composed_Stats,
 	composed_failure: Composed_Failure,
 	frame_program:   int,
+	cover_count:     int,
+	cover_missing:   int,
+	cover_keys:      [composite.FOLLOWERS]composite.Layer_Key,
 	program_layer:  scene.Layer,
 	program_valid:  bool,
 	zoom_cache:     scene.Zoom_Cache,
@@ -533,6 +536,8 @@ player_clear :: proc() {
 	composite.release_all(&player.compositor)
 	player.published_scrub = false
 	player.published_frame = {}
+	player.cover_count = 0
+	player.cover_missing = 0
 	player_drop_zoom()
 	player.opened_without_box = false
 	player.last_box_w = 0
@@ -621,6 +626,14 @@ player_stats_reset :: proc() {
 	player.zoom_draws = 0
 	player.zoom_src_min = 1
 	preview_transition.reset_stats(&player.transition)
+}
+
+// Resets only the composite counters, so a scrub's serves and cancels measure
+// the drag and not the preview frames before it.
+player_composite_stats_reset :: proc() {
+	if player.initialized {
+		composite.reset_stats(&player.compositor)
+	}
 }
 
 player_stats :: proc() -> Player_Stats {
@@ -797,6 +810,7 @@ player_publish_composite :: proc(playing: bool) {
 	if !spec.valid {
 		player.spec.valid = false
 		player.published_scrub = false
+		player.cover_count = 0
 		if !scrubbing {
 			player_drop_zoom()
 		}
@@ -808,23 +822,36 @@ player_publish_composite :: proc(playing: bool) {
 	// is unchanged; only the pool is serviced again.
 	if scrubbing && player.published_scrub && player.spec.valid &&
 	   player.spec_output == output && player.published_frame == spec.frame {
-		player_publish_covers(player.published_frame, program_track)
+		player_publish_covers(player.published_frame, program_track, true)
 		return
 	}
 	player.spec = spec
 	player.spec_output = output
 	player.published_frame = spec.frame
 	player.published_scrub = scrubbing
-	player_publish_covers(spec.frame, program_track)
+	player_publish_covers(spec.frame, program_track, scrubbing)
 }
 
-player_publish_covers :: proc(frame: scene.Frame, program_track: int) {
+player_publish_covers :: proc(frame: scene.Frame, program_track: int, nearest_first: bool) {
 	covers: [composite.FOLLOWERS]composite.Cover
-	count := composite.plan(&editor.timeline, frame, program_track, &covers)
+	missing := 0
+	count := composite.plan(
+		&editor.timeline,
+		frame,
+		program_track,
+		&covers,
+		nearest_first,
+		&missing,
+	)
 	for &cover in covers[:count] {
 		cover.out_w = player_preview_width(cover.src_w, cover.src_h)
 	}
 	composite.update(&player.compositor, covers[:count])
+	player.cover_count = count
+	player.cover_missing = missing
+	for index in 0 ..< count {
+		player.cover_keys[index] = covers[index].key
+	}
 	player.frame_program = program_track
 	player.layer_plan_max = max(player.layer_plan_max, frame.count)
 	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
@@ -837,22 +864,16 @@ player_publish_covers :: proc(frame: scene.Frame, program_track: int) {
 	}
 }
 
-// True when every upper layer the published scrub frame plans has a resolved
+// True when every upper layer the published scrub frame planned has a resolved
 // composite texture. Tests and the scrub wait loop poll this instead of a
-// settling sleep.
+// settling sleep. It reads the covers the plan actually returned, so it stays
+// truthful when the frame has more drawable layers than the pool.
 player_covers_ready :: proc() -> bool {
-	if !player.spec.valid {
+	if !player.spec.valid || player.cover_count == 0 {
 		return false
 	}
-	count := clamp(player.spec.frame.count, 0, scene.MAX_LAYERS)
-	covered := 0
-	for index in 0 ..< count {
-		layer := player.spec.frame.layers[index]
-		if layer.track == player.frame_program {
-			continue
-		}
-		covered += 1
-		decoded, has_layer := composite.layer(&player.compositor, composite.layer_key(layer))
+	for index in 0 ..< player.cover_count {
+		decoded, has_layer := composite.layer(&player.compositor, player.cover_keys[index])
 		if has_layer {
 			composite.unpin(&player.compositor, decoded.pin)
 		}
@@ -860,7 +881,7 @@ player_covers_ready :: proc() -> bool {
 			return false
 		}
 	}
-	return covered > 0
+	return true
 }
 
 // Resolves one draw spec at the published output time. The cache key is the

@@ -302,16 +302,7 @@ append_pass :: proc(graph: ^Graph, pass: Pass) {
 // The topmost layer that fully covers everything below it, from metadata only.
 // Export uses it to avoid decoding layers the draw plan will never read.
 opaque_index :: proc(frame: scene.Frame) -> int {
-	count := clamp(frame.count, 0, scene.MAX_LAYERS)
-	for index := count - 1; index >= 0; index -= 1 {
-		if frame.layers[index].transition.active {
-			continue
-		}
-		if frame.layers[index].opacity >= 1 {
-			return index
-		}
-	}
-	return 0
+	return scene.visible_start(frame, -1)
 }
 
 // The layer that sizes the intermediate composite target: the first drawn layer
@@ -321,11 +312,7 @@ opaque_index :: proc(frame: scene.Frame) -> int {
 // skipped and the first valid one wins.
 composite_anchor :: proc(frame: scene.Frame, program_track: int, sources: []Source) -> int {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
-	program := -1
-	if index, has_program := scene.layer_index_for_track(frame, program_track); has_program {
-		program = index
-	}
-	anchor := max(program, opaque_index(frame))
+	anchor := scene.visible_start(frame, program_track)
 	for index in anchor ..< count {
 		if source_valid(sources, index) {
 			return index
@@ -370,7 +357,8 @@ apply_composite_anchor :: proc(
 }
 
 opaque_start :: proc(frame: scene.Frame, sources: []Source, count: int) -> int {
-	for index := count - 1; index >= 0; index -= 1 {
+	top := min(scene.visible_start(frame, -1), count - 1)
+	for index := top; index >= 0; index -= 1 {
 		if frame.layers[index].transition.active {
 			continue
 		}
