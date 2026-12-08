@@ -756,22 +756,34 @@ one per serve and is size-independent (668 ms at 320x180 versus 772 ms at
 decodes about 90 of the 120-frame GOP and total decode work over a drag is
 already near the minimum. Remaining:
 
-1. Decode ahead of the drag during the idle between requests (the worker is idle
-   between retention hits). The prefetch must be cancellable between frames:
-   add an incremental one-frame retain read in `mf` and a prefetch state machine
-   in `scrub` that fills the adjacent GOP below the target, reusing the
-   retention window and the keyframe index. A paced bench mode is required to
-   measure it, because back-to-back requests leave no idle time.
-2. Size the retention window from the real frame size and the index; keep
+1. Idle-time GOP prefetch. The worker is idle between retention hits, so it can
+   fill the adjacent GOP below the target while the drag consumes the current
+   one. Needed: an incremental one-frame retain read in `mf` (decode forward,
+   retain, no blit), a keyframe-below query from the keyframe index through the
+   source port, and a pure prefetch policy in `scrub` (start when the next miss
+   is within a trigger distance; stop on a new request, a forward reversal, a
+   source change or the span end; check cancellation between frames so a real
+   request waits at most one frame decode). Retention capacity is the
+   constraint: two 2 s GOPs are 240 frames = 295 MiB at 742x416, which fits a
+   384 MiB window but not the 256 MiB default, and 888 MiB at 1280x720, which
+   does not fit. Eviction is distance-to-request, so a prefetch anchored at its
+   frontier protects the drag direction; decide between raising the default
+   window and capping the prefetch span to the free window.
+2. Paced bench mode (`--bench-pace-ms`) so requests arrive at pointer rate and
+   the prefetch has idle time; measure misses and p95 with and without it.
+   Back-to-back requests never leave the worker idle.
+3. Capture-like fixture. The scrub row already defaults to the 1080p
+   `sync-a-1080p60.mp4`, but it is synthetic `testsrc2`; add a deterministic
+   capture-like 1080p60 source (Main profile, no B-frames, 2 s GOP to match the
+   laggy file) and a distinct `scrub-capture` row and baseline, because a
+   `variant_of` row shares the `scrub/bench` baseline key. The fixture generator
+   records hashes but not GOP, so the GOP must be declared in its spec.
+4. Size the retention window from the real frame size and the index; keep
    upper-layer composites inside the budget so they cannot outrun the
    program/scrub layer.
-3. Add a committed capture-like benchmark fixture (item 7). The current scrub
-   row defaults to `sync-a-1080p60.mp4`, which is synthetic `testsrc2`; the
-   fixture generator only records hashes, not GOP, so declare a capture-like
-   GOP explicitly.
-4. Acceptance: a measured before/after on the real file, p95 request-to-frame
-   under one display interval for small steps and a large cut for backward
-   jumps, with `resize_reopens=0` and no software fallback.
+5. Acceptance: a measured before/after on the real file, p95 request-to-frame
+   under one display interval for small steps and a large cut allowed for
+   backward jumps, with `resize_reopens=0` and no software fallback.
 
 ### 5. Capture polish
 
