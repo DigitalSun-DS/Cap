@@ -38,6 +38,15 @@ mf_info :: proc(data: rawptr) -> media.Info {
 		retained = info.Retained,
 		retention_failures = info.Retention_Failures,
 		ring_bytes = info.Ring_Bytes,
+		reader_seeks = info.Seeks,
+		decoded_frames = info.Decoded_Frames,
+		retain_serves = info.Retain_Serves,
+		retain_misses = info.Retain_Misses,
+		seek_ns = info.Seek_Ns,
+		read_ns = info.Read_Ns,
+		retain_copy_ns = info.Retain_Copy_Ns,
+		retain_lock_ns = info.Retain_Lock_Ns,
+		blit_ns = info.Blit_Ns,
 	}
 }
 

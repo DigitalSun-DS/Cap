@@ -1,6 +1,7 @@
 package mf
 
 import "core:fmt"
+import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
@@ -324,9 +325,11 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 		return false
 	}
 
+	blit_started := time.tick_now()
 	if gpu_input_view(r, tex, sub) {
 		hr := gpu_blit(r)
 		if succeeded(hr) {
+			r.blit_ns += i64(time.tick_since(blit_started))
 			return true
 		}
 		if g.debug.blt_hr == 0 {
@@ -335,6 +338,7 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 		}
 	}
 	if gpu_copy(r, tex, sub, desc, target) {
+		r.blit_ns += i64(time.tick_since(blit_started))
 		return true
 	}
 	gpu_fail(r, "GPU frame copy", HRESULT(g.debug.blt_hr))
@@ -389,7 +393,7 @@ read_frame_into :: proc(
 		return 0, 0, false
 	}
 	if frame.texture != nil {
-		if retain_copy(frame.texture, texture) {
+		if retain_copy(r, frame.texture, texture) {
 			return frame.ts, frame.dur, true
 		}
 		// The retained texture could not be served; drop the window so the bad

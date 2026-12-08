@@ -2,6 +2,7 @@ package scrub_bench
 
 import "core:fmt"
 import "core:slice"
+import "core:thread"
 import "core:time"
 
 import "../harness"
@@ -26,6 +27,277 @@ WARMUP_TOLERANCE_FRAMES :: 60
 Direction :: enum u8 {
 	Forward,
 	Backward,
+}
+
+// How a request relates to the one before it. A drag step of at most
+// `step_frames` is a small move; a region seek or retarget is a jump. Warmup and
+// the anchor after a nonzero start PTS are their own class so the jump
+// percentiles only hold real seeks.
+Request_Class :: enum u8 {
+	Forward_Small,
+	Backward_Small,
+	Jump,
+	Warmup,
+}
+
+classify :: proc(previous_frame, current_frame, step_frames: int) -> Request_Class {
+	delta := current_frame - previous_frame
+	if step_frames > 0 {
+		if delta > 0 && delta <= step_frames {
+			return .Forward_Small
+		}
+		if delta < 0 && -delta <= step_frames {
+			return .Backward_Small
+		}
+	}
+	return .Jump
+}
+
+// How a request is classified regardless of the previous frame.
+Request_Kind :: enum u8 {
+	Auto,
+	Jump,
+	Warmup,
+}
+
+CLASS_PREFIX := [Request_Class]string {
+	.Forward_Small  = "fwd_small",
+	.Backward_Small = "back_small",
+	.Jump           = "jump",
+	.Warmup         = "warmup",
+}
+
+// Derived from the enum-indexed tables so a new class or field cannot leave a
+// stale count behind.
+CLASS_COUNT :: len(CLASS_PREFIX)
+
+// One class's per-request latency samples and the sum of what its requests cost.
+Class_Stats :: struct {
+	count:         int,
+	latency_ms:    [dynamic]f64,
+	misses:        int,
+	frames:        int,
+	reader_seeks:  int,
+	retain_serves: int,
+	retain_misses: int,
+	restarts:      int,
+	seek_ns:       i64,
+	read_ns:       i64,
+	copy_ns:       i64,
+	lock_ns:       i64,
+	blit_ns:       i64,
+}
+
+// The cumulative counters one request can move. `session_generation` counts
+// decoder opens and is monotonic; a change across a request means the
+// reader-owned counters restarted.
+Snapshot :: struct {
+	reader_seeks:       int,
+	decoded_frames:     int,
+	retain_serves:      int,
+	retain_misses:      int,
+	completed:          int,
+	session_generation: int,
+	seek_ns:            i64,
+	read_ns:            i64,
+	copy_ns:            i64,
+	lock_ns:            i64,
+	blit_ns:            i64,
+}
+
+snapshot :: proc(service: ^scrub.Service) -> Snapshot {
+	stats := scrub.stats(service)
+	return {
+		reader_seeks = stats.reader_seeks,
+		decoded_frames = stats.decoded_frames,
+		retain_serves = stats.retain_serves,
+		retain_misses = stats.retain_misses,
+		completed = stats.completed,
+		session_generation = stats.restarts,
+		seek_ns = stats.seek_ns,
+		read_ns = stats.read_ns,
+		copy_ns = stats.retain_copy_ns,
+		lock_ns = stats.retain_lock_ns,
+		blit_ns = stats.blit_ns,
+	}
+}
+
+delta :: proc(current, previous: $T) -> T {
+	return current >= previous ? current - previous : current
+}
+
+// A reader reopen restarts its counters. The generation change is the signal;
+// the delta then counts only the new session, so the undercount shows up in
+// counter_resets instead of hiding in a negative.
+reset_delta :: proc(current, previous: $T, reset: bool) -> T {
+	return reset ? current : delta(current, previous)
+}
+
+COUNTER_WAIT :: 2 * time.Second
+
+Instrument :: struct {
+	step_frames:    int,
+	previous_frame: int,
+	has_previous:   bool,
+	issued:         int,
+	counter_lag:    int,
+	counter_resets: int,
+	classes:        [CLASS_COUNT]Class_Stats,
+	// Metric names must outlive the call that records them (harness keeps the
+	// slice), so they live in static storage for the run.
+	metric_names:   [CLASS_COUNT][METRIC_FIELD_COUNT][48]u8,
+}
+
+// finish_step publishes the reader counters after the take; wait for this
+// request's completion so the after-snapshot cannot attribute them to the next.
+wait_completed :: proc(service: ^scrub.Service, target: int) -> bool {
+	started := time.tick_now()
+	for scrub.stats(service).completed < target {
+		if time.tick_since(started) >= COUNTER_WAIT {
+			return false
+		}
+		thread.yield()
+	}
+	return true
+}
+
+record_request :: proc(
+	inst: ^Instrument,
+	service: ^scrub.Service,
+	frame: int,
+	kind: Request_Kind,
+	latency_ms: f64,
+	before: Snapshot,
+) {
+	if !wait_completed(service, inst.issued) {
+		inst.counter_lag += 1
+	}
+	after := snapshot(service)
+	reset := after.session_generation != before.session_generation
+	if reset {
+		inst.counter_resets += 1
+	}
+	class := Request_Class.Jump
+	switch kind {
+	case .Jump:
+		class = .Jump
+	case .Warmup:
+		class = .Warmup
+	case .Auto:
+		if inst.has_previous {
+			class = classify(inst.previous_frame, frame, inst.step_frames)
+		}
+	}
+	stats := &inst.classes[int(class)]
+	stats.count += 1
+	append(&stats.latency_ms, latency_ms)
+	if latency_ms >= MISS_MS {
+		stats.misses += 1
+	}
+	stats.frames += reset_delta(after.decoded_frames, before.decoded_frames, reset)
+	stats.reader_seeks += reset_delta(after.reader_seeks, before.reader_seeks, reset)
+	stats.retain_serves += reset_delta(after.retain_serves, before.retain_serves, reset)
+	stats.retain_misses += reset_delta(after.retain_misses, before.retain_misses, reset)
+	stats.restarts += delta(after.session_generation, before.session_generation)
+	stats.seek_ns += reset_delta(after.seek_ns, before.seek_ns, reset)
+	stats.read_ns += reset_delta(after.read_ns, before.read_ns, reset)
+	stats.copy_ns += reset_delta(after.copy_ns, before.copy_ns, reset)
+	stats.lock_ns += reset_delta(after.lock_ns, before.lock_ns, reset)
+	stats.blit_ns += reset_delta(after.blit_ns, before.blit_ns, reset)
+	inst.previous_frame = frame
+	inst.has_previous = true
+}
+
+Metric_Field :: enum u8 {
+	Count,
+	P50_Ms,
+	P95_Ms,
+	P99_Ms,
+	Max_Ms,
+	Misses,
+	Frames,
+	Reader_Seeks,
+	Retain_Serves,
+	Retain_Misses,
+	Seek_Ms,
+	Copy_Ms,
+	Read_Ms,
+	Lock_Ms,
+	Blit_Ms,
+	Restarts,
+}
+
+METRIC_SUFFIX := [Metric_Field]string {
+	.Count         = "_count",
+	.P50_Ms        = "_p50_ms",
+	.P95_Ms        = "_p95_ms",
+	.P99_Ms        = "_p99_ms",
+	.Max_Ms        = "_max_ms",
+	.Misses        = "_misses",
+	.Frames        = "_frames",
+	.Reader_Seeks  = "_reader_seeks",
+	.Retain_Serves = "_retain_serves",
+	.Retain_Misses = "_retain_misses",
+	.Seek_Ms       = "_seek_ms",
+	.Copy_Ms       = "_copy_ms",
+	.Read_Ms       = "_read_ms",
+	.Lock_Ms       = "_lock_ms",
+	.Blit_Ms       = "_blit_ms",
+	.Restarts      = "_restarts",
+}
+
+METRIC_FIELD_COUNT :: len(METRIC_SUFFIX)
+
+metric_name :: proc(inst: ^Instrument, class: Request_Class, field: Metric_Field) -> string {
+	buf := &inst.metric_names[int(class)][int(field)]
+	return fmt.bprintf(buf[:], "%s%s", CLASS_PREFIX[class], METRIC_SUFFIX[field])
+}
+
+emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats) {
+	slice.sort(stats.latency_ms[:])
+	p50 := percentile(stats.latency_ms[:], 0.5)
+	p95 := percentile(stats.latency_ms[:], 0.95)
+	p99 := percentile(stats.latency_ms[:], 0.99)
+	max_ms := 0.0
+	if len(stats.latency_ms) > 0 {
+		max_ms = stats.latency_ms[len(stats.latency_ms) - 1]
+	}
+	harness.test_metric(metric_name(inst, class, .Count), f64(stats.count))
+	harness.test_metric(metric_name(inst, class, .P50_Ms), p50)
+	harness.test_metric(metric_name(inst, class, .P95_Ms), p95)
+	harness.test_metric(metric_name(inst, class, .P99_Ms), p99)
+	harness.test_metric(metric_name(inst, class, .Max_Ms), max_ms)
+	harness.test_metric(metric_name(inst, class, .Misses), f64(stats.misses))
+	harness.test_metric(metric_name(inst, class, .Frames), f64(stats.frames))
+	harness.test_metric(metric_name(inst, class, .Reader_Seeks), f64(stats.reader_seeks))
+	harness.test_metric(metric_name(inst, class, .Retain_Serves), f64(stats.retain_serves))
+	harness.test_metric(metric_name(inst, class, .Retain_Misses), f64(stats.retain_misses))
+	harness.test_metric(metric_name(inst, class, .Seek_Ms), f64(stats.seek_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Copy_Ms), f64(stats.copy_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Read_Ms), f64(stats.read_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Lock_Ms), f64(stats.lock_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Blit_Ms), f64(stats.blit_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Restarts), f64(stats.restarts))
+	fmt.printf(
+		"scrub-benchmark class=%s count=%d p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.1f misses=%d frames=%d readerSeeks=%d retainServes=%d retainMisses=%d seekMs=%.1f readMs=%.1f copyMs=%.1f lockMs=%.1f blitMs=%.1f restarts=%d\n",
+		CLASS_PREFIX[class],
+		stats.count,
+		p50,
+		p95,
+		p99,
+		max_ms,
+		stats.misses,
+		stats.frames,
+		stats.reader_seeks,
+		stats.retain_serves,
+		stats.retain_misses,
+		f64(stats.seek_ns) / 1e6,
+		f64(stats.read_ns) / 1e6,
+		f64(stats.copy_ns) / 1e6,
+		f64(stats.lock_ns) / 1e6,
+		f64(stats.blit_ns) / 1e6,
+		stats.restarts,
+	)
 }
 
 percentile :: proc(values: []f64, fraction: f64) -> f64 {
@@ -116,6 +388,8 @@ wait_frame :: proc(
 	out_w: int,
 	tolerance := 1,
 	direction: preview_policy.Scrub_Direction = .None,
+	inst: ^Instrument = nil,
+	kind: Request_Kind = .Auto,
 ) -> (
 	milliseconds: f64,
 	size: Frame_Size,
@@ -125,6 +399,11 @@ wait_frame :: proc(
 	started := time.now()
 	expected := f64(frame) / fps
 	request_at := min(expected + 0.5 / fps, f64(last_frame) / fps)
+	before: Snapshot
+	if inst != nil {
+		before = snapshot(service)
+		inst.issued += 1
+	}
 	scrub.request(service, 0, path, request_at, fps, out_w, direction)
 	deadline := time.now()
 	for time.since(deadline) < 20 * time.Second {
@@ -139,6 +418,9 @@ wait_frame :: proc(
 			elapsed := time.duration_milliseconds(time.since(started))
 			size = {taken.width, taken.height}
 			scrub.release(service)
+			if inst != nil {
+				record_request(inst, service, frame, kind, elapsed, before)
+			}
 			return elapsed, size, actual, true
 		}
 		scrub.release(service)
@@ -166,6 +448,12 @@ run :: proc(
 		harness.test_abort("a %d-frame drag does not fit in this %.2fs source", frames, duration)
 		return
 	}
+	inst := Instrument{step_frames = step_frames}
+	defer {
+		for &class_stats in inst.classes {
+			delete(class_stats.latency_ms)
+		}
+	}
 	_, measured_size, origin, warm := wait_frame(
 		service,
 		path,
@@ -174,6 +462,9 @@ run :: proc(
 		last_frame,
 		out_w,
 		WARMUP_TOLERANCE_FRAMES,
+		.None,
+		&inst,
+		.Warmup,
 	)
 	if !warm {
 		harness.test_abort("the first frame did not decode")
@@ -184,7 +475,7 @@ run :: proc(
 	// starts at zero keeps the exact previous frame numbering.
 	base := 0
 	if origin > 1 {
-		if _, _, _, anchored := wait_frame(service, path, origin, rate, last_frame, out_w); !anchored {
+		if _, _, _, anchored := wait_frame(service, path, origin, rate, last_frame, out_w, 1, .None, &inst, .Warmup); !anchored {
 			harness.test_abort("the first frame did not decode")
 			return
 		}
@@ -216,7 +507,7 @@ run :: proc(
 	max_seek := 0.0
 	for fraction, region_index in REGION_FRACTIONS {
 		start := region_origin(usable_last, frames, fraction, direction) + base
-		seek_ms, _, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w)
+		seek_ms, _, _, seek_ok := wait_frame(service, path, start, rate, last_frame, out_w, 1, .None, &inst, .Jump)
 		if !seek_ok {
 			harness.test_abort("a region seek did not decode")
 			return
@@ -227,7 +518,7 @@ run :: proc(
 		defer delete(region)
 		for step in 1 ..= steps {
 			frame := drag_frame(start, step, step_frames, direction)
-			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w, 1, policy_direction(direction))
+			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w, 1, policy_direction(direction), &inst)
 			if !ok {
 				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
@@ -334,6 +625,19 @@ run :: proc(
 	harness.test_metric("out_height", f64(out.height))
 	harness.test_metric("steps", f64(steps))
 	harness.test_metric("step_frames", f64(step_frames))
+	fmt.printf(
+		"scrub-benchmark classes: fwd_small/back_small = a drag step within stepFrames, jump = region seek/retarget, warmup = first decode/anchor; per-class metrics are <class>_<field> with fields count,p50_ms,p95_ms,p99_ms,max_ms,misses,frames,reader_seeks,retain_serves,retain_misses,seek_ms,copy_ms,read_ms,lock_ms,blit_ms,restarts; reader_seeks is the decoder SetCurrentPosition count, not the service source seeks; blit_ms is lock-inclusive CPU submission time, not GPU completion\n",
+	)
+	for class in Request_Class {
+		emit_class(&inst, class, &inst.classes[int(class)])
+	}
+	fmt.printf(
+		"scrub-benchmark counters: counter_lag=%d counter_resets=%d (lag = completed did not advance before the snapshot; resets = decoder reopened mid-request, so that request counts only the new session)\n",
+		inst.counter_lag,
+		inst.counter_resets,
+	)
+	harness.test_metric("counter_lag", f64(inst.counter_lag))
+	harness.test_metric("counter_resets", f64(inst.counter_resets))
 	fmt.printf(
 		"scrub-benchmark direction=%s dragMedianMs=%.2f dragP95Ms=%.1f requests=%d restarts=%d seeks=%d decoder=%s\n",
 		direction_name(direction),

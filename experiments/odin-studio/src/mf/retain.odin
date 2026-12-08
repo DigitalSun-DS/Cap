@@ -1,5 +1,7 @@
 package mf
 
+import "core:time"
+
 import d3d11 "vendor:directx/d3d11"
 
 import "window"
@@ -155,7 +157,7 @@ acquire_texture :: proc(
 // BGRA size and format, so this is a lossless 1:1 copy on the shared immediate
 // context. The source is borrowed: only the scrub worker mutates the store and
 // the copy completes in the same call, before any eviction can run.
-retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
+retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	if source == nil || target == nil {
 		return false
 	}
@@ -167,7 +169,10 @@ retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
 	   source_desc.Format != target_desc.Format {
 		return false
 	}
+	lock_started := time.tick_now()
 	context_lock(current_context_class())
+	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	copy_started := time.tick_now()
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)target,
 		0,
@@ -178,7 +183,10 @@ retain_copy :: proc(source, target: ^d3d11.ITexture2D) -> bool {
 		0,
 		nil,
 	)
+	r.retain_copy_ns += i64(time.tick_since(copy_started))
+	lock_started = time.tick_now()
 	context_unlock()
+	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	return true
 }
 
@@ -214,7 +222,10 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		r.retention_failures += 1
 		return false
 	}
+	lock_started := time.tick_now()
 	context_lock(current_context_class())
+	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	copy_started := time.tick_now()
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)owned,
 		0,
@@ -225,7 +236,10 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		sub,
 		nil,
 	)
+	r.retain_copy_ns += i64(time.tick_since(copy_started))
+	lock_started = time.tick_now()
 	context_unlock()
+	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	outcome := window.push(
 		&ret.store,
 		ts,

@@ -51,6 +51,7 @@ Frame :: struct {
 Stats :: struct {
 	requests:      int,
 	restarts:      int,
+	completed:     int,
 	seeks:         int,
 	reads:         int,
 	has_session:   bool,
@@ -61,6 +62,18 @@ Stats :: struct {
 	retained:           int,
 	retention_failures: int,
 	ring_bytes:         int,
+	// `seeks` above counts the service's source seeks; `reader_seeks` is the
+	// decoder's SetCurrentPosition count. The rest are per-request costs
+	// mirrored from the open reader (cumulative, reset on reopen).
+	reader_seeks:       int,
+	decoded_frames:     int,
+	retain_serves:      int,
+	retain_misses:      int,
+	seek_ns:            i64,
+	read_ns:            i64,
+	retain_copy_ns:     i64,
+	retain_lock_ns:     i64,
+	blit_ns:            i64,
 	cache_entries:      int,
 	cache_bytes:        int,
 	cache_peak_bytes:   int,
@@ -123,6 +136,15 @@ Session :: struct {
 	retained:           int,
 	retention_failures: int,
 	ring_bytes:         int,
+	reader_seeks:       int,
+	decoded_frames:     int,
+	retain_serves:      int,
+	retain_misses:      int,
+	seek_ns:            i64,
+	read_ns:            i64,
+	retain_copy_ns:     i64,
+	retain_lock_ns:     i64,
+	blit_ns:            i64,
 }
 
 Service :: struct {
@@ -136,6 +158,9 @@ Service :: struct {
 	stop:         b32,
 	requests:     int,
 	restarts:     int,
+	// Monotonic count of processed requests whose reader counters are already
+	// published. The bench waits on it instead of racing finish_step.
+	completed:    int,
 	seeks:        int,
 	reads:        int,
 	clock:        u64,
@@ -390,11 +415,21 @@ finish_step :: proc(service: ^Service) {
 		service.session.retained = info.retained
 		service.session.retention_failures = info.retention_failures
 		service.session.ring_bytes = info.ring_bytes
+		service.session.reader_seeks = info.reader_seeks
+		service.session.decoded_frames = info.decoded_frames
+		service.session.retain_serves = info.retain_serves
+		service.session.retain_misses = info.retain_misses
+		service.session.seek_ns = info.seek_ns
+		service.session.read_ns = info.read_ns
+		service.session.retain_copy_ns = info.retain_copy_ns
+		service.session.retain_lock_ns = info.retain_lock_ns
+		service.session.blit_ns = info.blit_ns
 	}
 	if !service.ready && !service.has_request {
 		service.has_last_key = false
 		service.last_key = {}
 	}
+	service.completed += 1
 	sync.unlock(&service.mutex)
 }
 
@@ -557,6 +592,7 @@ stats :: proc(service: ^Service) -> Stats {
 	return {
 		requests    = service.requests,
 		restarts    = service.restarts,
+		completed   = service.completed,
 		seeks       = service.seeks,
 		reads       = service.reads,
 		has_session = service.session.active,
@@ -567,6 +603,15 @@ stats :: proc(service: ^Service) -> Stats {
 		retained           = service.session.retained,
 		retention_failures = service.session.retention_failures,
 		ring_bytes         = service.session.ring_bytes,
+		reader_seeks       = service.session.reader_seeks,
+		decoded_frames     = service.session.decoded_frames,
+		retain_serves      = service.session.retain_serves,
+		retain_misses      = service.session.retain_misses,
+		seek_ns            = service.session.seek_ns,
+		read_ns            = service.session.read_ns,
+		retain_copy_ns     = service.session.retain_copy_ns,
+		retain_lock_ns     = service.session.retain_lock_ns,
+		blit_ns            = service.session.blit_ns,
 		cache_entries      = len(service.cache),
 		cache_bytes        = service.cache_bytes,
 		cache_peak_bytes   = service.cache_peak_bytes,

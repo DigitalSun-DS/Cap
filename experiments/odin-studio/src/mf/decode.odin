@@ -2,6 +2,7 @@ package mf
 
 import "core:fmt"
 import "core:sync"
+import "core:time"
 
 import win32 "core:sys/windows"
 import d3d11 "vendor:directx/d3d11"
@@ -265,6 +266,16 @@ Reader :: struct {
 	eos:            bool,
 	error:          bool,
 	seeks:          int,
+	// Per-request instrumentation. Counters are cumulative for this reader and
+	// reset when it is reopened; they never steer decode, seek or retention.
+	decoded_frames: int,
+	retain_serves:  int,
+	retain_misses:  int,
+	seek_ns:        i64,
+	read_ns:        i64,
+	retain_copy_ns: i64,
+	retain_lock_ns: i64,
+	blit_ns:        i64,
 	unsupported:    bool,
 	staging:        Staging,
 	gpu:            Gpu_Output,
@@ -287,6 +298,14 @@ Info :: struct {
 	Retained:     int,
 	Retention_Failures: int,
 	Ring_Bytes:   int,
+	Decoded_Frames: int,
+	Retain_Serves:  int,
+	Retain_Misses:  int,
+	Seek_Ns:        i64,
+	Read_Ns:        i64,
+	Retain_Copy_Ns: i64,
+	Retain_Lock_Ns: i64,
+	Blit_Ns:        i64,
 }
 
 info :: proc(r: ^Reader) -> Info {
@@ -302,6 +321,14 @@ info :: proc(r: ^Reader) -> Info {
 		Retained = r.retained_frames,
 		Retention_Failures = r.retention_failures,
 		Ring_Bytes = r.retained.ring_peak,
+		Decoded_Frames = r.decoded_frames,
+		Retain_Serves = r.retain_serves,
+		Retain_Misses = r.retain_misses,
+		Seek_Ns = r.seek_ns,
+		Read_Ns = r.read_ns,
+		Retain_Copy_Ns = r.retain_copy_ns,
+		Retain_Lock_Ns = r.retain_lock_ns,
+		Blit_Ns = r.blit_ns,
 	}
 }
 
@@ -674,9 +701,12 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	position := PROPVARIANT{vt = VT_I8}
 	position.value.hVal = position_100ns
 	null_guid: GUID
-	if !succeeded(r.reader->SetCurrentPosition(&null_guid, &position)) {
+	seek_started := time.tick_now()
+	seek_ok := succeeded(r.reader->SetCurrentPosition(&null_guid, &position))
+	if !seek_ok {
 		return false
 	}
+	r.seek_ns += i64(time.tick_since(seek_started))
 	release_sample(&r.held)
 	release_sample(&r.pending)
 	// A backward drag accumulates retained frames across seeks; only a jump
@@ -930,9 +960,11 @@ read_frame_sample :: proc(
 	if retaining && backward {
 		if index, found := retain_find(&r.retained, target); found {
 			if texture, retained_ts, retained_dur, served := retain_serve(&r.retained, index); served {
+				r.retain_serves += 1
 				return Frame_Source{texture = texture, ts = retained_ts, dur = retained_dur}, true
 			}
 		}
+		r.retain_misses += 1
 	}
 	filling := false
 	needs_seek := r.eos || position_frame < 0 || backward
@@ -965,6 +997,7 @@ read_frame_sample :: proc(
 		stream, flags: u32
 		sample_ts: i64
 		frame_sample: ^IMFSample
+		read_started := time.tick_now()
 		hr := r.reader->ReadSample(
 			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 			0,
@@ -973,6 +1006,7 @@ read_frame_sample :: proc(
 			&sample_ts,
 			&frame_sample,
 		)
+		r.read_ns += i64(time.tick_since(read_started))
 		if !succeeded(hr) {
 			r.error = true
 			retain_clear(&r.retained)
@@ -1012,6 +1046,7 @@ read_frame_sample :: proc(
 			break
 		}
 		r.position = actual
+		r.decoded_frames += 1
 		note_sample(r, frame_sample, actual)
 		if actual > target {
 			release_sample(&r.pending)
@@ -1085,6 +1120,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64
+		read_started := time.tick_now()
 		hr := r.reader->ReadSample(
 			MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 			0,
@@ -1093,6 +1129,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 			&sample_ts,
 			&sample,
 		)
+		r.read_ns += i64(time.tick_since(read_started))
 		if !succeeded(hr) {
 			r.eos = true
 			r.error = true
@@ -1127,6 +1164,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 			return nil, 0, 0, false
 		}
 		r.position = actual
+		r.decoded_frames += 1
 		r.after_seek = false
 		duration: i64
 		if succeeded(sample->GetSampleDuration(&duration)) {

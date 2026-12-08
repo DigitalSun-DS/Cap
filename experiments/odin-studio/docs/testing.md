@@ -270,6 +270,21 @@ request; the editor deliberately accepts a one-frame overshoot) and
 perf gates bound `cache_peak_bytes` by the 64 MiB cache budget plus a one-frame
 handoff allowance, `ui_block_max_ms` by 5 ms and `scrub_misses` by 5.
 
+The scrub bench also classifies every request as `fwd_small` or `back_small`
+(a drag step within `step_frames`), `jump` (a region seek or retarget) or
+`warmup` (the first decode and the start anchor). Per-class metrics are
+analysis-only - they have no `bench_report` spec and never gate - and are named
+`<class>_<field>`: `count`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `misses`
+(latency >= 50 ms), `frames` (decoder samples read), `reader_seeks` (the MF
+`SetCurrentPosition` count, distinct from the top-level `seeks` service count),
+`retain_serves` / `retain_misses`, `seek_ms`, `read_ms`, `copy_ms`, `lock_ms`,
+`blit_ms` and `restarts`. `copy_ms` and `lock_ms` cover retention fills and
+serves with the context wait timed separately; `blit_ms` is lock-inclusive CPU
+submission time, not GPU completion. A counter snapshot waits for the worker to
+publish the request's counters (`completed`); `counter_lag` counts a wait that
+timed out and `counter_resets` a decoder reopen, which undercounts the part
+before the reopen.
+
 - `scripts/quick.ps1` runs tier 0-1 plus the windowless app rows (`commands`,
   `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `render`, `mux`, `list-sources`) in
   about 30 s. It passes `-DenySkips` to the windowless app invocation, so a row

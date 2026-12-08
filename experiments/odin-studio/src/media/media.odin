@@ -22,6 +22,18 @@ Info :: struct {
 	retained:           int,
 	retention_failures: int,
 	ring_bytes:         int,
+	// Per-request instrumentation. `reader_seeks` is the decoder's own
+	// SetCurrentPosition count, distinct from the scrub service's seek count.
+	// The counters are cumulative for the open reader and reset on reopen.
+	reader_seeks:   int,
+	decoded_frames: int,
+	retain_serves:  int,
+	retain_misses:  int,
+	seek_ns:        i64,
+	read_ns:        i64,
+	retain_copy_ns: i64,
+	retain_lock_ns: i64,
+	blit_ns:        i64,
 }
 
 Source :: struct {

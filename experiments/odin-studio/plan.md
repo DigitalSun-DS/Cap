@@ -740,25 +740,35 @@ retention change is proven by the property test rather than observed at runtime.
   1080p multi-layer scrub VRAM behavior is unproven; the missing-layer gate is
   the guard.
 
-Follow-up (next session): real-media scrub latency. 4.7 delivered the streaming
-plumbing but no measured user-visible win. The scrub bench runs a 320x180
-fixture with a forward drag and mostly reports `seeks=0`/`retained=0`, so it
-never exercises the expensive path; scrubbing `.build\rust-social.mp4`
-(full-resolution, long-GOP H.264) is still as laggy as before. Do the
-measurement first, then fix the dominant cost:
+Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
+measured user-visible win. The measurement is now in place: the scrub bench
+classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
+per-class latency plus reader seeks, decoded frames, retention serves/misses and
+seek/read/copy/lock/blit time, all forwarded from the MF reader.
 
-1. Instrument the real file at the editor's preview width: per request target to
-   presented latency p50/p95/p99, seek count and duration, frames decoded per
-   request, session restarts, retention hits/misses, texture copy and composite
-   time. Classify forward small step, backward small step and jump-to-click.
-2. Target the dominant cost, in likely payoff order: seek to the indexed GOP
-   keyframe and never re-seek inside a known GOP; decode ahead of demand in the
-   drag direction on a separate agent while the UI presents the closest ready
-   frame; size the retention window from the real frame size and the index;
-   keep upper-layer composites inside the budget so they cannot outrun the
+Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, 742 px wide, 30x4):
+forward is p50 5.1 / p95 10.0 ms. Backward is p50 0.18 / p95 13.5 / p99 183 ms
+with 7 misses and 1.13 s of stall; a backward run's 9 retention misses cost
+772 ms of retention copy, 271 ms of decode, 11 ms of seek, 0.8 ms of context lock
+and 5 ms of blit. The copy is one `CopySubresourceRegion` per decoded frame plus
+one per serve and is size-independent (668 ms at 320x180 versus 772 ms at
+742x416), so it tracks the decoder pipeline, not bandwidth or handoff. A refill
+decodes about 90 of the 120-frame GOP and total decode work over a drag is
+already near the minimum. Remaining:
+
+1. Decode ahead of the drag during the idle between requests (the worker is idle
+   between retention hits). The prefetch must be cancellable between frames:
+   add an incremental one-frame retain read in `mf` and a prefetch state machine
+   in `scrub` that fills the adjacent GOP below the target, reusing the
+   retention window and the keyframe index. A paced bench mode is required to
+   measure it, because back-to-back requests leave no idle time.
+2. Size the retention window from the real frame size and the index; keep
+   upper-layer composites inside the budget so they cannot outrun the
    program/scrub layer.
-3. Add a committed capture-like benchmark fixture (item 7) so the gate measures
-   a real source instead of a synthetic small one.
+3. Add a committed capture-like benchmark fixture (item 7). The current scrub
+   row defaults to `sync-a-1080p60.mp4`, which is synthetic `testsrc2`; the
+   fixture generator only records hashes, not GOP, so declare a capture-like
+   GOP explicitly.
 4. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut for backward
    jumps, with `resize_reopens=0` and no software fallback.

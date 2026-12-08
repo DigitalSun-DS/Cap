@@ -172,15 +172,22 @@ The default backend is one warm `IMFSourceReader` per source:
   Evicted textures return to a reuse ring instead of a per-frame
   `CreateTexture2D`. The scrub reader requests ARGB32 so the retained A8 surface
   copies exactly; no automated row yet checks color on that ARGB32 path.
-- Measured on `.build\rust-social.mp4` (1080p60, Intel UHD 630), 30 steps x 5
-  regions, default 256 MiB / 256 frames: forward step-4 p95 ~10 ms; backward
-  step 1 p50 0.51 / p95 18 / p99 133 ms, mean 5.0, 5 misses, 0.60 s total stall;
-  step 4 p50 0.51 / p95 98 / p99 191 ms, mean 10.8, 11 misses, 1.5 s. The 720p
-  bench output is a stress size: at the real 720x404 preview pane step 4 is p50
-  0.19 / p95 14 ms, mean 7.2, 7 misses, 1.0 s. The 5-miss floor is one refill per
-  region; crossing a keyframe mid-drag adds one. The previous 24-frame / 96 MiB
-  window measured p95 106 / 213 ms, mean 9.5 / 26.4, 9 / 24 misses. The reuse
-  ring peaks at one 720p frame (3.5 MiB) and holds nothing when the window never
+- Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
+  steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
+  p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,
+  7 misses, 1.13 s total stall; backward step-12 p95 162 ms. Region seeks
+  (jumps) are 16-162 ms. The per-class counters split one backward run into
+  9 retention misses: retention copy 772 ms, decode (`ReadSample`) 271 ms,
+  seek 10.6 ms, context lock 0.8 ms, blit 4.9 ms. The copy is one 1:1
+  `CopySubresourceRegion` per decoded frame plus one per retained serve, and
+  its cost is size-independent (668 ms at 320x180 versus 772 ms at 742x416), so
+  it tracks the decoder pipeline, not copy bandwidth or context handoff. A
+  refill decodes about 90 of the 120-frame GOP and the total decode work over a
+  drag is already near the minimum, so the remaining win is prefetching ahead
+  of the drag, not more retention. The 5-miss floor is one refill per region;
+  crossing a keyframe mid-drag adds one. The previous 24-frame / 96 MiB window
+  measured p95 106 / 213 ms, mean 9.5 / 26.4, 9 / 24 misses. The reuse ring
+  peaks at one 720p frame (3.5 MiB) and holds nothing when the window never
   reaches its cap; 384 MiB lowers 720p step 4 to 8 misses (mean 9.5) and 192 MiB
   preview stays at the floor;
 - timestamps are 100 ns and rounded, not truncated, before mapping to frames.

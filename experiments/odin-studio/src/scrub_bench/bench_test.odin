@@ -1,7 +1,61 @@
 package scrub_bench
 
 import "core:slice"
+import "core:strings"
 import "core:testing"
+
+@(test)
+test_classify_request_classes :: proc(t: ^testing.T) {
+	testing.expect_value(t, classify(100, 104, 4), Request_Class.Forward_Small)
+	testing.expect_value(t, classify(100, 101, 4), Request_Class.Forward_Small)
+	testing.expect_value(t, classify(100, 105, 4), Request_Class.Jump)
+	testing.expect_value(t, classify(100, 96, 4), Request_Class.Backward_Small)
+	testing.expect_value(t, classify(100, 99, 4), Request_Class.Backward_Small)
+	testing.expect_value(t, classify(100, 95, 4), Request_Class.Jump)
+	testing.expect_value(t, classify(100, 100, 4), Request_Class.Jump)
+	testing.expect_value(t, classify(0, 300, 4), Request_Class.Jump)
+	testing.expect_value(t, classify(100, 104, 0), Request_Class.Jump)
+}
+
+@(test)
+test_metric_names_are_unique_and_follow_the_pattern :: proc(t: ^testing.T) {
+	inst: Instrument
+	seen := make(map[string]bool)
+	defer delete(seen)
+	for class in Request_Class {
+		for field in Metric_Field {
+			name := metric_name(&inst, class, field)
+			testing.expectf(t, !seen[name], "duplicate metric name %q", name)
+			seen[name] = true
+			testing.expectf(
+				t,
+				strings.has_prefix(name, CLASS_PREFIX[class]),
+				"%q does not start with class prefix %q",
+				name,
+				CLASS_PREFIX[class],
+			)
+			testing.expectf(
+				t,
+				strings.has_suffix(name, METRIC_SUFFIX[field]),
+				"%q does not end with field suffix %q",
+				name,
+				METRIC_SUFFIX[field],
+			)
+		}
+	}
+	testing.expect_value(t, len(seen), CLASS_COUNT * METRIC_FIELD_COUNT)
+}
+
+@(test)
+test_delta_counts_a_reopen_from_zero :: proc(t: ^testing.T) {
+	testing.expect_value(t, delta(12, 5), 7)
+	testing.expect_value(t, delta(3, 9), 3)
+	testing.expect_value(t, delta(i64(500), i64(200)), i64(300))
+	testing.expect_value(t, delta(i64(50), i64(900)), i64(50))
+	// A generation change counts the new session's value even when it is larger.
+	testing.expect_value(t, reset_delta(100, 5, true), 100)
+	testing.expect_value(t, reset_delta(7, 5, false), 2)
+}
 
 @(test)
 test_percentile :: proc(t: ^testing.T) {
