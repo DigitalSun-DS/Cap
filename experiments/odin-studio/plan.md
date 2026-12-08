@@ -630,8 +630,15 @@ never decoded.
   `scrub_effect_draws>=1`, `scrub_program_draws>=1`,
   `scrub_program_effect_draws>=1`, `scrub_program_override>=1` and
   `scrub_fallbacks=0`.
-- Next: export builds the zoom intermediate at output size, which the parity
-  row mirrors. Add a mixed-resolution player-vs-export check.
+- Done: export composites at the first drawn layer's decoded resolution and
+  writes the exact output size in one final pass (`render.composite_anchor`),
+  and the parity host consumes the same rule instead of mirroring the old
+  output-size intermediate. `export-parity-mixed` runs a 320x180 program with a
+  1080p upper layer and pins the native canvas (`out_w=320;out_w>=320;out_h=180;
+  out_h>=180`, parity_rmse 0.054); `player-mixed` plays the same project
+  (layers=2, resize_reopens=0), and the pure
+  `test_each_slot_sizes_from_its_own_cover` proves each composite slot sizes
+  from its own cover.
 - Done: export readers are bounded by concurrent frame demand. `src/export`
   owns the pure LRU table (`READER_POOL_MAX = 2 * model.MAX_MEDIA_TRACKS`) and
   `src/export_gpu` maps its slots onto Media Foundation readers, trimming
@@ -640,7 +647,10 @@ never decoded.
   `peak_readers`/`reader_opens`/`reader_evictions`/`reader_cap`; the tiny fixture
   measured peak 1 (peak 2 with a transition), and a longer multi-source project
   peaks at its per-frame layer demand, not its source count.
-- Next: pin composite slot textures while the UI samples them.
+- Done: composite slot textures are pinned while the UI samples them.
+  `layer()` returns a pin, `unpin` releases it, the worker never writes a
+  pinned texture, pinned retires wait in a held list, exhaustion is reported,
+  and shutdown with a stale pin leaks loudly instead of deadlocking.
 - Handle gate: not added. `src/bui` binds `BK_image_poll`/`BK_image_stats` and
   the `lifecycle` row polls the cache after every unload (`lifecycle_reap`,
   reporting `image_entries`/`image_bytes`, both 0). `lifecycle_handles_settled`

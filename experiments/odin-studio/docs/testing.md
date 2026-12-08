@@ -232,9 +232,11 @@ run without BUI, MSVC, a GPU or a window.
   alone. `player-mixed` is the mixed-resolution variant: the 1080p upper lane
   plays over the 320x180 program, so each composite slot must open at its own
   source width; it repeats the `player-multi` gates and adds
-  `resize_reopens=0`, which covers the program engine's reopen counter (the
+  `resize_reopens=0`, which covers the program engine's reopen counter. The
   composite pool exposes no per-slot counter, so the row exercises the per-slot
-  widths rather than gating them directly).
+  widths rather than gating them directly; the pure
+  `test_each_slot_sizes_from_its_own_cover` pins that each slot's requested
+  width comes from its own cover and a width change retargets only that slot.
   `player-zoom` plays the same project and gates
   `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10`,
   `zoom_src_min=0.9` (a maximum), `composed_fallbacks=0` and

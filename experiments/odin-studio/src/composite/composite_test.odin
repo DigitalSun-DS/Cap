@@ -640,6 +640,47 @@ test_a_cover_resize_reopens_the_reader_at_the_new_width :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_each_slot_sizes_from_its_own_cover :: proc(t: ^testing.T) {
+	first := make_fake()
+	second := make_fake()
+	first.out_w, first.out_h = 320, 180
+	second.out_w, second.out_h = 640, 360
+	textures: Texture_Fakes
+	service := make_service(&first, &second, &textures)
+	defer shutdown(&service)
+
+	small := cover_for(layer_id(1, 0), 0, 0.5)
+	small.out_w = 320
+	large := cover_for(layer_id(2, 0), 1, 0.5)
+	large.out_w = 640
+	update(&service, []Cover{small, large})
+	testing.expect(t, step(&service, 0) && step(&service, 1), "both layers decode")
+	testing.expect_value(t, service.slots[0].request_w, 320)
+	testing.expect_value(t, service.slots[1].request_w, 640)
+	testing.expect_value(t, service.slots[0].width, 320)
+	testing.expect_value(t, service.slots[1].width, 640)
+
+	lower, lower_ok := probe(&service, small.key)
+	upper, upper_ok := probe(&service, large.key)
+	testing.expect(t, lower_ok && upper_ok, "both layers present")
+	testing.expect(t, lower.key != upper.key, "each slot keeps its own key")
+	testing.expect(t, lower.texture != upper.texture, "each slot keeps its own texture")
+
+	// Only the second cover's target width changes.
+	second.out_w = 960
+	large.out_w = 960
+	update(&service, []Cover{small, large})
+	_ = step(&service, 0)
+	testing.expect(t, step(&service, 1), "the resized layer decodes")
+	testing.expect_value(t, first.opened, 1)
+	testing.expect_value(t, second.opened, 2)
+	testing.expect_value(t, service.slots[0].request_w, 320)
+	testing.expect_value(t, service.slots[0].width, 320)
+	testing.expect_value(t, service.slots[1].request_w, 960)
+	testing.expect_value(t, service.slots[1].width, 960)
+}
+
+@(test)
 test_a_source_change_reuses_the_pooled_textures :: proc(t: ^testing.T) {
 	first := make_fake()
 	second := make_fake()
