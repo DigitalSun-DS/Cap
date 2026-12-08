@@ -745,6 +745,7 @@ timeline_frame :: proc "c" (_: rawptr, node: ^bui.BKNode) {
 	}
 
 	if editor.scrubbing {
+		player_publish_composite(false)
 		frame, visible := scene.frame_at(&editor.timeline, editor.scrub_time)
 		layer, has_layer := editor_preview_layer(frame)
 		if visible && has_layer && !editor_scrub_exact_current(layer.source_time) {

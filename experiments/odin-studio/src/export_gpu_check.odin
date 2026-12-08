@@ -123,6 +123,10 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("audio_frames", f64(result.audio_frames))
 	harness.test_metric("file_bytes", f64(result.bytes))
 	harness.test_metric("mf_users", f64(after_cancel - before))
+	harness.test_metric("peak_readers", f64(result.peak_readers))
+	harness.test_metric("reader_opens", f64(result.reader_opens))
+	harness.test_metric("reader_evictions", f64(result.reader_evictions))
+	harness.test_metric("reader_cap", f64(result.reader_cap))
 	_ = harness.test_require(after_normal == before, "the export host released its Media Foundation user")
 	_ = harness.test_require(after_cancel == after_normal, "the cancelled export released its Media Foundation user")
 
@@ -166,7 +170,7 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		harness.test_fail("the export has no decodable audio stream")
 	}
 	fmt.printf(
-		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f zoom_rmse=%.4f zoom_src_min=%.3f audio_db=%.2f audio_s=%.2f cancel_clean=%v bytes=%d\n",
+		"export-gpu frames=%d duration_s=%.3f rmse=%.4f luma=%.3f zoom_rmse=%.4f zoom_src_min=%.3f audio_db=%.2f audio_s=%.2f cancel_clean=%v bytes=%d peak_readers=%d reader_opens=%d reader_evictions=%d\n",
 		result.frames,
 		measured_duration,
 		rmse,
@@ -177,6 +181,9 @@ export_gpu_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		audio_s,
 		cancel_clean,
 		result.bytes,
+		result.peak_readers,
+		result.reader_opens,
+		result.reader_evictions,
 	)
 	harness.test_end()
 	return .Done
@@ -258,6 +265,10 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("audio_s", audio_s)
 	harness.test_metric("mf_users", f64(after - before))
 	harness.test_metric("file_bytes", f64(result.bytes))
+	harness.test_metric("peak_readers", f64(result.peak_readers))
+	harness.test_metric("reader_opens", f64(result.reader_opens))
+	harness.test_metric("reader_evictions", f64(result.reader_evictions))
+	harness.test_metric("reader_cap", f64(result.reader_cap))
 	_ = harness.test_require(after == before, "the export host released its Media Foundation user")
 	if !verified {
 		harness.test_fail("verify: %s", verify_err)
@@ -269,7 +280,7 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		harness.test_fail("the export has no decodable audio stream")
 	}
 	fmt.printf(
-		"export-zoom frames=%d duration_s=%.3f rmse=%.4f zoom_rmse=%.4f zoom_src_min=%.3f layers=%d effects=%d audio_db=%.2f audio_s=%.2f size=%dx%d bytes=%d\n",
+		"export-zoom frames=%d duration_s=%.3f rmse=%.4f zoom_rmse=%.4f zoom_src_min=%.3f layers=%d effects=%d audio_db=%.2f audio_s=%.2f size=%dx%d bytes=%d peak_readers=%d reader_opens=%d reader_evictions=%d\n",
 		result.frames,
 		duration,
 		rmse,
@@ -282,6 +293,9 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		out_w,
 		out_h,
 		result.bytes,
+		result.peak_readers,
+		result.reader_opens,
+		result.reader_evictions,
 	)
 	harness.test_end()
 	return .Done

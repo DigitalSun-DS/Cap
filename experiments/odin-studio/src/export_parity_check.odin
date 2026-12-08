@@ -102,6 +102,10 @@ export_parity_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	harness.test_metric("parity_rmse", parity)
 	harness.test_metric("zoom_parity_rmse", zoom_parity)
 	harness.test_metric("mf_users", f64(after - before))
+	harness.test_metric("peak_readers", f64(result.peak_readers))
+	harness.test_metric("reader_opens", f64(result.reader_opens))
+	harness.test_metric("reader_evictions", f64(result.reader_evictions))
+	harness.test_metric("reader_cap", f64(result.reader_cap))
 	if !verified {
 		harness.test_fail("parity: %s", verify_err)
 		if verify_err != "" {

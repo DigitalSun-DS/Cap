@@ -7,6 +7,7 @@ import "core:time"
 
 import "bui"
 import "editor_state"
+import "effect"
 import "harness"
 import "preview_policy"
 import "proc_metrics"
@@ -30,6 +31,7 @@ Ui_Runner_Entry :: struct {
 UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"smoke", run_smoke_test},
 	{"shot", run_shot_test},
+	{"shot-composite", run_shot_test},
 	{"shot-zoom", run_shot_test},
 	{"render", run_render_test},
 	{"commands", ui_commands_test},
@@ -140,6 +142,13 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 	} else if args.open_path != "" {
 		editor_load(args.open_path)
 	}
+	if args.name == "shot-composite" {
+		if track, ok := editor_program_track(); ok {
+			for &clip in editor.timeline.tracks[track].clips {
+				clip.effect = effect.grade_ref({exposure = 0.25, contrast = 1.2, saturation = 0.9})
+			}
+		}
+	}
 	shot_path := harness.test_path("shot.png")
 	defer delete(shot_path)
 	deadline := time.now()
@@ -205,11 +214,36 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			"requests", stats.requests,
 			"backend", stats.backend,
 		)
+		if args.name == "shot-composite" {
+			// Poll real pool state, not a settling interval: the upper layer
+			// must have resolved before the offscreen draw samples the graph.
+			covers_deadline := time.now()
+			for !player_covers_ready() && time.since(covers_deadline) < 2 * time.Second {
+				timeline_frame(nil, editor.timeline_node)
+				time.sleep(2 * time.Millisecond)
+			}
+			player_publish_composite(false)
+			// Half-opacity upper layer so the program layer is drawn too, which
+			// is what makes a broken override or program grade observable.
+			for index in 0 ..< player.spec.frame.count {
+				if player.spec.frame.layers[index].track != player.frame_program {
+					player.spec.frame.layers[index].opacity = 0.5
+				}
+			}
+		}
 		scrub_path := harness.test_path("scrub-shot.png")
 		defer delete(scrub_path)
 		render_shot(1180, 760, strings.clone_to_cstring(scrub_path, context.temp_allocator))
 		harness.test_metric("scrub_zoom_draws", f64(editor.scrub_zoom_draws))
 		harness.test_metric("scrub_zoom_src_min", editor.scrub_zoom_src_min)
+		harness.test_metric("scrub_layers", f64(editor.scrub_layers_max))
+		harness.test_metric("scrub_composed_frames", f64(editor.scrub_composed_frames))
+		harness.test_metric("scrub_composite_draws", f64(editor.scrub_composite_draws))
+		harness.test_metric("scrub_effect_draws", f64(editor.scrub_effect_draws))
+		harness.test_metric("scrub_program_draws", f64(editor.scrub_program_draws))
+		harness.test_metric("scrub_program_effect_draws", f64(editor.scrub_program_effect_draws))
+		harness.test_metric("scrub_program_override", f64(editor.scrub_program_override))
+		harness.test_metric("scrub_fallbacks", f64(editor.scrub_fallbacks))
 		editor_end_scrub()
 		for _ in 0 ..< 100 {
 			timeline_frame(nil, editor.timeline_node)

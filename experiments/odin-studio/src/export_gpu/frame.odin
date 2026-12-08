@@ -47,14 +47,14 @@ render_frame :: proc(
 	}
 	defer render_gpu.close(device)
 
-	readers := make([]Reader_Slot, len(timeline.sources))
-	defer delete(readers)
-	defer destroy_readers(readers)
+	readers: Reader_Set
+	init_reader_set(&readers)
+	defer destroy_readers(&readers)
 
 	output_info, output_ok, output_err := prepare_output(
 		prepared.resolved,
 		prepared.program_source_index,
-		readers,
+		&readers,
 		0,
 		options.fps_n,
 		options.fps_d,
@@ -77,7 +77,7 @@ render_frame :: proc(
 		&prepared.plan,
 		prepared.resolved,
 		device,
-		readers,
+		&readers,
 		&layer_slots,
 		&zoom_cache,
 		moment,

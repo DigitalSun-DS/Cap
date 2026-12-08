@@ -622,14 +622,25 @@ never decoded.
   `active_clip` is the program clip only, a program-identity change pauses the
   transport and re-derives it, the tick resolves the program track once, and
   `active_source` stays the selected source.
-- Next: exact scrub still draws one decoded texture instead of the composed
-  frame (so a grade and upper layers disappear), and export builds the zoom
-  intermediate at output size, which the parity row mirrors. Give the composite
-  pool a layer key instead of a track key, and add a mixed-resolution
-  player-vs-export check. Next after 4.5.
-- Next: bound export readers by concurrent frame demand (they open per source
-  and stay open for the run) and pin composite slot textures while the UI
-  samples them.
+- Done: exact scrub draws the composed frame through the same draw spec and
+  render plan as preview, with the scrub-decoded texture as the program source:
+  `player_publish_composite` publishes covers at `editor.scrub_time` and
+  `shot-composite` gates `scrub_layers>=2` (drawn layers),
+  `scrub_composed_frames>=1`, `scrub_composite_draws>=1`,
+  `scrub_effect_draws>=1`, `scrub_program_draws>=1`,
+  `scrub_program_effect_draws>=1`, `scrub_program_override>=1` and
+  `scrub_fallbacks=0`.
+- Next: export builds the zoom intermediate at output size, which the parity
+  row mirrors. Add a mixed-resolution player-vs-export check.
+- Done: export readers are bounded by concurrent frame demand. `src/export`
+  owns the pure LRU table (`READER_POOL_MAX = 2 * model.MAX_MEDIA_TRACKS`) and
+  `src/export_gpu` maps its slots onto Media Foundation readers, trimming
+  outside a two-frame warm window and evicting the least recently used idle
+  reader before opening. The export rows gate `reader_evictions=0` and report
+  `peak_readers`/`reader_opens`/`reader_evictions`/`reader_cap`; the tiny fixture
+  measured peak 1 (peak 2 with a transition), and a longer multi-source project
+  peaks at its per-frame layer demand, not its source count.
+- Next: pin composite slot textures while the UI samples them.
 - Handle gate: the lifecycle row reports `handles_start`/`handles_end` but gates
   only `live_leaks`. The installed `dev-2025-12-nightly` leaks the
   `CreateProcessW` thread handle; `dev-2026-12` closes it. Upgrade, then gate

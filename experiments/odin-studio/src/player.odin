@@ -103,6 +103,34 @@ Player_Cell :: struct {
 	reader: playback_engine.Reader,
 }
 
+// The scrub overlay decodes the program frame outside the player's queue, so a
+// draw can substitute it for the program layer's texture while the rest of the
+// composed graph (upper layers, effects, zoom) stays the one player path.
+Program_Override :: struct {
+	texture: rawptr,
+	width:   int,
+	height:  int,
+}
+
+Composed_Stats :: struct {
+	layers:               int,
+	composite_draws:      int,
+	effect_draws:         int,
+	program_draws:        int,
+	program_effect_draws: int,
+	program_override:     int,
+}
+
+// Why a composed draw did not produce a target. The scrub overlay reports the
+// real reason instead of always blaming the GPU.
+Composed_Failure :: enum u8 {
+	None,
+	No_Device,
+	No_Source,
+	No_Graph,
+	No_Render,
+}
+
 Player :: struct {
 	node: ^bui.BKNode,
 	win:  ^bui.BKWindow,
@@ -126,7 +154,12 @@ Player :: struct {
 	compositor: composite.Service,
 	composite_cells: [composite.FOLLOWERS]^Player_Cell,
 	spec:           scene.Draw_Spec,
-	frame_program:  int,
+	spec_output:     f64,
+	published_frame: scene.Frame,
+	published_scrub: bool,
+	last_composed:   Composed_Stats,
+	composed_failure: Composed_Failure,
+	frame_program:   int,
 	program_layer:  scene.Layer,
 	program_valid:  bool,
 	zoom_cache:     scene.Zoom_Cache,
@@ -487,6 +520,8 @@ player_clear :: proc() {
 	player_error_shown = false
 	playback_engine.clear(&player.engine)
 	composite.release_all(&player.compositor)
+	player.published_scrub = false
+	player.published_frame = {}
 	player_drop_zoom()
 	player.opened_without_box = false
 	player.last_box_w = 0
@@ -710,14 +745,11 @@ player_update :: proc() {
 // presents, so every layer draws the same output time.
 player_publish_composite :: proc(playing: bool) {
 	composite.collect_retired(&player.compositor)
-	if editor.scrub_shown || editor.scrubbing {
-		player.spec.valid = false
-		player_drop_zoom()
-		composite.update(&player.compositor, nil)
-		return
-	}
+	scrubbing := editor.scrub_shown || editor.scrubbing
 	output := editor.playhead
-	if playing && player.program_valid &&
+	if scrubbing {
+		output = editor.scrub_time
+	} else if playing && player.program_valid &&
 	   playback_engine.presented_valid(&player.engine) &&
 	   !playback_engine.presented_stale(&player.engine) {
 		if mapped, ok := scene.layer_output_time(
@@ -729,29 +761,87 @@ player_publish_composite :: proc(playing: bool) {
 		}
 	}
 	program_track := -1
-	if program, program_found := editor_player_layer(); program_found {
+	if scrubbing {
+		if track, ok := scene.program_track(&editor.timeline); ok {
+			program_track = track
+		}
+	} else if program, program_found := editor_player_layer(); program_found {
 		program_track = program.track
 	}
-	spec := player_resolve_zoom(output, program_track)
+	spec: scene.Draw_Spec
+	if scrubbing {
+		spec = scene.draw_spec(
+			&editor.timeline,
+			output,
+			program_track,
+			&editor.scrub_zoom,
+			0,
+			0,
+			0,
+			0,
+		)
+	} else {
+		spec = player_resolve_zoom(output, program_track)
+	}
 	if !spec.valid {
 		player.spec.valid = false
-		player_drop_zoom()
+		player.published_scrub = false
+		if !scrubbing {
+			player_drop_zoom()
+		}
 		composite.update(&player.compositor, nil)
 		return
 	}
+	// A scrub republishes the same output every tick. Keep the already
+	// published spec (and any test adjustment to it) while the timeline frame
+	// is unchanged; only the pool is serviced again.
+	if scrubbing && player.published_scrub && player.spec.valid &&
+	   player.spec_output == output && player.published_frame == spec.frame {
+		player_publish_covers(player.published_frame, program_track)
+		return
+	}
 	player.spec = spec
+	player.spec_output = output
+	player.published_frame = spec.frame
+	player.published_scrub = scrubbing
+	player_publish_covers(spec.frame, program_track)
+}
+
+player_publish_covers :: proc(frame: scene.Frame, program_track: int) {
 	covers: [composite.FOLLOWERS]composite.Cover
-	count := composite.plan(&editor.timeline, spec.frame, program_track, &covers)
+	count := composite.plan(&editor.timeline, frame, program_track, &covers)
 	for &cover in covers[:count] {
 		cover.out_w = player_preview_width(cover.src_w, cover.src_h)
 	}
 	composite.update(&player.compositor, covers[:count])
 	player.frame_program = program_track
-	player.layer_plan_max = max(player.layer_plan_max, spec.frame.count)
+	player.layer_plan_max = max(player.layer_plan_max, frame.count)
 	if _, failed := composite.failed(&player.compositor); failed && !player.composite_error_shown {
 		player.composite_error_shown = true
 		set_status("An upper video track needs a hardware decoder that is not available")
 	}
+}
+
+// True when every upper layer the published scrub frame plans has a resolved
+// composite texture. Tests and the scrub wait loop poll this instead of a
+// settling sleep.
+player_covers_ready :: proc() -> bool {
+	if !player.spec.valid {
+		return false
+	}
+	count := clamp(player.spec.frame.count, 0, scene.MAX_LAYERS)
+	covered := 0
+	for index in 0 ..< count {
+		layer := player.spec.frame.layers[index]
+		if layer.track == player.frame_program {
+			continue
+		}
+		covered += 1
+		if _, has_layer := composite.layer(&player.compositor, composite.layer_key(layer)); !has_layer {
+			return false
+		}
+	}
+	return covered > 0
 }
 
 // Resolves one draw spec at the published output time. The cache key is the
@@ -936,12 +1026,21 @@ player_end_transition :: proc() {
 // The composed path keeps one pool target between frames: the previous target
 // is released only after the new frame rendered into a different slot, so a pool
 // reuse can never overwrite a texture BUI is still sampling.
-player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
+player_draw_composed :: proc(
+	r: ^bui.BuiRaster,
+	rect: [4]c.int,
+	program_override := Program_Override{},
+) -> bool {
+	player.composed_failure = .None
 	spec := player.spec
 	program_track := player.frame_program
+	output := player.spec_output
 	if !spec.valid {
-		if _, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); !gpu_ok || w <= 0 || h <= 0 {
-			return false
+		if program_override.texture == nil {
+			if _, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); !gpu_ok || w <= 0 || h <= 0 {
+				player.composed_failure = .No_Source
+				return false
+			}
 		}
 		spec.valid = true
 		spec.frame = scene.Frame{count = 1}
@@ -952,14 +1051,16 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 		spec.frame.layers[0] = scene.Layer{track = program_track, opacity = 1}
 	}
 	if spec.frame.count <= 0 {
+		player.composed_failure = .No_Source
 		return false
 	}
 	device := player_ensure_render_device()
 	if device == nil {
+		player.composed_failure = .No_Device
 		return false
 	}
 	usable: [scene.MAX_LAYERS]bool
-	preview_transition.resolve(&player.transition, spec.frame, editor.playhead, usable[:])
+	preview_transition.resolve(&player.transition, spec.frame, output, usable[:])
 	if !player.transition.held && player.transition_capture.valid {
 		render_gpu.capture_destroy(device, &player.transition_capture)
 	}
@@ -971,14 +1072,16 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	}
 	gpu_sources: [scene.MAX_LAYERS]render_gpu.Layer_Sources
 	plan_sources: [scene.MAX_LAYERS]render.Source
-	src_w, src_h, has_source := player_composed_sources(
+	src_w, src_h, has_source, override_used := player_composed_sources(
 		device,
 		spec.frame,
 		program_track,
+		program_override,
 		gpu_sources[:],
 		plan_sources[:],
 	)
 	if !has_source {
+		player.composed_failure = .No_Source
 		return false
 	}
 	out_w, out_h := preview_policy.preview_target_size(int(rect[2]), int(rect[3]), src_w, src_h)
@@ -994,10 +1097,12 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 		},
 	)
 	if !built {
+		player.composed_failure = .No_Graph
 		return false
 	}
 	target, composed := render_gpu.render_frame(device, graph, gpu_sources[:count])
 	if !composed {
+		player.composed_failure = .No_Render
 		return false
 	}
 	if player.render_key != 0 {
@@ -1012,6 +1117,7 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	player.render_target_valid = true
 	player.render_key = target.key
 	player_record_composed(graph, spec.frame, program_track)
+	player.last_composed.program_override = override_used ? 1 : 0
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), f32(rect[2]), f32(rect[3]), &black[0])
 	pixmap := bui.BuiPixmap {
@@ -1025,6 +1131,22 @@ player_draw_composed :: proc(r: ^bui.BuiRaster, rect: [4]c.int) -> bool {
 	return true
 }
 
+composed_failure_text :: proc(failure: Composed_Failure) -> string {
+	switch failure {
+	case .None:
+		return ""
+	case .No_Device:
+		return "Scrub compositing needs a hardware GPU render core"
+	case .No_Source:
+		return "Scrub compositing has no drawable program source"
+	case .No_Graph:
+		return "Scrub compositing could not build the render plan"
+	case .No_Render:
+		return "Scrub compositing could not render the frame"
+	}
+	return ""
+}
+
 // Builds the per-layer source list for the graph. Adoption is per frame: a
 // cached SRV is keyed by the decoder texture pointer, so no source outlives the
 // draw that adopted it.
@@ -1032,16 +1154,21 @@ player_composed_sources :: proc(
 	device: ^render_gpu.Device,
 	frame: scene.Frame,
 	program_track: int,
+	program_override: Program_Override,
 	gpu_sources: []render_gpu.Layer_Sources,
 	plan_sources: []render.Source,
-) -> (width, height: int, ok: bool) {
+) -> (width, height: int, ok: bool, override_used: bool) {
 	count := clamp(frame.count, 0, scene.MAX_LAYERS)
 	for index in 0 ..< count {
 		layer := frame.layers[index]
 		texture: rawptr
 		tex_w, tex_h: int
 		if layer.track == program_track {
-			if presented, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
+			if program_override.texture != nil {
+				texture = program_override.texture
+				tex_w = program_override.width
+				tex_h = program_override.height
+			} else if presented, _, w, h, gpu_ok := playback_engine.presented_texture(&player.engine); gpu_ok {
 				texture = presented
 				tex_w = w
 				tex_h = h
@@ -1059,6 +1186,9 @@ player_composed_sources :: proc(
 		if source, adopted := render_gpu.adopt_texture(device, texture, tex_w, tex_h); adopted {
 			gpu_sources[index].primary = source
 			plan_sources[index].valid = true
+			if layer.track == program_track && program_override.texture != nil {
+				override_used = true
+			}
 		}
 		if layer.transition.active {
 			gpu_sources[index].from = render_gpu.capture_source(device, player.transition_capture)
@@ -1066,9 +1196,9 @@ player_composed_sources :: proc(
 	}
 	anchor := render.composite_anchor(frame, program_track, plan_sources[:count])
 	if anchor < 0 {
-		return 0, 0, false
+		return 0, 0, false, override_used
 	}
-	return plan_sources[anchor].width, plan_sources[anchor].height, true
+	return plan_sources[anchor].width, plan_sources[anchor].height, true, override_used
 }
 
 player_ensure_render_device :: proc() -> ^render_gpu.Device {
@@ -1093,13 +1223,24 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 	draws := 0
 	composite_draws := 0
 	effect_draws := 0
+	program_draws := 0
+	program_effect_draws := 0
+	drawn: [scene.MAX_LAYERS]bool
 	for index in 0 ..< graph.count {
 		pass := graph.passes[index]
 		switch pass.kind {
 		case .Draw:
 			draws += 1
-			if pass.layer >= 0 && pass.layer < frame.count && frame.layers[pass.layer].track != program_track {
-				composite_draws += 1
+			if pass.layer >= 0 && pass.layer < frame.count {
+				drawn[pass.layer] = true
+				if frame.layers[pass.layer].track == program_track {
+					program_draws += 1
+					if pass.effect.id != .None {
+						program_effect_draws += 1
+					}
+				} else {
+					composite_draws += 1
+				}
 			}
 			if pass.effect.id != .None {
 				effect_draws += 1
@@ -1111,6 +1252,19 @@ player_record_composed :: proc(graph: render.Graph, frame: scene.Frame, program_
 			}
 		case .Fill, .Mix:
 		}
+	}
+	drawn_layers := 0
+	for present in drawn {
+		if present {
+			drawn_layers += 1
+		}
+	}
+	player.last_composed = {
+		layers               = drawn_layers,
+		composite_draws      = composite_draws,
+		effect_draws         = effect_draws,
+		program_draws        = program_draws,
+		program_effect_draws = program_effect_draws,
 	}
 	player.gpu_draws += 1
 	player.composed_frames += 1

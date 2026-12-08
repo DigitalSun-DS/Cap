@@ -149,9 +149,46 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 	if w <= 0 || h <= 0 {
 		return
 	}
+	spec := player.spec
+	src := scene.crop_source_rect(spec.crop, spec.crop_active, int(width), int(height))
+	zoom_active := scene.zoom_is_active(spec.zoom)
+	if zoom_active {
+		pixels := f64(width) * f64(height)
+		editor.scrub_zoom_src_min = min(
+			editor.scrub_zoom_src_min,
+			f64(src[2]) * f64(src[3]) / pixels,
+		)
+		editor.scrub_zoom_draws += 1
+	}
+
+	// The scrub decoder owns the program frame; the composite graph draws it
+	// with the same plan as preview so grades and upper layers survive.
+	override := Program_Override {
+		texture = editor.scrub_texture,
+		width   = int(width),
+		height  = int(height),
+	}
+	if player_draw_composed(r, rect, override) {
+		stats := player.last_composed
+		editor.scrub_composed_frames += 1
+		editor.scrub_layers_max = max(editor.scrub_layers_max, stats.layers)
+		editor.scrub_composite_draws += u64(stats.composite_draws)
+		editor.scrub_effect_draws += u64(stats.effect_draws)
+		editor.scrub_program_draws += u64(stats.program_draws)
+		editor.scrub_program_effect_draws += u64(stats.program_effect_draws)
+		editor.scrub_program_override += u64(stats.program_override)
+		return
+	}
+
+	editor.scrub_fallbacks += 1
+	if !editor.scrub_fallback_shown {
+		editor.scrub_fallback_shown = true
+		if text := composed_failure_text(player.composed_failure); text != "" {
+			set_status(text)
+		}
+	}
 	black := [4]f32{0, 0, 0, 1}
 	bui.BUI_raster_fill_rect(r, f32(rect[0]), f32(rect[1]), w, h, &black[0])
-
 	draw_x, draw_y, draw_w, draw_h := preview_policy.contain_rect(
 		f32(rect[0]),
 		f32(rect[1]),
@@ -169,30 +206,6 @@ scrub_frame_draw :: proc "c" (_: rawptr, node: ^bui.BKNode, r: ^bui.BuiRaster, _
 		h = height,
 		key = editor.scrub_key,
 		format = bui.BUI_PIXMAP_TEXTURE,
-	}
-	program_track := -1
-	if track, ok := scene.program_track(&editor.timeline); ok {
-		program_track = track
-	}
-	spec := scene.draw_spec(
-		&editor.timeline,
-		editor.scrub_time,
-		program_track,
-		&editor.scrub_zoom,
-		int(width),
-		int(height),
-		0,
-		0,
-	)
-	zoom_active := scene.zoom_is_active(spec.zoom)
-	src := scene.crop_source_rect(spec.crop, spec.crop_active, int(width), int(height))
-	if zoom_active {
-		pixels := f64(width) * f64(height)
-		editor.scrub_zoom_src_min = min(
-			editor.scrub_zoom_src_min,
-			f64(src[2]) * f64(src[3]) / pixels,
-		)
-		editor.scrub_zoom_draws += 1
 	}
 	flags := 0
 	if !zoom_active && int(draw_w) == int(width) && int(draw_h) == int(height) {
@@ -231,7 +244,11 @@ editor_attach_scrub_frame :: proc(node: ^bui.BKNode) {
 
 editor_show_video :: proc() {
 	editor_state.scrub_hide(&editor.scrub)
+	editor.scrub_fallback_shown = false
 	editor_release_scrub_frame()
+	if player.initialized {
+		player_publish_composite(false)
+	}
 	if editor.scrub_image != nil {
 		bui.BK_node_set_imbuf(editor.scrub_image, nil)
 		bui.BK_geom_set_manager(editor.scrub_image, bui.BK_GEOM_NONE)

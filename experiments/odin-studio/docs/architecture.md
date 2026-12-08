@@ -196,10 +196,14 @@ to `preview_policy.preview_target_size` and export sets it to the encoded output
 size; either way the pass samples the full decoded composite into 1:1 output
 pixels (`BUI_IMAGE_NEAREST` in BUI) with no upscale-then-downscale blur. The
 scrub overlay
-(`editor_media.scrub_frame_draw`) resolves at `editor.scrub_time` over the same
-preview layer its decode request used and passes
-`scene.crop_source_rect(spec.crop, spec.crop_active, w, h)` as the `src`
-argument of its `BUI_raster_image` call. Preview and scrub decoders are sized once from static
+(`editor_media.scrub_frame_draw`) publishes the same draw spec at
+`editor.scrub_time` and draws the composed graph through `player_draw_composed`,
+substituting the scrub-decoded texture for the program source; upper layers
+resolve through the composite pool and the final pass writes the exact preview
+pane size. If the GPU path cannot run, it falls back to one `BUI_raster_image`
+of the scrub texture with an explicit status. Its `scene.crop_source_rect` use
+keeps `scrub_zoom_draws`/`scrub_zoom_src_min` counting only a real zoom crop,
+not the identity scale pass. Preview and scrub decoders are sized once from static
 timeline bounds (`scene.timeline_max_zoom` + `preview_policy.zoom_ceiling_width`)
 so entering, gliding and exiting a zoom never reopens a decoder mid-playback or
 mid-scrub. The GPU export host resolves the same view at each export output
@@ -471,8 +475,8 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `editor_document` | document selection/playhead/zoom state, the attribute target precedence, whole-document history, and the split/delete/speed/undo/redo/zoom/track/clip/effect edit orchestration over pause/invalidate ports |
 | `editor_core` | editor commit/history and selection/playhead clamps, load-path track and active source, split/delete/speed/history guards with their fixed messages, track add/remove/reorder and clip-move guards with the active-track clamp, and the zoom add-span/amount policy |
 | `editor_state` | view math, multi-lane layout and surface hit test, zoom lane hit test and edge/body drag session, snapping, clip/track drag sessions, trim/scrub sessions, transport, tick plan (resolved clip span and playhead), the duration-adoption decision, input mapping and the cut boundary/next-clip decision |
-| `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text and the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) |
-| `export_gpu` | GPU export host and still renderer: encoder-adapter pinning, layer decode over `mf` readers, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs a saved project, and the `--render-frame` PNG still at the snapped export time |
+| `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text, the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) and the pure LRU reader-pool table |
+| `export_gpu` | GPU export host and still renderer: encoder-adapter pinning, layer decode over a bounded `mf` reader pool, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs a saved project, and the `--render-frame` PNG still at the snapped export time |
 | `ffmpeg` | tool paths and encoder arguments |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |

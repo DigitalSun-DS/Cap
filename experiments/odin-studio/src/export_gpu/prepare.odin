@@ -78,12 +78,16 @@ Output_Info :: struct {
 prepare_output :: proc(
 	resolved: []model.Timeline_Source,
 	program_source_index: int,
-	readers: []Reader_Slot,
+	readers: ^Reader_Set,
 	width_override: u32,
 	fps_n_in, fps_d_in: u32,
 	height_override: u32 = 0,
 ) -> (info: Output_Info, ok: bool, err: string) {
-	program_info, reader_ok, reader_err := ensure_reader(readers, resolved, program_source_index)
+	// The program reader is a one-shot metadata acquire before the frame loop;
+	// wrapping it keeps the pool's busy flags and frame counter consistent.
+	export.reader_pool_begin_frame(&readers.pool)
+	defer end_reader_frame(readers)
+	_, program_info, reader_ok, reader_err := ensure_reader(readers, resolved, program_source_index)
 	if !reader_ok {
 		return {}, false, reader_err
 	}
@@ -143,12 +147,14 @@ render_output_frame :: proc(
 	plan: ^export.Render_Plan,
 	resolved: []model.Timeline_Source,
 	device: ^render_gpu.Device,
-	readers: []Reader_Slot,
+	readers: ^Reader_Set,
 	layer_slots: ^[scene.MAX_LAYERS]Layer_Slots,
 	zoom_cache: ^scene.Zoom_Cache,
 	moment: f64,
 	width, height: int,
 ) -> (target: render_gpu.Target, ok: bool, err: string) {
+	export.reader_pool_begin_frame(&readers.pool)
+	defer end_reader_frame(readers)
 	spec := scene.draw_spec(
 		timeline,
 		moment,
@@ -165,7 +171,7 @@ render_output_frame :: proc(
 	for layer_index in render.opaque_index(spec.frame) ..< count {
 		layer := spec.frame.layers[layer_index]
 		source := timeline.sources[layer.source]
-		info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)
+		primary, info, has_reader, layer_reader_err := ensure_reader(readers, resolved, layer.source)
 		if !has_reader {
 			return {}, false, layer_reader_err
 		}
@@ -181,7 +187,7 @@ render_output_frame :: proc(
 			return {}, false, texture_err
 		}
 		_, _, read_ok := mf.read_frame_into(
-			&readers[layer.source].reader,
+			&primary.reader,
 			layer.source_time,
 			slots.primary.texture,
 			slots.primary.width,
@@ -206,7 +212,7 @@ render_output_frame :: proc(
 				)
 			}
 			from_source := timeline.sources[from_index]
-			from_info, from_reader_ok, from_reader_err := ensure_reader(readers, resolved, from_index)
+			from_slot, from_info, from_reader_ok, from_reader_err := ensure_reader(readers, resolved, from_index)
 			if !from_reader_ok {
 				return {}, false, from_reader_err
 			}
@@ -221,7 +227,7 @@ render_output_frame :: proc(
 				return {}, false, from_texture_err
 			}
 			_, _, from_read_ok := mf.read_frame_into(
-				&readers[from_index].reader,
+				&from_slot.reader,
 				layer.transition.from_source_time,
 				slots.from.texture,
 				slots.from.width,

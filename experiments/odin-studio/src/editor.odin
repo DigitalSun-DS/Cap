@@ -94,6 +94,15 @@ Editor :: struct {
 	scrub_zoom:     scene.Zoom_Cache,
 	scrub_zoom_draws: u64,
 	scrub_zoom_src_min: f64,
+	scrub_composed_frames: u64,
+	scrub_composite_draws: u64,
+	scrub_effect_draws: u64,
+	scrub_program_draws: u64,
+	scrub_program_effect_draws: u64,
+	scrub_program_override: u64,
+	scrub_layers_max: int,
+	scrub_fallbacks: u64,
+	scrub_fallback_shown: bool,
 	playhead_drawn: editor_state.Playhead_Mark,
 	playhead_moves: u64,
 	last_label:     time.Time,
@@ -224,6 +233,15 @@ editor_reset :: proc() {
 	scene.zoom_cache_destroy(&editor.scrub_zoom)
 	editor.scrub_zoom_draws = 0
 	editor.scrub_zoom_src_min = 1
+	editor.scrub_composed_frames = 0
+	editor.scrub_composite_draws = 0
+	editor.scrub_effect_draws = 0
+	editor.scrub_program_draws = 0
+	editor.scrub_program_effect_draws = 0
+	editor.scrub_program_override = 0
+	editor.scrub_layers_max = 0
+	editor.scrub_fallbacks = 0
+	editor.scrub_fallback_shown = false
 	editor.playhead_drawn = {}
 	editor.playhead_moves = 0
 	editor.grip_dragging = false

@@ -86,7 +86,7 @@ run without BUI, MSVC, a GPU or a window.
   truth is covered by `composite-pool`, `render-core` and the export-plan
   tests, not by the encoded pixels.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -133,7 +133,12 @@ run without BUI, MSVC, a GPU or a window.
   audio child is live, and requires the same clean state plus the removed audio
   filter script. It reports
   `mf_users` balance and `staged_clean`, so a leaked reader or staging file
-  fails the row. `export-parity` is the preview/export parity row: it exports
+  fails the row. The reader set is a bounded LRU pool
+  (two readers per media track, `reader_cap` reported), so a long timeline
+  cannot pin one decoder per source; `peak_readers`, `reader_opens` and
+  `reader_evictions` show concurrent demand and cache churn, and the rows gate
+  `reader_evictions=0` because these one- and two-source fixtures fit the pool.
+  `export-parity` is the preview/export parity row: it exports
   the same fixture, then decodes the output at 1.0 s and 1.5 s and compares
   each frame against a preview-policy render at the same output time, gating
   `frames>=55`, `parity_rmse=0.07`, `zoom_parity_rmse=0.07` and `mf_users=0`.
@@ -172,7 +177,15 @@ run without BUI, MSVC, a GPU or a window.
   capture source, and the device dropdowns against an isolated settings file.
   `shot` drives a 60-step scrub over the real editor loop and reports
   `drag_latency_median_ms`, `drag_latency_p95_ms` and `drag_updates_per_s` from
-  request to exact frame, so a frozen preview fails without a window. `shot-zoom`
+  request to exact frame, so a frozen preview fails without a window.
+  `shot-composite` runs the same loop against the two-media-track project with a
+  grade on the program clip and the upper layer at half opacity, so both layers
+  are actually drawn. It gates `scrub_layers>=2` (distinct layers that produced
+  Draw passes), `scrub_composed_frames>=1`, `scrub_composite_draws>=1`,
+  `scrub_effect_draws>=1`, `scrub_program_draws>=1`,
+  `scrub_program_effect_draws>=1`, `scrub_program_override>=1` and
+  `scrub_fallbacks=0`: the scrub overlay must draw the composed graph with the
+  scrub texture as program source, not one decoded texture. `shot-zoom`
   runs the same loop against the two-media-track project and gates
   `scrub_zoom_draws>=1` and `scrub_zoom_src_min=0.9` (a maximum): the scrub
   overlay must resolve the project's zoom region and pass a crop smaller than

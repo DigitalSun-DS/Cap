@@ -24,12 +24,16 @@ Options :: struct {
 }
 
 Result :: struct {
-	frames:       int,
-	bytes:        i64,
-	width:        u32,
-	height:       u32,
-	audio_frames: i64,
-	effects:      int,
+	frames:          int,
+	bytes:           i64,
+	width:           u32,
+	height:          u32,
+	audio_frames:    i64,
+	effects:         int,
+	peak_readers:    int,
+	reader_opens:    int,
+	reader_evictions: int,
+	reader_cap:      int,
 }
 
 DEFAULT_BITRATE :: u32(8_000_000)
@@ -48,6 +52,21 @@ open_device :: proc(preference: render.Preference) -> (device: ^render_gpu.Devic
 Reader_Slot :: struct {
 	opened: bool,
 	reader: mf.Reader,
+}
+
+// Capacity is concurrent frame demand, not the timeline source count: one
+// primary reader per drawn layer plus one outgoing reader per active
+// transition. The pure LRU table in `export` decides slots; this host owns the
+// Media Foundation handles behind them.
+EXPORT_READER_CAP :: export.READER_POOL_MAX
+
+Reader_Set :: struct {
+	slots: [EXPORT_READER_CAP]Reader_Slot,
+	pool:  export.Reader_Pool,
+}
+
+init_reader_set :: proc(readers: ^Reader_Set) {
+	export.reader_pool_init(&readers.pool, EXPORT_READER_CAP)
 }
 
 Layer_Slot :: struct {
@@ -119,14 +138,14 @@ run :: proc(
 		)
 	}
 
-	readers := make([]Reader_Slot, len(timeline.sources))
-	defer delete(readers)
-	defer destroy_readers(readers)
+	readers: Reader_Set
+	init_reader_set(&readers)
+	defer destroy_readers(&readers)
 
 	output_info, output_ok, output_err := prepare_output(
 		prepared.resolved,
 		prepared.program_source_index,
-		readers,
+		&readers,
 		options.width,
 		options.fps_n,
 		options.fps_d,
@@ -237,7 +256,7 @@ run :: proc(
 			&prepared.plan,
 			prepared.resolved,
 			device,
-			readers,
+			&readers,
 			&layer_slots,
 			&zoom_cache,
 			moment,
@@ -295,6 +314,10 @@ run :: proc(
 	result.height = u32(height)
 	result.audio_frames = feed.frames
 	result.effects = render_gpu.stats(device).effects
+	result.peak_readers = readers.pool.peak
+	result.reader_opens = readers.pool.opens
+	result.reader_evictions = readers.pool.evictions
+	result.reader_cap = readers.pool.capacity
 	if size := os.file_size_from_path(output); size > 0 {
 		result.bytes = size
 	}
@@ -395,34 +418,58 @@ drain_audio :: proc(
 	return true, ""
 }
 
+// ensure_reader pins one source for the current frame and returns its slot. A
+// pool miss opens lazily (which may seek); a full pool first closes the least
+// recently used idle reader, never the one this frame is reading.
 ensure_reader :: proc(
-	readers: []Reader_Slot,
+	readers: ^Reader_Set,
 	sources: []model.Timeline_Source,
 	index: int,
 ) -> (
+	slot: ^Reader_Slot,
 	info: mf.Info,
 	ok: bool,
 	err: string,
 ) {
-	if index < 0 || index >= len(readers) || index >= len(sources) {
-		return {}, false, fmt.aprintf("a layer references a missing source")
+	if index < 0 || index >= len(sources) {
+		return nil, {}, false, fmt.aprintf("a layer references a missing source")
 	}
-	slot := &readers[index]
 	source := sources[index]
 	if source.path == "" {
-		return {}, false, fmt.aprintf("a layer source has no path")
+		return nil, {}, false, fmt.aprintf("a layer source has no path")
 	}
 	if source.width <= 0 || source.height <= 0 {
-		return {}, false, fmt.aprintf("source %s has no video size", source.path)
+		return nil, {}, false, fmt.aprintf("source %s has no video size", source.path)
+	}
+	acquired, has_slot := export.reader_pool_acquire(&readers.pool, index)
+	if !has_slot {
+		return nil, {}, false, fmt.aprintf(
+			"frame reader demand exceeded the %d-reader pool",
+			readers.pool.capacity,
+		)
+	}
+	slot = &readers.slots[acquired.slot]
+	if acquired.kind == .Evict_Open {
+		close_reader(slot)
 	}
 	if !slot.opened {
 		opened, open_err := mf.open(&slot.reader, source.path, u32(source.width))
 		if !opened {
-			return {}, false, fmt.aprintf("%s", open_err)
+			export.reader_pool_abort(&readers.pool, acquired.slot)
+			return nil, {}, false, fmt.aprintf("%s", open_err)
 		}
 		slot.opened = true
+		export.reader_pool_opened(&readers.pool)
 	}
-	return mf.info(&slot.reader), true, ""
+	return slot, mf.info(&slot.reader), true, ""
+}
+
+close_reader :: proc(slot: ^Reader_Slot) {
+	if slot.opened {
+		mf.close(&slot.reader)
+		slot.opened = false
+	}
+	slot.reader = {}
 }
 
 ensure_layer_texture :: proc(
@@ -479,12 +526,19 @@ destroy_layers :: proc(device: ^render_gpu.Device, slots: ^[scene.MAX_LAYERS]Lay
 	}
 }
 
-destroy_readers :: proc(readers: []Reader_Slot) {
-	for &slot in readers {
-		if slot.opened {
-			mf.close(&slot.reader)
-			slot.opened = false
-		}
+destroy_readers :: proc(readers: ^Reader_Set) {
+	for &slot in readers.slots {
+		close_reader(&slot)
+	}
+	export.reader_pool_clear(&readers.pool)
+}
+
+// end_reader_frame closes readers that fell out of the warm window. It runs
+// after the frame's render, so no reader is closed while it is being read.
+end_reader_frame :: proc(readers: ^Reader_Set) {
+	trim := export.reader_pool_end_frame(&readers.pool)
+	for index in 0 ..< trim.count {
+		close_reader(&readers.slots[trim.slots[index]])
 	}
 }
 
