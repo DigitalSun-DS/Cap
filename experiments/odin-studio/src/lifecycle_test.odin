@@ -18,7 +18,7 @@ foreign kernel32 {
 }
 
 LIFECYCLE_WARMUP :: 6
-LIFECYCLE_CYCLES :: 4
+LIFECYCLE_CYCLES :: 8
 
 LIFECYCLE_MULTI_CYCLES :: 2
 LIFECYCLE_MULTI_OPEN_MS :: 3000
@@ -177,6 +177,10 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 		samples[LIFECYCLE_CYCLES - 1] - samples[LIFECYCLE_CYCLES - 2],
 		samples[LIFECYCLE_CYCLES - 2] - samples[LIFECYCLE_CYCLES - 3],
 	)
+	min_step := samples[1] - samples[0]
+	for step in 1 ..< LIFECYCLE_CYCLES {
+		min_step = min(min_step, samples[step] - samples[step - 1])
+	}
 	expected := 1 + LIFECYCLE_WARMUP + LIFECYCLE_CYCLES
 	harness.test_metric("cycles", f64(LIFECYCLE_CYCLES))
 	harness.test_metric("loaded", f64(loaded))
@@ -185,6 +189,7 @@ run_lifecycle_test :: proc(args: ^testargs.Args) {
 	harness.test_metric("handles_end", f64(end))
 	harness.test_metric("handle_delta", f64(end - baseline))
 	harness.test_metric("handle_steady", f64(steady))
+	harness.test_metric("handle_min_step", f64(min_step))
 	for sample, cycle in samples {
 		harness.test_metric(fmt.tprintf("handle_cycle_%d", cycle), f64(sample))
 	}

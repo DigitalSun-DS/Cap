@@ -582,16 +582,20 @@ PowerShell process, and a helper process would add a second failure mode.
   `image_bytes` (both 0 in this row). Total handle growth stays ungated.
   `lifecycle_handles_settled` waits for the decode worker to be idle
   (`decode_live_sessions() == 0`) and the handle count to hold for 250 ms (3 s
-  deadline). The row samples that count after every measured cycle and reports
-  `handle_cycle_N`, the consecutive `handle_step_N`, and `handle_steady` (the
-  larger of the last two steps) so a one-time lazy initialization cannot be
-  mistaken for growth. Three 4-cycle runs gave cycles 482/484/487/488 (steps
-  2/3/1), 484/485/489/490 (1/4/1) and 482/483/486/489 (1/3/3): `handle_steady`
-  was 3/4/3; an 8-cycle probe gave steps 1/1/1/1/3/3/1. The steady step sits
-  above the ~1-per-spawn `os2` `CreateProcessW` allowance and still varies, so
-  it is ungated: a bound of 2 would fail today and a looser bound would not
-  catch a new per-open leak. Tighten after the Odin `CreateProcessW`
-  thread-handle fix.
+  deadline). The row samples that count after every measured cycle (8 cycles)
+  and reports `handle_cycle_N`, the consecutive `handle_step_N`, `handle_steady`
+  (the larger of the last two steps) and `handle_min_step`.
+  The local Odin core is patched with the upstream `CreateProcessW` thread
+  close (`core/os/os2/process_windows.odin` closes `process_info.hThread`);
+  drop the patch when the toolchain is upgraded. Before it, every 4-cycle run
+  had a positive minimum step (steps 2/3/1, 1/4/1, 1/3/3). After it the minimum
+  step is 0 in every run (8-cycle steps 167/4/2/0/2/0/0, 1/2/0/2/1/0/0 and
+  2/0/0/0/2/0/0), so the `lifecycle` row gates `handle_min_step=0` alongside
+  `live_leaks=0`. A systematic per-open leak raises every step, while one-time
+  lazy initialization raises only one; a total-delta gate would be flaky
+  because the baseline is bimodal. Four cycles were not enough: the first run
+  after a build produced steps 2/2/2 and failed the gate, which is why the row
+  samples 8.
 - BUI's video has no audio path. Preview audio uses a separate miniaudio device
   and FFmpeg PCM stream; it is not sample-locked to the video clock.
 - The `src/editor*.odin` app files (editor state, timeline, transport, media and

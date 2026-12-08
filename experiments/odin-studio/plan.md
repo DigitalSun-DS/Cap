@@ -651,18 +651,20 @@ never decoded.
   `layer()` returns a pin, `unpin` releases it, the worker never writes a
   pinned texture, pinned retires wait in a held list, exhaustion is reported,
   and shutdown with a stale pin leaks loudly instead of deadlocking.
-- Handle gate: not added. `src/bui` binds `BK_image_poll`/`BK_image_stats` and
-  the `lifecycle` row polls the cache after every unload (`lifecycle_reap`,
-  reporting `image_entries`/`image_bytes`, both 0). `lifecycle_handles_settled`
-  waits for the decode worker to be idle and the handle count to hold for
-  250 ms (3 s deadline); the row samples it after each measured cycle and
-  reports `handle_cycle_N`, `handle_step_N` and `handle_steady` (max of the last
-  two steps). Three 4-cycle runs: cycles 482/484/487/488 (steps 2/3/1),
-  484/485/489/490 (1/4/1), 482/483/486/489 (1/3/3) -> `handle_steady` 3/4/3; an
-  8-cycle probe gave steps 1/1/1/1/3/3/1. The steady step is above the
-  ~1-per-spawn `os2` allowance and still varies, so the row keeps gating
-  `live_leaks` only: a 2-bound would fail today, a looser one would not catch a
-  new per-open leak. Tighten after the Odin `CreateProcessW` thread-handle fix.
+- Done: handle gate. `src/bui` binds `BK_image_poll`/`BK_image_stats` and the
+  `lifecycle` row polls the cache after every unload (`lifecycle_reap`,
+  `image_entries`/`image_bytes` both 0). `lifecycle_handles_settled` waits for
+  the decode worker to be idle and the handle count to hold for 250 ms (3 s
+  deadline); the row samples 8 cycles and reports `handle_cycle_N`,
+  `handle_step_N`, `handle_steady` and `handle_min_step`, gating
+  `handle_min_step=0` (plus `live_leaks=0`). The local Odin core carries the
+  upstream `hThread` close patch; drop it when the toolchain is upgraded. Before
+  the patch the minimum 4-cycle step was always positive (2/3/1, 1/4/1, 1/3/3);
+  after it, three 8-cycle runs had steps 167/4/2/0/2/0/0, 1/2/0/2/1/0/0 and
+  2/0/0/0/2/0/0, all minimum 0. A per-open leak raises every step, while the
+  one-time lazy initialization raises only one, so the minimum-step gate is
+  tight without a loose total-delta gate. Four cycles were flaky on the first
+  run after a build (steps 2/2/2), hence 8.
 
 ### 4.7 Streaming media graph (planned)
 

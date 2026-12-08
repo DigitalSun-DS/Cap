@@ -114,7 +114,7 @@ DEFAULT_TEST_TIMEOUT :: "300"
 
 TEST_CONFIGS := [?]Test_Config {
 	{name = "commands", timeout = "60", preferred = true, gates = "save_direct>=1"},
-	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0"},
+	{name = "lifecycle", timeout = "60", preferred = true, gates = "loaded>=11;live_leaks=0;handle_min_step=0"},
 	{name = "lifecycle-multi", window = true, desktop = true, preferred = true, timeout = "120", gates = "cycles>=2;peak_composite_readers>=1;composite_readers=0;live_leaks=0"},
 	{name = "ui", timeout = "60", preferred = true},
 	{name = "export-ui", timeout = "180", preferred = true, gates = "empty_guard>=1;missing_path>=1;frame_empty_guard>=1;frame_started>=1;frame_finished>=1;frame_failed>=1;frame_png=1;frame_bytes>=1;frame_w>=2;frame_h>=2;frame_luma>=0.02;frame_size_ok>=1;progress_shown>=1;still_running>=1;cancelled>=1;exported>=1;export_bytes>=1000;cancel_finished>=1"},
