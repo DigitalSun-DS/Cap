@@ -74,6 +74,12 @@
                          "bytes":  4443,
                          "sha256":  "9e7631706ca7504ed7f60f82fd3a5e2d7f785e5c69448e120f2eb15e726e213f",
                          "command":  "scripts/fixtures.ps1 New-TransitionProject"
+                     },
+                     {
+                         "name":  "mixed-res-project.capodin.json",
+                         "bytes":  2838,
+                         "sha256":  "642f8b0b0531ce901a35c94bcd4efd4ed53c707721227a8ed7424b7c4fde9c4b",
+                         "command":  "scripts/fixtures.ps1 New-MixedResProject"
                      }
                  ]
 }

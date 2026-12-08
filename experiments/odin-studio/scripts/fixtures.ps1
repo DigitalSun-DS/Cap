@@ -64,6 +64,7 @@ $tinyBarsFixture = "tiny-b-320x180-30.mp4"
 $projectFixture = "cut-project.capodin.json"
 $tinyProjectFixture = "cut-tiny-project.capodin.json"
 $multiTrackProjectFixture = "multi-track-project.capodin.json"
+$mixedProjectFixture = "mixed-res-project.capodin.json"
 $transitionProjectFixture = "transition-project.capodin.json"
 
 $syncSpec = $videoFixtures | Where-Object { $_["name"] -eq "sync-a-1080p60.mp4" } | Select-Object -First 1
@@ -250,7 +251,7 @@ function Add-ProbeProblems {
 }
 
 function Add-ProjectProblems {
-    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems, [int]$Version = 1, [int]$ExpectedTracks = 0, [int]$ExpectedClips = 0)
+    param([string]$Name, [string]$Path, [System.Collections.ArrayList]$Problems, [int]$Version = 1, [int]$ExpectedTracks = 0, [int]$ExpectedClips = 0, [switch]$ProbeSources)
     try {
         $project = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
         $sources = @($project.sources)
@@ -277,6 +278,21 @@ function Add-ProjectProblems {
             $resolved = Resolve-UserPath $relative (Split-Path -Parent $Path)
             if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
                 [void]$Problems.Add("$Name references missing media: $relative")
+                continue
+            }
+            if ($ProbeSources) {
+                try {
+                    $probe = Get-MediaProbe $resolved
+                    $spec = [ordered]@{
+                        duration = [double]$source.duration
+                        width = [int]$source.width
+                        height = [int]$source.height
+                        fps = [double]$source.fps
+                    }
+                    Add-ProbeProblems $relative $probe $spec $Problems
+                } catch {
+                    [void]$Problems.Add("$Name source $relative could not be probed: $($_.Exception.Message)")
+                }
             }
         }
         if ($Version -ge 2) {
@@ -456,6 +472,57 @@ function New-MultiTrackProject {
     return ($project | ConvertTo-Json -Depth 8)
 }
 
+function New-ProjectSource {
+    param([string]$Name)
+    $spec = $videoFixtures | Where-Object { $_["name"] -eq $Name } | Select-Object -First 1
+    if ($null -eq $spec) {
+        throw "the fixture spec for $Name is missing from the video fixtures"
+    }
+    return [ordered]@{
+        path = $Name
+        duration = $spec["duration"]
+        width = $spec["width"]
+        height = $spec["height"]
+        fps = $spec["fps"]
+        hasAudio = $true
+    }
+}
+
+function New-MixedResProject {
+    $sources = @(
+        (New-ProjectSource "tiny-320x180-30.mp4"),
+        (New-ProjectSource "bars-1080p60.mp4")
+    )
+    $tracks = @(
+        [ordered]@{
+            kind = "media"
+            name = "Video 1"
+            clips = @([ordered]@{ recordingSegment = 0; timescale = 1; start = 0; end = 2; name = "program" })
+            gain = 1
+        },
+        [ordered]@{
+            kind = "media"
+            name = "Video 2"
+            clips = @([ordered]@{
+                recordingSegment = 1
+                timescale = 1
+                start = 0.25
+                end = 2
+                name = "overlay"
+                effects = @([ordered]@{ id = "grade"; version = 1; params = @(0.5, 1.2, 0.8, 0) })
+            })
+            gain = 1
+        }
+    )
+    $project = [ordered]@{
+        version = 4
+        name = "mixed-res-project"
+        sources = $sources
+        tracks = $tracks
+    }
+    return ($project | ConvertTo-Json -Depth 8)
+}
+
 function New-TransitionProject {
     $sources = @()
     foreach ($name in @("tiny-320x180-30.mp4", $tinyBarsFixture)) {
@@ -587,6 +654,13 @@ if ($Verify) {
         Add-ProjectProblems $multiTrackProjectFixture $multiTrackPath $problems -Version 4 -ExpectedTracks 4 -ExpectedClips 4
     }
 
+    $mixedPath = Join-Path $fixtureDir $mixedProjectFixture
+    if (-not (Test-Path -LiteralPath $mixedPath -PathType Leaf)) {
+        [void]$problems.Add("missing fixture: $mixedPath")
+    } else {
+        Add-ProjectProblems $mixedProjectFixture $mixedPath $problems -Version 4 -ExpectedTracks 2 -ExpectedClips 2 -ProbeSources
+    }
+
     $transitionPath = Join-Path $fixtureDir $transitionProjectFixture
     if (-not (Test-Path -LiteralPath $transitionPath -PathType Leaf)) {
         [void]$problems.Add("missing fixture: $transitionPath")
@@ -670,6 +744,15 @@ if ((Test-Path -LiteralPath $transitionPath -PathType Leaf) -and -not $Force) {
     Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $transitionProjectFixture, (Get-Item -LiteralPath $transitionPath).Length, $transitionPath))
 }
 
+$mixedPath = Join-Path $fixtureDir $mixedProjectFixture
+if ((Test-Path -LiteralPath $mixedPath -PathType Leaf) -and -not $Force) {
+    Write-Output "fixture: $mixedProjectFixture exists, skipped (use -Force to regenerate) $mixedPath"
+} else {
+    $mixedJson = New-MixedResProject
+    Write-TextFile $mixedPath ($mixedJson + [Environment]::NewLine)
+    Write-Output ([string]::Format($invariant, "fixture: {0} generated {1} bytes {2}", $mixedProjectFixture, (Get-Item -LiteralPath $mixedPath).Length, $mixedPath))
+}
+
 $manifestFixtures = New-Object System.Collections.ArrayList
 $copyProbe = Get-MediaProbe $copyPath
 foreach ($spec in $videoFixtures) {
@@ -746,6 +829,13 @@ Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $multiT
         command = "scripts/fixtures.ps1 New-TransitionProject"
     })
 Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $transitionProjectFixture, (Get-Item -LiteralPath $transitionPath).Length, $transitionPath))
+[void]$manifestFixtures.Add([ordered]@{
+        name = $mixedProjectFixture
+        bytes = (Get-Item -LiteralPath $mixedPath).Length
+        sha256 = (Get-FileHash -LiteralPath $mixedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        command = "scripts/fixtures.ps1 New-MixedResProject"
+    })
+Write-Output ([string]::Format($invariant, "fixture: {0} {1} bytes {2}", $mixedProjectFixture, (Get-Item -LiteralPath $mixedPath).Length, $mixedPath))
 $generator = $PSCommandPath
 if ($generator.StartsWith($studio, [StringComparison]::OrdinalIgnoreCase)) {
     $generator = $generator.Substring($studio.Length).TrimStart([char[]]@('\', '/')) -replace '\\', '/'

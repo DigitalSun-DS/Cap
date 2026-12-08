@@ -29,6 +29,7 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.tiny_cut_project, "cut-tiny-project.capodin.json"), "the tiny cut project is the default one")
 	testing.expect(t, strings.has_suffix(paths.multi_track_project, "multi-track-project.capodin.json"), "the multi-track project is the default one")
 	testing.expect(t, filepath.dir(paths.multi_track_project, context.temp_allocator) == filepath.dir(paths.cut_project, context.temp_allocator), "the multi-track project shares the default directory")
+	testing.expect(t, strings.has_suffix(paths.mixed_project, "mixed-res-project.capodin.json"), "the mixed-resolution project is the default one")
 	testing.expect(t, paths.open_project == "", "no project is opened by default")
 }
 
@@ -48,6 +49,7 @@ test_open_project_replaces_the_cut_project :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.open_project, "two-source.capodin.json"), "the open project is resolved")
 	testing.expect(t, paths.cut_project == paths.open_project, "the open project feeds cut_project")
 	testing.expect(t, paths.transition_project == paths.open_project, "the open project feeds transition_project")
+	testing.expect(t, paths.mixed_project == paths.open_project, "the open project feeds mixed_project")
 }
 
 @(test)
@@ -173,6 +175,13 @@ test_arguments_follow_the_source_kind :: proc(t: ^testing.T) {
 	if len(export_zoom_rows) == 1 {
 		export_zoom_args := row_arguments(export_zoom_rows[0], paths, false)
 		testing.expect(t, export_zoom_args[2] == "--open-project" && export_zoom_args[3] == paths.multi_track_project, "the export-zoom project is opened as a project")
+	}
+
+	mixed_rows, mixed_problems := select_rows(Select{tier = 2, only = "export-parity-mixed", scopes = .App}, paths, &args)
+	testing.expectf(t, len(mixed_problems) == 0, "the mixed parity variant is scheduled: %v", mixed_problems)
+	if len(mixed_rows) == 1 {
+		mixed_args := row_arguments(mixed_rows[0], paths, false)
+		testing.expect(t, mixed_args[2] == "--open-project" && mixed_args[3] == paths.mixed_project, "a variant switches to the mixed project")
 	}
 
 	player_rows, _ := select_rows(Select{tier = 2, only = "player", perf = true, scopes = .App}, paths, &args)

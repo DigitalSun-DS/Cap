@@ -131,6 +131,7 @@ check_plan :: proc(args: []string) {
 	fmt.printf("cut_project=%s\n", paths.cut_project)
 	fmt.printf("tiny_cut_project=%s\n", paths.tiny_cut_project)
 	fmt.printf("multi_track_project=%s\n", paths.multi_track_project)
+	fmt.printf("mixed_project=%s\n", paths.mixed_project)
 	fmt.printf("transition_project=%s\n", paths.transition_project)
 	fmt.printf("needs=%s\n", needs_text(request, plan.headless))
 
@@ -163,6 +164,12 @@ check_plan :: proc(args: []string) {
 		transition_directory := filepath.dir(paths.transition_project, context.temp_allocator)
 		require(&required, &required_count, join_or_empty(transition_directory, "tiny-320x180-30.mp4"))
 		require(&required, &required_count, join_or_empty(transition_directory, "tiny-b-320x180-30.mp4"))
+	}
+	if .Mixed_Project in needs {
+		require(&required, &required_count, paths.mixed_project)
+		mixed_directory := filepath.dir(paths.mixed_project, context.temp_allocator)
+		require(&required, &required_count, join_or_empty(mixed_directory, "tiny-320x180-30.mp4"))
+		require(&required, &required_count, join_or_empty(mixed_directory, "bars-1080p60.mp4"))
 	}
 	if .Cut_Project in needs {
 		require(&required, &required_count, paths.cut_project)
@@ -314,6 +321,7 @@ fixtures := [len(runplan.Fixture)]runplan.Fixture {
 	.Tiny_File,
 	.Compare_File,
 	.Multi_Track_Project,
+	.Mixed_Project,
 	.Transition_Project,
 }
 

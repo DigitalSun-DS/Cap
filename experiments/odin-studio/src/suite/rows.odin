@@ -23,6 +23,7 @@ Paths :: struct {
 	cut_project:         string,
 	tiny_cut_project:    string,
 	multi_track_project: string,
+	mixed_project:       string,
 	transition_project:  string,
 	open_project:        string,
 }
@@ -85,6 +86,10 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string) -> Pat
 		{default_dir, "multi-track-project.capodin.json"},
 		context.temp_allocator,
 	) or_else default_dir
+	paths.mixed_project = filepath.join(
+		{default_dir, "mixed-res-project.capodin.json"},
+		context.temp_allocator,
+	) or_else default_dir
 	paths.transition_project = filepath.join(
 		{default_dir, "transition-project.capodin.json"},
 		context.temp_allocator,
@@ -93,6 +98,7 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string) -> Pat
 		paths.open_project = absolute_path(open_project, cwd)
 		paths.cut_project = paths.open_project
 		paths.transition_project = paths.open_project
+		paths.mixed_project = paths.open_project
 	}
 	return paths
 }
@@ -371,6 +377,8 @@ source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: str
 		return "--open-project", paths.tiny_cut_project
 	case .Multi_Track_Project:
 		return "--open-project", paths.multi_track_project
+	case .Mixed_Project:
+		return "--open-project", paths.mixed_project
 	case .Transition_Project:
 		return "--open-project", paths.transition_project
 	case .Tiny_File:

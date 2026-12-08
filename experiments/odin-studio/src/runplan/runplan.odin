@@ -142,6 +142,7 @@ Fixture :: enum u8 {
 	Tiny_File,
 	Compare_File,
 	Multi_Track_Project,
+	Mixed_Project,
 	Transition_Project,
 }
 
@@ -157,6 +158,8 @@ fixture_name :: proc(fixture: Fixture) -> string {
 		return "compare_file"
 	case .Multi_Track_Project:
 		return "multi_track_project"
+	case .Mixed_Project:
+		return "mixed_project"
 	case .Transition_Project:
 		return "transition_project"
 	}
@@ -181,10 +184,6 @@ fixture_needs :: proc(request: Request, headless: bool) -> bit_set[Fixture] {
 		if len(request.only) > 0 && !selected(request.only, spec.name) {
 			continue
 		}
-		config, _ := harness.config_for(spec.name)
-		if config.variant_of != "" {
-			continue
-		}
 		switch spec.source {
 		case .Cut_Project:
 			needs += {.Cut_Project}
@@ -192,6 +191,8 @@ fixture_needs :: proc(request: Request, headless: bool) -> bit_set[Fixture] {
 			needs += {.Tiny_Cut_Project}
 		case .Multi_Track_Project:
 			needs += {.Multi_Track_Project}
+		case .Mixed_Project:
+			needs += {.Mixed_Project}
 		case .Transition_Project:
 			needs += {.Transition_Project}
 		case .Tiny_File:

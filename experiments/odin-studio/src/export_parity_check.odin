@@ -91,7 +91,7 @@ export_parity_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		return .Done
 	}
 
-	parity, zoom_parity, out_w, out_h, verified, verify_err := export_parity_verify(
+	parity, zoom_parity, decode_w, decode_h, out_w, out_h, verified, verify_err := export_parity_verify(
 		output,
 		&timeline,
 		program_track,
@@ -99,6 +99,10 @@ export_parity_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 	)
 	after := mf.user_count()
 	harness.test_metric("frames", f64(result.frames))
+	harness.test_metric("decode_w", f64(decode_w))
+	harness.test_metric("decode_h", f64(decode_h))
+	harness.test_metric("out_w", f64(out_w))
+	harness.test_metric("out_h", f64(out_h))
 	harness.test_metric("parity_rmse", parity)
 	harness.test_metric("zoom_parity_rmse", zoom_parity)
 	harness.test_metric("mf_users", f64(after - before))
@@ -132,6 +136,8 @@ export_parity_verify :: proc(
 ) -> (
 	parity: f64,
 	zoom_parity: f64,
+	decode_w: int,
+	decode_h: int,
 	out_w: int,
 	out_h: int,
 	ok: bool,
@@ -142,68 +148,70 @@ export_parity_verify :: proc(
 		if init_err == "" {
 			init_err = fmt.aprintf("the parity decoder is unavailable")
 		}
-		return 1, 1, 0, 0, false, init_err
+		return 1, 1, 0, 0, 0, 0, false, init_err
 	}
 	defer mf.thread_shutdown()
 
 	out_reader: mf.Reader
 	opened, open_err := mf.open(&out_reader, output, width)
 	if !opened {
-		return 1, 1, 0, 0, false, open_err
+		return 1, 1, 0, 0, 0, 0, false, open_err
 	}
 	defer mf.close(&out_reader)
 	out_info := mf.info(&out_reader)
-	out_w = int(out_info.Out_W)
-	out_h = int(out_info.Out_H)
-	if out_w <= 0 || out_h <= 0 {
-		return 1, 1, out_w, out_h, false, fmt.aprintf("the export has no video size")
+	decode_w = int(out_info.Out_W)
+	decode_h = int(out_info.Out_H)
+	out_w = int(out_info.Src_W)
+	out_h = int(out_info.Src_H)
+	if decode_w <= 0 || decode_h <= 0 {
+		return 1, 1, decode_w, decode_h, out_w, out_h, false, fmt.aprintf("the export has no video size")
 	}
-	if out_w != int(width) {
-		return 1, 1, out_w, out_h, false, fmt.aprintf(
+	if decode_w != int(width) {
+		return 1, 1, decode_w, decode_h, out_w, out_h, false, fmt.aprintf(
 			"the export decodes to %d px but was rendered at %d",
-			out_w,
+			decode_w,
 			width,
 		)
 	}
 
-	exported := make([]u32, out_w * out_h)
+	exported := make([]u32, decode_w * decode_h)
 	defer delete(exported)
 	pts, _, read := mf.read_frame_argb(&out_reader, 1.0, exported)
 	if !read {
-		return 1, 1, out_w, out_h, false, fmt.aprintf("could not decode the export at 1.0s")
+		return 1, 1, decode_w, decode_h, out_w, out_h, false, fmt.aprintf("could not decode the export at 1.0s")
 	}
 	parity_value, parity_ok, parity_err := export_parity_compare(
 		timeline,
 		f64(pts) / 1e7,
 		program_track,
 		exported,
-		out_w,
-		out_h,
+		decode_w,
+		decode_h,
 	)
 	parity = parity_value
 	if !parity_ok {
-		return parity, 1, out_w, out_h, false, parity_err
+		return parity, 1, decode_w, decode_h, out_w, out_h, false, parity_err
 	}
 
-	zoom_exported := make([]u32, out_w * out_h)
+	zoom_exported := make([]u32, decode_w * decode_h)
 	defer delete(zoom_exported)
 	zoom_pts, _, zoom_read := mf.read_frame_argb(&out_reader, 1.5, zoom_exported)
 	if !zoom_read {
-		return parity, 1, out_w, out_h, false, fmt.aprintf("could not decode the export at 1.5s")
+		return parity, 1, decode_w, decode_h, out_w, out_h, false, fmt.aprintf("could not decode the export at 1.5s")
 	}
 	zoom_value, zoom_ok, zoom_err := export_parity_compare(
 		timeline,
 		f64(zoom_pts) / 1e7,
 		program_track,
 		zoom_exported,
-		out_w,
-		out_h,
+		decode_w,
+		decode_h,
 	)
 	zoom_parity = zoom_value
 	if !zoom_ok {
-		return parity, zoom_parity, out_w, out_h, false, zoom_err
+		return parity, zoom_parity, decode_w, decode_h, out_w, out_h, false, zoom_err
 	}
-	return parity, zoom_parity, out_w, out_h, true, ""
+	return parity, zoom_parity, decode_w, decode_h, out_w, out_h, true, ""
 }
 
 export_parity_compare :: proc(

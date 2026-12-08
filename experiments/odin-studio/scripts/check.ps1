@@ -694,7 +694,8 @@ function Initialize-Fixtures {
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/bars-1080p60.mp4")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-project.capodin.json")),
         [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/cut-tiny-project.capodin.json")),
-        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/multi-track-project.capodin.json"))
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/multi-track-project.capodin.json")),
+        [IO.Path]::GetFullPath((Join-Path $studio ".build/fixtures/mixed-res-project.capodin.json"))
     )
     foreach ($missingFixture in $missing) {
         if ($generatedFixtures -notcontains [IO.Path]::GetFullPath($missingFixture)) {

@@ -186,8 +186,16 @@ test_variants_reference_their_base_case :: proc(t: ^testing.T) {
 		if known && variant_known {
 			testing.expectf(t, variant.tier == base.tier && variant.scope == base.scope, "variant %q must match its base tier and scope", config.name)
 		}
-		testing.expectf(t, config.variant_env != "" || config.perf_scale, "variant %q has no environment override", config.name)
+		testing.expectf(t, config.variant_env != "" || config.perf_scale || variant.source != base.source, "variant %q has no environment override or distinct source fixture", config.name)
 	}
+}
+
+@(test)
+test_merge_gates_keeps_the_base_gate_names :: proc(t: ^testing.T) {
+	testing.expect_value(t, merge_gates("", "a>=1"), "a>=1")
+	testing.expect_value(t, merge_gates("a>=1", ""), "a>=1")
+	testing.expect_value(t, merge_gates("a>=1;b=2", "b=3;c=4"), "b=3;c=4;a>=1")
+	testing.expect_value(t, merge_gates("?x=1;y>=2", "y>=5"), "y>=5;?x=1")
 }
 
 @(test)

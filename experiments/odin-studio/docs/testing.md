@@ -86,7 +86,7 @@ run without BUI, MSVC, a GPU or a window.
   truth is covered by `composite-pool`, `render-core` and the export-plan
   tests, not by the encoded pixels.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `export-parity-mixed`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -159,6 +159,16 @@ run without BUI, MSVC, a GPU or a window.
   (adjacent clips with a crossfade and a camera), so the outgoing source decode,
   the Mix pass and the camera crop are covered on both the export and
   preview-policy hosts.
+  `export-parity-mixed` runs it on the mixed-resolution project: the export
+  canvas is the 320x180 program source, so the 1080p upper layer is scaled down
+  into it, and the same preview-policy render must resolve each layer from its
+  own source size and composite to the export size. It gates the parity row's
+  metrics unchanged, so a per-layer size regression names itself instead of
+  hiding behind matching small sources. It also pins the encoded canvas exactly:
+  `out_w`/`out_h` are the output's native source size from `mf.info` (not the
+  requested decode size, which `decode_w`/`decode_h` report), gated with both
+  `=` and `>=` at 320x180. A 160x90 canvas fails the `>=` gate and a 1080p canvas
+  fails the `=` gate even if the parity comparison agrees with itself.
   `export-zoom` runs the two-media/two-audio project (its 2x glide is active for
   0.2–1.8 s) through the GPU host and compares the encoded picture with the same
   preview-policy render at 1.0 s and 1.5 s, gating `duration_s>=1.9`,
@@ -219,7 +229,13 @@ run without BUI, MSVC, a GPU or a window.
   layer runs, every presented frame must come from the composed path, the pool
   must read about once per presented frame, and the timeline must repaint as the
   playhead moves, so one frozen or missing layer cannot pass on program redraws
-  alone. `player-zoom` plays the same project and gates
+  alone. `player-mixed` is the mixed-resolution variant: the 1080p upper lane
+  plays over the 320x180 program, so each composite slot must open at its own
+  source width; it repeats the `player-multi` gates and adds
+  `resize_reopens=0`, which covers the program engine's reopen counter (the
+  composite pool exposes no per-slot counter, so the row exercises the per-slot
+  widths rather than gating them directly).
+  `player-zoom` plays the same project and gates
   `zoom_scale_max>=1.5`, `zoom_travel>=0.1`, `zoom_draws>=10`,
   `zoom_src_min=0.9` (a maximum), `composed_fallbacks=0` and
   `playhead_moves>=10`: the resolved view must leave identity, the anchor must
@@ -400,15 +416,21 @@ things:
 `scope` is the tier boundary (`package`, `headless`, `app`) and `check.ps1`
 matches each row to the binary it built. `source` selects the media argument:
 `none`, `file`, `compare_file`, `file_or_project`,
-`cut_project`, `tiny_cut_project`, `multi_track_project`, `tiny_file`. The two
+`cut_project`, `tiny_cut_project`, `multi_track_project`, `mixed_project`, `tiny_file`. The two
 cut sources are the source-changing regression for `player-cut` and
 `av-sync-cut`; a single-fixture run never crosses a source boundary. The
 `multi_track_project` source is the schema v4 project with two media and two
-audio tracks and backs `export-zoom`. `tiny_file` is the 2 s 320x180 clip, so a
+audio tracks and backs `export-zoom`. The `mixed_project` source is the schema v4
+project whose 320x180 program track carries a 1080p upper layer, so the export
+canvas (from the program source) and the per-layer draw sizes differ; it backs
+`export-parity-mixed` and `player-mixed`. `--open-project` replaces the `cut`,
+`transition` and `mixed` project paths. `tiny_file` is the 2 s 320x180 clip, so a
 correctness export does not pay for a 30 s 1080p encode.
 
 `variant_of` re-runs another row's runner with an optional `variant_env` or with
-the measurement scale. It is data, not a branch in `check.ps1`. A measurement row
+the measurement scale, and may switch the source fixture (the registry row's
+`source` wins over the base's, as `export-parity-mixed` and `player-mixed` do).
+It is data, not a branch in `check.ps1`. A measurement row
 reports under its base case name, so `-Only player -Perf` still selects it and
 the summary
 stays comparable between runs.
@@ -568,7 +590,7 @@ restores per-package isolation when a collision is suspected.
   `--open-project`, `--headless`, `--debug`, `--release` and
   `--perf`, and prints `mode=`, `reason=`, `fixture=`, `compare_fixture=`,
   `tiny_fixture=`, `cut_project=`, `tiny_cut_project=`,
-  `multi_track_project=`, `needs=` and one `require=` line per required
+  `multi_track_project=`, `mixed_project=`, `needs=` and one `require=` line per required
   fixture (absolute paths). An unknown or out-of-scope `-Only` name exits 2 with
   a `check-plan: ...` message.
 - `tools/headless --check-stale` takes `--recorded-mode`, `--requested-mode`,
@@ -606,7 +628,11 @@ two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) whose overlay clip
 carries a grade effect, that the `multi-track`
 row loads, saves, reloads and resolves per track and that `player-multi` plays
 through the preview composite. `export-zoom` exports it on the GPU host and
-compares the encoded picture with the preview-policy render. The CPU pad/cover
+compares the encoded picture with the preview-policy render. `mixed-res-project.capodin.json`
+is the schema v4 project with a 320x180 program track and a 1080p upper media
+track whose overlay clip starts 0.25 s in, so rendered frames before that point
+have one layer while the 1.0 s and 1.5 s parity samples have two; `player-mixed` plays it and
+`export-parity-mixed` compares its export against the preview path. The CPU pad/cover
 fixtures were retired with their rows; their plan decisions stay covered by the
 tier-0 plan tests.
 

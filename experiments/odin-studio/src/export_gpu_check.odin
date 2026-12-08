@@ -246,7 +246,7 @@ export_zoom_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		return .Done
 	}
 	layers, zoom_src_min := export_zoom_shape(&timeline, plan.program_track, EXPORT_ZOOM_SAMPLE)
-	rmse, zoom_rmse, out_w, out_h, verified, verify_err := export_parity_verify(
+	rmse, zoom_rmse, _, _, out_w, out_h, verified, verify_err := export_parity_verify(
 		output,
 		&timeline,
 		plan.program_track,

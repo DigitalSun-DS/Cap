@@ -506,6 +506,10 @@ test_project_round_trip :: proc(t: ^testing.T) {
 
 	testing.expect(t, name == "model-test", "project name round trips")
 	expect_equal(t, len(loaded.sources), 2, "project source count")
+	expect_equal(t, loaded.sources[0].width, 1920, "first source width round trips")
+	expect_equal(t, loaded.sources[0].height, 1080, "first source height round trips")
+	expect_equal(t, loaded.sources[1].width, 1280, "second source width round trips")
+	expect_equal(t, loaded.sources[1].height, 720, "second source height round trips")
 	expect_equal(t, len(loaded.tracks), 4, "project track count")
 	expect_equal(t, len(loaded.tracks[0].clips), 2, "first media track clips")
 	testing.expect(t, loaded.tracks[0].clips[0].name == "main", "clip name round trips")

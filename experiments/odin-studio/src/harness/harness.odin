@@ -40,6 +40,7 @@ Test_Source :: enum u8 {
 	Cut_Project,
 	Tiny_Cut_Project,
 	Multi_Track_Project,
+	Mixed_Project,
 	Tiny_File,
 	Transition_Project,
 }
@@ -129,6 +130,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "export-gpu", preferred = true, export_bpp = true, timeout = "120", gates = "frames>=55;duration_s>=1.9;rmse=0.06;zoom_rmse=0.08;zoom_src_min=0.3;out_luma>=0.02;audio_db>=-40;audio_s>=1.9;cancel_clean>=1;live_cancel_clean>=1;reader_evictions=0"},
 	{name = "export-parity", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0"},
 	{name = "export-parity-transition", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0"},
+	{name = "export-parity-mixed", preferred = true, timeout = "120", gates = "frames>=55;parity_rmse=0.07;zoom_parity_rmse=0.07;mf_users=0;reader_evictions=0;out_w=320;out_w>=320;out_h=180;out_h>=180", variant_of = "export-parity"},
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}"},
 	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs}", variant_of = "scrub", perf_scale = true},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},
@@ -136,6 +138,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
 	{name = "player-transition", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 2", gates = "transition_mixed>=1;composed_fallbacks=0;drop_pct=5;fps_ratio>=90"},
 	{name = "player-multi", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 1.5", gates = "layers>=2;layer_draws>=10;layer_draws_max>=1;composite_draws>=10;effect_draws>=1;composed_fallbacks=0;composite_reads_per_frame>=0.5;playhead_moves>=10;drop_pct=5;fps_ratio>=90"},
+	{name = "player-mixed", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 1.5", gates = "layers>=2;layer_draws>=10;layer_draws_max>=1;composite_draws>=10;effect_draws>=1;composed_fallbacks=0;composite_reads_per_frame>=0.5;playhead_moves>=10;drop_pct=5;fps_ratio>=90;resize_reopens=0", variant_of = "player-multi"},
 	{name = "player-zoom", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 1.5", gates = "zoom_scale_max>=1.5;zoom_travel>=0.1;zoom_draws>=10;zoom_src_min=0.9;composed_fallbacks=0;playhead_moves>=10;drop_pct=5;fps_ratio>=90;resize_reopens=0"},
 	{name = "player-seek", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerSeekTimeoutSeconds}", gates = "delta_ms={PlayerSeekDeltaMs}"},
 	{name = "av-sync", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{AvSyncTimeoutSeconds}", args = "--av-sync-seconds 6", gates = "play_audio_ms=150;play_video_ms=150;pause_audio_ms=150;pause_video_ms=150;cut_audio_ms=150;cut_video_ms=150;cut_gap_ms=150"},
@@ -187,11 +190,9 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 			if config.bench_runner == .None {
 				config.bench_runner = row.bench_runner
 			}
-			// A perf-scale row replaces its base row, so it must keep the base
-			// correctness gates instead of running them only in the default lane.
-			if config.gates == "" {
-				config.gates = row.gates
-			}
+			// A variant must keep its base correctness gates; its own gate wins
+			// when both name the same metric.
+			config.gates = merge_gates(row.gates, config.gates)
 			if config.perf_gates == "" {
 				config.perf_gates = row.perf_gates
 			}
@@ -199,6 +200,51 @@ config_for :: proc(name: string) -> (Test_Config, bool) {
 		}
 	}
 	return config, true
+}
+
+gate_name :: proc(gate: string) -> string {
+	text := strings.trim_space(gate)
+	if strings.has_prefix(text, "?") {
+		text = text[1:]
+	}
+	for index in 0 ..< len(text) {
+		if text[index] == '=' || text[index] == '>' {
+			return text[:index]
+		}
+	}
+	return text
+}
+
+// Keeps the variant's gates as written and appends the base gates it does not
+// already name, so a copied gate list cannot silently miss a new base gate.
+merge_gates :: proc(base, variant: string) -> string {
+	if base == "" {
+		return variant
+	}
+	if variant == "" {
+		return base
+	}
+	builder := strings.builder_make(context.temp_allocator)
+	strings.write_string(&builder, variant)
+	for gate in strings.split(base, ";", context.temp_allocator) {
+		trimmed := strings.trim_space(gate)
+		if trimmed == "" {
+			continue
+		}
+		name := gate_name(trimmed)
+		present := false
+		for other in strings.split(variant, ";", context.temp_allocator) {
+			if gate_name(other) == name {
+				present = true
+				break
+			}
+		}
+		if !present {
+			strings.write_byte(&builder, ';')
+			strings.write_string(&builder, trimmed)
+		}
+	}
+	return strings.to_string(builder)
 }
 
 runner_name :: proc(name: string) -> string {
@@ -409,6 +455,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"export-gpu", "--export-gpu-test", .Hardware, .App, "", "video file, D3D11 GPU, hardware H.264 encoder", "GPU export host: offscreen render, NV12 encode and staged MP4", true, .Tiny_File},
 	{"export-parity", "--export-parity-test", .Hardware, .App, "", "video file, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render at the same output time", true, .Tiny_File},
 	{"export-parity-transition", "", .Hardware, .App, "", "project with a crossfade and camera, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render across a crossfade and camera", true, .Transition_Project},
+	{"export-parity-mixed", "", .Hardware, .App, "", "project with a 1080p overlay over a 320x180 program, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render with mixed-resolution layers", true, .Mixed_Project},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
 	{"scrub-perf", "", .Hardware, .App, "", "video file, DXVA", "scrub drag latency at acceptance length", true, .File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
@@ -416,6 +463,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"player-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "preview playback across a source cut", true, .Tiny_Cut_Project},
 	{"player-transition", "", .Hardware, .App, "", "project with a crossfade, window, GPU, audio", "preview mixes the captured outgoing frame across a crossfade", true, .Transition_Project},
 	{"player-multi", "", .Hardware, .App, "", "project with two media tracks, window, GPU, audio", "preview composites two media tracks", true, .Multi_Track_Project},
+	{"player-mixed", "", .Hardware, .App, "", "project with mixed-resolution media tracks, window, GPU, audio", "preview composites mixed-resolution layers without resize reopens", true, .Mixed_Project},
 	{"player-zoom", "", .Hardware, .App, "", "project with a zoom region, window, GPU, audio", "preview resolves the cursor-follow zoom crop", true, .Multi_Track_Project},
 	{"player-seek", "--player-seek-test", .Hardware, .App, "", "window, GPU, audio", "paused seek accuracy", true, .File_Or_Project},
 	{"av-sync", "--av-sync-test", .Hardware, .App, "", "window, GPU, audio", "audio master clock through a source cut", true, .File_Or_Project},
@@ -742,7 +790,7 @@ test_list :: proc(max_tier := 2, all_tiers := false) {
 	fmt.println("tier 1: headless binary, no window, GPU raster, or audio device")
 	fmt.println("tier 2: window, hardware decode, or audio device; run one at a time")
 	fmt.println("json=true: the runner prints one JSON result line and exits nonzero on failure")
-	fmt.println("source: file, compare_file, file_or_project, cut_project, tiny_cut_project, multi_track_project, tiny_file, or none")
+	fmt.println("source: file, compare_file, file_or_project, cut_project, tiny_cut_project, multi_track_project, mixed_project, tiny_file, or none")
 	fmt.println("mode: debug for functional cases, release for real-time cases and their variants")
 	fmt.println("gates: always on; perf gates apply with -Perf")
 	fmt.println("the runner adds --open or --open-project from the source kind; per-case extra")
@@ -777,6 +825,8 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "tiny_cut_project"
 	case .Multi_Track_Project:
 		return "multi_track_project"
+	case .Mixed_Project:
+		return "mixed_project"
 	case .Transition_Project:
 		return "transition_project"
 	case .Tiny_File:
