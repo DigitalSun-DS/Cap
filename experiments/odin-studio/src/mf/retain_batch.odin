@@ -25,6 +25,32 @@ import "window"
 
 COPY_BATCH_MAX :: 8
 
+// A retention push's role. Fill is the delivery/backward path: it may evict and
+// a rejection counts against the fill-failure budget. Prefetch is the idle
+// forward read: best effort, only ever evicts other prefetch frames and never
+// counts a rejection, so it cannot disable later backward filling.
+Retain_Class :: enum u8 {
+	Fill,
+	Prefetch,
+}
+
+// A retention failure only gates backward fill when it comes from the fill
+// path; a speculative prefetch that cannot allocate must not disable it.
+retain_failed :: proc(r: ^Reader, class: Retain_Class) {
+	if class == .Fill {
+		r.retention_failures += 1
+	}
+}
+
+// The window role of an incoming frame: a prefetch is always best effort, so it
+// can never evict the pinned active GOP or the reversal reserve.
+retain_kind_for :: proc(partition: window.Partition, ts: i64, class: Retain_Class) -> window.Kind {
+	if class == .Prefetch {
+		return .Prefetch
+	}
+	return retain_kind(partition, ts)
+}
+
 copy_batch_limit: int = 6
 
 copy_batch_clamp :: proc(k: int) -> int {
@@ -48,6 +74,7 @@ Pending_Copy :: struct {
 	limits:    window.Limits,
 	partition: window.Partition,
 	kind:      window.Kind,
+	class:     Retain_Class,
 }
 
 Copy_Batch :: struct {
@@ -142,7 +169,13 @@ copy_batch_destroy :: proc(r: ^Reader) {
 // timestamp the user asked for; the window partition is anchored on it, not on
 // the frame being retained. Returns whether the timestamp is retained (or will
 // be once the batch runs).
-retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) -> bool {
+retain_enqueue :: proc(
+	r: ^Reader,
+	request: i64,
+	sample: ^IMFSample,
+	ts, dur: i64,
+	class := Retain_Class.Fill,
+) -> bool {
 	if sample == nil {
 		return false
 	}
@@ -151,12 +184,12 @@ retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i6
 		return true
 	}
 	if !copy_batch_ensure(r) {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	tex, sub, result := dxgi_texture(sample)
 	if result != .Ok {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	defer tex->Release()
@@ -166,12 +199,12 @@ retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i6
 	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
 	// A8 decoder surface can be retained; anything else falls back to a seek.
 	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	owned, acquired := acquire_texture(ret, desc)
 	if !acquired {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	partition, gop_frames := retain_partition(r, request)
@@ -196,7 +229,8 @@ retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i6
 		bytes     = bytes,
 		limits    = capacity.limits,
 		partition = partition,
-		kind      = retain_kind(partition, ts),
+		kind      = retain_kind_for(partition, ts, class),
+		class     = class,
 	}
 	b.count += 1
 	if b.count >= copy_batch_limit {
@@ -205,12 +239,17 @@ retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i6
 	return true
 }
 
-retain_frame :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) {
+retain_frame :: proc(
+	r: ^Reader,
+	request: i64,
+	sample: ^IMFSample,
+	ts, dur: i64,
+	class := Retain_Class.Fill,
+) -> bool {
 	if copy_batch_enabled(r) {
-		_ = retain_enqueue(r, request, sample, ts, dur)
-		return
+		return retain_enqueue(r, request, sample, ts, dur, class)
 	}
-	_ = retain_push(r, request, sample, ts, dur)
+	return retain_push(r, request, sample, ts, dur, class)
 }
 
 copy_batch_flush :: proc(r: ^Reader) {
@@ -294,7 +333,9 @@ copy_batch_flush :: proc(r: ^Reader) {
 		case .Rejected:
 			rejected := Entry{texture = pending.target, bytes = pending.bytes}
 			recycle_entry(&rejected, rawptr(&r.retained))
-			r.retention_failures += 1
+			if pending.class == .Fill {
+				r.retention_failures += 1
+			}
 		}
 		b.pending[index] = {}
 	}

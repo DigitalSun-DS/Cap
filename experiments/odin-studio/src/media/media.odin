@@ -59,6 +59,19 @@ Source :: struct {
 	// cannot: the caller then reads `dst` on the CPU.
 	read_texture:    proc(data: rawptr, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
 	read_at_texture: proc(data: rawptr, seconds: f64, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
+	// Optional: the exclusive end of the GOP containing `at` (100ns ticks),
+	// from the keyframe index. ok=false when the end is not known.
+	gop_end: proc(data: rawptr, at: i64) -> (end: i64, ok: bool),
+	// Optional: decode and retain frames forward from the current position
+	// without producing a cache frame. `cancel` is checked before every frame,
+	// so a newer request waits at most one decode.
+	retain_forward: proc(
+		data: rawptr,
+		request: i64,
+		budget: int,
+		cancel: proc(userdata: rawptr) -> bool,
+		cancel_userdata: rawptr,
+	),
 	eof:     proc(data: rawptr) -> bool,
 	close:   proc(data: rawptr),
 }

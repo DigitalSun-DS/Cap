@@ -907,14 +907,20 @@ sample_duration :: proc(sample: ^IMFSample) -> i64 {
 	return 0
 }
 
+// A frame's coverage: the measured duration when the decoder supplies one, so a
+// missing duration still covers one nominal frame instead of a zero-width slot
+// that window.find would treat as unbounded.
+frame_duration :: proc(measured, nominal: i64) -> i64 {
+	if measured > 0 {
+		return measured
+	}
+	return max(nominal, 0)
+}
+
 // A retained frame's coverage. A sample without a duration falls back to the
 // nominal frame interval so the window can still tell a gap from a hit.
 retained_duration :: proc(r: ^Reader, sample: ^IMFSample) -> i64 {
-	duration := sample_duration(sample)
-	if duration <= 0 {
-		duration = window.frame_100ns(r.fps_n, r.fps_d)
-	}
-	return duration
+	return frame_duration(sample_duration(sample), window.frame_100ns(r.fps_n, r.fps_d))
 }
 
 // One decoded frame: either a decoder sample (owned by the reader) or a
@@ -1086,14 +1092,14 @@ read_frame_sample :: proc(
 			// Retain the last decoded frame at or before the target too, so the
 			// span is contiguous through it. The sample stays held for serving.
 			if filling && r.held != nil {
-				retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
+				_ = retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
 			}
 			break
 		}
 		if filling {
 			if r.held != nil {
 				// The retained copy is independent, so the sample can go.
-				retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
+				_ = retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
 				release_sample(&r.held)
 			}
 		} else {

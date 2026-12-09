@@ -89,6 +89,20 @@ mf_eof :: proc(data: rawptr) -> bool {
 	return reader.eos && !reader.error
 }
 
+mf_gop_end :: proc(data: rawptr, at: i64) -> (end: i64, ok: bool) {
+	return mf.gop_end(cast(^mf.Reader)data, at)
+}
+
+mf_retain_forward :: proc(
+	data: rawptr,
+	request: i64,
+	budget: int,
+	cancel: proc(userdata: rawptr) -> bool,
+	cancel_userdata: rawptr,
+) {
+	_ = mf.retain_forward(cast(^mf.Reader)data, request, budget, cancel, cancel_userdata)
+}
+
 mf_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
@@ -104,6 +118,8 @@ reader_source :: proc(reader: ^mf.Reader) -> media.Source {
 		seek = mf_seek,
 		read_texture = mf_read_texture,
 		read_at_texture = mf_read_at_texture,
+		gop_end = mf_gop_end,
+		retain_forward = mf_retain_forward,
 		eof = mf_eof,
 		close = mf_close,
 	}

@@ -36,6 +36,14 @@ Fake :: struct {
 	supersede_at:      f64,
 	cancel_at_read:    int,
 	invalidate_at_read: int,
+	gop_end_value:     int,
+	gop_end_known:     bool,
+	gop_end_at:        i64,
+	retain_calls:      int,
+	retain_frames:     int,
+	retain_budget:     int,
+	retain_stop_after: int,
+	retain_supersede_after: int,
 }
 
 Fake_Texture :: struct {
@@ -197,6 +205,46 @@ fake_close :: proc(data: rawptr) {
 	(cast(^Fake)data).closed += 1
 }
 
+fake_gop_end :: proc(data: rawptr, at: i64) -> (end: i64, ok: bool) {
+	fake := cast(^Fake)data
+	fake.gop_end_at = at
+	if !fake.gop_end_known {
+		return 0, false
+	}
+	return i64(math.round(f64(fake.gop_end_value) / fake.rate * 1e7)), true
+}
+
+// The forward retain port fake: it counts retained frames and can issue a
+// newer request or simulate a rejected push mid-run.
+fake_retain_forward :: proc(
+	data: rawptr,
+	_: i64,
+	budget: int,
+	cancel: proc(userdata: rawptr) -> bool,
+	cancel_userdata: rawptr,
+) {
+	fake := cast(^Fake)data
+	fake.retain_calls += 1
+	fake.retain_budget = budget
+	retained := 0
+	for _ in 0 ..< budget {
+		if cancel != nil && cancel(cancel_userdata) {
+			break
+		}
+		fake.retain_frames += 1
+		retained += 1
+		if fake.retain_stop_after > 0 && retained >= fake.retain_stop_after {
+			break
+		}
+		if fake.retain_supersede_after > 0 && retained >= fake.retain_supersede_after {
+			fake.retain_supersede_after = 0
+			if fake.service != nil {
+				request(fake.service, 0, "fake.mp4", fake.supersede_at, 30, 16)
+			}
+		}
+	}
+}
+
 fake_source :: proc(fake: ^Fake) -> media.Source {
 	source := media.Source {
 		data = rawptr(fake),
@@ -206,6 +254,8 @@ fake_source :: proc(fake: ^Fake) -> media.Source {
 		read = fake_read,
 		eof = fake_eof,
 		close = fake_close,
+		gop_end = fake_gop_end,
+		retain_forward = fake_retain_forward,
 	}
 	if fake.use_read_at {
 		source.read_at = fake_read_at
@@ -1003,5 +1053,124 @@ test_delivered_texture_keeps_its_session_on_a_size_change :: proc(t: ^testing.T)
 	testing.expect(t, stats(&service).has_session, "the session stays open")
 	_, _, _, ok := take(&service)
 	testing.expect(t, ok, "the delivered frame is ready")
+	release(&service)
+}
+
+// A GPU session with a known GOP end, so the idle forward retain has a span.
+make_idle_fake :: proc(gop_end: int) -> Fake {
+	fake := make_fake(true)
+	fake.use_texture = true
+	fake.gop_end_known = true
+	fake.gop_end_value = gop_end
+	return fake
+}
+
+idle_init :: proc(service: ^Service, fake: ^Fake) {
+	fake.service = service
+	init(
+		service,
+		fake_source(fake),
+		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
+	)
+}
+
+@(test)
+test_idle_forward_retains_within_the_gop :: proc(t: ^testing.T) {
+	fake := make_idle_fake(10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	at := 4.0 / 30.0
+	request(&service, 0, "fake.mp4", at, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.gop_end_at, i64(at * 1e7 + 0.5))
+	testing.expect_value(t, fake.retain_budget, 6)
+	testing.expect_value(t, fake.retain_frames, 6)
+	release(&service)
+}
+
+@(test)
+test_idle_forward_runs_none_on_a_backward_drag :: proc(t: ^testing.T) {
+	fake := make_idle_fake(6)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 6.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_forward_needs_a_known_gop_end :: proc(t: ^testing.T) {
+	fake := make_idle_fake(6)
+	fake.gop_end_known = false
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_forward_stops_at_the_gop_end :: proc(t: ^testing.T) {
+	fake := make_idle_fake(3)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_budget, 3)
+	testing.expect_value(t, fake.retain_frames, 3)
+	release(&service)
+}
+
+@(test)
+test_idle_forward_stops_after_one_frame_when_superseded :: proc(t: ^testing.T) {
+	fake := make_idle_fake(10)
+	fake.retain_supersede_after = 1
+	fake.supersede_at = 50.0 / 30.0
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_frames, 1)
+	testing.expect(t, service.has_request, "the newer request is pending")
+	release(&service)
+}
+
+@(test)
+test_idle_forward_stops_on_a_rejected_retain :: proc(t: ^testing.T) {
+	fake := make_idle_fake(10)
+	fake.retain_stop_after = 2
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_calls, 1)
+	testing.expect_value(t, fake.retain_frames, 2)
+	release(&service)
+}
+
+@(test)
+test_idle_forward_runs_none_without_a_direction :: proc(t: ^testing.T) {
+	fake := make_idle_fake(6)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 0, 30, 16, .None)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.retain_calls, 0)
 	release(&service)
 }

@@ -518,7 +518,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `render_check` | RGBA image comparison, golden tolerance and pass rule, and diff images |
 | `runplan` | build-mode selection, `-Only` validation, fixture needs and staleness |
 | `scene` | per-track output-time frame layers (bottom-to-top), the program-track selector (first visible media track with clips), the per-output draw spec (frame, resolved zoom view, gated crop, target sizes), program-track audio mapping, export segments, Cap-style auto zoom regions, the cursor-follow zoom resolver and the normalized/source-pixel crop rect |
-| `scrub` | scrub request, cache admission through the frame budget, prefetch and session reuse |
+| `scrub` | scrub request, cache admission through the frame budget, forward prefetch (cache blit and idle retention over the source port), and session reuse |
 | `scrub_bench` | benchmark regions, percentiles and the request-to-frame loop |
 | `scrub_source` | the MF scrub cell and its `media.Source` adapters |
 | `settings` | settings persistence and `CAP_SETTINGS_PATH` |

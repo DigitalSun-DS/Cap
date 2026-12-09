@@ -740,6 +740,25 @@ retention change is proven by the property test rather than observed at runtime.
   1080p multi-layer scrub VRAM behavior is unproven; the missing-layer gate is
   the guard.
 
+- 4.7.5 same-GOP idle-forward retain prefetch: `media.Source` gained optional
+  `gop_end` and `retain_forward` ports (nil = unsupported); `mf.retain_forward`
+  decodes forward without seeking or blitting and retains through a new
+  `Retain_Class.Prefetch` that forces `window.Kind.Prefetch` (so `evict_for` can
+  only reclaim prefetch slots and a rejection never touches
+  `retention_failures`, which now counts only `.Fill`). It stops at the known
+  GOP boundary and checks cancellation before every read.
+  `scrub.idle_retain_forward` wires the existing `idle_forward_frames` policy
+  into both deliver loops for forward requests only. Tier 0 1149 tests; the 10
+  affected rows pass; scrub bench p95 1.580 ms (-79.0%), p50 0.009 ms, first seek
+  30.508 ms (-71.9%), misses 0, retention_failures 0. Drag p99 12.611 ms (+40.7%)
+  and max 15.789 ms (+55.9%) are against a baseline from other hardware, so they
+  are not a regression claim; the tail could be the one extra decode before
+  cancellation. Open: the keyframe index has no GOP end on a first pass (no probe
+  at open), so the path is a no-op until the index is warmed;
+  `read_forward_sample` is a third copy of the MF read loop; a prefetch EOS is not
+  servable until a seek; the pending frame at the prefetch start is not retained;
+  a flush-time rejection is bounded but unobserved.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
@@ -827,13 +846,12 @@ then.
 
 Remaining:
 
-1. Idle-time GOP prefetch (the p95 lever now: misses, not copies, dominate it).
-   Needs an incremental one-frame retain read in `mf` (decode forward, retain, no
-   blit), a keyframe-below query through the source port, and the pure prefetch
-   policy in `scrub` (the same-GOP idle-forward policy exists and is tested but
-   is not wired to a decode path). Capacity is the constraint: 720p BGRA is 442
-   MiB per GOP, so a second GOP does not fit the 256 MiB window until retention
-   stores NV12 (or a preview-capped scale) instead of BGRA.
+1. Adjacent-GOP prefetch (the p95 lever now: misses, not copies, dominate it).
+   Same-GOP idle-forward prefetch landed in 4.7.5; a second GOP still needs a
+   keyframe-below query and retention capacity: 720p BGRA is 442 MiB per GOP, so
+   it does not fit the 256 MiB window until retention stores NV12 (or a
+   preview-capped scale) instead of BGRA. Seeding the keyframe index at open
+   would also make the same-GOP path effective on a first pass.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.

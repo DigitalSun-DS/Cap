@@ -233,7 +233,13 @@ retain_kind :: proc(partition: window.Partition, ts: i64) -> window.Kind {
 // it rather than pinning whatever frame happened to be retained. The sample
 // stays owned by the caller and is not released here. A frame that cannot be
 // retained is counted. Returns whether the timestamp is now retained.
-retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) -> bool {
+retain_push :: proc(
+	r: ^Reader,
+	request: i64,
+	sample: ^IMFSample,
+	ts, dur: i64,
+	class := Retain_Class.Fill,
+) -> bool {
 	if sample == nil {
 		return false
 	}
@@ -243,7 +249,7 @@ retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) 
 	}
 	tex, sub, result := dxgi_texture(sample)
 	if result != .Ok {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	defer tex->Release()
@@ -253,12 +259,12 @@ retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) 
 	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
 	// A8 decoder surface can be retained; anything else falls back to a seek.
 	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	owned, acquired := acquire_texture(ret, desc)
 	if !acquired {
-		r.retention_failures += 1
+		retain_failed(r, class)
 		return false
 	}
 	partition, gop_frames := retain_partition(r, request)
@@ -292,7 +298,10 @@ retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) 
 		bytes,
 		Entry{texture = owned, bytes = bytes},
 		capacity.limits,
-		{partition = partition, kind = retain_kind(partition, ts)},
+		{
+			partition = partition,
+			kind = retain_kind_for(partition, ts, class),
+		},
 		recycle_entry,
 		rawptr(ret),
 	)
@@ -309,7 +318,9 @@ retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) 
 	case .Rejected:
 		rejected := Entry{texture = owned, bytes = bytes}
 		recycle_entry(&rejected, rawptr(ret))
-		r.retention_failures += 1
+		if class == .Fill {
+			r.retention_failures += 1
+		}
 		return false
 	}
 	return false

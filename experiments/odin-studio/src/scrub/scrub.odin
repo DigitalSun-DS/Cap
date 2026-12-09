@@ -766,6 +766,73 @@ source_eof :: proc(service: ^Service) -> bool {
 	return service.source.eof(service.source.data)
 }
 
+source_gop_end :: proc(service: ^Service, at: i64) -> (end: i64, ok: bool) {
+	if service.source.gop_end == nil {
+		return 0, false
+	}
+	return service.source.gop_end(service.source.data, at)
+}
+
+source_retain_forward :: proc(
+	service: ^Service,
+	request: i64,
+	budget: int,
+	cancel: proc(userdata: rawptr) -> bool,
+	cancel_userdata: rawptr,
+) {
+	if service.source.retain_forward == nil {
+		return
+	}
+	service.source.retain_forward(
+		service.source.data,
+		request,
+		budget,
+		cancel,
+		cancel_userdata,
+	)
+}
+
+// The idle prefetch's cancellation check: a newer request, a closing session or
+// an invalidated source stops it before the next frame decode.
+scrub_prefetch_cancel :: proc(userdata: rawptr) -> bool {
+	service := cast(^Service)userdata
+	sync.lock(&service.mutex)
+	defer sync.unlock(&service.mutex)
+	return service.has_request || service.close_pending || service.session.killed
+}
+
+// After delivery and the texture prefetch, fill the retention window forward
+// inside the request's GOP. It neither blits nor seeks, so it cannot reopen the
+// decoder, and the pure policy decides how many frames are worth reading. Only
+// a forward request does it; a backward or undirected one does none.
+idle_retain_forward :: proc(service: ^Service, req: Request, rate: f64) {
+	if service.source.retain_forward == nil || service.source.gop_end == nil || rate <= 0 {
+		return
+	}
+	if req.direction != .Forward {
+		return
+	}
+	request_ts := i64(req.at * 1e7 + 0.5)
+	end_ts, has_end := source_gop_end(service, request_ts)
+	gop_end := int(math.round(f64(end_ts) / 1e7 * rate))
+	sync.lock(&service.mutex)
+	superseded := service.has_request
+	sync.unlock(&service.mutex)
+	frames := idle_forward_frames(
+		req.frame,
+		gop_end,
+		has_end,
+		false,
+		superseded,
+		PREFETCH_FRAMES,
+		PREFETCH_FRAMES,
+	)
+	if frames <= 0 {
+		return
+	}
+	source_retain_forward(service, request_ts, frames, scrub_prefetch_cancel, service)
+}
+
 session_state :: proc(session: ^Session) -> Session_State {
 	return {
 		active         = session.active,
@@ -1015,10 +1082,12 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		if label >= req.frame {
 			prefetched += 1
 			if req.direction != .Forward || prefetched > prefetch_limit {
+				idle_retain_forward(service, req, rate)
 				return .Done
 			}
 		}
 	}
+	idle_retain_forward(service, req, rate)
 	return .Done
 }
 
@@ -1190,11 +1259,13 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		if delivered {
 			prefetched += 1
 			if req.direction != .Forward || prefetched > prefetch_limit {
+				idle_retain_forward(service, req, rate)
 				return .Done
 			}
 		}
 		target = (f64(label + 1) + 0.5) / rate
 	}
+	idle_retain_forward(service, req, rate)
 	return .Done
 }
 
