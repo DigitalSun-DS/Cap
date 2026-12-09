@@ -44,6 +44,17 @@ Fake :: struct {
 	retain_budget:     int,
 	retain_stop_after: int,
 	retain_supersede_after: int,
+	gop_prev_start:    int,
+	gop_prev_end:      int,
+	gop_prev_known:    bool,
+	gop_prev_at:       i64,
+	backward_calls:    int,
+	backward_frames:   int,
+	backward_budget:   int,
+	backward_starts:   [4]i64,
+	backward_ends:     [4]i64,
+	backward_stop_after: int,
+	backward_supersede_after: int,
 }
 
 Fake_Texture :: struct {
@@ -245,6 +256,53 @@ fake_retain_forward :: proc(
 	}
 }
 
+fake_gop_prev :: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool) {
+	fake := cast(^Fake)data
+	fake.gop_prev_at = at
+	if !fake.gop_prev_known {
+		return 0, 0, false
+	}
+	start = i64(math.round(f64(fake.gop_prev_start) / fake.rate * 1e7))
+	end = i64(math.round(f64(fake.gop_prev_end) / fake.rate * 1e7))
+	return start, end, true
+}
+
+// The backward retain port fake: it records the span and counts retained
+// frames, and can issue a newer request or simulate a rejected push mid-run.
+fake_retain_backward :: proc(
+	data: rawptr,
+	span_start, span_end: i64,
+	budget: int,
+	cancel: proc(userdata: rawptr) -> bool,
+	cancel_userdata: rawptr,
+) {
+	fake := cast(^Fake)data
+	call := fake.backward_calls
+	fake.backward_calls += 1
+	if call < len(fake.backward_starts) {
+		fake.backward_starts[call] = span_start
+		fake.backward_ends[call] = span_end
+	}
+	fake.backward_budget = budget
+	retained := 0
+	for _ in 0 ..< budget {
+		if cancel != nil && cancel(cancel_userdata) {
+			break
+		}
+		fake.backward_frames += 1
+		retained += 1
+		if fake.backward_stop_after > 0 && retained >= fake.backward_stop_after {
+			break
+		}
+		if fake.backward_supersede_after > 0 && retained >= fake.backward_supersede_after {
+			fake.backward_supersede_after = 0
+			if fake.service != nil {
+				request(fake.service, 0, "fake.mp4", fake.supersede_at, 30, 16)
+			}
+		}
+	}
+}
+
 fake_source :: proc(fake: ^Fake) -> media.Source {
 	source := media.Source {
 		data = rawptr(fake),
@@ -256,6 +314,8 @@ fake_source :: proc(fake: ^Fake) -> media.Source {
 		close = fake_close,
 		gop_end = fake_gop_end,
 		retain_forward = fake_retain_forward,
+		gop_prev = fake_gop_prev,
+		retain_backward = fake_retain_backward,
 	}
 	if fake.use_read_at {
 		source.read_at = fake_read_at
@@ -1174,4 +1234,113 @@ test_idle_forward_runs_none_without_a_direction :: proc(t: ^testing.T) {
 	testing.expect(t, step(&service), "the request is processed")
 	testing.expect_value(t, fake.retain_calls, 0)
 	release(&service)
+}
+
+// A GPU session with a known previous GOP span, so the idle backward retain has
+// a span to look back into.
+make_idle_backward_fake :: proc(prev_start, prev_end: int) -> Fake {
+	fake := make_idle_fake(prev_end)
+	fake.gop_prev_known = true
+	fake.gop_prev_start = prev_start
+	fake.gop_prev_end = prev_end
+	return fake
+}
+
+@(test)
+test_idle_backward_retains_within_the_previous_gop :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	at := 14.0 / 30.0
+	request(&service, 0, "fake.mp4", at, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.gop_prev_at, i64(at * 1e7 + 0.5))
+	testing.expect_value(t, fake.retain_calls, 0)
+	testing.expect_value(t, fake.backward_budget, PREFETCH_FRAMES)
+	testing.expect_value(t, fake.backward_frames, PREFETCH_FRAMES)
+	testing.expect_value(t, fake.backward_starts[0], i64(0))
+	testing.expect_value(t, fake.backward_ends[0], i64(math.round(f64(10) / fake.rate * 1e7)))
+	release(&service)
+}
+
+@(test)
+test_idle_backward_runs_none_on_a_forward_drag :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Forward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_calls, 0)
+	testing.expect_value(t, fake.gop_prev_at, i64(0))
+	release(&service)
+}
+
+@(test)
+test_idle_backward_stops_at_the_previous_gop_start :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(4, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_budget, 6)
+	testing.expect_value(t, fake.backward_frames, 6)
+	release(&service)
+}
+
+@(test)
+test_idle_backward_stops_after_one_frame_when_superseded :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	fake.backward_supersede_after = 1
+	fake.supersede_at = 50.0 / 30.0
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_frames, 1)
+	testing.expect(t, service.has_request, "the newer request is pending")
+	release(&service)
+}
+
+@(test)
+test_idle_backward_runs_none_without_a_direction :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .None)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_backward_second_call_continues_the_same_span :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	req := Request {
+		path      = "fake.mp4",
+		source    = 0,
+		at        = 14.0 / 30.0,
+		fps       = 30,
+		out_w     = 16,
+		frame     = 14,
+		direction = .Backward,
+	}
+	idle_retain_backward(&service, req, 30)
+	idle_retain_backward(&service, req, 30)
+	testing.expect_value(t, fake.backward_calls, 2)
+	testing.expect_value(t, fake.backward_starts[1], fake.backward_starts[0])
+	testing.expect_value(t, fake.backward_ends[1], fake.backward_ends[0])
 }

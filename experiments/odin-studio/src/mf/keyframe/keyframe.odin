@@ -95,6 +95,23 @@ gop_span :: proc(ix: ^Index, ts: i64) -> Span {
 	return span
 }
 
+// The GOP immediately before the one containing ts: its end is ts's GOP start
+// and its start is the keyframe before that. A target in the first GOP, before
+// every known keyframe, or in a table whose older stamps were evicted has no
+// previous span and gets the same empty shape as gop_span.
+previous_gop_span :: proc(ix: ^Index, ts: i64) -> Span {
+	index := upper_bound(ix.stamps[:], ts)
+	if index < 2 {
+		return {}
+	}
+	return Span {
+		start     = ix.stamps[index - 2],
+		end       = ix.stamps[index - 1],
+		has_start = true,
+		has_end   = true,
+	}
+}
+
 // Whether a forward read that started at `from` has reached the end of its GOP,
 // now that ts has been recorded. The span is read again after the record, so a
 // read that discovers the next keyframe completes the span and reports that

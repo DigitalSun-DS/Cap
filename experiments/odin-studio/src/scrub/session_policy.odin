@@ -68,3 +68,34 @@ idle_forward_frames :: proc(
 	}
 	return min(min(gop_end - from, prefetch_limit), budget_frames)
 }
+
+// How many frames a backward lookback may decode while the worker is idle. The
+// request must sit at or past the previous GOP's end and within `trigger` frames
+// of that boundary, so the next backward miss is close; otherwise none. With a
+// known end it fills the previous GOP, bounded by its length, the prefetch limit
+// and the budget. An unknown end reads a bounded run to seed the next keyframe,
+// exactly like the forward policy. A superseded request allows none.
+idle_backward_frames :: proc(
+	from: int,
+	gop_start: int,
+	gop_end: int,
+	has_gop_start: bool,
+	has_gop_end: bool,
+	trigger: int,
+	superseded: bool,
+	prefetch_limit, budget_frames: int,
+) -> int {
+	if superseded || !has_gop_start || prefetch_limit <= 0 || budget_frames <= 0 {
+		return 0
+	}
+	if !has_gop_end {
+		return min(prefetch_limit, budget_frames)
+	}
+	if gop_end <= gop_start || from < gop_end {
+		return 0
+	}
+	if from - gop_end > trigger {
+		return 0
+	}
+	return min(min(gop_end - gop_start, prefetch_limit), budget_frames)
+}

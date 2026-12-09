@@ -116,3 +116,30 @@ test_idle_forward_refuses_a_seek_or_a_new_request :: proc(t: ^testing.T) {
 	expect_equal(t, idle_forward_frames(120, 120, true, false, false, 8, 64), 0, "the span end stops it")
 	expect_equal(t, idle_forward_frames(100, 120, true, false, false, 0, 64), 0, "no prefetch without a limit")
 }
+
+@(test)
+test_idle_backward_fills_the_previous_gop :: proc(t: ^testing.T) {
+	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 8, 64), 8, "prefetch limit binds")
+	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 8, 3), 3, "the budget binds")
+	expect_equal(t, idle_backward_frames(125, 115, 120, true, true, 16, false, 8, 64), 5, "the previous GOP length binds")
+	expect_equal(t, idle_backward_frames(120, 100, 120, true, true, 0, false, 8, 64), 8, "the boundary itself is in range")
+}
+
+@(test)
+test_idle_backward_needs_a_near_miss :: proc(t: ^testing.T) {
+	expect_equal(t, idle_backward_frames(200, 100, 120, true, true, 16, false, 8, 64), 0, "the miss is beyond the trigger")
+	expect_equal(t, idle_backward_frames(119, 100, 120, true, true, 16, false, 8, 64), 0, "a request below the boundary is not a backward lookback")
+	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, true, 8, 64), 0, "a superseded request allows none")
+	expect_equal(t, idle_backward_frames(130, 100, 120, false, true, 16, false, 8, 64), 0, "no previous span allows none")
+	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 0, 64), 0, "no prefetch without a limit")
+	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 8, 0), 0, "no budget allows none")
+	expect_equal(t, idle_backward_frames(130, 120, 120, true, true, 16, false, 8, 64), 0, "an empty span allows none")
+}
+
+@(test)
+test_idle_backward_seeds_an_unknown_gop_end :: proc(t: ^testing.T) {
+	expect_equal(t, idle_backward_frames(130, 100, 0, true, false, 16, false, 8, 64), 8, "an unknown end reads the prefetch limit")
+	expect_equal(t, idle_backward_frames(130, 100, 0, true, false, 16, false, 8, 3), 3, "the budget caps an unknown end")
+	expect_equal(t, idle_backward_frames(130, 0, 0, false, false, 16, false, 8, 64), 0, "an unknown start still allows none")
+	expect_equal(t, idle_backward_frames(130, 100, 0, true, false, 16, true, 8, 64), 0, "a superseded request allows none")
+}

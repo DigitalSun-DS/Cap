@@ -794,6 +794,28 @@ retention change is proven by the property test rather than observed at runtime.
   present in the raw row JSON; a GOP whose pushes were all rejected reads as a
   first entry.
 
+- 4.7.8 backward lookback plumbing: `keyframe.previous_gop_span` returns the GOP
+  below a target; the pure `scrub.idle_backward_frames` decides the lookback
+  budget from the request head, the previous span and a trigger of one GOP.
+  `mf.retain_backward` keeps a per-reader `Prefetch_Cursor` (a repeated call
+  continues the same span without re-seeking, a new span seeks, a finished span
+  is a no-op), decodes [start, end) retaining `.Prefetch` frames from
+  `retain_from` on, releases its samples every call and seeks additively through
+  `seek_prefetch`, which never calls `retain_keeps_seek` or clears the active
+  GOP. `media.Source` gained optional `gop_prev`/`retain_backward` ports with MF
+  adapters, and `scrub.idle_retain_backward` runs beside every forward idle call.
+  `Reader.scrub_last_ts` decouples the scrub head from the physical position for
+  the retention lookup (the seek decision stays position-honest), and
+  `prefetch_displaced` forces the next real serve decode to reposition: without
+  it a leftover prefetch position that rounded to the request's frame skipped
+  the seek and the request hung for 20 s (frame 839). One `scrub-capture` run
+  after the fix: 13 retention misses (9 first-GOP + 4 evicted + 0 unknown), 137
+  serves, retained 975, `retention_failures=0`, p95 93.472 ms, p99 179.151 ms -
+  within noise of 4.7.7, because the unpaced row supersedes every prefetch and
+  this hardware flags every decoded sample as a clean point, so the keyframe
+  index holds one stamp per frame and `previous_gop_span` cannot anchor a real
+  GOP. Regression test: `test_prefetch_displacement_forces_the_next_serve_to_seek`.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
@@ -882,20 +904,20 @@ then.
 Remaining:
 
 1. Backward lookback prefetch (the p95 lever now: misses, not copies, dominate
-   it). 4.7.7 measured the backward `scrub-capture` drag at 13 retention misses
-   over 137 serves: 9 first-GOP-entry (compulsory GOP-boundary) + 4 GOP-evicted
-   (capacity) + 0 unknown, p95 92.2 ms, p99 183.6 ms. Most of the tail is
-   compulsory, so capacity alone cannot remove it: prefetch GOP N-1 while the
-   drag consumes GOP N (yield to active serves, skip retention copies on frames
-   that will not be reached, never reclaim the 8-frame reversal reserve, cancel
-   on reversal or a large jump). Same-GOP idle-forward prefetch landed in 4.7.5
-   and 4.7.6 seeds the index lazily; seeding it at open would avoid that first
-   seed decode. The 4 remaining evicted misses need a separate capacity choice:
-   at 720p BGRA one GOP is 422 MiB against a 256 MiB window. Consultant ranking:
-   native NV12 decoder output + NV12 retention + a 3D-shader convert on serve
-   (per-push BGRA->NV12 is rejected: it adds a pass to the 983-frame push
-   bottleneck), then bounded lookback; preview-capped scale is dominated because
-   copy time is not bandwidth-bound and it softens the pane.
+   it). 4.7.8 landed the plumbing but no measured win. Two blockers: the
+   unpaced `scrub-capture` row supersedes every prefetch, so a paced backward
+   row is needed to observe it; and on this hardware the decoder sets
+   `MFSampleExtension_CleanPoint` on every output sample, so the keyframe index
+   records one stamp per frame and `previous_gop_span` returns 1-frame spans
+   (occasionally stale ones). A trustworthy GOP index is the prerequisite.
+   Then re-measure the 13 misses (9 first-GOP-entry + 4 GOP-evicted over 137
+   serves, p95 92.2 ms, p99 183.6 ms) and tune `retain_from` to the tail nearest
+   the entry. The 4 evicted misses need a separate capacity choice: at 720p BGRA
+   one GOP is 422 MiB against a 256 MiB window. Consultant ranking: native NV12
+   decoder output + NV12 retention + a 3D-shader convert on serve (per-push
+   BGRA->NV12 is rejected: it adds a pass to the 983-frame push bottleneck),
+   then bounded lookback; preview-capped scale is dominated because copy time is
+   not bandwidth-bound and it softens the pane.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.

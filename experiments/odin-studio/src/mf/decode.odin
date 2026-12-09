@@ -263,6 +263,15 @@ Reader :: struct {
 	pending:        ^IMFSample,
 	pending_ts:     i64,
 	position:       i64,
+	// The scrub head is the last request, not the physical position: a lookback
+	// prefetch can leave the stream in GOP N-1 while the user still scrubs
+	// backward inside GOP N. Not reset by a seek.
+	scrub_last_ts:  i64,
+	prefetch:       Prefetch_Cursor,
+	// A lookback prefetch moved the decoder away from the serve head and left
+	// no delivered sample to resume from, so the next serve decode must
+	// reposition instead of reading forward from the prefetch position.
+	prefetch_displaced: bool,
 	eos:            bool,
 	error:          bool,
 	seeks:          int,
@@ -621,6 +630,8 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	}
 	r.seeks = 0
 	r.position = -1
+	r.scrub_last_ts = -1
+	r.prefetch = prefetch_cursor_empty()
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.fps_n, r.fps_d = 30, 1
@@ -758,6 +769,7 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	r.eos = false
 	r.error = false
 	r.after_seek = true
+	r.prefetch_displaced = false
 	r.seeks += 1
 	return true
 }
@@ -963,6 +975,13 @@ note_sample :: proc(r: ^Reader, sample: ^IMFSample, ts: i64) {
 	}
 }
 
+// The scrub head follows the requests, not the physical position: a lookback
+// prefetch may leave the stream in GOP N-1 while the user still scrubs backward
+// inside GOP N. A first request has no head yet.
+scrub_head_backward :: proc(last_ts, target: i64) -> bool {
+	return last_ts >= 0 && target < last_ts
+}
+
 read_frame_sample :: proc(
 	r: ^Reader,
 	target_seconds: f64,
@@ -979,6 +998,8 @@ read_frame_sample :: proc(
 		target = clamp(target, 0, r.duration_100ns)
 	}
 	target_frame := format.frame_index(r.fps_n, r.fps_d, target)
+	head_backward := scrub_head_backward(r.scrub_last_ts, target)
+	r.scrub_last_ts = target
 	// A partial batch never outlives the request that produced it, so a serve
 	// or an error return cannot leave decoder surfaces held.
 	if copy_batch_enabled(r) {
@@ -1006,7 +1027,7 @@ read_frame_sample :: proc(
 	}
 	backward := position_frame >= 0 && target_frame < position_frame
 	retaining := allow_retention && r.retention_enabled && !r.eos
-	if retaining && backward {
+	if retaining && head_backward {
 		if index, found := retain_find(&r.retained, target); found {
 			if texture, retained_ts, retained_dur, served := retain_serve(&r.retained, index); served {
 				r.retain_serves += 1
@@ -1029,7 +1050,7 @@ read_frame_sample :: proc(
 		r.retain_misses += 1
 	}
 	filling := false
-	needs_seek := r.eos || position_frame < 0 || backward
+	needs_seek := r.eos || r.prefetch_displaced || position_frame < 0 || backward
 	if !needs_seek && target_frame > position_frame + FRAME_SEEK_THRESHOLD {
 		// A forward target inside a known GOP decodes forward from the current
 		// keyframe; an unknown GOP keeps the threshold seek.
@@ -1044,7 +1065,7 @@ read_frame_sample :: proc(
 		}
 		// Retention is only worth filling while pushes succeed; after a failure
 		// the request keeps the plain seek result.
-		filling = backward && retaining && r.retention_failures == 0
+		filling = head_backward && retaining && r.retention_failures == 0
 	}
 
 	if r.pending != nil && target >= r.pending_ts {

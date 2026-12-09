@@ -103,6 +103,83 @@ test_span_bounds :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_previous_gop_span :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 100)
+	record(&index, 200)
+	record(&index, 300)
+
+	span := previous_gop_span(&index, 250)
+	testing.expect(t, span.has_start, "a middle GOP has a previous span")
+	testing.expect(t, span.has_end, "the previous span ends at the GOP start")
+	testing.expect_value(t, span.start, 100)
+	testing.expect_value(t, span.end, 200)
+
+	span = previous_gop_span(&index, 200)
+	testing.expect_value(t, span.start, 100)
+	testing.expect_value(t, span.end, 200)
+	testing.expect(t, span.has_end)
+
+	span = previous_gop_span(&index, 150)
+	testing.expect(t, !span.has_start, "the first GOP has no previous span")
+	testing.expect(t, !span.has_end)
+
+	span = previous_gop_span(&index, 50)
+	testing.expect(t, !span.has_start, "nothing precedes the first keyframe")
+	testing.expect(t, !span.has_end)
+}
+
+@(test)
+test_previous_gop_span_trailing_gop :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 100)
+	record(&index, 200)
+	span := gop_span(&index, 350)
+	testing.expect(t, !span.has_end, "the target is in the trailing GOP")
+	previous := previous_gop_span(&index, 350)
+	testing.expect(t, previous.has_start, "the trailing GOP still has a previous span")
+	testing.expect(t, previous.has_end, "the previous span ends at the trailing start")
+	testing.expect_value(t, previous.start, 100)
+	testing.expect_value(t, previous.end, 200)
+}
+
+@(test)
+test_previous_gop_span_empty_and_single :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	span := previous_gop_span(&index, 100)
+	testing.expect(t, !span.has_start, "an empty table has no previous span")
+	record(&index, 100)
+	span = previous_gop_span(&index, 150)
+	testing.expect(t, !span.has_start, "one entry cannot form a previous span")
+	span = previous_gop_span(&index, 50)
+	testing.expect(t, !span.has_start, "a target before the only keyframe has none")
+}
+
+@(test)
+test_previous_gop_span_after_eviction :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 2)
+	record(&index, 100)
+	record(&index, 200)
+	record(&index, 300)
+	record(&index, 400)
+	testing.expect_value(t, count(&index), 2)
+	testing.expect(t, !contains(&index, 100), "the oldest stamp was evicted")
+	span := previous_gop_span(&index, 350)
+	testing.expect(t, !span.has_start, "an evicted history never claims a false previous span")
+	span = previous_gop_span(&index, 450)
+	testing.expect_value(t, span.start, 300)
+	testing.expect_value(t, span.end, 400)
+}
+
+@(test)
 test_same_gop_across_a_boundary :: proc(t: ^testing.T) {
 	index: Index
 	defer destroy(&index)

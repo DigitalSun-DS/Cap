@@ -59,6 +59,16 @@ gop_end :: proc(r: ^Reader, ts: i64) -> (end: i64, ok: bool) {
 	return span.end, true
 }
 
+// The span of the GOP immediately before the one containing ts: its start and
+// exclusive end. ok=false when no previous span is known.
+gop_prev :: proc(r: ^Reader, at: i64) -> (start, end: i64, ok: bool) {
+	span := keyframe.previous_gop_span(&r.keyframes, at)
+	if !span.has_start || !span.has_end {
+		return 0, 0, false
+	}
+	return span.start, span.end, true
+}
+
 // Whether a forward prefetch read would cross the known GOP end. An unknown end
 // never stops it; losing the exact last frame is cheaper than decoding the next
 // GOP's keyframe under the wrong partition.
