@@ -101,8 +101,16 @@ test_idle_forward_stays_inside_the_gop :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_idle_forward_seeds_an_unknown_gop_end :: proc(t: ^testing.T) {
+	expect_equal(t, idle_forward_frames(100, 0, false, false, false, 8, 64), 8, "an unknown end reads the prefetch limit")
+	expect_equal(t, idle_forward_frames(100, 0, false, false, false, 8, 3), 3, "the budget caps an unknown end")
+	expect_equal(t, idle_forward_frames(100, 0, false, false, false, 8, 0), 0, "no budget allows none")
+	expect_equal(t, idle_forward_frames(100, 0, false, true, false, 8, 64), 0, "a backward drag allows none")
+	expect_equal(t, idle_forward_frames(100, 0, false, false, true, 8, 64), 0, "a newer request allows none")
+}
+
+@(test)
 test_idle_forward_refuses_a_seek_or_a_new_request :: proc(t: ^testing.T) {
-	expect_equal(t, idle_forward_frames(100, 120, false, false, false, 8, 64), 0, "an unknown GOP end cannot continue")
 	expect_equal(t, idle_forward_frames(100, 120, true, true, false, 8, 64), 0, "a backward drag does not prefetch")
 	expect_equal(t, idle_forward_frames(100, 120, true, false, true, 8, 64), 0, "a newer request cancels")
 	expect_equal(t, idle_forward_frames(120, 120, true, false, false, 8, 64), 0, "the span end stops it")

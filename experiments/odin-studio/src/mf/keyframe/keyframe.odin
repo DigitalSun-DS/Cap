@@ -95,6 +95,18 @@ gop_span :: proc(ix: ^Index, ts: i64) -> Span {
 	return span
 }
 
+// Whether a forward read that started at `from` has reached the end of its GOP,
+// now that ts has been recorded. The span is read again after the record, so a
+// read that discovers the next keyframe completes the span and reports that
+// boundary sample. A trailing span has no end to cross.
+crossed_end :: proc(ix: ^Index, from, ts: i64) -> bool {
+	span := gop_span(ix, from)
+	if !span.has_end {
+		return false
+	}
+	return ts >= span.end
+}
+
 // Whether a and b are known to lie in one GOP. The trailing GOP has no known
 // end, so it is never claimed: an unrecorded keyframe could sit between them,
 // and reading forward across it is exactly the wasted decode a seek avoids.

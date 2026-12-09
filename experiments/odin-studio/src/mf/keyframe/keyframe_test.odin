@@ -158,6 +158,20 @@ test_capacity_floor_and_clear_on_configure :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_crossed_end_learns_the_span_end :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 100)
+	testing.expect(t, !crossed_end(&index, 150, 400), "a trailing span has no end to cross")
+	record(&index, 200)
+	testing.expect(t, !crossed_end(&index, 150, 199), "a sample before the boundary is kept")
+	testing.expect(t, crossed_end(&index, 150, 200), "the boundary sample completes the span")
+	testing.expect(t, crossed_end(&index, 150, 250), "a later sample is past the end")
+	testing.expect(t, !crossed_end(&index, 50, 400), "a region before the first keyframe has no span")
+}
+
+@(test)
 test_gop_keyframe_in_span :: proc(t: ^testing.T) {
 	index: Index
 	defer destroy(&index)

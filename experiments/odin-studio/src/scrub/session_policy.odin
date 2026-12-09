@@ -43,11 +43,12 @@ session_serves :: proc(
 	return frame >= s.next_frame && frame <= s.next_frame + s.catchup_frames
 }
 
-// How many frames a forward continuation may read while the worker is idle.
-// Only inside the GOP the request already sits in: the keyframe index supplies
-// the span end, so continuing needs no seek. A backward drag, a pending newer
-// request or an unknown GOP end allows none. The caller's prefetch limit and the
-// remaining budget both cap it.
+// How many frames a forward continuation may read while the worker is idle. A
+// backward drag or a pending newer request allows none. With a known GOP end it
+// stays inside the span, so continuing needs no seek. An unknown end reads a
+// bounded run instead: the read seeds the next keyframe into the index and stops
+// at it, so the following prefetch has the span end. The caller's prefetch limit
+// and the remaining budget both cap every path.
 idle_forward_frames :: proc(
 	from: int,
 	gop_end: int,
@@ -56,8 +57,11 @@ idle_forward_frames :: proc(
 	superseded: bool,
 	prefetch_limit, budget_frames: int,
 ) -> int {
-	if backward || superseded || !has_gop_end || prefetch_limit <= 0 || budget_frames <= 0 {
+	if backward || superseded || prefetch_limit <= 0 || budget_frames <= 0 {
 		return 0
+	}
+	if !has_gop_end {
+		return min(prefetch_limit, budget_frames)
 	}
 	if from >= gop_end {
 		return 0

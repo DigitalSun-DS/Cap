@@ -70,19 +70,31 @@ forward_gop_boundary :: proc(position, end: i64, frame: i64, has_end: bool) -> b
 }
 
 // One forward sample for retention prefetch. It never seeks, so it cannot
-// reopen the decoder, and it stops at the known GOP boundary instead of
-// decoding into the next GOP. The delivery window (held/pending) is left
-// alone: the retained copy is independent of it.
-read_forward_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, ts, dur: i64, ok: bool) {
+// reopen the decoder, and it stops at the request's GOP boundary instead of
+// decoding into the next GOP. The request's span decides, not the reader
+// position's: after a seed the reader sits on the boundary keyframe, whose own
+// span is the next GOP and has no end yet. When the end was unknown, the sample
+// that completes the span is dropped instead of retained: the read has already
+// recorded its keyframe, so the next prefetch sees the end. The delivery window
+// (held/pending) is left alone: the retained copy is independent of it.
+read_forward_sample :: proc(
+	r: ^Reader,
+	request_end: i64,
+	has_request_end: bool,
+) -> (
+	sample: ^IMFSample,
+	ts, dur: i64,
+	ok: bool,
+) {
 	if r.reader == nil || r.eos || r.error {
 		return nil, 0, 0, false
 	}
-	span := keyframe.gop_span(&r.keyframes, r.position)
+	entry := r.position
 	frame: i64
-	if span.has_end {
+	if has_request_end {
 		frame = window.frame_100ns(r.fps_n, r.fps_d)
 	}
-	if forward_gop_boundary(r.position, span.end, frame, span.has_end) {
+	if forward_gop_boundary(r.position, request_end, frame, has_request_end) {
 		return nil, 0, 0, false
 	}
 	if copy_batch_enabled(r) {
@@ -139,6 +151,10 @@ read_forward_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, ts, dur: i64, ok
 		r.position = actual
 		r.decoded_frames += 1
 		note_sample(r, frame_sample, actual)
+		if keyframe.crossed_end(&r.keyframes, entry, actual) {
+			release_sample(&frame_sample)
+			return nil, 0, 0, false
+		}
 		return frame_sample, actual, retained_duration(r, frame_sample), true
 	}
 	return nil, 0, 0, false
@@ -146,6 +162,8 @@ read_forward_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, ts, dur: i64, ok
 
 Forward_Reader :: struct {
 	r:               ^Reader,
+	request_end:     i64,
+	has_request_end: bool,
 	cancel:          proc(userdata: rawptr) -> bool,
 	cancel_userdata: rawptr,
 	sample:          ^IMFSample,
@@ -153,7 +171,11 @@ Forward_Reader :: struct {
 
 forward_reader_read :: proc(userdata: rawptr) -> (index: int, ts, dur: i64, ok: bool) {
 	state := cast(^Forward_Reader)userdata
-	sample, actual, duration, found := read_forward_sample(state.r)
+	sample, actual, duration, found := read_forward_sample(
+		state.r,
+		state.request_end,
+		state.has_request_end,
+	)
 	if !found {
 		return -1, 0, 0, false
 	}
@@ -192,6 +214,7 @@ retain_forward :: proc(
 		defer copy_batch_flush(r)
 	}
 	state := Forward_Reader{r = r, cancel = cancel, cancel_userdata = cancel_userdata}
+	state.request_end, state.has_request_end = gop_end(r, request)
 	defer release_sample(&state.sample)
 	port := Forward_Port {
 		userdata  = rawptr(&state),

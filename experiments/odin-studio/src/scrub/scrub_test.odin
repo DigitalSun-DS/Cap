@@ -1104,7 +1104,7 @@ test_idle_forward_runs_none_on_a_backward_drag :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_idle_forward_needs_a_known_gop_end :: proc(t: ^testing.T) {
+test_idle_forward_retains_on_an_unknown_gop_end :: proc(t: ^testing.T) {
 	fake := make_idle_fake(6)
 	fake.gop_end_known = false
 	service: Service
@@ -1113,7 +1113,8 @@ test_idle_forward_needs_a_known_gop_end :: proc(t: ^testing.T) {
 
 	request(&service, 0, "fake.mp4", 0, 30, 16, .Forward)
 	testing.expect(t, step(&service), "the request is processed")
-	testing.expect_value(t, fake.retain_calls, 0)
+	testing.expect_value(t, fake.retain_calls, 1)
+	testing.expect_value(t, fake.retain_budget, PREFETCH_FRAMES)
 	release(&service)
 }
 

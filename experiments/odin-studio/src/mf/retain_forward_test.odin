@@ -2,6 +2,8 @@ package mf
 
 import "core:testing"
 
+import "keyframe"
+
 // A forward-retain port fake: the read is the decode step and the retain is the
 // retention copy. The port has no cache-texture operation, so a run that only
 // retains cannot copy into a cache texture.
@@ -87,6 +89,44 @@ test_forward_gop_boundary_stops_at_the_end :: proc(t: ^testing.T) {
 	testing.expect(t, forward_gop_boundary(1000, 1000, 100, true), "at the end stops")
 	testing.expect(t, !forward_gop_boundary(800, 1000, 100, true), "well inside the GOP continues")
 	testing.expect(t, !forward_gop_boundary(900, 0, 100, false), "an unknown end never stops")
+}
+
+@(test)
+test_gop_end_comes_from_the_index :: proc(t: ^testing.T) {
+	reader := Reader{}
+	defer keyframe.destroy(&reader.keyframes)
+	keyframe.configure(&reader.keyframes, 8)
+	keyframe.record(&reader.keyframes, 100)
+	_, ok := gop_end(&reader, 150)
+	testing.expect(t, !ok, "a trailing GOP has no known end")
+	keyframe.record(&reader.keyframes, 200)
+	end, found := gop_end(&reader, 150)
+	testing.expect(t, found)
+	testing.expect_value(t, end, i64(200))
+}
+
+@(test)
+test_forward_boundary_uses_the_request_span_not_the_position :: proc(t: ^testing.T) {
+	index: keyframe.Index
+	defer keyframe.destroy(&index)
+	keyframe.configure(&index, 8)
+	keyframe.record(&index, 0)
+	keyframe.record(&index, 1_000_000)
+
+	request_span := keyframe.gop_span(&index, 500_000)
+	position_span := keyframe.gop_span(&index, 1_000_000)
+	testing.expect(t, request_span.has_end, "the request's GOP end is known")
+	testing.expect(t, !position_span.has_end, "the boundary keyframe's own span has no end")
+	testing.expect(
+		t,
+		forward_gop_boundary(1_000_000, request_span.end, 333_333, request_span.has_end),
+		"the request's end stops a reader parked on the boundary",
+	)
+	testing.expect(
+		t,
+		!forward_gop_boundary(500_000, request_span.end, 333_333, request_span.has_end),
+		"inside the request's GOP the read continues",
+	)
 }
 
 @(test)

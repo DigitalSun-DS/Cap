@@ -759,6 +759,23 @@ retention change is proven by the property test rather than observed at runtime.
   servable until a seek; the pending frame at the prefetch start is not retained;
   a flush-time rejection is bounded but unobserved.
 
+- 4.7.6 first-pass seed for idle forward prefetch: `keyframe.crossed_end` is
+  the post-read boundary rule; `read_forward_sample` stops at the request's GOP
+  end (captured once per run, not the reader position's span, so a reader parked
+  on the boundary keyframe cannot walk into the next GOP) and drops the sample
+  that completes an unknown span after recording its keyframe;
+  `idle_forward_frames` grants `min(prefetch_limit, budget_frames)` while the
+  end is unknown, so the run both retains and learns the span. Pure tests:
+  keyframe 19, mf 12, scrub 48; the 7 affected rows pass. Paced `scrub-perf`
+  first pass (the only forward row with idle time; the default bench is unpaced,
+  so every prefetch is superseded): `retained=60`, `retention_failures=0`,
+  `seeks=0`, p95 1.210 ms with `CAP_SCRUB_WINDOW_FRAMES=160` and 1.172 ms at
+  auto. No retain serve hit, because the drag never reverses: the retained
+  frames only pay off on a reversal. Open: a source whose samples never set a
+  clean point never learns the end; a GOP longer than the budget needs several
+  idle runs; `crossed_end` is blind when the entry position precedes the first
+  recorded keyframe.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
@@ -850,8 +867,8 @@ Remaining:
    Same-GOP idle-forward prefetch landed in 4.7.5; a second GOP still needs a
    keyframe-below query and retention capacity: 720p BGRA is 442 MiB per GOP, so
    it does not fit the 256 MiB window until retention stores NV12 (or a
-   preview-capped scale) instead of BGRA. Seeding the keyframe index at open
-   would also make the same-GOP path effective on a first pass.
+   preview-capped scale) instead of BGRA. 4.7.6 seeds the index lazily from the
+   idle prefetch; seeding it at open would avoid that first seed decode.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.
