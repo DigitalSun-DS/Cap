@@ -43,3 +43,31 @@ test_retain_failed_only_counts_the_fill_path :: proc(t: ^testing.T) {
 	retain_failed(&reader, .Fill)
 	testing.expect_value(t, reader.retention_failures, 1)
 }
+
+@(test)
+test_batch_wait_only_accepts_a_signaled_event :: proc(t: ^testing.T) {
+	testing.expect_value(t, batch_wait_state(S_OK_HR), Batch_Wait.Signaled)
+	testing.expect_value(t, batch_wait_state(S_FALSE_HR), Batch_Wait.Not_Ready)
+	testing.expect_value(t, batch_wait_state(DXGI_ERROR_DEVICE_REMOVED_HR), Batch_Wait.Failed)
+	testing.expect_value(t, batch_wait_state(BATCH_WAIT_TIMEOUT_HR), Batch_Wait.Failed)
+}
+
+@(test)
+test_batch_wait_step_retries_then_times_out :: proc(t: ^testing.T) {
+	state, result := batch_wait_step(S_OK_HR, 0)
+	testing.expect_value(t, state, Batch_Wait.Signaled)
+	testing.expect_value(t, result, S_OK_HR)
+
+	state, result = batch_wait_step(S_FALSE_HR, 0)
+	testing.expect_value(t, state, Batch_Wait.Not_Ready)
+	testing.expect_value(t, result, S_FALSE_HR)
+
+	state, result = batch_wait_step(S_FALSE_HR, BATCH_WAIT_LIMIT)
+	testing.expect_value(t, state, Batch_Wait.Failed)
+	testing.expect_value(t, result, BATCH_WAIT_TIMEOUT_HR)
+
+	removed := DXGI_ERROR_DEVICE_REMOVED_HR
+	state, result = batch_wait_step(removed, 0)
+	testing.expect_value(t, state, Batch_Wait.Failed)
+	testing.expect_value(t, result, removed)
+}

@@ -108,3 +108,17 @@ test_program_first_then_the_next_class_is_not_lost :: proc(t: ^testing.T) {
 	testing.expect(t, policy.turn == .Scrub, "the scrub turn was not lost")
 	testing.expect(t, take(&policy, scrub), "the scrub ticket takes it")
 }
+
+@(test)
+test_reset_invalidates_old_tickets_but_not_new_ones :: proc(t: ^testing.T) {
+	policy := init()
+	old := enter(&policy, .Scrub)
+	_ = enter(&policy, .Program)
+	reset(&policy)
+	testing.expect(t, stale(&policy, old), "a pre-reset ticket is stale")
+	testing.expect(t, !can_take(&policy, old), "a stale ticket can never take the resource")
+
+	fresh := enter(&policy, .Scrub)
+	testing.expect(t, !stale(&policy, fresh), "a ticket entered after the reset is current")
+	testing.expect(t, take(&policy, fresh), "the fresh ticket takes the resource")
+}

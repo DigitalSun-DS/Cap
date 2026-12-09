@@ -21,7 +21,7 @@ Gpu_Output :: struct {
 	processor:      ^d3d11.IVideoProcessor,
 	input_view:     ^d3d11.IVideoProcessorInputView,
 	input_texture:  ^d3d11.ITexture2D,
-	input_slice:    u32,
+	input_sub:      u32,
 	output_view:    ^d3d11.IVideoProcessorOutputView,
 	output_texture: ^d3d11.ITexture2D,
 	texture:        ^d3d11.ITexture2D,
@@ -195,7 +195,11 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		gpu_fail(r, "CreateVideoProcessor", hr)
 		return false
 	}
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		gpu_session_release(g)
+		r.error = true
+		return false
+	}
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(g.processor, 0, .PROGRESSIVE)
 	if desc.Width > r.out_w || desc.Height > r.out_h {
 		rect := d3d11.RECT {
@@ -213,8 +217,31 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 	return true
 }
 
+output_texture_ok :: proc(desc: d3d11.TEXTURE2D_DESC, width, height: u32) -> bool {
+	return desc.Width == width &&
+	       desc.Height == height &&
+	       desc.Format == .B8G8R8A8_UNORM &&
+	       .RENDER_TARGET in desc.BindFlags
+}
+
 gpu_output_view :: proc(r: ^Reader, texture: ^d3d11.ITexture2D) -> bool {
 	g := &r.gpu
+	desc: d3d11.TEXTURE2D_DESC
+	texture->GetDesc(&desc)
+	if !output_texture_ok(desc, g.width, g.height) {
+		fmt.eprintf(
+			"mf: GPU output texture mismatch: %ux%u format=%v render_target=%v (want %ux%u BGRA8)\n",
+			desc.Width,
+			desc.Height,
+			desc.Format,
+			.RENDER_TARGET in desc.BindFlags,
+			g.width,
+			g.height,
+		)
+		r.error = true
+		g.failed = true
+		return false
+	}
 	if g.output_view != nil && g.output_texture == texture {
 		return true
 	}
@@ -243,10 +270,14 @@ gpu_output_view :: proc(r: ^Reader, texture: ^d3d11.ITexture2D) -> bool {
 	return true
 }
 
+input_view_parts :: proc(sub, mips: u32) -> (slice, mip: u32) {
+	levels := max(mips, 1)
+	return sub / levels, sub % levels
+}
+
 gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
 	g := &r.gpu
-	slice := sub / g.input_mips
-	if g.input_view != nil && g.input_texture == tex && g.input_slice == slice {
+	if g.input_view != nil && g.input_texture == tex && g.input_sub == sub {
 		return true
 	}
 	if g.input_view != nil {
@@ -257,8 +288,10 @@ gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
 		_ = g.input_texture->Release()
 		g.input_texture = nil
 	}
+	mips := max(g.input_mips, 1)
+	slice, mip := input_view_parts(sub, mips)
 	iv := d3d11.VIDEO_PROCESSOR_INPUT_VIEW_DESC{ViewDimension = .TEXTURE2D}
-	iv.Texture2D = {MipSlice = 0, ArraySlice = slice}
+	iv.Texture2D = {MipSlice = mip, ArraySlice = slice}
 	hr := d3d_video_device->CreateVideoProcessorInputView(
 		cast(^d3d11.IResource)tex,
 		g.enumerator,
@@ -270,7 +303,7 @@ gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
 	}
 	_ = tex->AddRef()
 	g.input_texture = tex
-	g.input_slice = slice
+	g.input_sub = sub
 	return true
 }
 
@@ -282,7 +315,9 @@ gpu_blit :: proc(r: ^Reader) -> HRESULT {
 		InputFrameOrField = 0,
 		pInputSurface     = g.input_view,
 	}
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		return DXGI_ERROR_DEVICE_REMOVED_HR
+	}
 	hr := d3d_video_context->VideoProcessorBlt(g.processor, g.output_view, 0, 1, &stream)
 	context_unlock()
 	return hr
@@ -293,10 +328,18 @@ gpu_copy :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32, desc: d3d11.TEXTU
 	if desc.Format != .B8G8R8A8_UNORM || desc.Width != g.width || desc.Height != g.height {
 		return false
 	}
-	context_lock(current_context_class())
+	target_desc: d3d11.TEXTURE2D_DESC
+	target->GetDesc(&target_desc)
+	if target_desc.Width != g.width || target_desc.Height != g.height ||
+	   target_desc.Format != .B8G8R8A8_UNORM {
+		return false
+	}
+	if !context_lock(current_context_class()) {
+		return false
+	}
 	d3d_context->CopySubresourceRegion(cast(^d3d11.IResource)target, 0, 0, 0, 0, cast(^d3d11.IResource)tex, sub, nil)
 	context_unlock()
-	return true
+	return !device_check()
 }
 
 gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2D) -> bool {
@@ -316,6 +359,7 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 	g := &r.gpu
 	if g.enumerator == nil || g.processor == nil || g.width != r.out_w || g.height != r.out_h ||
 	   g.input_width != desc.Width || g.input_height != desc.Height ||
+	   g.input_mips != max(desc.MipLevels, 1) ||
 	   g.input_format != desc.Format {
 		if !gpu_setup(r, desc) {
 			return false
@@ -331,6 +375,10 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 		if succeeded(hr) {
 			r.blit_ns += i64(time.tick_since(blit_started))
 			return true
+		}
+		if device_check() {
+			gpu_fail(r, "VideoProcessorBlt", hr)
+			return false
 		}
 		if g.debug.blt_hr == 0 {
 			g.debug.blt_hr = u32(hr)

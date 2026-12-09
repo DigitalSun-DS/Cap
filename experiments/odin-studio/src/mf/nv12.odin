@@ -75,7 +75,10 @@ nv12_target_init :: proc(
 	}
 
 	color := d3d11.VIDEO_PROCESSOR_COLOR_SPACE{.YCbCr_Matrix, .Nominal_Range}
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		nv12_target_destroy(t)
+		return false, "the GPU device was lost"
+	}
 	d3d_video_context->VideoProcessorSetOutputColorSpace(t.processor, &color)
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(t.processor, 0, .PROGRESSIVE)
 	context_unlock()
@@ -159,7 +162,9 @@ nv12_target_convert :: proc(
 	}
 	target := t.textures[t.ring]
 	view := t.output_views[t.ring]
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		return nil, false
+	}
 	if rect, has_rect := crop.?; has_rect {
 		d3d_video_context->VideoProcessorSetStreamSourceRect(t.processor, 0, true, &rect)
 	} else {

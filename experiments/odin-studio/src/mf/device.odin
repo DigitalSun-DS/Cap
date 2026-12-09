@@ -77,7 +77,14 @@ context_stats_reset :: proc() {
 // Serializes the shared immediate context and hands it to the highest-priority
 // waiter. A holder is never preempted, so the D3D11 section stays atomic; the
 // policy orders the next owner and the mutex guards the policy.
-context_lock :: proc(class: context_owner.Class) {
+//
+// The wait is checked against device loss on a bounded interval. A removed
+// device can never make progress, so waiting for a turn would only freeze the
+// caller (the UI thread takes this lock every frame). On loss the policy is
+// reset and `false` is returned; the caller must skip its GPU work.
+CONTEXT_LOSS_CHECK :: 20 * time.Millisecond
+
+context_lock :: proc(class: context_owner.Class) -> bool {
 	sync.lock(&d3d_context_mutex)
 	if !context_initialized {
 		context_state = context_owner.init()
@@ -86,9 +93,22 @@ context_lock :: proc(class: context_owner.Class) {
 	ticket := context_owner.enter(&context_state, class)
 	started := time.tick_now()
 	blocked := false
-	for !context_owner.take(&context_state, ticket) {
+	for {
+		if context_owner.stale(&context_state, ticket) {
+			sync.unlock(&d3d_context_mutex)
+			return false
+		}
+		if device_check() {
+			context_owner.reset(&context_state)
+			sync.cond_broadcast(&context_cond)
+			sync.unlock(&d3d_context_mutex)
+			return false
+		}
+		if context_owner.take(&context_state, ticket) {
+			break
+		}
 		blocked = true
-		sync.cond_wait(&context_cond, &d3d_context_mutex)
+		_ = sync.cond_wait_with_timeout(&context_cond, &d3d_context_mutex, CONTEXT_LOSS_CHECK)
 	}
 	if blocked {
 		waited := i64(time.tick_since(started))
@@ -96,6 +116,7 @@ context_lock :: proc(class: context_owner.Class) {
 		context_wait_max_ns[class] = max(context_wait_max_ns[class], waited)
 	}
 	sync.unlock(&d3d_context_mutex)
+	return true
 }
 
 context_unlock :: proc() {

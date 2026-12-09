@@ -453,7 +453,10 @@ create_source :: proc(device: ^Device, width, height: int, rgba: []u8) -> (Sourc
 	if !succeeded(device.device->CreateTexture2D(&desc, nil, &texture)) {
 		return {}, false
 	}
-	mf.context_lock(mf.current_context_class())
+	if !mf.context_lock(mf.current_context_class()) {
+		_ = texture->Release()
+		return {}, false
+	}
 	device.ctx->UpdateSubresource(
 		cast(^d3d11.IResource)texture,
 		0,
@@ -537,7 +540,10 @@ capture_create :: proc(device: ^Device, source: rawptr, width, height: int) -> (
 	if !succeeded(device.device->CreateTexture2D(&copied, nil, &captured)) {
 		return {}, false
 	}
-	mf.context_lock(mf.current_context_class())
+	if !mf.context_lock(mf.current_context_class()) {
+		_ = captured->Release()
+		return {}, false
+	}
 	device.ctx->CopyResource(cast(^d3d11.IResource)captured, cast(^d3d11.IResource)texture)
 	mf.context_unlock()
 	return Capture{texture = captured, width = width, height = height, valid = true}, true
@@ -785,12 +791,21 @@ render_frame :: proc(device: ^Device, graph: render.Graph, sources: []Layer_Sour
 
 	list: ^d3d11.ICommandList
 	if !succeeded(ctx->FinishCommandList(false, &list)) {
+		if list != nil {
+			_ = list->Release()
+		}
 		for index in 0 ..< acquired_count {
 			device_release_locked(device, acquired[index])
 		}
 		return {}, false
 	}
-	mf.context_lock(mf.current_context_class())
+	if !mf.context_lock(mf.current_context_class()) {
+		_ = list->Release()
+		for index in 0 ..< acquired_count {
+			device_release_locked(device, acquired[index])
+		}
+		return {}, false
+	}
 	device.ctx->ExecuteCommandList(list, true)
 	mf.context_unlock()
 	_ = list->Release()
@@ -837,7 +852,9 @@ read_rgba :: proc(device: ^Device, target: Target) -> (pixels: []u8, ok: bool) {
 	defer _ = staging->Release()
 
 	ctx := device.ctx
-	mf.context_lock(mf.current_context_class())
+	if !mf.context_lock(mf.current_context_class()) {
+		return nil, false
+	}
 	ctx->CopyResource(cast(^d3d11.IResource)staging, cast(^d3d11.IResource)texture)
 	mapped: d3d11.MAPPED_SUBRESOURCE
 	mapped_ok := succeeded(ctx->Map(cast(^d3d11.IResource)staging, 0, .READ, {}, &mapped))
@@ -848,9 +865,10 @@ read_rgba :: proc(device: ^Device, target: Target) -> (pixels: []u8, ok: bool) {
 	// The staging texture is private, so the swizzle runs without the shared
 	// immediate context; only Unmap goes back under it.
 	defer {
-		mf.context_lock(mf.current_context_class())
-		ctx->Unmap(cast(^d3d11.IResource)staging, 0)
-		mf.context_unlock()
+		if mf.context_lock(mf.current_context_class()) {
+			ctx->Unmap(cast(^d3d11.IResource)staging, 0)
+			mf.context_unlock()
+		}
 	}
 
 	pixels = make([]u8, target.width * target.height * 4)

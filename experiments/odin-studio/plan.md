@@ -836,6 +836,23 @@ retention change is proven by the property test rather than observed at runtime.
   signal, because lookback on the shared reader displaces the serve head. No
   p95 gate was added to the row.
 
+- 4.7.10 device-loss containment and retention query correctness: the retention
+  batch waited on its `EVENT` query with `&done, size_of(done)` and treated
+  `S_FALSE` as success, so targets were recycled and the query was `End`ed again
+  while the GPU copy was still in flight - invalid D3D11 usage on the hot scrub
+  path and the likely source of the observed device removal. The wait is now the
+  documented `GetData(nil, 0, DONOTFLUSH)` poll, only `S_OK` is complete, and a
+  failed or timed-out wait drops the query and releases (never recycles) its
+  targets. `mf` latches removal from `GetDeviceRemovedReason`; the shared
+  `context_lock` returns false on loss instead of waiting forever and resets the
+  context-owner policy by generation, so the UI cannot park behind a lost
+  device. `gpu_copy` validates its target and checks removal after the void
+  copy, output views validate size/format/`RENDER_TARGET`, the input-view cache
+  keys the full subresource, and a pure timeout no longer poisons a healthy
+  reader. Tests: mf 33, context_owner 10, tier 0 1171; `quick.ps1` PASS; scrub
+  bench PASS (drag p50 0.012 ms -99.8%, p95 1.450 ms -80.7%, p99 12.756 ms
+  +42.3% within tolerance, first seek 33.196 ms -69.4%) on the GTX 1050 Ti.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports

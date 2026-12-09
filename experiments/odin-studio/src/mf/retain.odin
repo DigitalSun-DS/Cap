@@ -172,7 +172,9 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 		return false
 	}
 	lock_started := time.tick_now()
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		return false
+	}
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	slot := timing_begin(&r.retained.timing)
 	copy_started := time.tick_now()
@@ -193,6 +195,9 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	if device_check() {
+		return false
+	}
 	return true
 }
 
@@ -281,7 +286,11 @@ retain_push :: proc(
 	partition, gop_frames := retain_partition(r, request)
 	capacity := window.capacity(bytes, gop_frames, ret.limits)
 	lock_started := time.tick_now()
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		release_texture(Entry{texture = owned, bytes = bytes})
+		r.error = true
+		return false
+	}
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	slot := timing_begin(&ret.timing)
 	copy_started := time.tick_now()
@@ -302,6 +311,10 @@ retain_push :: proc(
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	if device_check() {
+		release_texture(Entry{texture = owned, bytes = bytes})
+		return false
+	}
 	outcome := window.push_with(
 		&ret.store,
 		ts,

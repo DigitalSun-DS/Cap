@@ -25,6 +25,40 @@ import "window"
 
 COPY_BATCH_MAX :: 8
 
+// An EVENT query is complete only on S_OK. S_FALSE means the GPU has not
+// reached the End yet; reusing the query in that state (or after a failed wait)
+// is invalid D3D11 usage and can remove the device.
+S_OK_HR :: HRESULT(0)
+S_FALSE_HR :: HRESULT(1)
+BATCH_WAIT_LIMIT :: 5 * time.Second
+BATCH_WAIT_TIMEOUT_HR :: HRESULT(0x8007_05B4)
+
+Batch_Wait :: enum u8 {
+	Signaled,
+	Not_Ready,
+	Failed,
+}
+
+batch_wait_state :: proc(hr: HRESULT) -> Batch_Wait {
+	switch hr {
+	case S_OK_HR:
+		return .Signaled
+	case S_FALSE_HR:
+		return .Not_Ready
+	}
+	return .Failed
+}
+
+// Poll one event-query result. A still-pending event is only retried until the
+// deadline; at the deadline it becomes a timeout result (not a device error).
+batch_wait_step :: proc(hr: HRESULT, elapsed: time.Duration) -> (state: Batch_Wait, result: HRESULT) {
+	state = batch_wait_state(hr)
+	if state == .Not_Ready && elapsed >= BATCH_WAIT_LIMIT {
+		return .Failed, BATCH_WAIT_TIMEOUT_HR
+	}
+	return state, hr
+}
+
 // A retention push's role. Fill is the delivery/backward path: it may evict and
 // a rejection counts against the fill-failure budget. Prefetch is the idle
 // forward read: best effort, only ever evicts other prefetch frames and never
@@ -140,8 +174,15 @@ copy_batch_discard :: proc(b: ^Copy_Batch) {
 		return
 	}
 	discarded: ^d3d11.ICommandList
-	if succeeded(b.deferred->FinishCommandList(false, &discarded)) && discarded != nil {
-		_ = discarded->Release()
+	if succeeded(b.deferred->FinishCommandList(false, &discarded)) {
+		if discarded != nil {
+			_ = discarded->Release()
+		}
+	} else {
+		// The deferred context still holds recorded commands that can never
+		// be submitted safely; drop the context with them.
+		_ = b.deferred->Release()
+		b.deferred = nil
 	}
 }
 
@@ -261,14 +302,23 @@ copy_batch_flush :: proc(r: ^Reader) {
 		copy_batch_abandon(r)
 		return
 	}
-	if !succeeded(b.deferred->FinishCommandList(false, &b.command)) {
+	command: ^d3d11.ICommandList
+	if !succeeded(b.deferred->FinishCommandList(false, &command)) {
+		if command != nil {
+			_ = command->Release()
+		}
 		b.command = nil
 		copy_batch_abandon(r)
 		return
 	}
+	b.command = command
 
 	lock_started := time.tick_now()
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		copy_batch_abandon(r)
+		r.error = true
+		return
+	}
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	timing := timing_begin(&r.retained.timing)
 	exec_started := time.tick_now()
@@ -282,8 +332,17 @@ copy_batch_flush :: proc(r: ^Reader) {
 	context_unlock()
 
 	wait_started := time.tick_now()
-	done: u32
-	wait_result := d3d_context->GetData(event_async(b.event), &done, size_of(done), 0)
+	wait_result: HRESULT
+	wait_flags := u32(d3d11.ASYNC_GETDATA_FLAGS{.DONOTFLUSH})
+	for {
+		wait_result = d3d_context->GetData(event_async(b.event), nil, 0, wait_flags)
+		state, stepped := batch_wait_step(wait_result, time.tick_since(wait_started))
+		wait_result = stepped
+		if state != .Not_Ready {
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
 	wait_elapsed := i64(time.tick_since(wait_started))
 	// The blocking wait is CPU time spent on this copy, not GPU work: the
 	// timestamp queries measure the GPU duration, so counting the wait here
@@ -297,17 +356,23 @@ copy_batch_flush :: proc(r: ^Reader) {
 	_ = b.command->Release()
 	b.command = nil
 
-	if !succeeded(wait_result) {
-		// A failed wait means the copies never completed: the targets are
-		// recycled instead of being pushed as retained.
+	if batch_wait_state(wait_result) != .Signaled {
+		// The query is only reusable after a completed wait. Drop it so the
+		// next batch creates a fresh one, and release (do not recycle) the
+		// targets: the GPU may still reference them.
+		_ = b.event->Release()
+		b.event = nil
 		for index in 0 ..< b.count {
-			rejected := Entry{texture = b.pending[index].target, bytes = b.pending[index].bytes}
-			recycle_entry(&rejected, rawptr(&r.retained))
+			release_texture(Entry{texture = b.pending[index].target, bytes = b.pending[index].bytes})
 			b.pending[index] = {}
 		}
 		b.count = 0
-		r.error = true
-		fmt.eprintln("retention batch wait failed: 0x%x", u32(wait_result))
+		lost := device_check()
+		// A pure timeout is retryable: the batch is dropped, but the reader is
+		// not poisoned for the rest of the drag. A lost device or any other
+		// wait error is fatal for this session.
+		r.error = lost || wait_result != BATCH_WAIT_TIMEOUT_HR
+		fmt.eprintf("retention batch wait failed: 0x%08x\n", u32(wait_result))
 		return
 	}
 

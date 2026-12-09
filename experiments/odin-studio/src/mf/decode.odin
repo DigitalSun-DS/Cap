@@ -386,12 +386,47 @@ d3d_attempted: bool
 // mutex guards that policy and the serialized D3D11 section.
 d3d_context_mutex: sync.Mutex
 
+// One device backs BUI, every MF reader and the render core. Once DXGI removes
+// it, no GPU call can succeed and there is nothing to retry, so the first
+// observed removal latches here and every wait aborts instead of blocking.
+device_lost_flag: bool
+
 mf_mutex: sync.Mutex
 mf_users: int
 @(thread_local) com_owned: bool
 
 succeeded :: #force_inline proc(hr: HRESULT) -> bool {
 	return i32(hr) >= 0
+}
+
+DXGI_ERROR_DEVICE_REMOVED_HR :: HRESULT(0x887A_0005)
+
+device_lost :: proc() -> bool {
+	return bool(sync.atomic_load(&device_lost_flag))
+}
+
+mark_device_lost :: proc(hr: HRESULT) {
+	_, first := sync.atomic_compare_exchange_strong(&device_lost_flag, false, true)
+	if first {
+		fmt.eprintf("mf: GPU device lost: 0x%08x\n", u32(hr))
+	}
+}
+
+// Queries DXGI once when a GPU call has no HRESULT of its own (a void copy) or a
+// wait failed. A removal is latched; a healthy device is not.
+device_check :: proc() -> bool {
+	if device_lost() {
+		return true
+	}
+	if d3d_device == nil {
+		return false
+	}
+	reason := d3d_device->GetDeviceRemovedReason()
+	if succeeded(reason) {
+		return false
+	}
+	mark_device_lost(reason)
+	return true
 }
 
 adapter_override: int = -1
@@ -541,6 +576,7 @@ shutdown_d3d :: proc() {
 		_ = d3d_device->Release()
 		d3d_device = nil
 	}
+	sync.atomic_store(&device_lost_flag, false)
 	d3d_attempted = false
 }
 
@@ -628,6 +664,9 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	// A reopen must not leak the previous reader, GPU session, staging texture
 	// or retained window; close owns every one of those releases.
 	close(r)
+	if device_lost() {
+		return false, fmt.aprintf("the GPU device was lost; restart the app")
+	}
 	keyframe.configure(&r.keyframes, KEYFRAME_CAPACITY)
 	keyframe.visited_configure(&r.visited, KEYFRAME_CAPACITY)
 	if d3d_manager == nil {
@@ -906,7 +945,9 @@ texture_argb :: proc(
 		r.staging.format = desc.Format
 	}
 
-	context_lock(current_context_class())
+	if !context_lock(current_context_class()) {
+		return .Failed
+	}
 	d3d_context->CopySubresourceRegion(r.staging.tex, 0, 0, 0, 0, tex, sub, nil)
 	mapped: d3d11.MAPPED_SUBRESOURCE
 	mapped_ok := succeeded(d3d_context->Map(r.staging.tex, 0, .READ, {}, &mapped))
@@ -917,9 +958,10 @@ texture_argb :: proc(
 	// The staging texture is privately owned, so the CPU pack runs without the
 	// shared immediate context; only Unmap goes back under it.
 	defer {
-		context_lock(current_context_class())
-		d3d_context->Unmap(r.staging.tex, 0)
-		context_unlock()
+		if context_lock(current_context_class()) {
+			d3d_context->Unmap(r.staging.tex, 0)
+			context_unlock()
+		}
 	}
 
 	if mapped.RowPitch < u32(width * 4) {
