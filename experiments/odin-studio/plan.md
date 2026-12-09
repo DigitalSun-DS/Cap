@@ -881,12 +881,21 @@ then.
 
 Remaining:
 
-1. Adjacent-GOP prefetch (the p95 lever now: misses, not copies, dominate it).
-   Same-GOP idle-forward prefetch landed in 4.7.5; a second GOP still needs a
-   keyframe-below query and retention capacity: 720p BGRA is 442 MiB per GOP, so
-   it does not fit the 256 MiB window until retention stores NV12 (or a
-   preview-capped scale) instead of BGRA. 4.7.6 seeds the index lazily from the
-   idle prefetch; seeding it at open would avoid that first seed decode.
+1. Backward lookback prefetch (the p95 lever now: misses, not copies, dominate
+   it). 4.7.7 measured the backward `scrub-capture` drag at 13 retention misses
+   over 137 serves: 9 first-GOP-entry (compulsory GOP-boundary) + 4 GOP-evicted
+   (capacity) + 0 unknown, p95 92.2 ms, p99 183.6 ms. Most of the tail is
+   compulsory, so capacity alone cannot remove it: prefetch GOP N-1 while the
+   drag consumes GOP N (yield to active serves, skip retention copies on frames
+   that will not be reached, never reclaim the 8-frame reversal reserve, cancel
+   on reversal or a large jump). Same-GOP idle-forward prefetch landed in 4.7.5
+   and 4.7.6 seeds the index lazily; seeding it at open would avoid that first
+   seed decode. The 4 remaining evicted misses need a separate capacity choice:
+   at 720p BGRA one GOP is 422 MiB against a 256 MiB window. Consultant ranking:
+   native NV12 decoder output + NV12 retention + a 3D-shader convert on serve
+   (per-push BGRA->NV12 is rejected: it adds a pass to the 983-frame push
+   bottleneck), then bounded lookback; preview-capped scale is dominated because
+   copy time is not bandwidth-bound and it softens the pane.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.
