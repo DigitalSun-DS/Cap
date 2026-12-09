@@ -52,6 +52,7 @@ forward_retain :: proc(port: Forward_Port, request: i64, budget: int) -> Forward
 
 // The exclusive end of the GOP containing ts, from the keyframe index.
 gop_end :: proc(r: ^Reader, ts: i64) -> (end: i64, ok: bool) {
+	probe_gop_bounds(r, ts)
 	span := keyframe.gop_span(&r.keyframes, ts)
 	if !span.has_end {
 		return 0, false
@@ -62,6 +63,7 @@ gop_end :: proc(r: ^Reader, ts: i64) -> (end: i64, ok: bool) {
 // The span of the GOP immediately before the one containing ts: its start and
 // exclusive end. ok=false when no previous span is known.
 gop_prev :: proc(r: ^Reader, at: i64) -> (start, end: i64, ok: bool) {
+	probe_gop_bounds(r, at)
 	span := keyframe.previous_gop_span(&r.keyframes, at)
 	if !span.has_start || !span.has_end {
 		return 0, 0, false

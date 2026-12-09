@@ -23,6 +23,7 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, opts.scrub_window_frames == 0, "the scrub frame cap defaults to auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
 	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch defaults to six")
+	testing.expect(t, opts.scrub_lookback_frames == -1, "the lookback budget defaults to unset")
 }
 
 @(test)
@@ -41,6 +42,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 		"CAP_SCRUB_WINDOW_FRAMES"     = "64",
 		"CAP_SCRUB_WINDOW_BYTES"      = "134217728",
 		"CAP_SCRUB_COPY_BATCH"        = "4",
+		"CAP_SCRUB_LOOKBACK_FRAMES"    = "4",
 		"CAP_PLAYER_SNAP_MS"          = "250",
 		"CAP_PLAYER_STALE_FRAMES"     = "4",
 	}
@@ -62,6 +64,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 	testing.expect(t, opts.scrub_window_frames == 64, "the scrub frame cap is configurable")
 	testing.expect(t, opts.scrub_window_bytes == 134217728, "the scrub byte cap is configurable")
 	testing.expect(t, opts.scrub_copy_batch == 4, "the copy batch is configurable")
+	testing.expect(t, opts.scrub_lookback_frames == 4, "the lookback budget is configurable")
 	testing.expect(t, abs(opts.playback.snap_seconds - 0.250) < 1e-9, "snap milliseconds become seconds")
 	testing.expect(t, opts.playback.stale_frames == 4, "frame-count overrides are not scaled")
 }
@@ -75,6 +78,7 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 		"CAP_RECORD_ENCODER_STALL_MS" = "999999",
 		"CAP_SCRUB_WINDOW_FRAMES"     = "0",
 		"CAP_SCRUB_WINDOW_BYTES"      = "-1",
+		"CAP_SCRUB_LOOKBACK_FRAMES"   = "abc",
 		"CAP_PLAYER_SNAP_MS"          = "-5",
 	}
 	defer delete(values)
@@ -88,6 +92,7 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 	testing.expect(t, opts.record_stall_ms == 60_000, "the stall hook is clamped")
 	testing.expect(t, opts.scrub_window_frames == 0, "a zero frame cap stays auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "a negative byte cap keeps the default")
+	testing.expect(t, opts.scrub_lookback_frames == -1, "a non-number lookback keeps the default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "a negative interval keeps the default")
 }
 
@@ -100,6 +105,17 @@ test_copy_batch_passes_the_tuning_value_through :: proc(t: ^testing.T) {
 	empty_values: map[string]string
 	empty := from_strings(empty_values)
 	testing.expect_value(t, empty.scrub_copy_batch, COPY_BATCH_DEFAULT)
+}
+
+@(test)
+test_lookback_disabled_passes_zero :: proc(t: ^testing.T) {
+	values := map[string]string{"CAP_SCRUB_LOOKBACK_FRAMES" = "0"}
+	defer delete(values)
+	opts := from_strings(values)
+	testing.expect_value(t, opts.scrub_lookback_frames, 0)
+	empty_values: map[string]string
+	empty := from_strings(empty_values)
+	testing.expect_value(t, empty.scrub_lookback_frames, -1)
 }
 
 @(test)

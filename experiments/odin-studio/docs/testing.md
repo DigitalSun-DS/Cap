@@ -405,7 +405,10 @@ benchmark; the perf lock serializes agents only.
 `scrub-capture` is deliberately not a `variant_of` row: a variant shares its
 base's `scrub/bench` baseline key, while this row must keep its own
 `scrub-capture/bench` key so the capture-like fixture never re-baselines the
-default scrub case.
+default scrub case. `scrub-capture-paced` follows the same rule with its own
+`scrub-capture-paced/bench` key: it is a paced backward drag, so the scrub
+worker has idle time between requests and the backward lookback prefetch can
+actually run and be observed.
 
 `-Scale default` is the inner loop (3 s playback, 30-step scrub);
 `-Scale perf` selects the acceptance rows (60 s playback, 60-step

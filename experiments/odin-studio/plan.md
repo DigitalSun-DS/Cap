@@ -816,6 +816,26 @@ retention change is proven by the property test rather than observed at runtime.
   index holds one stamp per frame and `previous_gop_span` cannot anchor a real
   GOP. Regression test: `test_prefetch_displacement_forces_the_next_serve_to_seek`.
 
+- 4.7.9 trustworthy GOP index and paced backward row: `mf` obtains the media
+  source's `IMFSeekInfo` and probes exact keyframe boundaries on demand from
+  `gop_end`/`gop_prev` (the query at the target names its GOP, the query below
+  that keyframe names the previous one), caching one GOP's answer. When the
+  service is available the decoder's `CleanPoint` hint is ignored, because some
+  drivers mark every output sample clean and collapse each GOP to one frame;
+  the first sample after a seek is still recorded. Failure to obtain the
+  service is non-fatal and keeps the old hint path. `scrub-capture-paced` is a
+  standalone paced backward row with its own baseline key (`tools/bench` no
+  longer renames every backward case to `scrub-back`), and
+  `CAP_SCRUB_LOOKBACK_FRAMES` exposes the lookback budget for A/B runs (0
+  disables). A/B on sync-capture-1080p60 at 1280x720, 60 steps, 2 repeats,
+  lookback 0 vs 8: misses 19.5 -> 15, total stall 2364 -> 2178 ms, but
+  per-request p95 161.4 -> 175.1 ms, mean 46.8 -> 65.4 ms, `back_small` p50
+  0.40 -> 93.3 ms, serves 29.5 -> 14.5 and reader seeks 27 -> 61.5. The worker
+  coalesces about twice as many requests when it prefetches, so the
+  per-request tail is not like-for-like; the small-step p50 loss is the real
+  signal, because lookback on the shared reader displaces the serve head. No
+  p95 gate was added to the row.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
@@ -904,16 +924,15 @@ then.
 Remaining:
 
 1. Backward lookback prefetch (the p95 lever now: misses, not copies, dominate
-   it). 4.7.8 landed the plumbing but no measured win. Two blockers: the
-   unpaced `scrub-capture` row supersedes every prefetch, so a paced backward
-   row is needed to observe it; and on this hardware the decoder sets
-   `MFSampleExtension_CleanPoint` on every output sample, so the keyframe index
-   records one stamp per frame and `previous_gop_span` returns 1-frame spans
-   (occasionally stale ones). A trustworthy GOP index is the prerequisite.
-   Then re-measure the 13 misses (9 first-GOP-entry + 4 GOP-evicted over 137
-   serves, p95 92.2 ms, p99 183.6 ms) and tune `retain_from` to the tail nearest
-   the entry. The 4 evicted misses need a separate capacity choice: at 720p BGRA
-   one GOP is 422 MiB against a 256 MiB window. Consultant ranking: native NV12
+   it). 4.7.9 resolved both blockers: a paced backward row observes the
+   prefetch, and the GOP index now comes from `IMFSeekInfo` container truth
+   instead of the decoder's per-frame `CleanPoint`. The A/B is mixed (4.7.9):
+   fewer misses and less total stall, but worse per-request p95/mean and a
+   `back_small` p50 that loses its retention hits, because the prefetch
+   displaces the serve head on the shared reader. Do not tune `retain_from`
+   before fixing that displacement. The evicted misses need a separate
+   capacity choice: at 720p BGRA one GOP is 422 MiB against a 256 MiB window.
+   Consultant ranking: native NV12
    decoder output + NV12 retention + a 3D-shader convert on serve (per-push
    BGRA->NV12 is rejected: it adds a pass to the 983-frame push bottleneck),
    then bounded lookback; preview-capped scale is dominated because copy time is

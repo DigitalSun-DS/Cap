@@ -21,11 +21,23 @@ CACHE_BYTES :: 64 * 1024 * 1024
 // headroom or the live entries would shrink by one handoff.
 RELEASE_HANDOFF :: 32 * 1024 * 1024
 PREFETCH_FRAMES :: 8
+// Backward lookback prefetch budget; tunable at runtime for A/B comparisons.
+lookback_frames := PREFETCH_FRAMES
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
 // The editor accepts one frame of overshoot from a seek, so a served frame
 // within this distance of the request is a hit, not a miss.
 MISS_TOLERANCE_FRAMES :: 1
+
+// A negative value keeps the default; otherwise the backward lookback budget is
+// clamped to [0, 256], and zero disables the lookback.
+configure_lookback :: proc(frames: int) {
+	if frames < 0 {
+		lookback_frames = PREFETCH_FRAMES
+		return
+	}
+	lookback_frames = clamp(frames, 0, 256)
+}
 
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
@@ -902,8 +914,8 @@ idle_retain_backward :: proc(service: ^Service, req: Request, rate: f64) {
 		has_span,
 		end_frame - start_frame,
 		superseded,
-		PREFETCH_FRAMES,
-		PREFETCH_FRAMES,
+		lookback_frames,
+		lookback_frames,
 	)
 	if frames <= 0 {
 		return

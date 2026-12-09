@@ -27,6 +27,7 @@ main :: proc() {
 	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
 	mf.configure_copy_batch(opts.scrub_copy_batch)
 	mf.configure_retain_timing(opts.retain_gpu_timing)
+	scrub.configure_lookback(opts.scrub_lookback_frames)
 
 	parsed := cli.parse(os.args)
 	if parsed.unknown != "" {
@@ -45,10 +46,10 @@ main :: proc() {
 	if name == "" {
 		name = "scrub"
 	}
-	if direction == .Backward {
+	if direction == .Backward && name == "scrub" {
 		name = "scrub-back"
 	}
-	if name != "scrub" && name != "scrub-back" && name != "scrub-capture" {
+	if name != "scrub" && name != "scrub-back" && name != "scrub-capture" && name != "scrub-capture-paced" {
 		fmt.eprintfln("bench: unsupported case %s", name)
 		os.exit(2)
 	}

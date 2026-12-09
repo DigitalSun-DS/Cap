@@ -35,6 +35,8 @@ Options :: struct {
 	// Retention copies recorded per immediate-context turn. 1 disables batching;
 	// the measured tuning range is 4-8.
 	scrub_copy_batch:    int,
+	// Backward lookback prefetch budget; negative means the scrub default.
+	scrub_lookback_frames: int,
 	playback:        model.Playback_Config,
 }
 
@@ -54,6 +56,7 @@ ENV_NAMES := [?]string {
 	"CAP_SCRUB_WINDOW_FRAMES",
 	"CAP_SCRUB_WINDOW_BYTES",
 	"CAP_SCRUB_COPY_BATCH",
+	"CAP_SCRUB_LOOKBACK_FRAMES",
 	"CAP_PLAYER_LEAD_MS",
 	"CAP_PLAYER_STALE_FRAMES",
 	"CAP_PLAYER_SNAP_MS",
@@ -106,6 +109,7 @@ from_strings :: proc(values: map[string]string) -> Options {
 		out.scrub_window_bytes = window.DEFAULT_BYTES
 	}
 	out.scrub_copy_batch = int_number(values, "CAP_SCRUB_COPY_BATCH", COPY_BATCH_DEFAULT)
+	out.scrub_lookback_frames = int_number(values, "CAP_SCRUB_LOOKBACK_FRAMES", -1)
 	out.player_stage = !is_off(lookup(values, "CAP_PLAYER_STAGE"))
 	out.cut_timing = is_on(lookup(values, "CAP_CUT_TIMING"))
 	out.diag = is_on(lookup(values, "CAP_DIAG"))

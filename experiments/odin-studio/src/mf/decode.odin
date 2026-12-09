@@ -303,6 +303,10 @@ Reader :: struct {
 	retention_failures: int,
 	keyframes:          keyframe.Index,
 	visited:            keyframe.Visited,
+	seek_info:          ^IMFSeekInfo,
+	gop_probe_lo:       i64,
+	gop_probe_hi:       i64,
+	gop_probe_valid:    bool,
 	after_seek:         bool,
 }
 
@@ -603,6 +607,7 @@ close :: proc(r: ^Reader) {
 	retain_destroy(&r.retained)
 	keyframe.destroy(&r.keyframes)
 	keyframe.visited_destroy(&r.visited)
+	seek_info_release(r)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -670,6 +675,8 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 		close(r)
 		return false, fmt.aprintf("SetStreamSelection: 0x%x", u32(hr))
 	}
+
+	seek_info_open(r)
 
 	native: ^IMFMediaType
 	hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native)
@@ -960,6 +967,13 @@ Frame_Source :: struct {
 	dur:     i64,
 }
 
+// A decoder clean point is only a hint. When the container's seek info is
+// available it is the authority, and some drivers mark every output sample
+// clean, which would collapse every GOP to one frame.
+clean_point_is_keyframe :: proc(has_seek_info: bool, clean: u32) -> bool {
+	return !has_seek_info && clean != 0
+}
+
 // Records a sync sample. MF lands on a keyframe after every seek, so the first
 // sample then counts even when the source does not set the clean-point
 // attribute on it.
@@ -968,9 +982,13 @@ note_sample :: proc(r: ^Reader, sample: ^IMFSample, ts: i64) {
 	if first {
 		r.after_seek = false
 	}
+	if first {
+		keyframe.record(&r.keyframes, ts)
+		return
+	}
 	clean: u32
-	if first ||
-	   (succeeded(sample->GetUINT32(&MFSampleExtension_CleanPoint, &clean)) && clean != 0) {
+	if succeeded(sample->GetUINT32(&MFSampleExtension_CleanPoint, &clean)) &&
+	   clean_point_is_keyframe(r.seek_info != nil, clean) {
 		keyframe.record(&r.keyframes, ts)
 	}
 }
