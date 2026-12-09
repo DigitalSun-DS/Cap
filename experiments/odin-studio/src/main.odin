@@ -1713,6 +1713,8 @@ main :: proc() {
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
 	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
+	mf.configure_copy_batch(opts.scrub_copy_batch)
+	mf.configure_retain_timing(opts.retain_gpu_timing)
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)

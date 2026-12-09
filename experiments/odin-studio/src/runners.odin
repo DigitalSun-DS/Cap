@@ -86,6 +86,7 @@ scrub_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		args.bench_steps,
 		args.bench_step_frames,
 		bench_direction(args.bench_direction),
+		args.bench_pace_ms,
 	)
 	return .Done
 }
@@ -163,6 +164,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"export-parity", export_parity_runner},
 	{"export-parity-transition", export_parity_runner},
 	{"scrub", scrub_runner},
+	{"scrub-capture", scrub_runner},
 	{"audio", audio_runner},
 	{"system-audio", system_audio_runner},
 	{"list-sources", list_sources_runner},

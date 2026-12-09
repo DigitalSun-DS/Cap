@@ -33,6 +33,16 @@ Info :: struct {
 	read_ns:        i64,
 	retain_copy_ns: i64,
 	retain_lock_ns: i64,
+	// GPU-timed attribution of the retention copies: the copy's own GPU
+	// duration versus CPU time blocked in the call, split by serve/push, plus
+	// the query bookkeeping of the diagnostic timer.
+	retain_serve_copy_ns: i64,
+	retain_push_copy_ns:  i64,
+	retain_gpu_ns:        i64,
+	retain_timing_resolved: int,
+	retain_timing_pending:  int,
+	retain_timing_dropped:  int,
+	retain_timing_disjoint: int,
 	blit_ns:        i64,
 }
 

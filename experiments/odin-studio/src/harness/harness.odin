@@ -36,6 +36,7 @@ Test_Source :: enum u8 {
 	None,
 	File,
 	Compare_File,
+	Capture_File,
 	File_Or_Project,
 	Cut_Project,
 	Tiny_Cut_Project,
@@ -134,7 +135,8 @@ TEST_CONFIGS := [?]Test_Config {
 	// The scrub budget gate covers live plus queued bytes; budget_denied is
 	// reported thrash, deliberately not gated.
 	{name = "scrub", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate};budget_bytes={ScrubCachePeakBytes}"},
-	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate};budget_bytes={ScrubCachePeakBytes}", variant_of = "scrub", perf_scale = true},
+	{name = "scrub-perf", preferred = true, realtime = true, benchmark = true, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchStepsPerf} --bench-step-frames {BenchStepFrames} --bench-pace-ms {BenchPaceMs}", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate};budget_bytes={ScrubCachePeakBytes}", variant_of = "scrub", perf_scale = true},
+	{name = "scrub-capture", preferred = true, realtime = true, benchmark = true, bench_runner = .Bench, timeout = "{ScrubTimeoutSeconds}", args = "--bench-steps {BenchSteps} --bench-step-frames {BenchStepFrames} --bench-direction backward", perf_gates = "drag_p95_ms={MfDragP95Ms};backend_mf>=1;?max_seek_ms={ScrubSeekGateMs};cache_peak_bytes={ScrubCachePeakBytes};ui_block_max_ms={ScrubUiBlockGateMs};scrub_misses={ScrubMissGate};budget_bytes={ScrubCachePeakBytes}"},
 	{name = "player", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90"},
 	{name = "player-perf", realtime = true, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds {PlayerSeconds}", gates = "drop_pct=2;fps_ratio>=90", perf_gates = "drops={PlayerMaxDrops};fps_ratio>=98;interval_p99_ms={PlayerIntervalP99Ms};lag_p95_ms={PlayerLagP95Ms}", variant_of = "player", perf_scale = true},
 	{name = "player-cut", window = true, desktop = true, preferred = true, realtime = true, bench_runner = .App, timeout = "{PlayerTimeoutSeconds}", args = "--player-seconds 3", gates = "drop_pct=5;fps_ratio>=90;active_clip>=2", perf_gates = "drops={PlayerMaxDrops}"},
@@ -463,6 +465,7 @@ TEST_SPECS := [?]Test_Spec {
 	{"export-parity-mixed", "", .Hardware, .App, "", "project with a 1080p overlay over a 320x180 program, D3D11 GPU, hardware H.264 encoder", "GPU export against the preview-path render with mixed-resolution layers", true, .Mixed_Project},
 	{"scrub", "--scrub-benchmark", .Hardware, .App, "", "video file, DXVA", "scrub drag latency", true, .File},
 	{"scrub-perf", "", .Hardware, .App, "", "video file, DXVA", "scrub drag latency at acceptance length", true, .File},
+	{"scrub-capture", "", .Hardware, .App, "", "video file, DXVA", "scrub drag latency on a capture-like source", true, .Capture_File},
 	{"player", "--player-test", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing", true, .File_Or_Project},
 	{"player-perf", "", .Hardware, .App, "", "window, GPU, audio", "preview playback pacing at acceptance length", true, .File_Or_Project},
 	{"player-cut", "", .Hardware, .App, "", "project with a source-changing cut, window, GPU, audio", "preview playback across a source cut", true, .Tiny_Cut_Project},
@@ -822,6 +825,8 @@ test_source_name :: proc(source: Test_Source) -> string {
 		return "file"
 	case .Compare_File:
 		return "compare_file"
+	case .Capture_File:
+		return "capture_file"
 	case .File_Or_Project:
 		return "file_or_project"
 	case .Cut_Project:

@@ -15,6 +15,7 @@ run_scrub_benchmark :: proc(
 	steps: int,
 	step_frames: int,
 	direction: scrub_bench.Direction,
+	pace_ms: f64,
 ) {
 	// The backward case keeps its own record name so a -Save can never merge
 	// backward metrics into the forward scrub/bench baseline.
@@ -55,5 +56,6 @@ run_scrub_benchmark :: proc(
 		steps,
 		step_frames,
 		direction,
+		pace_ms,
 	)
 }

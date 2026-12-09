@@ -275,11 +275,14 @@ Reader :: struct {
 	read_ns:        i64,
 	retain_copy_ns: i64,
 	retain_lock_ns: i64,
+	retain_serve_copy_ns: i64,
+	retain_push_copy_ns:  i64,
 	blit_ns:        i64,
 	unsupported:    bool,
 	staging:        Staging,
 	gpu:            Gpu_Output,
 	retained:       Retention,
+	copy_batch:     Copy_Batch,
 	// Only the scrub reader enables backward retention; playback keeps its own
 	// queue and must not pin decoder surfaces here.
 	retention_enabled:  bool,
@@ -305,6 +308,13 @@ Info :: struct {
 	Read_Ns:        i64,
 	Retain_Copy_Ns: i64,
 	Retain_Lock_Ns: i64,
+	Retain_Serve_Copy_Ns: i64,
+	Retain_Push_Copy_Ns:  i64,
+	Retain_Gpu_Ns:        i64,
+	Retain_Timing_Resolved: int,
+	Retain_Timing_Pending:  int,
+	Retain_Timing_Dropped:  int,
+	Retain_Timing_Disjoint: int,
 	Blit_Ns:        i64,
 }
 
@@ -328,6 +338,13 @@ info :: proc(r: ^Reader) -> Info {
 		Read_Ns = r.read_ns,
 		Retain_Copy_Ns = r.retain_copy_ns,
 		Retain_Lock_Ns = r.retain_lock_ns,
+		Retain_Serve_Copy_Ns = r.retain_serve_copy_ns,
+		Retain_Push_Copy_Ns = r.retain_push_copy_ns,
+		Retain_Gpu_Ns = r.retained.timing.gpu_ns,
+		Retain_Timing_Resolved = r.retained.timing.resolved,
+		Retain_Timing_Pending = timing_pending(&r.retained.timing),
+		Retain_Timing_Dropped = r.retained.timing.dropped,
+		Retain_Timing_Disjoint = r.retained.timing.disjoint,
 		Blit_Ns = r.blit_ns,
 	}
 }
@@ -358,11 +375,13 @@ configure_adapter :: proc(index: int) {
 }
 
 // The scrub retention caps are parsed once from the environment (package
-// options) and configured here before any reader opens.
-scrub_retention_limits := window.Limits{frames = window.DEFAULT_FRAMES, bytes = window.DEFAULT_BYTES}
+// options) and configured here before any reader opens. A zero frame cap is
+// auto: the window derives its frame count from the real frame size and the
+// byte cap, then partitions it by the keyframe index.
+scrub_retention_limits := window.Limits{frames = 0, bytes = window.DEFAULT_BYTES}
 
 configure_retention :: proc(frames, bytes: int) {
-	scrub_retention_limits = window.valid_limits({frames = frames, bytes = bytes})
+	scrub_retention_limits = {frames = max(frames, 0), bytes = max(bytes, 1)}
 }
 
 adapter_override_get :: proc() -> int {
@@ -558,6 +577,7 @@ release_sample :: proc(sample: ^^IMFSample) {
 close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
+	copy_batch_destroy(r)
 	retain_destroy(&r.retained)
 	keyframe.destroy(&r.keyframes)
 	gpu_release(r)
@@ -694,6 +714,9 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	if r.reader == nil {
 		return false
 	}
+	// A seek is a batch boundary: submit what was recorded for the old
+	// position before the decoder jumps.
+	copy_batch_flush(r)
 	position_100ns := target
 	if r.duration_100ns > 0 {
 		position_100ns = clamp(position_100ns, 0, max(r.duration_100ns - 1, 0))
@@ -712,7 +735,7 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	// A backward drag accumulates retained frames across seeks; only a jump
 	// that leaves the span behind is worth dropping (policy in window).
 	if !retain_keeps_seek(r, position_100ns) {
-		retain_clear(&r.retained)
+		retention_reset(r)
 	}
 	r.position = -1
 	r.held_ts = -1
@@ -935,6 +958,11 @@ read_frame_sample :: proc(
 		target = clamp(target, 0, r.duration_100ns)
 	}
 	target_frame := format.frame_index(r.fps_n, r.fps_d, target)
+	// A partial batch never outlives the request that produced it, so a serve
+	// or an error return cannot leave decoder surfaces held.
+	if copy_batch_enabled(r) {
+		defer copy_batch_flush(r)
+	}
 
 	if r.held != nil && target >= r.held_ts &&
 	   (r.pending == nil || target < r.pending_ts) {
@@ -994,6 +1022,9 @@ read_frame_sample :: proc(
 	}
 
 	for _ in 0 ..< 10_000 {
+		// The decoder's sample allocator has no spare surface while a batch
+		// holds its samples, so settle the batch before every read.
+		copy_batch_flush(r)
 		stream, flags: u32
 		sample_ts: i64
 		frame_sample: ^IMFSample
@@ -1009,13 +1040,13 @@ read_frame_sample :: proc(
 		r.read_ns += i64(time.tick_since(read_started))
 		if !succeeded(hr) {
 			r.error = true
-			retain_clear(&r.retained)
+			retention_reset(r)
 			break
 		}
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			r.eos = true
 			r.error = true
-			retain_clear(&r.retained)
+			retention_reset(r)
 			break
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
@@ -1023,13 +1054,13 @@ read_frame_sample :: proc(
 			r.eos = true
 			// Drop the window deliberately: the next request re-seeks from EOS
 			// rather than trusting samples decoded before the stream ended.
-			retain_clear(&r.retained)
+			retention_reset(r)
 			break
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
 			// A media-type change invalidates every retained texture, whether
 			// or not the new output size is acceptable.
-			retain_clear(&r.retained)
+			retention_reset(r)
 			if !check_output_size(r) {
 				release_sample(&frame_sample)
 				r.error = true
@@ -1042,7 +1073,7 @@ read_frame_sample :: proc(
 		actual: i64
 		if !succeeded(frame_sample->GetSampleTime(&actual)) {
 			frame_sample->Release()
-			retain_clear(&r.retained)
+			retention_reset(r)
 			break
 		}
 		r.position = actual
@@ -1055,14 +1086,14 @@ read_frame_sample :: proc(
 			// Retain the last decoded frame at or before the target too, so the
 			// span is contiguous through it. The sample stays held for serving.
 			if filling && r.held != nil {
-				retain_push(r, r.held, r.held_ts, retained_duration(r, r.held))
+				retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
 			}
 			break
 		}
 		if filling {
 			if r.held != nil {
 				// The retained copy is independent, so the sample can go.
-				retain_push(r, r.held, r.held_ts, retained_duration(r, r.held))
+				retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
 				release_sample(&r.held)
 			}
 		} else {
@@ -1116,7 +1147,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 	}
 	// Sequential reads move the position past any retained window, so it can no
 	// longer answer a backward request correctly.
-	retain_clear(&r.retained)
+	retention_reset(r)
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64

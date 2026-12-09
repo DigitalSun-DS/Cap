@@ -92,3 +92,19 @@ test_cache_victim_short_slice :: proc(t: ^testing.T) {
 	pinned := []bool{true, false}
 	expect_equal(t, cache_victim(used, pinned), 1, "the shorter length bounds the scan")
 }
+
+@(test)
+test_idle_forward_stays_inside_the_gop :: proc(t: ^testing.T) {
+	expect_equal(t, idle_forward_frames(100, 120, true, false, false, 8, 64), 8, "prefetch limit binds")
+	expect_equal(t, idle_forward_frames(115, 120, true, false, false, 8, 64), 5, "the GOP end binds")
+	expect_equal(t, idle_forward_frames(100, 120, true, false, false, 8, 3), 3, "the budget binds")
+}
+
+@(test)
+test_idle_forward_refuses_a_seek_or_a_new_request :: proc(t: ^testing.T) {
+	expect_equal(t, idle_forward_frames(100, 120, false, false, false, 8, 64), 0, "an unknown GOP end cannot continue")
+	expect_equal(t, idle_forward_frames(100, 120, true, true, false, 8, 64), 0, "a backward drag does not prefetch")
+	expect_equal(t, idle_forward_frames(100, 120, true, false, true, 8, 64), 0, "a newer request cancels")
+	expect_equal(t, idle_forward_frames(120, 120, true, false, false, 8, 64), 0, "the span end stops it")
+	expect_equal(t, idle_forward_frames(100, 120, true, false, false, 0, 64), 0, "no prefetch without a limit")
+}

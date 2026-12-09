@@ -25,6 +25,8 @@ main :: proc() {
 	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
 	mf.configure_adapter(opts.mf_adapter)
 	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
+	mf.configure_copy_batch(opts.scrub_copy_batch)
+	mf.configure_retain_timing(opts.retain_gpu_timing)
 
 	parsed := cli.parse(os.args)
 	if parsed.unknown != "" {
@@ -46,7 +48,7 @@ main :: proc() {
 	if direction == .Backward {
 		name = "scrub-back"
 	}
-	if name != "scrub" && name != "scrub-back" {
+	if name != "scrub" && name != "scrub-back" && name != "scrub-capture" {
 		fmt.eprintfln("bench: unsupported case %s", name)
 		os.exit(2)
 	}
@@ -104,5 +106,6 @@ main :: proc() {
 		args.bench_steps,
 		args.bench_step_frames,
 		direction,
+		args.bench_pace_ms,
 	)
 }

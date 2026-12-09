@@ -210,6 +210,13 @@ parse :: proc(argv: []string) -> Result {
 				index += 1
 				result.args.bench_step_frames = max(int_value(argv[index], 4), 1)
 			}
+		case "--bench-pace-ms":
+			if index + 1 < len(argv) {
+				index += 1
+				if value, ok := strconv.parse_f64(argv[index]); ok && value >= 0 {
+					result.args.bench_pace_ms = value
+				}
+			}
 		case "--bench-direction":
 			if index + 1 < len(argv) {
 				index += 1

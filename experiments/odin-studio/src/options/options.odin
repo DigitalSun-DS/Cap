@@ -9,6 +9,12 @@ import "../model"
 
 SUITE_PATH :: "src/options"
 
+// One batched immediate-context turn records at most this many retention
+// copies; the decoder surface pool and the retirement ring bound the rest.
+// `mf.configure_copy_batch` owns the clamp, so the parsed value is passed
+// through unchanged.
+COPY_BATCH_DEFAULT :: 6
+
 Options :: struct {
 	ffmpeg:          string,
 	ffprobe:         string,
@@ -16,6 +22,8 @@ Options :: struct {
 	export_bpp:      f64,
 	settings_path:   string,
 	mf_adapter:      int,
+	// Diagnostic GPU timing of the scrub retention copies; off in product runs.
+	retain_gpu_timing: bool,
 	preview_width:   int,
 	player_stage:    bool,
 	cut_timing:      bool,
@@ -24,6 +32,9 @@ Options :: struct {
 	// Backward-scrub retention caps, enforced by both frame and byte count.
 	scrub_window_frames: int,
 	scrub_window_bytes:  int,
+	// Retention copies recorded per immediate-context turn. 1 disables batching;
+	// the measured tuning range is 4-8.
+	scrub_copy_batch:    int,
 	playback:        model.Playback_Config,
 }
 
@@ -34,6 +45,7 @@ ENV_NAMES := [?]string {
 	"CAP_EXPORT_BPP",
 	"CAP_SETTINGS_PATH",
 	"CAP_MF_ADAPTER",
+	"CAP_RETAIN_GPU_TIMING",
 	"CAP_PREVIEW_WIDTH",
 	"CAP_PLAYER_STAGE",
 	"CAP_CUT_TIMING",
@@ -41,6 +53,7 @@ ENV_NAMES := [?]string {
 	"CAP_RECORD_ENCODER_STALL_MS",
 	"CAP_SCRUB_WINDOW_FRAMES",
 	"CAP_SCRUB_WINDOW_BYTES",
+	"CAP_SCRUB_COPY_BATCH",
 	"CAP_PLAYER_LEAD_MS",
 	"CAP_PLAYER_STALE_FRAMES",
 	"CAP_PLAYER_SNAP_MS",
@@ -82,18 +95,17 @@ from_strings :: proc(values: map[string]string) -> Options {
 	out.settings_path = clone_value(values, "CAP_SETTINGS_PATH")
 	out.export_bpp = number(values, "CAP_EXPORT_BPP", 0)
 	out.mf_adapter = int_number(values, "CAP_MF_ADAPTER", -1)
+	out.retain_gpu_timing = is_on(lookup(values, "CAP_RETAIN_GPU_TIMING"))
 	out.preview_width = int_number(values, "CAP_PREVIEW_WIDTH", 0)
 	out.record_stall_ms = clamp(int_number(values, "CAP_RECORD_ENCODER_STALL_MS", 0), 0, 60_000)
-	// A zero cap would disable the window, so it falls back to the default
-	// instead of clamping to a one-frame window.
-	out.scrub_window_frames = int_number(values, "CAP_SCRUB_WINDOW_FRAMES", window.DEFAULT_FRAMES)
-	if out.scrub_window_frames <= 0 {
-		out.scrub_window_frames = window.DEFAULT_FRAMES
-	}
+	// A zero cap is not a disabled window: frames = 0 means auto (sized from the
+	// real frame and the keyframe index), and bytes falls back to the default.
+	out.scrub_window_frames = clamp(int_number(values, "CAP_SCRUB_WINDOW_FRAMES", 0), 0, 1 << 20)
 	out.scrub_window_bytes = int_number(values, "CAP_SCRUB_WINDOW_BYTES", window.DEFAULT_BYTES)
 	if out.scrub_window_bytes <= 0 {
 		out.scrub_window_bytes = window.DEFAULT_BYTES
 	}
+	out.scrub_copy_batch = int_number(values, "CAP_SCRUB_COPY_BATCH", COPY_BATCH_DEFAULT)
 	out.player_stage = !is_off(lookup(values, "CAP_PLAYER_STAGE"))
 	out.cut_timing = is_on(lookup(values, "CAP_CUT_TIMING"))
 	out.diag = is_on(lookup(values, "CAP_DIAG"))

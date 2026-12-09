@@ -83,6 +83,7 @@ test_fixture_needs_follow_the_selected_rows :: proc(t: ^testing.T) {
 			.Tiny_File,
 			.Tiny_Cut_Project,
 			.Compare_File,
+			.Capture_File,
 			.Cut_Project,
 			.Multi_Track_Project,
 			.Mixed_Project,
@@ -99,6 +100,7 @@ test_fixture_needs_follow_the_selected_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"export-parity-mixed"}}, false), bit_set[Fixture]{.Mixed_Project})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"player-mixed"}}, false), bit_set[Fixture]{.Mixed_Project})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"decode-compare"}}, false), bit_set[Fixture]{.Compare_File})
+	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"scrub-capture"}}, false), bit_set[Fixture]{.Capture_File})
 	testing.expect_value(t, fixture_needs({tier = 2, only = []string{"commands"}}, true), bit_set[Fixture]{})
 }
 

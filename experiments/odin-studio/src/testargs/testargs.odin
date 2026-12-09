@@ -23,6 +23,7 @@ Args :: struct {
 	bench_steps:          int,
 	bench_step_frames:    int,
 	bench_direction:      Bench_Direction,
+	bench_pace_ms:        f64,
 	record_seconds:       int,
 	record_fps:           int,
 	record_mic:           bool,

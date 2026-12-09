@@ -86,6 +86,9 @@ Class_Stats :: struct {
 	copy_ns:       i64,
 	lock_ns:       i64,
 	blit_ns:       i64,
+	gpu_ns:        i64,
+	serve_copy_ns: i64,
+	push_copy_ns:  i64,
 }
 
 // The cumulative counters one request can move. `session_generation` counts
@@ -103,6 +106,9 @@ Snapshot :: struct {
 	copy_ns:            i64,
 	lock_ns:            i64,
 	blit_ns:            i64,
+	gpu_ns:             i64,
+	serve_copy_ns:      i64,
+	push_copy_ns:       i64,
 }
 
 snapshot :: proc(service: ^scrub.Service) -> Snapshot {
@@ -119,6 +125,9 @@ snapshot :: proc(service: ^scrub.Service) -> Snapshot {
 		copy_ns = stats.retain_copy_ns,
 		lock_ns = stats.retain_lock_ns,
 		blit_ns = stats.blit_ns,
+		gpu_ns = stats.retain_gpu_ns,
+		serve_copy_ns = stats.retain_serve_copy_ns,
+		push_copy_ns = stats.retain_push_copy_ns,
 	}
 }
 
@@ -204,6 +213,9 @@ record_request :: proc(
 	stats.copy_ns += reset_delta(after.copy_ns, before.copy_ns, reset)
 	stats.lock_ns += reset_delta(after.lock_ns, before.lock_ns, reset)
 	stats.blit_ns += reset_delta(after.blit_ns, before.blit_ns, reset)
+	stats.gpu_ns += reset_delta(after.gpu_ns, before.gpu_ns, reset)
+	stats.serve_copy_ns += reset_delta(after.serve_copy_ns, before.serve_copy_ns, reset)
+	stats.push_copy_ns += reset_delta(after.push_copy_ns, before.push_copy_ns, reset)
 	inst.previous_frame = frame
 	inst.has_previous = true
 }
@@ -225,6 +237,10 @@ Metric_Field :: enum u8 {
 	Lock_Ms,
 	Blit_Ms,
 	Restarts,
+	Gpu_Ms,
+	Wait_Ms,
+	Serve_Copy_Ms,
+	Push_Copy_Ms,
 }
 
 METRIC_SUFFIX := [Metric_Field]string {
@@ -244,6 +260,10 @@ METRIC_SUFFIX := [Metric_Field]string {
 	.Lock_Ms       = "_lock_ms",
 	.Blit_Ms       = "_blit_ms",
 	.Restarts      = "_restarts",
+	.Gpu_Ms        = "_gpu_ms",
+	.Wait_Ms       = "_copy_wait_ms",
+	.Serve_Copy_Ms = "_serve_copy_ms",
+	.Push_Copy_Ms  = "_push_copy_ms",
 }
 
 METRIC_FIELD_COUNT :: len(METRIC_SUFFIX)
@@ -278,8 +298,15 @@ emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats)
 	harness.test_metric(metric_name(inst, class, .Lock_Ms), f64(stats.lock_ns) / 1e6)
 	harness.test_metric(metric_name(inst, class, .Blit_Ms), f64(stats.blit_ns) / 1e6)
 	harness.test_metric(metric_name(inst, class, .Restarts), f64(stats.restarts))
+	gpu_ms := f64(stats.gpu_ns) / 1e6
+	copy_ms := f64(stats.copy_ns) / 1e6
+	wait_ms := max(copy_ms - gpu_ms, 0)
+	harness.test_metric(metric_name(inst, class, .Gpu_Ms), gpu_ms)
+	harness.test_metric(metric_name(inst, class, .Wait_Ms), wait_ms)
+	harness.test_metric(metric_name(inst, class, .Serve_Copy_Ms), f64(stats.serve_copy_ns) / 1e6)
+	harness.test_metric(metric_name(inst, class, .Push_Copy_Ms), f64(stats.push_copy_ns) / 1e6)
 	fmt.printf(
-		"scrub-benchmark class=%s count=%d p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.1f misses=%d frames=%d readerSeeks=%d retainServes=%d retainMisses=%d seekMs=%.1f readMs=%.1f copyMs=%.1f lockMs=%.1f blitMs=%.1f restarts=%d\n",
+		"scrub-benchmark class=%s count=%d p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.1f misses=%d frames=%d readerSeeks=%d retainServes=%d retainMisses=%d seekMs=%.1f readMs=%.1f copyMs=%.1f gpuMs=%.1f copyWaitMs=%.1f serveCopyMs=%.1f pushCopyMs=%.1f lockMs=%.1f blitMs=%.1f restarts=%d\n",
 		CLASS_PREFIX[class],
 		stats.count,
 		p50,
@@ -293,7 +320,11 @@ emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats)
 		stats.retain_misses,
 		f64(stats.seek_ns) / 1e6,
 		f64(stats.read_ns) / 1e6,
-		f64(stats.copy_ns) / 1e6,
+		copy_ms,
+		gpu_ms,
+		wait_ms,
+		f64(stats.serve_copy_ns) / 1e6,
+		f64(stats.push_copy_ns) / 1e6,
 		f64(stats.lock_ns) / 1e6,
 		f64(stats.blit_ns) / 1e6,
 		stats.restarts,
@@ -344,6 +375,47 @@ direction_name :: proc(direction: Direction) -> string {
 
 policy_direction :: proc(direction: Direction) -> preview_policy.Scrub_Direction {
 	return direction == .Backward ? .Backward : .Forward
+}
+
+// Pace_Schedule spaces bench requests at a pointer's display cadence. Slot `i`
+// is due at `start_ns + i*interval_ns`; when the worker falls behind, the newest
+// due slot wins and the older ones are coalesced away so a slow frame never
+// leaves a backlog of stale requests. interval_ns <= 0 keeps the back-to-back
+// behavior.
+Pace_Schedule :: struct {
+	interval_ns: i64,
+	start_ns:    i64,
+	next:        int,
+}
+
+Pace_Decision :: struct {
+	slot:    int,
+	wait_ns: i64,
+	skipped: int,
+}
+
+// pace_decide picks the slot to issue at `now_ns` among `total` slots, injecting
+// time so the schedule is testable without a clock. ok is false once every slot
+// has been issued.
+pace_decide :: proc(schedule: ^Pace_Schedule, now_ns: i64, total: int) -> (decision: Pace_Decision, ok: bool) {
+	if schedule.next >= total {
+		return {}, false
+	}
+	if schedule.interval_ns <= 0 {
+		decision.slot = schedule.next
+		schedule.next += 1
+		return decision, true
+	}
+	elapsed := now_ns - schedule.start_ns
+	due := elapsed <= 0 ? 0 : int(elapsed / schedule.interval_ns)
+	newest := clamp(due, schedule.next, total - 1)
+	decision.slot = newest
+	decision.skipped = newest - schedule.next
+	if newest == schedule.next && due < schedule.next {
+		decision.wait_ns = schedule.start_ns + i64(newest) * schedule.interval_ns - now_ns
+	}
+	schedule.next = newest + 1
+	return decision, true
 }
 
 frame_ready :: proc(requested, ready, tolerance: int) -> bool {
@@ -441,6 +513,7 @@ run :: proc(
 	steps: int,
 	step_frames: int,
 	direction: Direction,
+	pace_ms: f64,
 ) {
 	rate := preview_policy.rate(fps)
 	frames := drag_frames(steps, step_frames)
@@ -489,7 +562,7 @@ run :: proc(
 	out := output_size(measured_size, out_w, width, height)
 
 	fmt.printf(
-		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d direction=%s outW=%d outH=%d\n",
+		"scrub-benchmark input %dx%d %dfps duration=%.3f steps=%d stepFrames=%d direction=%s outW=%d outH=%d paceMs=%.2f\n",
 		width,
 		height,
 		int(rate),
@@ -499,8 +572,11 @@ run :: proc(
 		direction_name(direction),
 		out.width,
 		out.height,
+		pace_ms,
 	)
 
+	pace_ns := i64(pace_ms * f64(time.Millisecond))
+	coalesced := 0
 	drag: [dynamic]f64
 	defer delete(drag)
 	seek_times: [len(REGION_FRACTIONS)]f64
@@ -516,10 +592,24 @@ run :: proc(
 		max_seek = max(max_seek, seek_ms)
 		region: [dynamic]f64
 		defer delete(region)
-		for step in 1 ..= steps {
+		origin := time.tick_now()
+		schedule := Pace_Schedule {
+			interval_ns = pace_ns,
+			start_ns    = 0,
+		}
+		for {
+			decision, due := pace_decide(&schedule, i64(time.tick_since(origin)), steps)
+			if !due {
+				break
+			}
+			if decision.wait_ns > 0 {
+				time.sleep(time.Duration(decision.wait_ns))
+			}
+			coalesced += decision.skipped
+			step := decision.slot + 1
 			frame := drag_frame(start, step, step_frames, direction)
-			ms, _, _, ok := wait_frame(service, path, frame, rate, last_frame, out_w, 1, policy_direction(direction), &inst)
-			if !ok {
+			ms, _, _, ready := wait_frame(service, path, frame, rate, last_frame, out_w, 1, policy_direction(direction), &inst)
+			if !ready {
 				harness.test_abort("drag frame %d (step %d) did not decode", frame, step)
 				return
 			}
@@ -548,11 +638,12 @@ run :: proc(
 	backend := backend_name(stats)
 	median := percentile(drag[:], 0.5)
 	p95 := percentile(drag[:], 0.95)
+	required_requests := expected_requests(steps) - coalesced
 	_ = harness.test_require(
-		stats.requests >= expected_requests(steps),
+		stats.requests >= required_requests,
 		"the drag issued %d requests, expected at least %d",
 		stats.requests,
-		expected_requests(steps),
+		required_requests,
 	)
 	_ = harness.test_require(
 		backend != "none",
@@ -602,10 +693,20 @@ run :: proc(
 		harness.test_metric("max_seek_ms", max_seek)
 	}
 	harness.test_metric("requests", f64(stats.requests))
+	harness.test_metric("bench_pace_ms", pace_ms)
+	harness.test_metric("bench_coalesced", f64(coalesced))
 	harness.test_metric("restarts", f64(stats.restarts))
 	harness.test_metric("seeks", f64(stats.seeks))
 	harness.test_metric("retained", f64(stats.retained))
 	harness.test_metric("retention_failures", f64(stats.retention_failures))
+	harness.test_metric("retain_gpu_ms", f64(stats.retain_gpu_ns) / 1e6)
+	harness.test_metric("retain_copy_wait_ms", max(f64(stats.retain_copy_ns-stats.retain_gpu_ns)/1e6, 0))
+	harness.test_metric("retain_serve_copy_ms", f64(stats.retain_serve_copy_ns) / 1e6)
+	harness.test_metric("retain_push_copy_ms", f64(stats.retain_push_copy_ns) / 1e6)
+	harness.test_metric("retain_timing_resolved", f64(stats.retain_timing_resolved))
+	harness.test_metric("retain_timing_pending", f64(stats.retain_timing_pending))
+	harness.test_metric("retain_timing_dropped", f64(stats.retain_timing_dropped))
+	harness.test_metric("retain_timing_disjoint", f64(stats.retain_timing_disjoint))
 	harness.test_metric("ring_peak_bytes", f64(stats.ring_bytes))
 	harness.test_metric("cache_entries", f64(stats.cache_entries))
 	harness.test_metric("cache_bytes", f64(stats.cache_bytes))
@@ -626,7 +727,7 @@ run :: proc(
 	harness.test_metric("steps", f64(steps))
 	harness.test_metric("step_frames", f64(step_frames))
 	fmt.printf(
-		"scrub-benchmark classes: fwd_small/back_small = a drag step within stepFrames, jump = region seek/retarget, warmup = first decode/anchor; per-class metrics are <class>_<field> with fields count,p50_ms,p95_ms,p99_ms,max_ms,misses,frames,reader_seeks,retain_serves,retain_misses,seek_ms,copy_ms,read_ms,lock_ms,blit_ms,restarts; reader_seeks is the decoder SetCurrentPosition count, not the service source seeks; blit_ms is lock-inclusive CPU submission time, not GPU completion\n",
+		"scrub-benchmark classes: fwd_small/back_small = a drag step within stepFrames, jump = region seek/retarget, warmup = first decode/anchor; per-class metrics are <class>_<field> with fields count,p50_ms,p95_ms,p99_ms,max_ms,misses,frames,reader_seeks,retain_serves,retain_misses,seek_ms,copy_ms,read_ms,lock_ms,blit_ms,restarts,gpu_ms,copy_wait_ms,serve_copy_ms,push_copy_ms; reader_seeks is the decoder SetCurrentPosition count, not the service source seeks; blit_ms is lock-inclusive CPU submission time, not GPU completion; copy_ms is CPU time inside the retention CopySubresourceRegion calls, gpu_ms is their GPU-timestamp duration, copy_wait_ms is copy_ms-gpu_ms (CPU blocked beyond the copy's own GPU work) and serve_copy_ms/push_copy_ms split it by copy source (retained texture versus decoder surface)\n",
 	)
 	for class in Request_Class {
 		emit_class(&inst, class, &inst.classes[int(class)])

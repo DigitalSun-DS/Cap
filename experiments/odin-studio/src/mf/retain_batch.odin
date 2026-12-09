@@ -1,0 +1,302 @@
+package mf
+
+import "core:fmt"
+import "core:time"
+
+import d3d11 "vendor:directx/d3d11"
+
+import "window"
+
+// Batching decouples the decode loop from the shared immediate context: the
+// scrub reader records up to `copy_batch_limit` retention copies on its own
+// deferred context, then submits them with one ExecuteCommandList inside one
+// context turn. A push copy from a decoder surface is where MF/DXVA and the
+// GPU synchronize, so the cost is per submission, not per byte; one turn for K
+// copies amortizes it.
+//
+// The decoder's output sample allocator has no spare surface while a batch
+// holds its samples: holding them across a read makes ReadSample fail with
+// MF_E_SAMPLEALLOCATOR_EMPTY on this hardware, and the source reader has no
+// documented setting for that pool (MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT is an MFT
+// attribute). The decode loop therefore settles the batch before every read, so
+// the effective batch is one copy and the batch cannot amortize across reads;
+// the deferred context and the timing queries still own the submission
+// accounting.
+
+COPY_BATCH_MAX :: 8
+
+copy_batch_limit: int = 6
+
+copy_batch_clamp :: proc(k: int) -> int {
+	return clamp(k, 1, COPY_BATCH_MAX)
+}
+
+configure_copy_batch :: proc(k: int) {
+	copy_batch_limit = copy_batch_clamp(k)
+}
+
+copy_batch_enabled :: proc(r: ^Reader) -> bool {
+	return r.retention_enabled && copy_batch_limit > 1
+}
+
+Pending_Copy :: struct {
+	sample:    ^IMFSample,
+	target:    ^d3d11.ITexture2D,
+	ts:        i64,
+	dur:       i64,
+	bytes:     int,
+	limits:    window.Limits,
+	partition: window.Partition,
+	kind:      window.Kind,
+}
+
+Copy_Batch :: struct {
+	deferred: ^d3d11.IDeviceContext,
+	command:  ^d3d11.ICommandList,
+	event:    ^d3d11.IQuery,
+	pending:  [COPY_BATCH_MAX]Pending_Copy,
+	count:    int,
+}
+
+event_async :: #force_inline proc(query: ^d3d11.IQuery) -> ^d3d11.IAsynchronous {
+	return cast(^d3d11.IAsynchronous)query
+}
+
+copy_batch_ensure :: proc(r: ^Reader) -> bool {
+	b := &r.copy_batch
+	if d3d_device == nil || d3d_context == nil {
+		return false
+	}
+	if b.deferred == nil {
+		if !succeeded(d3d_device->CreateDeferredContext(0, &b.deferred)) {
+			b.deferred = nil
+			return false
+		}
+	}
+	if b.event == nil {
+		desc := d3d11.QUERY_DESC{Query = .EVENT}
+		if !succeeded(d3d_device->CreateQuery(&desc, &b.event)) {
+			b.event = nil
+			return false
+		}
+	}
+	return true
+}
+
+// Drops an unexecuted batch. Any copies still recorded on the deferred context
+// are finished and the returned command list is discarded first, so the context
+// releases its references to the target textures and decoder samples before
+// they are recycled or released.
+copy_batch_abandon :: proc(r: ^Reader) {
+	b := &r.copy_batch
+	copy_batch_discard(b)
+	for index in 0 ..< b.count {
+		pending := &b.pending[index]
+		if pending.target != nil {
+			_ = pending.target->Release()
+		}
+		release_sample(&pending.sample)
+		pending^ = {}
+	}
+	b.count = 0
+}
+
+// Closes the deferred recording, discarding whatever it holds. A finished but
+// unexecuted command list is released the same way; nothing is submitted.
+copy_batch_discard :: proc(b: ^Copy_Batch) {
+	if b.command != nil {
+		_ = b.command->Release()
+		b.command = nil
+		return
+	}
+	if b.count == 0 || b.deferred == nil {
+		return
+	}
+	discarded: ^d3d11.ICommandList
+	if succeeded(b.deferred->FinishCommandList(false, &discarded)) && discarded != nil {
+		_ = discarded->Release()
+	}
+}
+
+// The retention reset the decode paths use: no pending copy may outlive the
+// window it was recorded against.
+retention_reset :: proc(r: ^Reader) {
+	copy_batch_abandon(r)
+	retain_clear(&r.retained)
+}
+
+copy_batch_destroy :: proc(r: ^Reader) {
+	copy_batch_abandon(r)
+	b := &r.copy_batch
+	if b.event != nil {
+		_ = b.event->Release()
+		b.event = nil
+	}
+	if b.deferred != nil {
+		_ = b.deferred->Release()
+		b.deferred = nil
+	}
+}
+
+// Records one retention copy instead of executing it. `request` is the
+// timestamp the user asked for; the window partition is anchored on it, not on
+// the frame being retained. Returns whether the timestamp is retained (or will
+// be once the batch runs).
+retain_enqueue :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) -> bool {
+	if sample == nil {
+		return false
+	}
+	ret := &r.retained
+	if window.has(ret.store.slots[:], ts) {
+		return true
+	}
+	if !copy_batch_ensure(r) {
+		r.retention_failures += 1
+		return false
+	}
+	tex, sub, result := dxgi_texture(sample)
+	if result != .Ok {
+		r.retention_failures += 1
+		return false
+	}
+	defer tex->Release()
+	desc: d3d11.TEXTURE2D_DESC
+	tex->GetDesc(&desc)
+	bytes := window.bgra_bytes(int(desc.Width), int(desc.Height))
+	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
+	// A8 decoder surface can be retained; anything else falls back to a seek.
+	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
+		r.retention_failures += 1
+		return false
+	}
+	owned, acquired := acquire_texture(ret, desc)
+	if !acquired {
+		r.retention_failures += 1
+		return false
+	}
+	partition, gop_frames := retain_partition(r, request)
+	capacity := window.capacity(bytes, gop_frames, ret.limits)
+	b := &r.copy_batch
+	b.deferred->CopySubresourceRegion(
+		cast(^d3d11.IResource)owned,
+		0,
+		0,
+		0,
+		0,
+		cast(^d3d11.IResource)tex,
+		sub,
+		nil,
+	)
+	sample->AddRef()
+	b.pending[b.count] = Pending_Copy {
+		sample    = sample,
+		target    = owned,
+		ts        = ts,
+		dur       = dur,
+		bytes     = bytes,
+		limits    = capacity.limits,
+		partition = partition,
+		kind      = retain_kind(partition, ts),
+	}
+	b.count += 1
+	if b.count >= copy_batch_limit {
+		copy_batch_flush(r)
+	}
+	return true
+}
+
+retain_frame :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) {
+	if copy_batch_enabled(r) {
+		_ = retain_enqueue(r, request, sample, ts, dur)
+		return
+	}
+	_ = retain_push(r, request, sample, ts, dur)
+}
+
+copy_batch_flush :: proc(r: ^Reader) {
+	b := &r.copy_batch
+	if b.count == 0 {
+		return
+	}
+	if b.deferred == nil || b.event == nil || d3d_context == nil {
+		copy_batch_abandon(r)
+		return
+	}
+	if !succeeded(b.deferred->FinishCommandList(false, &b.command)) {
+		b.command = nil
+		copy_batch_abandon(r)
+		return
+	}
+
+	lock_started := time.tick_now()
+	context_lock(current_context_class())
+	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	timing := timing_begin(&r.retained.timing)
+	exec_started := time.tick_now()
+	d3d_context->ExecuteCommandList(b.command, false)
+	exec_elapsed := i64(time.tick_since(exec_started))
+	d3d_context->End(event_async(b.event))
+	timing_end(&r.retained.timing, timing)
+	// The batch is queued in submission order, so a later Program turn cannot
+	// overtake it; waiting outside the turn keeps the shared immediate context
+	// free while this thread blocks on the GPU.
+	context_unlock()
+
+	wait_started := time.tick_now()
+	done: u32
+	wait_result := d3d_context->GetData(event_async(b.event), &done, size_of(done), 0)
+	wait_elapsed := i64(time.tick_since(wait_started))
+	// The blocking wait is CPU time spent on this copy, not GPU work: the
+	// timestamp queries measure the GPU duration, so counting the wait here
+	// keeps copy_wait_ms = copy_ms - gpu_ms honest.
+	r.retain_copy_ns += exec_elapsed + wait_elapsed
+	r.retain_push_copy_ns += exec_elapsed + wait_elapsed
+
+	for index in 0 ..< b.count {
+		release_sample(&b.pending[index].sample)
+	}
+	_ = b.command->Release()
+	b.command = nil
+
+	if !succeeded(wait_result) {
+		// A failed wait means the copies never completed: the targets are
+		// recycled instead of being pushed as retained.
+		for index in 0 ..< b.count {
+			rejected := Entry{texture = b.pending[index].target, bytes = b.pending[index].bytes}
+			recycle_entry(&rejected, rawptr(&r.retained))
+			b.pending[index] = {}
+		}
+		b.count = 0
+		r.error = true
+		fmt.eprintln("retention batch wait failed: 0x%x", u32(wait_result))
+		return
+	}
+
+	for index in 0 ..< b.count {
+		pending := b.pending[index]
+		outcome := window.push_with(
+			&r.retained.store,
+			pending.ts,
+			pending.dur,
+			pending.bytes,
+			Entry{texture = pending.target, bytes = pending.bytes},
+			pending.limits,
+			{partition = pending.partition, kind = pending.kind},
+			recycle_entry,
+			rawptr(&r.retained),
+		)
+		switch outcome {
+		case .Stored:
+			r.retained_frames += 1
+		case .Duplicate:
+			redundant := Entry{texture = pending.target, bytes = pending.bytes}
+			recycle_entry(&redundant, rawptr(&r.retained))
+		case .Rejected:
+			rejected := Entry{texture = pending.target, bytes = pending.bytes}
+			recycle_entry(&rejected, rawptr(&r.retained))
+			r.retention_failures += 1
+		}
+		b.pending[index] = {}
+	}
+	b.count = 0
+}

@@ -20,15 +20,19 @@ Priority :: enum u8 {
 	Composite,
 	Scrub,
 	Export,
+	// Speculative forward reads: admitted only from what the higher classes
+	// leave, and dropped rather than evicting a requested frame.
+	Prefetch,
 }
 
-PRIORITY_COUNT :: 4
+PRIORITY_COUNT :: 5
 
 PROGRAM_CAPACITY :: 64 << 20
 COMPOSITE_CAPACITY :: 64 << 20
 SCRUB_CAPACITY :: 96 << 20
 EXPORT_CAPACITY :: 64 << 20
-DEFAULT_LIMIT :: PROGRAM_CAPACITY + COMPOSITE_CAPACITY + SCRUB_CAPACITY + EXPORT_CAPACITY
+PREFETCH_CAPACITY :: 32 << 20
+DEFAULT_LIMIT :: PROGRAM_CAPACITY + COMPOSITE_CAPACITY + SCRUB_CAPACITY + EXPORT_CAPACITY + PREFETCH_CAPACITY
 
 Config :: struct {
 	limit: int,
@@ -56,6 +60,7 @@ default_config :: proc() -> Config {
 	config.caps[Priority.Composite] = COMPOSITE_CAPACITY
 	config.caps[Priority.Scrub] = SCRUB_CAPACITY
 	config.caps[Priority.Export] = EXPORT_CAPACITY
+	config.caps[Priority.Prefetch] = PREFETCH_CAPACITY
 	return config
 }
 

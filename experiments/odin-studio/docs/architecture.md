@@ -483,7 +483,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `export` | export plan (program and upper-layer segments, the audio-track mix, the opaque-layer skip), the mixed-PCM audio pipe, deterministic frame grid, output naming, the export status text, the GPU-child session (project snapshot, spawn, progress lines, cancel and staging cleanup) and the pure LRU reader-pool table |
 | `export_gpu` | GPU export host and still renderer: encoder-adapter pinning, layer decode over a bounded `mf` reader pool, render-core execution, NV12 handoff, AAC audio mux, SinkWriter staging, progress and cancel; the child-process entry that runs a saved project, and the `--render-frame` PNG still at the snapped export time |
 | `ffmpeg` | tool paths and encoder arguments |
-| `frame_budget` | the shared reservation ledger: priority caps, Program commits over budget, lower classes admitted only inside the remainder, no cross-owner eviction; the mutex-guarded `Shared` is the process-wide instance |
+| `frame_budget` | the shared reservation ledger: priority caps, Program commits over budget, lower classes admitted only inside the remainder, no cross-owner eviction; `Prefetch` sits below `Scrub` so speculative frames are denied first; the mutex-guarded `Shared` is the process-wide instance |
 | `harness` | the test registry, result JSON and metric gates |
 | `headless` | tier-1 runners shared by the app and the headless binary |
 | `history` | undo/redo snapshots of the whole document via `model.timeline_copy` |

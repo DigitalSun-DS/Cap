@@ -31,6 +31,8 @@ writes `results.json` next to `summary.txt`, so a single case can be compared
 without a second benchmark.
 The comparison itself lives in `src/bench_report`, not in PowerShell; its metric
 table is printed by `cap-studio-headless --list-metrics`.
+The `scrub-perf` row passes `--bench-pace-ms 8` (120 Hz) explicitly; the CLI
+default with no flag is 0 (unpaced).
 
 The tables below were measured before the generated fixtures existed; they use
 a 32.433 s real capture kept outside the repo and are not reproducible from a
@@ -167,8 +169,24 @@ The default backend is one warm `IMFSourceReader` per source:
   `next_sample`, and a failed retention serve. Eviction is by cap and
   distance-to-request: a backward fill drops the newest end, a forward append
   the oldest, so the span nearest the drag survives.
-  `CAP_SCRUB_WINDOW_FRAMES` / `CAP_SCRUB_WINDOW_BYTES` set the caps (default 256
-  frames / 256 MiB, parsed once in `src/options` and handed to the reader).
+  `CAP_SCRUB_WINDOW_FRAMES` / `CAP_SCRUB_WINDOW_BYTES` set the caps (default
+  auto / 256 MiB: frames = 0 sizes the window from the byte cap and the real
+  frame, parsed once in `src/options` and handed to the reader).
+  The window is partitioned by the keyframe index: the active GOP around the
+  request is pinned, the next `REVERSAL_RESERVE_FRAMES` frames are a reversal
+  reserve, and prefetch is everything else, best effort. A prefetch push is
+  rejected rather than evict a pinned frame. Capacity is derived from the real
+  decoded frame (BGRA at the output size) and the GOP span: the frame count is
+  auto by default (byte cap / bytes per frame; `CAP_SCRUB_WINDOW_FRAMES`
+  overrides it), the GOP is pinned first, the reserve takes the next slice and
+  prefetch only the remainder. Decision: the
+  prefetch span is capped to the free window rather than raising the 256 MiB
+  default. At 742x416 one 120-frame GOP is 141 MiB (1,234,688 bytes/frame) and
+  fits with 89 prefetch frames; at 1280x720 it is 422 MiB (3,686,400
+  bytes/frame), so only 72 frames fit and prefetch is 0. Raising the default to
+  pin two 720p GOPs would cost 888 MiB; the active-GOP pin and reserve already
+  bound the churn, so the cap stays and the large-frame case keeps a partial
+  GOP instead.
   Evicted textures return to a reuse ring instead of a per-frame
   `CreateTexture2D`. The scrub reader requests ARGB32 so the retained A8 surface
   copies exactly; no automated row yet checks color on that ARGB32 path.

@@ -334,3 +334,85 @@ test_ring_releases_exactly_once_through_clear_and_destroy :: proc(t: ^testing.T)
 	ring_clear(&ring, ring_release, &collector)
 	testing.expect_value(t, len(collector.released), 2)
 }
+
+@(test)
+test_capacity_pins_the_gop_before_prefetch :: proc(t: ^testing.T) {
+	frame_bytes := 742 * 416 * 4
+	capacity_ := capacity(frame_bytes, 120, Limits{frames = 512, bytes = 256 << 20})
+	by_bytes := (256 << 20) / frame_bytes
+	testing.expect_value(t, capacity_.limits.frames, by_bytes)
+	testing.expect_value(t, capacity_.pinned, 120)
+	testing.expect_value(t, capacity_.reserve, REVERSAL_RESERVE_FRAMES)
+	testing.expect_value(t, capacity_.prefetch, by_bytes - 120 - REVERSAL_RESERVE_FRAMES)
+}
+
+@(test)
+test_capacity_caps_prefetch_at_a_large_gop :: proc(t: ^testing.T) {
+	frame_bytes := 1920 * 1080 * 4
+	capacity_ := capacity(frame_bytes, 400, Limits{frames = 256, bytes = 256 << 20})
+	testing.expect(t, capacity_.pinned <= capacity_.limits.frames, "the GOP is capped by the window")
+	testing.expect_value(t, capacity_.prefetch, 0)
+	testing.expect_value(t, capacity_.reserve, 0)
+}
+
+@(test)
+test_capacity_auto_sizes_from_the_frame :: proc(t: ^testing.T) {
+	frame_bytes := 320 * 180 * 4
+	capacity_ := capacity(frame_bytes, 120, Limits{frames = 0, bytes = 256 << 20})
+	testing.expect_value(t, capacity_.limits.frames, (256 << 20) / frame_bytes)
+	testing.expect_value(t, capacity_.pinned, 120)
+	testing.expect(t, capacity_.prefetch > 0, "small frames leave prefetch room")
+}
+
+@(test)
+test_capacity_auto_is_bounded_for_a_tiny_frame :: proc(t: ^testing.T) {
+	capacity_ := capacity(16, 120, Limits{frames = 0, bytes = 256 << 20})
+	testing.expect_value(t, capacity_.limits.frames, AUTO_FRAMES_MAX)
+	testing.expect(t, capacity_.prefetch > 0, "the bounded window still has prefetch room")
+}
+
+@(test)
+test_prefetch_never_evicts_the_pinned_gop :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 4, bytes = 1_000}
+	partition := Partition {
+		active  = {lo = 100, hi = 103, on = true},
+		reserve = {lo = 104, hi = 105, on = true},
+	}
+	for value in 100 ..= 103 {
+		ts := i64(value)
+		testing.expect(
+			t,
+			push_with(&store, ts, 0, 10, value, limits, {partition = partition, kind = .Active}) == .Stored,
+			"an active frame fits",
+		)
+	}
+	testing.expect_value(t, count(&store), 4)
+	outcome := push_with(&store, 90, 0, 10, 90, limits, {partition = partition, kind = .Prefetch})
+	testing.expect(t, outcome == .Rejected, "a prefetch cannot evict the active GOP")
+	testing.expect_value(t, count(&store), 4)
+	testing.expect(t, has(store.slots[:], 100), "the active GOP is intact")
+}
+
+@(test)
+test_active_push_evicts_prefetch_first :: proc(t: ^testing.T) {
+	store: Store(int)
+	defer destroy(&store)
+	limits := Limits{frames = 3, bytes = 1_000}
+	partition := Partition{active = {lo = 100, hi = 101, on = true}}
+	testing.expect(
+		t,
+		push_with(&store, 50, 0, 10, 50, limits, {partition = partition, kind = .Prefetch}) == .Stored,
+		"an old prefetch frame fits an empty store",
+	)
+	push_with(&store, 100, 0, 10, 100, limits, {partition = partition, kind = .Active})
+	push_with(&store, 101, 0, 10, 101, limits, {partition = partition, kind = .Active})
+	testing.expect(
+		t,
+		push_with(&store, 102, 0, 10, 102, limits, {partition = partition, kind = .Active}) == .Stored,
+		"the active push fits by dropping the prefetch",
+	)
+	testing.expect(t, !has(store.slots[:], 50), "the prefetch frame went first")
+	testing.expect(t, has(store.slots[:], 100), "the active GOP survived")
+}

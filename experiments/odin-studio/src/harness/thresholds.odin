@@ -24,6 +24,7 @@ Thresholds :: struct {
 	bench_steps:                    int,
 	bench_steps_perf:               int,
 	bench_step_frames:              int,
+	bench_pace_ms:                  f64,
 	smoke_timeout_seconds:          f64,
 	decode_timeout_seconds:         f64,
 	decode_compare_timeout_seconds: f64,
@@ -54,6 +55,8 @@ DEFAULT_THRESHOLDS :: Thresholds {
 	bench_steps                    = 30,
 	bench_steps_perf               = 60,
 	bench_step_frames              = 4,
+	// A pointer moves at display cadence; 8 ms is 120 Hz.
+	bench_pace_ms                  = 8.0,
 	smoke_timeout_seconds          = 60,
 	decode_timeout_seconds         = 120,
 	decode_compare_timeout_seconds = 180,
@@ -106,6 +109,8 @@ threshold_value :: proc(key: string, args: ^testargs.Args) -> (value: f64, ok: b
 		return f64(DEFAULT_THRESHOLDS.bench_steps_perf), true
 	case "BenchStepFrames":
 		return f64(DEFAULT_THRESHOLDS.bench_step_frames), true
+	case "BenchPaceMs":
+		return DEFAULT_THRESHOLDS.bench_pace_ms, true
 	case "PlayerSeconds":
 		return values.player_seconds, true
 	case "AvSyncSeconds":

@@ -19,6 +19,7 @@ Scopes :: enum u8 {
 Paths :: struct {
 	fixture:             string,
 	compare_fixture:     string,
+	capture_fixture:     string,
 	tiny_fixture:        string,
 	cut_project:         string,
 	tiny_cut_project:    string,
@@ -69,6 +70,10 @@ resolve_paths :: proc(cwd: string, fixture: string, open_project: string) -> Pat
 	} else {
 		paths.compare_fixture = paths.fixture
 	}
+	paths.capture_fixture = filepath.join(
+		{filepath.dir(paths.fixture, context.temp_allocator), "sync-capture-1080p60.mp4"},
+		context.temp_allocator,
+	) or_else paths.fixture
 	paths.tiny_fixture = filepath.join(
 		{filepath.dir(paths.fixture, context.temp_allocator), "tiny-320x180-30.mp4"},
 		context.temp_allocator,
@@ -364,6 +369,8 @@ source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: str
 		return "--open", paths.fixture
 	case .Compare_File:
 		return "--open", paths.compare_fixture
+	case .Capture_File:
+		return "--open", paths.capture_fixture
 	case .File_Or_Project:
 		switch {
 		case paths.open_project != "":

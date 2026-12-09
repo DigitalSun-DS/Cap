@@ -255,6 +255,12 @@ run without BUI, MSVC, a GPU or a window.
 imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
 `--bench-direction backward` drives the loop in reverse over the same source.
+`--bench-pace-ms <ms>` spaces requests at pointer rate instead of
+back-to-back (0, the default, keeps the current behavior): the loop waits until
+the next scheduled slot and, when the worker is behind, coalesces to the newest
+due slot so a slow frame does not build a backlog. It reports `bench_pace_ms`
+and `bench_coalesced`; the idle time between requests is what lets the scrub
+worker prefetch. The `scrub-perf` row passes `--bench-pace-ms {BenchPaceMs}`.
 The backward drag is bimodal (hits plus a seek-and-refill miss), so it reports
 `drag_back_misses`, `drag_back_mean_ms` and `drag_back_stall_ms` beside the
 percentiles, plus the reader's `retained`/`retention_failures` counters and the
@@ -352,8 +358,9 @@ with an actionable message. `-NoBaseline` is the measurement-only probe.
 
 The registry owns the routing. A `TEST_CONFIGS` row with `bench_runner = .Bench`
 runs in the BUI-free `cap-studio-bench.exe`; `.App` rows run in the suite host.
-`scrub` is the current fast case; player, capture engine and the editor
-drag rows use the suite host. Do not add a per-case branch to `bench.ps1`; add or
+`scrub` is the current fast case and `scrub-capture` is a second one over the
+capture-like fixture; player, capture engine and the editor drag rows use the
+suite host. Do not add a per-case branch to `bench.ps1`; add or
 change the registry row.
 
 Two baseline files keep the cheap and acceptance scales separate:
@@ -367,6 +374,11 @@ unrelated cases. `-Baseline <path>` compares against an ad-hoc file, and
 discards one pass before the measured repeats so device creation and a cold
 disk read do not land in the median; pass `-Warmup 0` only for a deliberate
 cold-start probe.
+
+`scrub-capture` is deliberately not a `variant_of` row: a variant shares its
+base's `scrub/bench` baseline key, while this row must keep its own
+`scrub-capture/bench` key so the capture-like fixture never re-baselines the
+default scrub case.
 
 `-Scale default` is the inner loop (3 s playback, 30-step scrub);
 `-Scale perf` selects the acceptance rows (60 s playback, 60-step
@@ -645,9 +657,13 @@ ffmpeg-version-specific hashes. Do not hand-edit either manifest. `check.ps1`
 verifies the required sizes and SHA-256 hashes before a run and fails with a
 regenerate hint; `-Verify` also probes the media. The sync pair is Main profile
 without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
-frequency content for the MF-vs-FFmpeg comparison. `tiny-b-320x180-30.mp4` is
-SMPTE bars rather than a copy of the testsrc2 clip, so the tiny cut project has
-two visibly different sources and its export can prove the source change.
+frequency content for the MF-vs-FFmpeg comparison.
+`sync-capture-1080p60.mp4` is the same 30 s 1080p60 testsrc2 content with a 2 s
+GOP (120 frames) instead of the default 1 s, matching a capture file's seek
+distance; the `scrub-capture` row measures the drag over it.
+`tiny-b-320x180-30.mp4` is SMPTE bars rather than a copy of the testsrc2 clip,
+so the tiny cut project has two visibly different sources and its export can
+prove the source change.
 `multi-track-project.capodin.json` is the schema v4 project with two media and
 two audio tracks (`Video 1`, `Video 2`, `Music`, `Voice`) whose overlay clip
 carries a grade effect, that the `multi-track`

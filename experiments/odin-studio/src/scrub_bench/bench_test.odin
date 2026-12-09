@@ -165,3 +165,51 @@ test_output_size_prefers_the_measured_frame :: proc(t: ^testing.T) {
 	testing.expect_value(t, output_size(Frame_Size{640, 0}, 640, 1920, 1080), Frame_Size{640, 360})
 	testing.expect_value(t, output_size(Frame_Size{}, 720, 1080, 1920), Frame_Size{720, 1280})
 }
+
+@(test)
+test_pace_schedule_waits_and_coalesces :: proc(t: ^testing.T) {
+	ms := i64(1_000_000)
+	schedule := Pace_Schedule {
+		interval_ns = 8 * ms,
+		start_ns    = 100 * ms,
+	}
+
+	decision, ok := pace_decide(&schedule, 100 * ms, 10)
+	testing.expect(t, ok, "the first slot is scheduled")
+	testing.expect_value(t, decision.slot, 0)
+	testing.expect_value(t, decision.wait_ns, i64(0))
+	testing.expect_value(t, decision.skipped, 0)
+
+	decision, ok = pace_decide(&schedule, 104 * ms, 10)
+	testing.expect(t, ok)
+	testing.expect_value(t, decision.slot, 1)
+	testing.expect_value(t, decision.wait_ns, 4 * ms)
+	testing.expect_value(t, decision.skipped, 0)
+
+	decision, ok = pace_decide(&schedule, 140 * ms, 10)
+	testing.expect(t, ok)
+	testing.expect_value(t, decision.slot, 5)
+	testing.expect_value(t, decision.wait_ns, i64(0))
+	testing.expect_value(t, decision.skipped, 3)
+
+	decision, ok = pace_decide(&schedule, 500 * ms, 10)
+	testing.expect(t, ok)
+	testing.expect_value(t, decision.slot, 9)
+	testing.expect_value(t, decision.skipped, 3)
+	_, ok = pace_decide(&schedule, 500 * ms, 10)
+	testing.expect(t, !ok, "every slot has been issued")
+}
+
+@(test)
+test_pace_disabled_issues_every_slot :: proc(t: ^testing.T) {
+	schedule := Pace_Schedule{}
+	for expected in 0 ..< 3 {
+		decision, ok := pace_decide(&schedule, 1_000, 3)
+		testing.expect(t, ok)
+		testing.expect_value(t, decision.slot, expected)
+		testing.expect_value(t, decision.wait_ns, i64(0))
+		testing.expect_value(t, decision.skipped, 0)
+	}
+	_, ok := pace_decide(&schedule, 1_000, 3)
+	testing.expect(t, !ok)
+}

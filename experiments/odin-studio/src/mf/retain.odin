@@ -4,6 +4,7 @@ import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
 
+import "keyframe"
 import "window"
 
 // MF wrapper around the pure retention store. It owns one BGRA texture per
@@ -40,6 +41,7 @@ Retention :: struct {
 	// High-water mark of the reuse ring since the reader opened, reported as a
 	// metric so the ring's memory bound is measured, not assumed.
 	ring_peak: int,
+	timing:    Retain_Timing,
 }
 
 release_texture :: proc(entry: Entry) {
@@ -53,12 +55,11 @@ release_payload :: proc(value: rawptr, _: rawptr) {
 }
 
 retain_configure :: proc(r: ^Retention, limits: window.Limits) {
-	r.limits = window.valid_limits(limits)
+	// A zero frame cap is auto: the window sizes itself from the real frame and
+	// the keyframe index at push time. The byte cap is always the memory bound.
+	r.limits = {frames = max(limits.frames, 0), bytes = max(limits.bytes, 1)}
 	r.ring_peak = 0
-	window.ring_configure(
-		&r.ring,
-		{frames = min(r.limits.frames, REUSE_RING_FRAMES), bytes = r.limits.bytes},
-	)
+	window.ring_configure(&r.ring, {frames = REUSE_RING_FRAMES, bytes = r.limits.bytes})
 }
 
 retain_find :: proc(r: ^Retention, target: i64) -> (index: int, found: bool) {
@@ -101,6 +102,7 @@ retain_destroy :: proc(r: ^Retention) {
 	retain_clear(r)
 	window.destroy(&r.store)
 	window.ring_destroy(&r.ring, release_payload)
+	timing_destroy(&r.timing)
 }
 
 // An evicted texture goes back to the ring instead of being released, so the
@@ -172,6 +174,7 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	lock_started := time.tick_now()
 	context_lock(current_context_class())
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	slot := timing_begin(&r.retained.timing)
 	copy_started := time.tick_now()
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)target,
@@ -183,18 +186,54 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 		0,
 		nil,
 	)
-	r.retain_copy_ns += i64(time.tick_since(copy_started))
+	copy_elapsed := i64(time.tick_since(copy_started))
+	r.retain_copy_ns += copy_elapsed
+	r.retain_serve_copy_ns += copy_elapsed
+	timing_end(&r.retained.timing, slot)
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	return true
 }
 
+// The window partition for a request: the active GOP from the keyframe index
+// containing `request` is pinned, the next few frames are the reversal reserve,
+// and everything else is best-effort prefetch. Returns the partition and the
+// GOP length in frames.
+retain_partition :: proc(r: ^Reader, request: i64) -> (window.Partition, int) {
+	span := keyframe.gop_span(&r.keyframes, request)
+	if !span.has_start {
+		return {}, 0
+	}
+	frame := window.frame_100ns(r.fps_n, r.fps_d)
+	hi := span.has_end ? span.end - 1 : request
+	partition := window.Partition{active = {lo = span.start, hi = hi, on = true}}
+	gop_frames := 0
+	if span.has_end && frame > 0 {
+		gop_frames = int((span.end - span.start + frame - 1) / frame)
+	}
+	reserve := i64(window.REVERSAL_RESERVE_FRAMES) * max(frame, 1)
+	partition.reserve = {lo = hi + 1, hi = hi + reserve, on = true}
+	return partition, gop_frames
+}
+
+retain_kind :: proc(partition: window.Partition, ts: i64) -> window.Kind {
+	if window.in_range(partition.active, ts) {
+		return .Active
+	}
+	if window.in_range(partition.reserve, ts) {
+		return .Reserve
+	}
+	return .Prefetch
+}
+
 // Copies a decoded sample into a retained texture, evicting (and recycling) the
-// frames farthest from the request until the store fits. The sample stays owned
-// by the caller and is not released here. A frame that cannot be retained is
-// counted. Returns whether the timestamp is now retained.
-retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
+// frames farthest from the request until the store fits. `request` is the
+// timestamp the user asked for, so the partition classifies this frame against
+// it rather than pinning whatever frame happened to be retained. The sample
+// stays owned by the caller and is not released here. A frame that cannot be
+// retained is counted. Returns whether the timestamp is now retained.
+retain_push :: proc(r: ^Reader, request: i64, sample: ^IMFSample, ts, dur: i64) -> bool {
 	if sample == nil {
 		return false
 	}
@@ -222,9 +261,12 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		r.retention_failures += 1
 		return false
 	}
+	partition, gop_frames := retain_partition(r, request)
+	capacity := window.capacity(bytes, gop_frames, ret.limits)
 	lock_started := time.tick_now()
 	context_lock(current_context_class())
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
+	slot := timing_begin(&ret.timing)
 	copy_started := time.tick_now()
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)owned,
@@ -236,17 +278,21 @@ retain_push :: proc(r: ^Reader, sample: ^IMFSample, ts, dur: i64) -> bool {
 		sub,
 		nil,
 	)
-	r.retain_copy_ns += i64(time.tick_since(copy_started))
+	copy_elapsed := i64(time.tick_since(copy_started))
+	r.retain_copy_ns += copy_elapsed
+	r.retain_push_copy_ns += copy_elapsed
+	timing_end(&ret.timing, slot)
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
-	outcome := window.push(
+	outcome := window.push_with(
 		&ret.store,
 		ts,
 		dur,
 		bytes,
 		Entry{texture = owned, bytes = bytes},
-		ret.limits,
+		capacity.limits,
+		{partition = partition, kind = retain_kind(partition, ts)},
 		recycle_entry,
 		rawptr(ret),
 	)

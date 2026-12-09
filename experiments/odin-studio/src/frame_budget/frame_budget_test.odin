@@ -148,6 +148,23 @@ test_saturating_arithmetic :: proc(t: ^testing.T) {
 	testing.expect(t, !reserve(&state, .Scrub, 1).admitted, "a follower cannot add past the saturated total")
 }
 
+@(test)
+test_prefetch_is_denied_by_its_cap_and_the_remaining_budget :: proc(t: ^testing.T) {
+	caps: [PRIORITY_COUNT]int
+	caps[Priority.Prefetch] = 32
+	state := init({limit = 100, caps = caps})
+	testing.expect(t, reserve(&state, .Prefetch, 32).admitted, "inside its own cap")
+	testing.expect(t, !reserve(&state, .Prefetch, 1).admitted, "the prefetch cap is a hard ceiling")
+	testing.expect_value(t, usage(&state, .Prefetch), 32)
+
+	other := init({limit = 100})
+	reserve(&other, .Scrub, 90)
+	testing.expect(t, !reserve(&other, .Prefetch, 20).admitted, "prefetch only takes what higher classes leave")
+	testing.expect_value(t, usage(&other, .Prefetch), 0)
+	testing.expect(t, reserve(&other, .Prefetch, 10).admitted, "the remainder is admitted")
+	testing.expect_value(t, total_usage(&other), 100)
+}
+
 STRESS_THREADS :: 8
 STRESS_STEPS :: 2000
 

@@ -20,8 +20,9 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, !opts.diag, "stage diagnostics stay off by default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "the playback defaults come from the model")
 	testing.expect(t, opts.playback.lead_seconds == 0.012, "the lead default comes from the model")
-	testing.expect(t, opts.scrub_window_frames == window.DEFAULT_FRAMES, "the scrub frame cap has a default")
+	testing.expect(t, opts.scrub_window_frames == 0, "the scrub frame cap defaults to auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
+	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch defaults to six")
 }
 
 @(test)
@@ -31,6 +32,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 		"CAP_ENCODER"                 = "nvenc",
 		"CAP_EXPORT_BPP"              = "0.12",
 		"CAP_MF_ADAPTER"              = "1",
+		"CAP_RETAIN_GPU_TIMING"       = "1",
 		"CAP_PREVIEW_WIDTH"           = "960",
 		"CAP_PLAYER_STAGE"            = "0",
 		"CAP_CUT_TIMING"              = "1",
@@ -38,6 +40,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 		"CAP_RECORD_ENCODER_STALL_MS" = "1000",
 		"CAP_SCRUB_WINDOW_FRAMES"     = "64",
 		"CAP_SCRUB_WINDOW_BYTES"      = "134217728",
+		"CAP_SCRUB_COPY_BATCH"        = "4",
 		"CAP_PLAYER_SNAP_MS"          = "250",
 		"CAP_PLAYER_STALE_FRAMES"     = "4",
 	}
@@ -50,6 +53,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 	testing.expect(t, opts.encoder == "nvenc", "encoder override")
 	testing.expect(t, abs(opts.export_bpp - 0.12) < 1e-9, "export bpp")
 	testing.expect(t, opts.mf_adapter == 1, "adapter index")
+	testing.expect(t, opts.retain_gpu_timing, "retention GPU timing can be enabled")
 	testing.expect(t, opts.preview_width == 960, "preview width")
 	testing.expect(t, !opts.player_stage, "staged cuts can be disabled")
 	testing.expect(t, opts.cut_timing, "cut diagnostics can be enabled")
@@ -57,6 +61,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 	testing.expect(t, opts.record_stall_ms == 1000, "record stall hook")
 	testing.expect(t, opts.scrub_window_frames == 64, "the scrub frame cap is configurable")
 	testing.expect(t, opts.scrub_window_bytes == 134217728, "the scrub byte cap is configurable")
+	testing.expect(t, opts.scrub_copy_batch == 4, "the copy batch is configurable")
 	testing.expect(t, abs(opts.playback.snap_seconds - 0.250) < 1e-9, "snap milliseconds become seconds")
 	testing.expect(t, opts.playback.stale_frames == 4, "frame-count overrides are not scaled")
 }
@@ -81,9 +86,20 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 	testing.expect(t, opts.mf_adapter == -1, "a negative adapter keeps the default")
 	testing.expect(t, opts.preview_width == 0, "a zero width keeps the default")
 	testing.expect(t, opts.record_stall_ms == 60_000, "the stall hook is clamped")
-	testing.expect(t, opts.scrub_window_frames == window.DEFAULT_FRAMES, "a zero frame cap keeps the default")
+	testing.expect(t, opts.scrub_window_frames == 0, "a zero frame cap stays auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "a negative byte cap keeps the default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "a negative interval keeps the default")
+}
+
+@(test)
+test_copy_batch_passes_the_tuning_value_through :: proc(t: ^testing.T) {
+	values := map[string]string{"CAP_SCRUB_COPY_BATCH" = "6"}
+	defer delete(values)
+	opts := from_strings(values)
+	testing.expect_value(t, opts.scrub_copy_batch, 6)
+	empty_values: map[string]string
+	empty := from_strings(empty_values)
+	testing.expect_value(t, empty.scrub_copy_batch, COPY_BATCH_DEFAULT)
 }
 
 @(test)

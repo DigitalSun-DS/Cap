@@ -12,10 +12,15 @@ package window
 
 SUITE_PATH :: "src/mf/window"
 
-// About a second of 60 fps scrub at the default preview size, and enough for a
-// whole drag at 720p. Both caps are enforced; the smaller one binds.
+// Fallback frame cap when the byte cap cannot size the window (no frame size
+// yet). With a real frame the window is byte-bound and this is only an override.
 DEFAULT_FRAMES :: 256
 DEFAULT_BYTES :: 256 << 20
+
+// A tiny synthetic frame would otherwise let the byte cap alone size the window
+// into thousands of slots, and each push scans them all for an eviction
+// candidate. The retained span only needs a few GOPs, so auto sizing stops here.
+AUTO_FRAMES_MAX :: 4096
 
 // A seek that moves forward past the newest retained frame by more than this
 // many frames abandons the window. A seek inside or behind it keeps it so a
@@ -63,6 +68,130 @@ bgra_bytes :: proc(width, height: int) -> int {
 		return 0
 	}
 	return width * height * 4
+}
+
+// A retained frame's role in the window partition. The active GOP around the
+// request is pinned, the reversal reserve keeps the frames just past it so a
+// direction change can serve from the window, and prefetch is everything else,
+// best effort.
+Kind :: enum u8 {
+	Active,
+	Prefetch,
+	Reserve,
+}
+
+// Frames kept on the far side of the active GOP for a reversal. Small: a full
+// reversal re-seeks anyway, this only covers the few frames a wobble needs.
+REVERSAL_RESERVE_FRAMES :: 8
+
+// An inclusive timestamp range; off means empty.
+Range :: struct {
+	lo, hi: i64,
+	on:     bool,
+}
+
+in_range :: proc(r: Range, ts: i64) -> bool {
+	return r.on && ts >= r.lo && ts <= r.hi
+}
+
+Partition :: struct {
+	active:  Range,
+	reserve: Range,
+}
+
+// The window sized for a real decoded frame and the active GOP length. The
+// caller's caps stay upper bounds: the frame cap is narrowed by the byte cap at
+// this frame size, the active GOP is pinned first, the reserve takes the next
+// slice and prefetch only what is left. It never raises a cap, so a large GOP at
+// a large frame size leaves no prefetch room instead of growing memory.
+Capacity :: struct {
+	limits:   Limits,
+	pinned:   int,
+	reserve:  int,
+	prefetch: int,
+}
+
+capacity :: proc(
+	frame_bytes, gop_frames: int,
+	caps: Limits,
+	reserve_frames := REVERSAL_RESERVE_FRAMES,
+) -> Capacity {
+	byte_cap := max(caps.bytes, 1)
+	frames := caps.frames
+	by_bytes := DEFAULT_FRAMES
+	if frame_bytes > 0 {
+		by_bytes = max(byte_cap / frame_bytes, 1)
+	}
+	// A zero frame cap means auto: the real frame size and byte cap decide, up
+	// to the slot-scan bound.
+	if frames > 0 {
+		frames = min(frames, by_bytes)
+	} else {
+		frames = min(by_bytes, AUTO_FRAMES_MAX)
+	}
+	frames = max(frames, 1)
+	pinned := clamp(gop_frames, 0, frames)
+	free := frames - pinned
+	reserve := clamp(reserve_frames, 0, free)
+	return {
+		limits = {frames = frames, bytes = byte_cap},
+		pinned = pinned,
+		reserve = reserve,
+		prefetch = free - reserve,
+	}
+}
+
+timestamp_distance :: proc(a, b: i64) -> u64 {
+	if a >= b {
+		return u64(a) - u64(b)
+	}
+	return u64(b) - u64(a)
+}
+
+evict_rank :: proc(ts: i64, partition: Partition) -> int {
+	if in_range(partition.active, ts) {
+		return 2
+	}
+	if in_range(partition.reserve, ts) {
+		return 1
+	}
+	return 0
+}
+
+// Chooses the slot to evict for an incoming frame. A prefetch push may only
+// evict best-effort frames, so it can never displace the active GOP or the
+// reserve. An active push drops prefetch first, then the reserve, and only then
+// the farthest active frame. Within a rank the slot farthest from the request
+// goes first.
+evict_for :: proc(
+	slots: []Slot,
+	request: i64,
+	partition: Partition,
+	incoming: Kind,
+) -> (
+	index: int,
+	ok: bool,
+) {
+	if len(slots) == 0 {
+		return 0, false
+	}
+	max_rank := incoming == .Prefetch ? 0 : 2
+	best_rank := max_rank + 1
+	best_distance: u64
+	for slot, i in slots {
+		rank := evict_rank(slot.ts, partition)
+		if rank > max_rank {
+			continue
+		}
+		distance := timestamp_distance(request, slot.ts)
+		if rank < best_rank || (rank == best_rank && distance > best_distance) {
+			best_rank = rank
+			best_distance = distance
+			index = i
+			ok = true
+		}
+	}
+	return
 }
 
 // Whether one more slot fits both the frame and byte bounds.
@@ -137,18 +266,6 @@ Push_Outcome :: enum u8 {
 	Rejected,
 }
 
-// The end to evict from: the one farther from the request, so a backward fill
-// (prepending) drops the newest frames instead of the ones it just decoded.
-evict_index :: proc(slots: []Slot, ts: i64) -> int {
-	if len(slots) < 2 {
-		return 0
-	}
-	if ts - slots[0].ts < slots[len(slots) - 1].ts - ts {
-		return len(slots) - 1
-	}
-	return 0
-}
-
 // Inserts a payload in timestamp order, evicting until both caps fit. A
 // duplicate timestamp is not inserted. Eviction is distance-to-request: frames
 // on the far side of the new one go first, so a backward drag keeps its recent
@@ -163,6 +280,28 @@ push :: proc(
 	on_evict: Payload = nil,
 	userdata: rawptr = nil,
 ) -> Push_Outcome {
+	return push_with(s, ts, dur, bytes, value, limits, {}, on_evict, userdata)
+}
+
+// The role of an incoming frame and the ranges it must not displace.
+Push_Policy :: struct {
+	partition: Partition,
+	kind:      Kind,
+}
+
+// Push with a window partition. A prefetch frame is rejected rather than evict
+// a pinned active-GOP or reserve frame; an active frame evicts the best-effort
+// frames first.
+push_with :: proc(
+	s: ^Store($T),
+	ts, dur: i64,
+	bytes: int,
+	value: T,
+	limits: Limits,
+	policy: Push_Policy,
+	on_evict: Payload = nil,
+	userdata: rawptr = nil,
+) -> Push_Outcome {
 	caps := valid_limits(limits)
 	// An impossible payload is rejected before any eviction, so it can never
 	// wipe the store on its way to failing.
@@ -173,7 +312,10 @@ push :: proc(
 		return .Duplicate
 	}
 	for len(s.slots) > 0 && !fits(len(s.slots), s.bytes, bytes, caps.frames, caps.bytes) {
-		index := evict_index(s.slots[:], ts)
+		index, ok := evict_for(s.slots[:], ts, policy.partition, policy.kind)
+		if !ok {
+			break
+		}
 		if on_evict != nil {
 			on_evict(&s.values[index], userdata)
 		}

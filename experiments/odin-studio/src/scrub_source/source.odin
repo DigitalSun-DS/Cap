@@ -46,6 +46,13 @@ mf_info :: proc(data: rawptr) -> media.Info {
 		read_ns = info.Read_Ns,
 		retain_copy_ns = info.Retain_Copy_Ns,
 		retain_lock_ns = info.Retain_Lock_Ns,
+		retain_serve_copy_ns = info.Retain_Serve_Copy_Ns,
+		retain_push_copy_ns = info.Retain_Push_Copy_Ns,
+		retain_gpu_ns = info.Retain_Gpu_Ns,
+		retain_timing_resolved = info.Retain_Timing_Resolved,
+		retain_timing_pending = info.Retain_Timing_Pending,
+		retain_timing_dropped = info.Retain_Timing_Dropped,
+		retain_timing_disjoint = info.Retain_Timing_Disjoint,
 		blit_ns = info.Blit_Ns,
 	}
 }

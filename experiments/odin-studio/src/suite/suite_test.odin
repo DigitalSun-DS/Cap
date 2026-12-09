@@ -23,6 +23,7 @@ test_resolve_paths_derives_the_generated_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(paths.fixture, "sync-a-1080p60.mp4"), "the default fixture is the 1080p60 sync clip")
 	testing.expect(t, strings.has_suffix(paths.compare_fixture, "bars-1080p60.mp4"), "the compare fixture is next to the default fixture")
 	testing.expect(t, filepath.dir(paths.compare_fixture, context.temp_allocator) == filepath.dir(paths.fixture, context.temp_allocator), "the compare fixture shares the fixture directory")
+	testing.expect(t, strings.has_suffix(paths.capture_fixture, "sync-capture-1080p60.mp4"), "the capture fixture is next to the default fixture")
 	testing.expect(t, strings.has_suffix(paths.tiny_fixture, "tiny-320x180-30.mp4"), "the tiny fixture shares the fixture directory")
 	testing.expect(t, filepath.dir(paths.tiny_fixture, context.temp_allocator) == filepath.dir(paths.fixture, context.temp_allocator), "the tiny fixture is derived from the fixture directory")
 	testing.expect(t, strings.has_suffix(paths.cut_project, "cut-project.capodin.json"), "the cut project is the default one")
@@ -365,7 +366,14 @@ test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	scrub_perf, scrub_perf_err := bench_plan("scrub", .Perf, &args, paths)
 	testing.expect_value(t, scrub_perf_err, "")
 	testing.expect_value(t, scrub_perf.scale, Bench_Scale.Perf)
-	testing.expect_value(t, scrub_perf.args, "--bench-steps 60 --bench-step-frames 4")
+	testing.expect_value(t, scrub_perf.args, "--bench-steps 60 --bench-step-frames 4 --bench-pace-ms 8")
+
+	capture, capture_err := bench_plan("scrub-capture", .Default, &args, paths)
+	testing.expect_value(t, capture_err, "")
+	testing.expect_value(t, capture.case_name, "scrub-capture")
+	testing.expect_value(t, capture.target, Bench_Target.Bench)
+	testing.expect_value(t, capture.test, "scrub-capture")
+	testing.expect(t, strings.has_suffix(capture.fixture, "sync-capture-1080p60.mp4"), "the capture case opens the capture fixture")
 
 	player, player_err := bench_plan("player", .Default, &args, paths)
 	testing.expect_value(t, player_err, "")

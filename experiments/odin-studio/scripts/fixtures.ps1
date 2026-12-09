@@ -57,6 +57,16 @@ $videoFixtures = @(
         audioBitrate = "192k"
         pattern = "bars"
         filter = "drawbox=x='mod(t*80,1800)':y=400:w=320:h=240:color=0x00A0FF@0.8:t=fill"
+    },
+    [ordered]@{
+        name = "sync-capture-1080p60.mp4"
+        duration = 30.0
+        width = 1920
+        height = 1080
+        fps = 60
+        crf = 18
+        gop = 120
+        audioBitrate = "192k"
     }
 )
 $copyFixture = "sync-b-1080p60.mp4"

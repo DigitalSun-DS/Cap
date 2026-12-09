@@ -141,6 +141,7 @@ Fixture :: enum u8 {
 	Tiny_Cut_Project,
 	Tiny_File,
 	Compare_File,
+	Capture_File,
 	Multi_Track_Project,
 	Mixed_Project,
 	Transition_Project,
@@ -156,6 +157,8 @@ fixture_name :: proc(fixture: Fixture) -> string {
 		return "tiny_file"
 	case .Compare_File:
 		return "compare_file"
+	case .Capture_File:
+		return "capture_file"
 	case .Multi_Track_Project:
 		return "multi_track_project"
 	case .Mixed_Project:
@@ -199,6 +202,8 @@ fixture_needs :: proc(request: Request, headless: bool) -> bit_set[Fixture] {
 			needs += {.Tiny_File}
 		case .Compare_File:
 			needs += {.Compare_File}
+		case .Capture_File:
+			needs += {.Capture_File}
 		case .None, .File, .File_Or_Project:
 		}
 	}

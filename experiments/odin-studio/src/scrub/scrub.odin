@@ -46,6 +46,9 @@ Frame :: struct {
 	// Bytes this frame holds in the shared budget; 0 when it was never
 	// reserved. Queued textures release it only when they are destroyed.
 	reserved: int,
+	// Reserved as speculative forward prefetch, so it is released under the
+	// Prefetch class and denied before a requested frame.
+	prefetch: bool,
 }
 
 Stats :: struct {
@@ -73,6 +76,13 @@ Stats :: struct {
 	read_ns:            i64,
 	retain_copy_ns:     i64,
 	retain_lock_ns:     i64,
+	retain_serve_copy_ns: i64,
+	retain_push_copy_ns:  i64,
+	retain_gpu_ns:        i64,
+	retain_timing_resolved: int,
+	retain_timing_pending:  int,
+	retain_timing_dropped:  int,
+	retain_timing_disjoint: int,
 	blit_ns:            i64,
 	cache_entries:      int,
 	cache_bytes:        int,
@@ -144,6 +154,13 @@ Session :: struct {
 	read_ns:            i64,
 	retain_copy_ns:     i64,
 	retain_lock_ns:     i64,
+	retain_serve_copy_ns: i64,
+	retain_push_copy_ns:  i64,
+	retain_gpu_ns:        i64,
+	retain_timing_resolved: int,
+	retain_timing_pending:  int,
+	retain_timing_dropped:  int,
+	retain_timing_disjoint: int,
 	blit_ns:            i64,
 }
 
@@ -166,6 +183,8 @@ Service :: struct {
 	clock:        u64,
 	cache:        [dynamic]Entry,
 	cache_bytes:  int,
+	// The part of cache_bytes reserved under the Prefetch class.
+	prefetch_bytes: int,
 	cache_peak_bytes: int,
 	budget:       ^frame_budget.Shared,
 	local_budget: frame_budget.Shared,
@@ -218,6 +237,7 @@ init :: proc(
 	}
 	service.budget_trims = 0
 	service.budget_denied = 0
+	service.prefetch_bytes = 0
 }
 
 // A nil budget means the service's own ledger. Never store &local_budget in
@@ -227,6 +247,21 @@ budget_of :: proc(service: ^Service) -> ^frame_budget.Shared {
 		return service.budget
 	}
 	return &service.local_budget
+}
+
+// Returns the whole cache's reservation, split by class, and clears the
+// counters. Queued textures are not included: drain_release owns theirs.
+release_cache_budget :: proc(service: ^Service) {
+	frame_budget.shared_release(
+		budget_of(service),
+		.Scrub,
+		service.cache_bytes - service.prefetch_bytes,
+	)
+	if service.prefetch_bytes > 0 {
+		frame_budget.shared_release(budget_of(service), .Prefetch, service.prefetch_bytes)
+	}
+	service.cache_bytes = 0
+	service.prefetch_bytes = 0
 }
 
 is_running :: proc(service: ^Service) -> bool {
@@ -281,8 +316,7 @@ shutdown :: proc(service: ^Service) {
 	}
 	entries := service.cache
 	service.cache = nil
-	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
-	service.cache_bytes = 0
+	release_cache_budget(service)
 	service.ready = false
 	service.has_pin = false
 	service.pinned = {}
@@ -423,6 +457,13 @@ finish_step :: proc(service: ^Service) {
 		service.session.read_ns = info.read_ns
 		service.session.retain_copy_ns = info.retain_copy_ns
 		service.session.retain_lock_ns = info.retain_lock_ns
+		service.session.retain_serve_copy_ns = info.retain_serve_copy_ns
+		service.session.retain_push_copy_ns = info.retain_push_copy_ns
+		service.session.retain_gpu_ns = info.retain_gpu_ns
+		service.session.retain_timing_resolved = info.retain_timing_resolved
+		service.session.retain_timing_pending = info.retain_timing_pending
+		service.session.retain_timing_dropped = info.retain_timing_dropped
+		service.session.retain_timing_disjoint = info.retain_timing_disjoint
 		service.session.blit_ns = info.blit_ns
 	}
 	if !service.ready && !service.has_request {
@@ -563,8 +604,7 @@ invalidate_all :: proc(service: ^Service) {
 	stop_session_locked(service)
 	entries := service.cache
 	service.cache = nil
-	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
-	service.cache_bytes = 0
+	release_cache_budget(service)
 	if service.has_request {
 		delete(service.request.path)
 		service.request = {}
@@ -611,6 +651,13 @@ stats :: proc(service: ^Service) -> Stats {
 		read_ns            = service.session.read_ns,
 		retain_copy_ns     = service.session.retain_copy_ns,
 		retain_lock_ns     = service.session.retain_lock_ns,
+		retain_serve_copy_ns = service.session.retain_serve_copy_ns,
+		retain_push_copy_ns  = service.session.retain_push_copy_ns,
+		retain_gpu_ns        = service.session.retain_gpu_ns,
+		retain_timing_resolved = service.session.retain_timing_resolved,
+		retain_timing_pending  = service.session.retain_timing_pending,
+		retain_timing_dropped  = service.session.retain_timing_dropped,
+		retain_timing_disjoint = service.session.retain_timing_disjoint,
 		blit_ns            = service.session.blit_ns,
 		cache_entries      = len(service.cache),
 		cache_bytes        = service.cache_bytes,
@@ -664,8 +711,7 @@ worker :: proc(t: ^thread.Thread) {
 	service.has_pin = false
 	entries := service.cache
 	service.cache = nil
-	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
-	service.cache_bytes = 0
+	release_cache_budget(service)
 	sync.unlock(&service.mutex)
 	release_entries(service, entries)
 	drain_release(service)
@@ -1203,7 +1249,8 @@ drain_release :: proc(service: ^Service) {
 		for index in 0 ..< count {
 			release_frame(service, batch[index])
 			if batch[index].reserved > 0 {
-				frame_budget.shared_release(budget_of(service), .Scrub, batch[index].reserved)
+				class := batch[index].prefetch ? frame_budget.Priority.Prefetch : .Scrub
+				frame_budget.shared_release(budget_of(service), class, batch[index].reserved)
 			}
 		}
 	}
@@ -1283,9 +1330,23 @@ cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) -> 
 		}
 	}
 	bytes := frame_bytes(value)
+	class := frame_budget.Priority.Scrub
+	if frame > req.frame {
+		class = .Prefetch
+	}
 	for {
-		if frame_budget.shared_reserve(budget_of(service), .Scrub, bytes).admitted {
+		if frame_budget.shared_reserve(budget_of(service), class, bytes).admitted {
 			break
+		}
+		if class == .Prefetch {
+			// Best effort: recycle an older prefetch entry, never the frame the
+			// user asked for, and drop this one if none is left.
+			freed, ok := cache_evict_one(service, key, only_prefetch = true)
+			if !ok || freed == 0 {
+				return false
+			}
+			service.budget_trims += 1
+			continue
 		}
 		freed, ok := cache_evict_one(service, key)
 		if !ok {
@@ -1300,6 +1361,10 @@ cache_add :: proc(service: ^Service, req: Request, frame: int, value: Frame) -> 
 	}
 	cached := value
 	cached.reserved = bytes
+	cached.prefetch = class == .Prefetch
+	if cached.prefetch {
+		service.prefetch_bytes += bytes
+	}
 	append(&service.cache, Entry{
 		key = key,
 		frame = cached,
@@ -1405,7 +1470,7 @@ frame_bytes :: proc(frame: Frame) -> int {
 	return len(frame.pixels) * size_of(u32)
 }
 
-cache_evict_one :: proc(service: ^Service, keep: Key) -> (freed: int, ok: bool) {
+cache_evict_one :: proc(service: ^Service, keep: Key, only_prefetch := false) -> (freed: int, ok: bool) {
 	count := min(len(service.cache), CACHE_LIMIT + 1)
 	used: [CACHE_LIMIT + 1]u64
 	pinned: [CACHE_LIMIT + 1]bool
@@ -1413,6 +1478,7 @@ cache_evict_one :: proc(service: ^Service, keep: Key) -> (freed: int, ok: bool) 
 		used[index] = entry.used
 		pinned[index] =
 			entry.key == keep ||
+			(only_prefetch && !entry.frame.prefetch) ||
 			(service.has_pin && entry.key == service.pinned) ||
 			(service.ready && entry.key == service.ready_key)
 	}
@@ -1422,14 +1488,19 @@ cache_evict_one :: proc(service: ^Service, keep: Key) -> (freed: int, ok: bool) 
 	}
 	bytes := frame_bytes(service.cache[oldest].frame)
 	service.cache_bytes -= bytes
-	queued := service.cache[oldest].frame.texture != nil && service.hooks.texture_destroy != nil
-	release_frame_locked(service, service.cache[oldest].frame)
+	frame := service.cache[oldest].frame
+	if frame.prefetch {
+		service.prefetch_bytes = max(service.prefetch_bytes - bytes, 0)
+	}
+	queued := frame.texture != nil && service.hooks.texture_destroy != nil
+	release_frame_locked(service, frame)
 	if queued {
 		// The bytes stay reserved until drain_release destroys the texture.
 		ordered_remove(&service.cache, oldest)
 		return 0, true
 	}
-	frame_budget.shared_release(budget_of(service), .Scrub, bytes)
+	class := frame.prefetch ? frame_budget.Priority.Prefetch : .Scrub
+	frame_budget.shared_release(budget_of(service), class, bytes)
 	ordered_remove(&service.cache, oldest)
 	return bytes, true
 }
@@ -1444,8 +1515,7 @@ release_entries :: proc(service: ^Service, entries: [dynamic]Entry) {
 clear_cache :: proc(service: ^Service) {
 	entries := service.cache
 	service.cache = nil
-	frame_budget.shared_release(budget_of(service), .Scrub, service.cache_bytes)
-	service.cache_bytes = 0
+	release_cache_budget(service)
 	release_entries(service, entries)
 	drain_release(service)
 }

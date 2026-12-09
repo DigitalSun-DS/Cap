@@ -149,6 +149,9 @@ check_plan :: proc(args: []string) {
 	if .Compare_File in needs && paths.compare_fixture != paths.fixture {
 		require(&required, &required_count, paths.compare_fixture)
 	}
+	if .Capture_File in needs && paths.capture_fixture != paths.fixture {
+		require(&required, &required_count, paths.capture_fixture)
+	}
 	if .Tiny_Cut_Project in needs {
 		require(&required, &required_count, paths.tiny_cut_project)
 		require(&required, &required_count, join_or_empty(directory, "tiny-b-320x180-30.mp4"))
@@ -320,6 +323,7 @@ fixtures := [len(runplan.Fixture)]runplan.Fixture {
 	.Tiny_Cut_Project,
 	.Tiny_File,
 	.Compare_File,
+	.Capture_File,
 	.Multi_Track_Project,
 	.Mixed_Project,
 	.Transition_Project,

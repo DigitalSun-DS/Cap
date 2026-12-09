@@ -754,7 +754,21 @@ and 5 ms of blit. The copy is one `CopySubresourceRegion` per decoded frame plus
 one per serve and is size-independent (668 ms at 320x180 versus 772 ms at
 742x416), so it tracks the decoder pipeline, not bandwidth or handoff. A refill
 decodes about 90 of the 120-frame GOP and total decode work over a drag is
-already near the minimum. Remaining:
+already near the minimum.
+
+Attribution (slice A, GPU timestamp queries behind `CAP_RETAIN_GPU_TIMING`;
+per-class `gpu_ms`, `copy_wait_ms`, `serve_copy_ms`, `push_copy_ms`): a backward
+drag on the same file at 1280x720 output makes about 1100 retention copies (983
+decoded frames plus 135 serves). CPU time inside the copies is 75-112 ms when
+the queries bracket them but 791-1654 ms without them, their GPU-timestamp
+duration is 400-452 ms, the context lock is 0.8 ms, and serve copies are about
+3 ms against 72-109 ms for push copies. At 320x180 output the GPU duration is
+unchanged (about 505 ms), so it is not bandwidth. The copy's CPU cost is
+blocking behind the decoder/GPU queue, not mutex or per-call overhead; the
+decoder read itself is 329-404 ms. Deferred-context batching would have to hold
+decoder surfaces and defer texture recycling, so it is not a cheap fix.
+
+Remaining:
 
 1. Idle-time GOP prefetch. The worker is idle between retention hits, so it can
    fill the adjacent GOP below the target while the drag consumes the current
@@ -769,19 +783,58 @@ already near the minimum. Remaining:
    does not fit. Eviction is distance-to-request, so a prefetch anchored at its
    frontier protects the drag direction; decide between raising the default
    window and capping the prefetch span to the free window.
-2. Paced bench mode (`--bench-pace-ms`) so requests arrive at pointer rate and
-   the prefetch has idle time; measure misses and p95 with and without it.
-   Back-to-back requests never leave the worker idle.
-3. Capture-like fixture. The scrub row already defaults to the 1080p
-   `sync-a-1080p60.mp4`, but it is synthetic `testsrc2`; add a deterministic
-   capture-like 1080p60 source (Main profile, no B-frames, 2 s GOP to match the
-   laggy file) and a distinct `scrub-capture` row and baseline, because a
-   `variant_of` row shares the `scrub/bench` baseline key. The fixture generator
-   records hashes but not GOP, so the GOP must be declared in its spec.
-4. Size the retention window from the real frame size and the index; keep
-   upper-layer composites inside the budget so they cannot outrun the
-   program/scrub layer.
-5. Acceptance: a measured before/after on the real file, p95 request-to-frame
+Done: 2. Paced bench mode. `--bench-pace-ms` (the `scrub-perf` row passes 8 ms,
+120 Hz; the CLI default is 0 = unpaced) schedules requests by deadline and
+coalesces to the newest slot when the worker is behind; `pace_decide` is pure
+and tested. `scrub-perf` now runs paced (`bench_pace_ms=8`,
+`bench_coalesced=76`, `drag_p95_ms=3.749`).
+
+Done: 3. Capture-like fixture and row. `sync-capture-1080p60.mp4` (1920x1080,
+60 fps, 30 s, Main, no B-frames, 2 s GOP, 58,147,772 bytes) with a non-variant
+`scrub-capture` row. The row now runs a backward drag (`--bench-direction
+backward`) so it exercises retention (137 serves, 11 misses,
+`retention_failures=0`). Its baseline was saved on the current non-reference
+hardware and reverted; save it on the reference machine.
+
+Done: 4. Retention capacity. `frame_bytes = W*H*4`; `frame_cap = byte_cap /
+frame_bytes` unless `CAP_SCRUB_WINDOW_FRAMES` is set (0 = auto). The store is
+partitioned into a pinned active-GOP range, an 8-frame reversal reserve and
+best-effort prefetch (a new `Prefetch` budget class below `Scrub`); a prefetch
+push is rejected rather than evicting a pinned or reserve frame. Decision: cap
+the prefetch to the free window, do not raise the 256 MiB default (512 MiB gave
+457 vs 545 ms copy with the same 13 misses; 64 MiB gave 23 misses and 988 ms).
+At 742x416 that is 217 frames (120 pinned, 8 reserve, 89 prefetch); at 720p, 72
+frames; at 1080p, 32.
+
+Done: copy batching, bounded by the decoder allocator. `CAP_SCRUB_COPY_BATCH`
+(default 6, clamp 1-8) records retention copies on a reader-owned deferred
+context and submits one `ExecuteCommandList` per immediate-context turn, with
+the GPU wait outside the context lock. The decoder has no spare output sample
+while any is held (`MF_E_SAMPLEALLOCATOR_EMPTY`), and `IMFSourceReader` exposes
+no pool-size setting, so the batch is flushed before every read and the
+effective batch is one copy. The ~45% GPU-copy drop measured with K=6 (83.85 ->
+45.7 ms median, copy CPU ~5.2 -> ~1.8 ms, misses 13, back p95 ~91.6 ms) was that
+batching, now disabled by the allocator constraint; a final run at effective
+batch one was push-copy GPU 100.4 ms, misses 11, p95 93.85 ms. Sizing the pool
+through a `GetServiceForStream` transform probe is the remaining route to
+amortize copies.
+
+Hardware note: the system's GPU changed, so the committed baselines may describe
+different hardware and no cross-machine number above is a regression. The
+current machine is a GTX 1050 Ti (4 GB). Re-baseline deliberately on the
+reference machine; `scrub-perf` also records new args and is incomparable until
+then.
+
+Remaining:
+
+1. Idle-time GOP prefetch (the p95 lever now: misses, not copies, dominate it).
+   Needs an incremental one-frame retain read in `mf` (decode forward, retain, no
+   blit), a keyframe-below query through the source port, and the pure prefetch
+   policy in `scrub` (the same-GOP idle-forward policy exists and is tested but
+   is not wired to a decode path). Capacity is the constraint: 720p BGRA is 442
+   MiB per GOP, so a second GOP does not fit the 256 MiB window until retention
+   stores NV12 (or a preview-capped scale) instead of BGRA.
+2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.
 

@@ -190,6 +190,17 @@ test_bench_direction_reports_the_invalid_value :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_bench_pace_parses_and_rejects_negatives :: proc(t: ^testing.T) {
+	parsed := parse_args("--bench-pace-ms", "8")
+	testing.expect(t, abs(parsed.args.bench_pace_ms - 8) < 1e-9, "the pace is parsed")
+	testing.expect_value(t, parsed.unknown, "")
+	negative := parse_args("--bench-pace-ms", "-1")
+	testing.expect_value(t, negative.args.bench_pace_ms, f64(0))
+	missing := parse_args("--bench-pace-ms")
+	testing.expect_value(t, missing.args.bench_pace_ms, f64(0))
+}
+
+@(test)
 test_test_flag_stays_clean :: proc(t: ^testing.T) {
 	result := parse_args("--test", "export")
 	testing.expect(t, result.unknown == "", "--test is a known flag")
