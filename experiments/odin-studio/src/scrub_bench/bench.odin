@@ -80,6 +80,10 @@ Class_Stats :: struct {
 	reader_seeks:  int,
 	retain_serves: int,
 	retain_misses: int,
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	restarts:      int,
 	seek_ns:       i64,
 	read_ns:       i64,
@@ -99,6 +103,10 @@ Snapshot :: struct {
 	decoded_frames:     int,
 	retain_serves:      int,
 	retain_misses:      int,
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	completed:          int,
 	session_generation: int,
 	seek_ns:            i64,
@@ -118,6 +126,10 @@ snapshot :: proc(service: ^scrub.Service) -> Snapshot {
 		decoded_frames = stats.decoded_frames,
 		retain_serves = stats.retain_serves,
 		retain_misses = stats.retain_misses,
+		retain_miss_first_gop = stats.retain_miss_first_gop,
+		retain_miss_gop_evicted = stats.retain_miss_gop_evicted,
+		retain_miss_unknown_gop = stats.retain_miss_unknown_gop,
+		retain_miss_gop_held = stats.retain_miss_gop_held,
 		completed = stats.completed,
 		session_generation = stats.restarts,
 		seek_ns = stats.seek_ns,
@@ -207,6 +219,10 @@ record_request :: proc(
 	stats.reader_seeks += reset_delta(after.reader_seeks, before.reader_seeks, reset)
 	stats.retain_serves += reset_delta(after.retain_serves, before.retain_serves, reset)
 	stats.retain_misses += reset_delta(after.retain_misses, before.retain_misses, reset)
+	stats.retain_miss_first_gop += reset_delta(after.retain_miss_first_gop, before.retain_miss_first_gop, reset)
+	stats.retain_miss_gop_evicted += reset_delta(after.retain_miss_gop_evicted, before.retain_miss_gop_evicted, reset)
+	stats.retain_miss_unknown_gop += reset_delta(after.retain_miss_unknown_gop, before.retain_miss_unknown_gop, reset)
+	stats.retain_miss_gop_held += reset_delta(after.retain_miss_gop_held, before.retain_miss_gop_held, reset)
 	stats.restarts += delta(after.session_generation, before.session_generation)
 	stats.seek_ns += reset_delta(after.seek_ns, before.seek_ns, reset)
 	stats.read_ns += reset_delta(after.read_ns, before.read_ns, reset)
@@ -231,6 +247,10 @@ Metric_Field :: enum u8 {
 	Reader_Seeks,
 	Retain_Serves,
 	Retain_Misses,
+	Retain_Miss_First_Gop,
+	Retain_Miss_Gop_Evicted,
+	Retain_Miss_Unknown_Gop,
+	Retain_Miss_Gop_Held,
 	Seek_Ms,
 	Copy_Ms,
 	Read_Ms,
@@ -254,6 +274,10 @@ METRIC_SUFFIX := [Metric_Field]string {
 	.Reader_Seeks  = "_reader_seeks",
 	.Retain_Serves = "_retain_serves",
 	.Retain_Misses = "_retain_misses",
+	.Retain_Miss_First_Gop   = "_retain_miss_first_gop",
+	.Retain_Miss_Gop_Evicted = "_retain_miss_gop_evicted",
+	.Retain_Miss_Unknown_Gop = "_retain_miss_unknown_gop",
+	.Retain_Miss_Gop_Held = "_retain_miss_gop_held",
 	.Seek_Ms       = "_seek_ms",
 	.Copy_Ms       = "_copy_ms",
 	.Read_Ms       = "_read_ms",
@@ -292,6 +316,10 @@ emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats)
 	harness.test_metric(metric_name(inst, class, .Reader_Seeks), f64(stats.reader_seeks))
 	harness.test_metric(metric_name(inst, class, .Retain_Serves), f64(stats.retain_serves))
 	harness.test_metric(metric_name(inst, class, .Retain_Misses), f64(stats.retain_misses))
+	harness.test_metric(metric_name(inst, class, .Retain_Miss_First_Gop), f64(stats.retain_miss_first_gop))
+	harness.test_metric(metric_name(inst, class, .Retain_Miss_Gop_Evicted), f64(stats.retain_miss_gop_evicted))
+	harness.test_metric(metric_name(inst, class, .Retain_Miss_Unknown_Gop), f64(stats.retain_miss_unknown_gop))
+	harness.test_metric(metric_name(inst, class, .Retain_Miss_Gop_Held), f64(stats.retain_miss_gop_held))
 	harness.test_metric(metric_name(inst, class, .Seek_Ms), f64(stats.seek_ns) / 1e6)
 	harness.test_metric(metric_name(inst, class, .Copy_Ms), f64(stats.copy_ns) / 1e6)
 	harness.test_metric(metric_name(inst, class, .Read_Ms), f64(stats.read_ns) / 1e6)
@@ -306,7 +334,7 @@ emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats)
 	harness.test_metric(metric_name(inst, class, .Serve_Copy_Ms), f64(stats.serve_copy_ns) / 1e6)
 	harness.test_metric(metric_name(inst, class, .Push_Copy_Ms), f64(stats.push_copy_ns) / 1e6)
 	fmt.printf(
-		"scrub-benchmark class=%s count=%d p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.1f misses=%d frames=%d readerSeeks=%d retainServes=%d retainMisses=%d seekMs=%.1f readMs=%.1f copyMs=%.1f gpuMs=%.1f copyWaitMs=%.1f serveCopyMs=%.1f pushCopyMs=%.1f lockMs=%.1f blitMs=%.1f restarts=%d\n",
+		"scrub-benchmark class=%s count=%d p50Ms=%.2f p95Ms=%.2f p99Ms=%.2f maxMs=%.1f misses=%d frames=%d readerSeeks=%d retainServes=%d retainMisses=%d retainMissFirstGop=%d retainMissGopEvicted=%d retainMissUnknownGop=%d retainMissHeldFrames=%d seekMs=%.1f readMs=%.1f copyMs=%.1f gpuMs=%.1f copyWaitMs=%.1f serveCopyMs=%.1f pushCopyMs=%.1f lockMs=%.1f blitMs=%.1f restarts=%d\n",
 		CLASS_PREFIX[class],
 		stats.count,
 		p50,
@@ -318,6 +346,10 @@ emit_class :: proc(inst: ^Instrument, class: Request_Class, stats: ^Class_Stats)
 		stats.reader_seeks,
 		stats.retain_serves,
 		stats.retain_misses,
+		stats.retain_miss_first_gop,
+		stats.retain_miss_gop_evicted,
+		stats.retain_miss_unknown_gop,
+		stats.retain_miss_gop_held,
 		f64(stats.seek_ns) / 1e6,
 		f64(stats.read_ns) / 1e6,
 		copy_ms,
@@ -699,6 +731,10 @@ run :: proc(
 	harness.test_metric("seeks", f64(stats.seeks))
 	harness.test_metric("retained", f64(stats.retained))
 	harness.test_metric("retention_failures", f64(stats.retention_failures))
+	harness.test_metric("retain_miss_first_gop", f64(stats.retain_miss_first_gop))
+	harness.test_metric("retain_miss_gop_evicted", f64(stats.retain_miss_gop_evicted))
+	harness.test_metric("retain_miss_unknown_gop", f64(stats.retain_miss_unknown_gop))
+	harness.test_metric("retain_miss_gop_held", f64(stats.retain_miss_gop_held))
 	harness.test_metric("retain_gpu_ms", f64(stats.retain_gpu_ns) / 1e6)
 	harness.test_metric("retain_copy_wait_ms", max(f64(stats.retain_copy_ns-stats.retain_gpu_ns)/1e6, 0))
 	harness.test_metric("retain_serve_copy_ms", f64(stats.retain_serve_copy_ns) / 1e6)
@@ -727,7 +763,7 @@ run :: proc(
 	harness.test_metric("steps", f64(steps))
 	harness.test_metric("step_frames", f64(step_frames))
 	fmt.printf(
-		"scrub-benchmark classes: fwd_small/back_small = a drag step within stepFrames, jump = region seek/retarget, warmup = first decode/anchor; per-class metrics are <class>_<field> with fields count,p50_ms,p95_ms,p99_ms,max_ms,misses,frames,reader_seeks,retain_serves,retain_misses,seek_ms,copy_ms,read_ms,lock_ms,blit_ms,restarts,gpu_ms,copy_wait_ms,serve_copy_ms,push_copy_ms; reader_seeks is the decoder SetCurrentPosition count, not the service source seeks; blit_ms is lock-inclusive CPU submission time, not GPU completion; copy_ms is CPU time inside the retention CopySubresourceRegion calls, gpu_ms is their GPU-timestamp duration, copy_wait_ms is copy_ms-gpu_ms (CPU blocked beyond the copy's own GPU work) and serve_copy_ms/push_copy_ms split it by copy source (retained texture versus decoder surface)\n",
+		"scrub-benchmark classes: fwd_small/back_small = a drag step within stepFrames, jump = region seek/retarget, warmup = first decode/anchor; per-class metrics are <class>_<field> with fields count,p50_ms,p95_ms,p99_ms,max_ms,misses,frames,reader_seeks,retain_serves,retain_misses,retain_miss_first_gop,retain_miss_gop_evicted,retain_miss_unknown_gop,retain_miss_gop_held,seek_ms,copy_ms,read_ms,lock_ms,blit_ms,restarts,gpu_ms,copy_wait_ms,serve_copy_ms,push_copy_ms; the retain_miss buckets are mutually exclusive (first_gop = no frame of the GOP was ever retained, gop_evicted = it was retained but the frame is gone, unknown_gop = the keyframe index or a full visited history cannot name it) and sum to retain_misses, retain_miss_gop_held is the summed GOP frames still held at each miss; reader_seeks is the decoder SetCurrentPosition count, not the service source seeks; blit_ms is lock-inclusive CPU submission time, not GPU completion; copy_ms is CPU time inside the retention CopySubresourceRegion calls, gpu_ms is their GPU-timestamp duration, copy_wait_ms is copy_ms-gpu_ms (CPU blocked beyond the copy's own GPU work) and serve_copy_ms/push_copy_ms split it by copy source (retained texture versus decoder surface)\n",
 	)
 	for class in Request_Class {
 		emit_class(&inst, class, &inst.classes[int(class)])

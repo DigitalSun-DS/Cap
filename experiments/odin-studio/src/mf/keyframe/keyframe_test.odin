@@ -274,6 +274,100 @@ test_keep_on_seek_widens_the_tolerance :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_miss_classification :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	visited: Visited
+	defer visited_destroy(&visited)
+	visited_configure(&visited, 4)
+
+	testing.expect_value(t, classify_miss(&index, &visited, 150), Miss_Reason.Unknown_Gop)
+
+	record(&index, 100)
+	record(&index, 200)
+	testing.expect_value(t, classify_miss(&index, &visited, 150), Miss_Reason.First_Gop_Entry)
+
+	visited_record(&visited, 100)
+	testing.expect_value(t, classify_miss(&index, &visited, 150), Miss_Reason.Gop_Evicted)
+}
+
+@(test)
+test_miss_stale_index_start_is_unknown :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 200)
+	visited: Visited
+	defer visited_destroy(&visited)
+	visited_configure(&visited, 4)
+	visited_record(&visited, 300)
+	testing.expect_value(
+		t,
+		classify_miss(&index, &visited, 350),
+		Miss_Reason.Unknown_Gop,
+	)
+
+	visited_configure(&visited, 4)
+	visited_record(&visited, 150)
+	testing.expect_value(
+		t,
+		classify_miss(&index, &visited, 350),
+		Miss_Reason.First_Gop_Entry,
+	)
+}
+
+@(test)
+test_miss_history_overflow_is_unknown :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 100)
+	record(&index, 200)
+	record(&index, 300)
+
+	visited: Visited
+	defer visited_destroy(&visited)
+	visited_configure(&visited, 2)
+	visited_record(&visited, 100)
+	visited_record(&visited, 200)
+	testing.expect(t, visited_full(&visited), "two entries fill a two-slot history")
+	visited_record(&visited, 300)
+	testing.expect(t, !visited_contains(&visited, 100), "the oldest entry is evicted first")
+	testing.expect_value(t, classify_miss(&index, &visited, 150), Miss_Reason.Unknown_Gop)
+	testing.expect_value(t, classify_miss(&index, &visited, 250), Miss_Reason.Gop_Evicted)
+}
+
+@(test)
+test_visited_is_a_bounded_fifo :: proc(t: ^testing.T) {
+	visited: Visited
+	defer visited_destroy(&visited)
+	visited_configure(&visited, 2)
+	visited_record(&visited, 10)
+	visited_record(&visited, 10)
+	testing.expect_value(t, visited_count(&visited), 1)
+	visited_record(&visited, 20)
+	visited_record(&visited, 30)
+	testing.expect_value(t, visited_count(&visited), 2)
+	testing.expect(t, !visited_contains(&visited, 10), "the oldest entry is evicted first")
+	testing.expect(t, visited_contains(&visited, 20))
+	testing.expect(t, visited_contains(&visited, 30))
+}
+
+@(test)
+test_held_in_gop :: proc(t: ^testing.T) {
+	index: Index
+	defer destroy(&index)
+	configure(&index, 8)
+	record(&index, 100)
+	record(&index, 200)
+	slots := []window.Slot{{ts = 100}, {ts = 110}, {ts = 200}}
+	testing.expect_value(t, held_in_gop(slots, &index, 150), 2)
+	testing.expect_value(t, held_in_gop(slots, &index, 250), 1)
+	testing.expect_value(t, held_in_gop(slots, &index, 50), 0)
+}
+
+@(test)
 test_keep_on_seek_is_a_superset_of_the_tolerance :: proc(t: ^testing.T) {
 	index: Index
 	defer destroy(&index)

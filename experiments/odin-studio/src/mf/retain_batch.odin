@@ -327,9 +327,11 @@ copy_batch_flush :: proc(r: ^Reader) {
 		switch outcome {
 		case .Stored:
 			r.retained_frames += 1
+			retain_note_gop(r, pending.ts)
 		case .Duplicate:
 			redundant := Entry{texture = pending.target, bytes = pending.bytes}
 			recycle_entry(&redundant, rawptr(&r.retained))
+			retain_note_gop(r, pending.ts)
 		case .Rejected:
 			rejected := Entry{texture = pending.target, bytes = pending.bytes}
 			recycle_entry(&rejected, rawptr(&r.retained))

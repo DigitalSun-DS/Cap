@@ -29,6 +29,12 @@ Info :: struct {
 	decoded_frames: int,
 	retain_serves:  int,
 	retain_misses:  int,
+	// Backward-miss attribution: the three buckets are mutually exclusive and
+	// sum to retain_misses; the held count is the GOP frames still retained.
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	seek_ns:        i64,
 	read_ns:        i64,
 	retain_copy_ns: i64,

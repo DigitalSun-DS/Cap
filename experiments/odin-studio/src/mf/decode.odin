@@ -271,6 +271,10 @@ Reader :: struct {
 	decoded_frames: int,
 	retain_serves:  int,
 	retain_misses:  int,
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	seek_ns:        i64,
 	read_ns:        i64,
 	retain_copy_ns: i64,
@@ -289,6 +293,7 @@ Reader :: struct {
 	retained_frames:    int,
 	retention_failures: int,
 	keyframes:          keyframe.Index,
+	visited:            keyframe.Visited,
 	after_seek:         bool,
 }
 
@@ -304,6 +309,10 @@ Info :: struct {
 	Decoded_Frames: int,
 	Retain_Serves:  int,
 	Retain_Misses:  int,
+	Retain_Miss_First_Gop:   int,
+	Retain_Miss_Gop_Evicted: int,
+	Retain_Miss_Unknown_Gop: int,
+	Retain_Miss_Gop_Held:    int,
 	Seek_Ns:        i64,
 	Read_Ns:        i64,
 	Retain_Copy_Ns: i64,
@@ -334,6 +343,10 @@ info :: proc(r: ^Reader) -> Info {
 		Decoded_Frames = r.decoded_frames,
 		Retain_Serves = r.retain_serves,
 		Retain_Misses = r.retain_misses,
+		Retain_Miss_First_Gop = r.retain_miss_first_gop,
+		Retain_Miss_Gop_Evicted = r.retain_miss_gop_evicted,
+		Retain_Miss_Unknown_Gop = r.retain_miss_unknown_gop,
+		Retain_Miss_Gop_Held = r.retain_miss_gop_held,
 		Seek_Ns = r.seek_ns,
 		Read_Ns = r.read_ns,
 		Retain_Copy_Ns = r.retain_copy_ns,
@@ -580,6 +593,7 @@ close :: proc(r: ^Reader) {
 	copy_batch_destroy(r)
 	retain_destroy(&r.retained)
 	keyframe.destroy(&r.keyframes)
+	keyframe.visited_destroy(&r.visited)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -601,6 +615,7 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	// or retained window; close owns every one of those releases.
 	close(r)
 	keyframe.configure(&r.keyframes, KEYFRAME_CAPACITY)
+	keyframe.visited_configure(&r.visited, KEYFRAME_CAPACITY)
 	if d3d_manager == nil {
 		return false, fmt.aprintf("DXVA is unavailable")
 	}
@@ -998,6 +1013,19 @@ read_frame_sample :: proc(
 				return Frame_Source{texture = texture, ts = retained_ts, dur = retained_dur}, true
 			}
 		}
+		switch keyframe.classify_miss(&r.keyframes, &r.visited, target) {
+		case .First_Gop_Entry:
+			r.retain_miss_first_gop += 1
+		case .Gop_Evicted:
+			r.retain_miss_gop_evicted += 1
+		case .Unknown_Gop:
+			r.retain_miss_unknown_gop += 1
+		}
+		r.retain_miss_gop_held += keyframe.held_in_gop(
+			r.retained.store.slots[:],
+			&r.keyframes,
+			target,
+		)
 		r.retain_misses += 1
 	}
 	filling := false

@@ -217,6 +217,16 @@ retain_partition :: proc(r: ^Reader, request: i64) -> (window.Partition, int) {
 	return partition, gop_frames
 }
 
+// Marks the GOP of a frame that is now retained, so a later backward miss can
+// tell a first entry from an eviction. A frame whose GOP start is not yet in the
+// keyframe index is left unrecorded and later reads as Unknown_Gop.
+retain_note_gop :: proc(r: ^Reader, ts: i64) {
+	span := keyframe.gop_span(&r.keyframes, ts)
+	if span.has_start {
+		keyframe.visited_record(&r.visited, span.start)
+	}
+}
+
 retain_kind :: proc(partition: window.Partition, ts: i64) -> window.Kind {
 	if window.in_range(partition.active, ts) {
 		return .Active
@@ -245,6 +255,7 @@ retain_push :: proc(
 	}
 	ret := &r.retained
 	if window.has(ret.store.slots[:], ts) {
+		retain_note_gop(r, ts)
 		return true
 	}
 	tex, sub, result := dxgi_texture(sample)
@@ -308,12 +319,14 @@ retain_push :: proc(
 	switch outcome {
 	case .Stored:
 		r.retained_frames += 1
+		retain_note_gop(r, ts)
 		return true
 	case .Duplicate:
 		// Already retained by another entry; the copy is redundant but the
 		// texture is recycled, never double-owned.
 		redundant := Entry{texture = owned, bytes = bytes}
 		recycle_entry(&redundant, rawptr(ret))
+		retain_note_gop(r, ts)
 		return true
 	case .Rejected:
 		rejected := Entry{texture = owned, bytes = bytes}

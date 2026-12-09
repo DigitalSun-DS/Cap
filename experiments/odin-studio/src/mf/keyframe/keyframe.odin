@@ -192,3 +192,120 @@ distance :: proc(a, b: i64) -> u64 {
 	}
 	return u64(b) - u64(a)
 }
+
+// Why a backward retention request missed the window. The buckets are mutually
+// exclusive, so a row's counts sum to its retain_misses.
+Miss_Reason :: enum u8 {
+	// No frame from the requested GOP has ever been retained this session.
+	First_Gop_Entry,
+	// The GOP was retained earlier but the requested frame is gone; a seek may
+	// since have cleared the window.
+	Gop_Evicted,
+	// The keyframe index cannot name the GOP, or a full history may have
+	// dropped it, so neither of the above can be claimed.
+	Unknown_Gop,
+}
+
+// Bounded FIFO of the GOP starts this session has retained a frame from. The
+// oldest entry is dropped when it is full; a miss on a GOP the full history
+// cannot vouch for is Unknown_Gop, never a false First_Gop_Entry.
+Visited :: struct {
+	starts:   [dynamic]i64,
+	capacity: int,
+	head:     int,
+}
+
+visited_configure :: proc(v: ^Visited, capacity: int) {
+	clear(&v.starts)
+	v.capacity = max(capacity, 1)
+	reserve(&v.starts, v.capacity)
+	v.head = 0
+}
+
+visited_destroy :: proc(v: ^Visited) {
+	delete(v.starts)
+	v.starts = nil
+	v.capacity = 0
+	v.head = 0
+}
+
+visited_count :: proc(v: ^Visited) -> int {
+	return len(v.starts)
+}
+
+visited_full :: proc(v: ^Visited) -> bool {
+	return len(v.starts) >= max(v.capacity, 1)
+}
+
+visited_contains :: proc(v: ^Visited, start: i64) -> bool {
+	for stamp in v.starts {
+		if stamp == start {
+			return true
+		}
+	}
+	return false
+}
+
+// Records a GOP start. A duplicate is a no-op; a full history overwrites its
+// oldest entry.
+visited_record :: proc(v: ^Visited, start: i64) {
+	if visited_contains(v, start) {
+		return
+	}
+	if !visited_full(v) {
+		append(&v.starts, start)
+		return
+	}
+	v.starts[v.head] = start
+	v.head = (v.head + 1) % len(v.starts)
+}
+
+// Attributes a backward retention miss for target. An unnameable GOP is
+// unknown; a GOP the history still holds is an eviction; a GOP the history
+// never saw is a first entry unless a full history may have dropped it, or a
+// visited start inside (span.start, target] shows the index dropped the true
+// start.
+classify_miss :: proc(ix: ^Index, visited: ^Visited, target: i64) -> Miss_Reason {
+	span := gop_span(ix, target)
+	if !span.has_start {
+		return .Unknown_Gop
+	}
+	if visited_contains(visited, span.start) {
+		return .Gop_Evicted
+	}
+	if visited_full(visited) || visited_start_between(visited, span.start, target) {
+		return .Unknown_Gop
+	}
+	return .First_Gop_Entry
+}
+
+// Whether a visited GOP start lies after `start` and no later than target: the
+// index's start is then stale and the true GOP is not nameable.
+visited_start_between :: proc(v: ^Visited, start, target: i64) -> bool {
+	for stamp in v.starts {
+		if stamp > start && stamp <= target {
+			return true
+		}
+	}
+	return false
+}
+
+// Frames of target's GOP still in the retained slots. A trailing GOP without a
+// recorded end counts every slot from its start.
+held_in_gop :: proc(slots: []window.Slot, ix: ^Index, target: i64) -> int {
+	span := gop_span(ix, target)
+	if !span.has_start {
+		return 0
+	}
+	held := 0
+	for slot in slots {
+		if slot.ts < span.start {
+			continue
+		}
+		if span.has_end && slot.ts >= span.end {
+			break
+		}
+		held += 1
+	}
+	return held
+}

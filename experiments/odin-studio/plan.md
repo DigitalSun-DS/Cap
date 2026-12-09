@@ -776,6 +776,24 @@ retention change is proven by the property test rather than observed at runtime.
   idle runs; `crossed_end` is blind when the entry position precedes the first
   recorded keyframe.
 
+- 4.7.7 retention-miss attribution: `keyframe.classify_miss` splits every
+  backward retention miss into first-GOP-entry (no frame of the requested GOP
+  was ever retained this session), GOP-evicted (retained earlier, frame gone -
+  the window may have been cleared by a seek) or unknown-GOP, over a bounded
+  FIFO visited-GOP history sized like the keyframe table; a stale index start is
+  reported unknown rather than a false first entry. Counters flow mf -> media ->
+  scrub -> scrub_bench (`retain_miss_first_gop`, `_gop_evicted`, `_unknown_gop`,
+  `_gop_held`, top-level and per class; the three buckets sum to
+  `retain_misses`). The forward rows report 0 misses, so the probe is the
+  backward `scrub-capture` row: retained 974, serves 137, misses 13 = 9 first +
+  4 evicted + 0 unknown, held 0, p95 92.229 ms, p99 183.593 ms. Nine of thirteen
+  misses are compulsory GOP-boundary misses, so capacity alone cannot remove
+  the tail: backward lookback prefetch is the next lever, with the 4 evicted
+  misses left to the capacity decision. Open: the suite report caps parsed
+  metrics at 32, so the new counters are absent from the summary text but
+  present in the raw row JSON; a GOP whose pushes were all rejected reads as a
+  first entry.
+
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench
 classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports

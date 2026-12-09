@@ -72,6 +72,10 @@ Stats :: struct {
 	decoded_frames:     int,
 	retain_serves:      int,
 	retain_misses:      int,
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	seek_ns:            i64,
 	read_ns:            i64,
 	retain_copy_ns:     i64,
@@ -150,6 +154,10 @@ Session :: struct {
 	decoded_frames:     int,
 	retain_serves:      int,
 	retain_misses:      int,
+	retain_miss_first_gop:   int,
+	retain_miss_gop_evicted: int,
+	retain_miss_unknown_gop: int,
+	retain_miss_gop_held:    int,
 	seek_ns:            i64,
 	read_ns:            i64,
 	retain_copy_ns:     i64,
@@ -453,6 +461,10 @@ finish_step :: proc(service: ^Service) {
 		service.session.decoded_frames = info.decoded_frames
 		service.session.retain_serves = info.retain_serves
 		service.session.retain_misses = info.retain_misses
+		service.session.retain_miss_first_gop = info.retain_miss_first_gop
+		service.session.retain_miss_gop_evicted = info.retain_miss_gop_evicted
+		service.session.retain_miss_unknown_gop = info.retain_miss_unknown_gop
+		service.session.retain_miss_gop_held = info.retain_miss_gop_held
 		service.session.seek_ns = info.seek_ns
 		service.session.read_ns = info.read_ns
 		service.session.retain_copy_ns = info.retain_copy_ns
@@ -647,6 +659,10 @@ stats :: proc(service: ^Service) -> Stats {
 		decoded_frames     = service.session.decoded_frames,
 		retain_serves      = service.session.retain_serves,
 		retain_misses      = service.session.retain_misses,
+		retain_miss_first_gop   = service.session.retain_miss_first_gop,
+		retain_miss_gop_evicted = service.session.retain_miss_gop_evicted,
+		retain_miss_unknown_gop = service.session.retain_miss_unknown_gop,
+		retain_miss_gop_held    = service.session.retain_miss_gop_held,
 		seek_ns            = service.session.seek_ns,
 		read_ns            = service.session.read_ns,
 		retain_copy_ns     = service.session.retain_copy_ns,

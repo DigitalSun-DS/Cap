@@ -494,7 +494,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
 | `mf/context_owner` | immediate-context turns: class priority, bounded aging and FIFO tickets, with the holder never preempted |
 | `mf/format` | MF frame index, PAR output size and row packing |
-| `mf/keyframe` | bounded sync-sample table: GOP spans, same-GOP forward reads and retained-span queries |
+| `mf/keyframe` | bounded sync-sample table: GOP spans, same-GOP forward reads and retained-span queries; a bounded visited-GOP history attributes backward-retention misses (first entry, evicted, unknown) |
 | `model` | track timeline model, track/clip mutations, project JSON v5 (v1-v4 migrate) with timeline zoom regions and per-clip grade/transition/camera effects, the embedded-audio tri-state, structural validation, and playback selection |
 | `options` | `CAP_*` environment parsing and defaults |
 | `playback_engine` | player pump, staged cut, clock, audio-start decisions and per-slot GPU frame textures |
