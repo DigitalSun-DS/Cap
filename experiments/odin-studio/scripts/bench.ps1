@@ -21,6 +21,9 @@ param(
     [int]$BenchStepFrames = 0,
     [switch]$SkipBuild,
     [int]$LockWait = 0,
+    [ValidateSet("Idle", "BelowNormal", "Normal", "AboveNormal", "High")]
+    [string]$Priority = "High",
+    [long]$Affinity = 0,
     [ValidateRange(1, 86400)]
     [int]$TimeoutSeconds = 3600,
     [string]$Out = "",
@@ -162,6 +165,20 @@ function Invoke-ProcessWithTimeout {
             if (-not $process.Start()) {
                 $startError = "the process did not start"
             } else {
+                if ($affinityMask -ne 0) {
+                    try {
+                        $process.ProcessorAffinity = [IntPtr]$affinityMask
+                    } catch {
+                        Write-Host "bench.ps1: warning: could not set affinity: $($_.Exception.Message)" -ForegroundColor Yellow
+                    }
+                }
+                if ($Priority -ne "Normal") {
+                    try {
+                        $process.PriorityClass = [System.Diagnostics.ProcessPriorityClass]$Priority
+                    } catch {
+                        Write-Host "bench.ps1: warning: could not set priority: $($_.Exception.Message)" -ForegroundColor Yellow
+                    }
+                }
                 $outTask = $process.StandardOutput.ReadToEndAsync()
                 $errTask = $process.StandardError.ReadToEndAsync()
             }
@@ -735,6 +752,14 @@ if ($TailTolerance -lt 0) {
 if ($LockWait -lt 0) {
     Stop-Bench "-LockWait must not be negative"
 }
+$affinityMask = [long]0
+if ($Affinity -ne 0) {
+    $allowedMask = [long][System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity
+    if (($Affinity -band (-bnot $allowedMask)) -ne 0) {
+        Stop-Bench ("-Affinity 0x{0:x} selects processors this machine does not have (allowed 0x{1:x})" -f $Affinity, $allowedMask)
+    }
+    $affinityMask = $Affinity
+}
 if ($BenchSteps -lt 0 -or $BenchStepFrames -lt 0) {
     Stop-Bench "-BenchSteps and -BenchStepFrames must not be negative"
 }
@@ -834,6 +859,10 @@ $fixturePath = $benchFixture
 $perfLock = Enter-StudioLock -Name "perf" -WaitSeconds $LockWait
 if ($null -eq $perfLock) {
     Stop-Bench "another agent is running performance measurements on this machine; pass -LockWait <seconds>"
+}
+if (-not $Json) {
+    $affinityText = $(if ($affinityMask -ne 0) { "0x{0:x}" -f $affinityMask } else { "default (all processors)" })
+    Write-Host "bench: measured processes run at $Priority priority, affinity $affinityText; children inherit the affinity mask"
 }
 $passes = New-Object System.Collections.Generic.List[object]
 try {

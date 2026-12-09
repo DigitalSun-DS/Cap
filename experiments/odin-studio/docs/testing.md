@@ -375,6 +375,16 @@ discards one pass before the measured repeats so device creation and a cold
 disk read do not land in the median; pass `-Warmup 0` only for a deliberate
 cold-start probe.
 
+Measured processes run at `-Priority High` by default. Windows does not
+propagate a priority class to children, so a suite child is scheduled normally
+unless it raises itself; `bench.ps1` warns nothing about that, it is a known
+limit. `-Affinity <mask>` (default `0` = all processors) pins them to a fixed
+processor set, which children inherit. Priority, not affinity, is what
+deprioritizes a background browser: affinity only stops our own threads from
+migrating, it does not reserve a core from other processes. Neither setting
+arbitrates GPU contention from a browser, so close GPU-heavy tabs before a
+benchmark; the perf lock serializes agents only.
+
 `scrub-capture` is deliberately not a `variant_of` row: a variant shares its
 base's `scrub/bench` baseline key, while this row must keep its own
 `scrub-capture/bench` key so the capture-like fixture never re-baselines the
