@@ -24,7 +24,7 @@ Before the first edit:
 - `/odin-bench` — serialized benchmark comparison in `odin-verify`.
 - `/odin-handoff` — update `plan.md`/docs and report the process check.
 
-Verification and benchmarks run in workers; the root implements and integrates.
+Verification, benchmarks, and tasks run in workers; the root leads, assigns, and integrates.
 Delegate a package-scoped implementation slice to `odin-implementer` when it is
 genuinely divisible. Do not repeat a subagent's research; read only the sections
 needed to integrate its report.
