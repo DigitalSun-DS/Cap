@@ -187,6 +187,9 @@ copy_batch_discard :: proc(b: ^Copy_Batch) {
 retention_reset :: proc(r: ^Reader) {
 	copy_batch_abandon(r)
 	retain_clear(&r.retained)
+	// A cleared window leaves a hole: the next lookback must re-seek instead of
+	// resuming past it.
+	r.prefetch = prefetch_cursor_empty()
 }
 
 copy_batch_destroy :: proc(r: ^Reader) {
@@ -239,7 +242,7 @@ retain_enqueue :: proc(
 		retain_failed(r, class)
 		return false
 	}
-	owned, acquired := acquire_texture(ret, desc)
+	owned, acquired := acquire_texture(r, desc)
 	if !acquired {
 		retain_failed(r, class)
 		return false

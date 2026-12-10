@@ -491,7 +491,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe; backward-lookback retention (head-anchored partition and a cursor that resumes after a cancel) |
 | `mf/context_owner` | immediate-context turns: class priority, bounded aging and FIFO tickets, with the holder never preempted |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `mf/keyframe` | bounded sync-sample table: GOP spans, same-GOP forward reads and retained-span queries, stamped from the media source's `IMFSeekInfo` when it is available (decoder clean points otherwise); a bounded visited-GOP history attributes backward-retention misses (first entry, evicted, unknown) |

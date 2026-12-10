@@ -449,6 +449,7 @@ read_frame_into :: proc(
 		// seek for this one.
 		r.retention_failures += 1
 		retain_clear(&r.retained)
+		r.prefetch = prefetch_cursor_empty()
 		plain, plain_found := read_frame_sample(r, target_seconds, false)
 		if !plain_found || plain.sample == nil {
 			return 0, 0, false

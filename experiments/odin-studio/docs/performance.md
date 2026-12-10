@@ -250,6 +250,15 @@ change. The rotated-file test also exposed a memory-ownership bug: two MF error
 paths returned string literals that callers freed, corrupting the heap when the
 old fallback ran. All MF error strings are allocator-owned now.
 
+- Backward lookback A/B on `scrub-capture-paced` (1280x720 out, 8 ms pace, 30 x 4
+  steps, 2 runs per arm, no baseline, this machine): lookback 0 vs 8 keeps
+  retention misses equal (8-9, all first-GOP) and changes retain serves 11 vs
+  2.5, back_small reader seeks 9 vs 18.5, seek 38 vs 112 ms, back_small p50 0.5
+  vs 117 ms and drag mean 43.6 vs 63.0 ms. At 720p a 120-frame GOP pins the
+  whole 72-frame window, so prefetch has zero capacity: lookback decodes and
+  seeks without being able to retain. Not reference hardware; only the A/B
+  separation is meaningful.
+
 ### FFmpeg diagnostic source
 
 The PPM source is no longer a preview or scrub path. It remains a headless

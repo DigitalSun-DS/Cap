@@ -122,19 +122,23 @@ texture_key :: proc(desc: d3d11.TEXTURE2D_DESC) -> i64 {
 }
 
 // Takes a texture from the ring or creates one. A size or format change drops
-// the store and the ring first, so no old-size texture can be served.
+// the store and the ring first, so no old-size texture can be served; the
+// lookback cursor is dropped too, since resuming past the hole would skip
+// frames.
 acquire_texture :: proc(
-	r: ^Retention,
+	r: ^Reader,
 	desc: d3d11.TEXTURE2D_DESC,
 ) -> (
 	^d3d11.ITexture2D,
 	bool,
 ) {
-	if r.has_desc &&
-	   (desc.Width != r.desc.Width || desc.Height != r.desc.Height || desc.Format != r.desc.Format) {
-		retain_clear(r)
+	ret := &r.retained
+	if ret.has_desc &&
+	   (desc.Width != ret.desc.Width || desc.Height != ret.desc.Height || desc.Format != ret.desc.Format) {
+		retain_clear(ret)
+		r.prefetch = prefetch_cursor_empty()
 	}
-	if entry, ok := window.ring_take(&r.ring, r.key); ok {
+	if entry, ok := window.ring_take(&ret.ring, ret.key); ok {
 		return entry.texture, true
 	}
 	if d3d_device == nil {
@@ -149,9 +153,9 @@ acquire_texture :: proc(
 	if !succeeded(d3d_device->CreateTexture2D(&owned_desc, nil, &texture)) {
 		return nil, false
 	}
-	r.desc = owned_desc
-	r.has_desc = true
-	r.key = texture_key(owned_desc)
+	ret.desc = owned_desc
+	ret.has_desc = true
+	ret.key = texture_key(owned_desc)
 	return texture, true
 }
 
@@ -196,6 +200,16 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	return true
+}
+
+// The partition anchor for a lookback prefetch: the logical scrub head when one
+// is set, else the sample timestamp. Lookback-only: serve and forward pushes
+// pass their own request.
+lookback_partition_request :: proc(head, sample_ts: i64) -> i64 {
+	if head >= 0 {
+		return head
+	}
+	return sample_ts
 }
 
 // The window partition for a request: the active GOP from the keyframe index
@@ -275,7 +289,7 @@ retain_push :: proc(
 		retain_failed(r, class)
 		return false
 	}
-	owned, acquired := acquire_texture(ret, desc)
+	owned, acquired := acquire_texture(r, desc)
 	if !acquired {
 		retain_failed(r, class)
 		return false

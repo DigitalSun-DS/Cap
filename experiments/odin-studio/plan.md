@@ -966,10 +966,34 @@ Remaining:
    decoder output + NV12 retention + a 3D-shader convert on serve (per-push
    BGRA->NV12 is rejected: it adds a pass to the 983-frame push bottleneck),
    then bounded lookback; preview-capped scale is dominated because copy time is
-   not bandwidth-bound and it softens the pane.
+   not bandwidth-bound and it softens the pane. 4.7.11 removed the partition
+   displacement and the redundant re-seek, and the paced A/B still did not move:
+   at 720p the window has no prefetch capacity, so the next step is
+   capacity/idle gating (or a second reader), not `retain_from`.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.
+
+- 4.7.11 head-anchored lookback retention and a resumable prefetch: a backward
+  prefetch push is partitioned on the logical scrub head
+  (`lookback_partition_request`) instead of the prefetched sample, so a prefetch
+  into the previous GOP cannot evict the head GOP's active or reserve frames
+  (before, the partition followed the sample and unpinned everything above the
+  8-frame reserve). `Prefetch_Cursor` survives a cancellation (`interrupted`) and
+  `prefetch_resume` continues without `SetCurrentPosition` while the span is
+  unchanged and the reader is inside it; allocator-empty is a soft stop that
+  keeps the span, EOS and hard errors reset it, and every store clear resets the
+  cursor. Measured on `scrub-capture-paced` (1280x720 out, 8 ms pace, this
+  machine, 2 runs per arm): lookback 0 vs 8 leaves misses equal (8-9, all
+  first-GOP) and gives retain serves 11 vs 2.5, back_small reader seeks 9 vs
+  18.5, seek 38 vs 112 ms, back_small p50 0.5 vs 117 ms, drag mean 43.6 vs
+  63.0 ms. Both fixes are correct but neither moves the A/B: at 720p a 120-frame
+  GOP pins the whole 72-frame window, so the prefetch budget is zero and
+  lookback can only displace the serve. Tests mf 44, scrub 57; the 7-row lane
+  passes. Open: gate lookback on prefetch capacity and a long idle window, or
+  move it to a second reader; the review's low findings (copy-batch entries not
+  abandoned on a size-change clear, the 10k-loop error not latching `r.error`,
+  the dead EOS `done`, the untested GPU-clear branch).
 
 ### 5. Capture polish
 
