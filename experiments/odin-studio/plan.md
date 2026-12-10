@@ -349,22 +349,23 @@ Generated-proxy picture quality is poor — see 4.8.
 
 ### 4.8 Proxy quality
 
-Preview scrub speed is settled (4.7); generated-proxy picture quality is poor. All suite rows decode
-x264 crf18 fixture sidecars at native res, which masked this. Next steps:
-
-1. **Measure.** ffprobe a product-generated `<source>.proxy.mp4` (actual bitrate/resolution vs the
-   `proxy_bitrate` formula — verify the MF SinkWriter honors `AVG_BITRATE`); PSNR proxy vs source
-   (ffmpeg `psnr` filter) for the product proxy and the crf18 fixture proxy as ceiling. Suspects:
-   0.25 bits/pixel/frame all-intra is starved (no inter prediction), and no explicit encoder
-   quality/rate-control mode is set.
-2. **Quality-based rate control.** Set `CODECAPI_AVEncCommonQuality` ≈90–100 on the encoder (same
-   property class as the GOP attribute), keeping `AVG_BITRATE` as a ceiling only, so bitrate adapts
-   to content (static screen recordings stay small).
-3. **Fallback.** If a vendor encoder ignores quality mode, raise `proxy_bitrate` (e.g. 1.0
-   bits/pixel/frame) and accept storage/generation cost.
-4. **Guard.** Re-measure `scrub-capture-paced` p95 after the change (decode res/fps unchanged, expect
-   negligible movement) and add a PSNR floor assertion to the `proxy_gpu` test beside the keyframe
-   probe so quality cannot silently regress.
+Done. Measured on the GTX 1050 Ti (testsrc2 1080p60 → 1280x720 product proxy): the SinkWriter
+honors `MF_MT_AVG_BITRATE` exactly (13.840 vs 13.824 Mbps formula), but all-intra PSNR vs the
+source is 35.1 dB against a 49.2 dB x264-crf18 ceiling at the same resolution. The gap is not
+rate: 2x bitrate buys +0.16 dB (step 3 disproven). Quality-based rate control
+(`CODECAPI_AVEncCommonQuality`=100 + `AVEncCommonRateControlMode`=Quality, GUIDs/enum verified
+against Windows SDK 10.0.26100) buys +0.14 dB for +62% bytes and escapes the `AVG_BITRATE`
+ceiling, so step 2 was implemented, measured, and reverted; PeakConstrainedVBR is a no-op on
+this encoder. Isolation (MF encoder only at 720p, no decode scaler) puts the loss on the MF
+hardware encoder's all-intra quality ceiling (~34.9 dB at any bitrate/mode vs x264 crf18
+47.6 dB at lower bitrate); the decode scaler contributes ≤0.2 dB. Guard: `proxy_gpu_test`
+asserts a PSNR floor (30.4 dB; measured 33.415 dB on its synthetic source) beside the all-intra
+keyframe probe, and `scrub-capture-paced` re-measured PASS (jump p95 8.8 ms, back_small p95
+18.1 ms, misses=0). testsrc2 is worst-case high-frequency content, so 35 dB is a pathological
+floor, not a typical screen recording. Follow-ups: raise the encoder ceiling (direct-MFT
+encoder path, or x264 proxies as offline work) if real footage reads as poor as testsrc2;
+wire `proxy_gpu` into the tier-0 aggregate so the floor runs in the standing ladder. Raw
+measurements: `.build/measure-48/results.txt` (scratch, not committed).
 
 ### 5. Capture polish
 

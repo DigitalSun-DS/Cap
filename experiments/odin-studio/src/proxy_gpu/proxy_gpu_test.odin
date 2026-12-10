@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -153,6 +154,73 @@ probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
 	return total, keyframes, ""
 }
 
+// Measured 33.415 dB on this synthetic source (2026-12-10); the floor is
+// that measurement minus 3 dB.
+PROXY_PSNR_FLOOR_DB :: f64(30.4)
+
+ffmpeg_tool :: proc() -> string {
+	if configured := os.get_env("CAP_FFMPEG"); configured != "" {
+		defer delete(configured)
+		return strings.clone(configured)
+	}
+	bundled := "C:/development/projects/cap/target/ffmpeg/bin/ffmpeg.exe"
+	if os.exists(bundled) {
+		return bundled
+	}
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
+	return ffmpeg.ffmpeg_path()
+}
+
+probe_psnr :: proc(proxy, source: string) -> (f64, string) {
+	tool := ffmpeg_tool()
+	filter := "[0:v]scale=320:180:flags=bicubic,settb=1/30,setpts=N[p];[1:v]scale=320:180:flags=bicubic,settb=1/30,setpts=N[r];[p][r]psnr"
+	args := []string{
+		tool,
+		"-hide_banner",
+		"-loglevel", "info",
+		"-i", proxy,
+		"-i", source,
+		"-an",
+		"-filter_complex", filter,
+		"-f", "null",
+		"-",
+	}
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		tool_err := fmt.aprintf("ffmpeg (%s) could not start: %s", tool, run_err)
+		delete(run_err)
+		return 0, tool_err
+	}
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return 0, fmt.aprintf(
+			"ffmpeg (%s) psnr failed with code %d: %s",
+			tool,
+			captured.state.exit_code,
+			string(captured.stderr),
+		)
+	}
+	output := string(captured.stderr)
+	index := strings.index(output, "average:")
+	if index < 0 {
+		return 0, fmt.aprintf("ffmpeg (%s) psnr output had no average: %s", tool, output)
+	}
+	rest := strings.trim_left_space(output[index + len("average:"):])
+	if strings.has_prefix(rest, "inf") {
+		return 999.0, ""
+	}
+	end := strings.index(rest, " ")
+	token := rest if end < 0 else rest[:end]
+	value, parsed := strconv.parse_f64(token)
+	if !parsed {
+		return 0, fmt.aprintf("ffmpeg (%s) psnr average %q did not parse", tool, token)
+	}
+	return value, ""
+}
+
 ffprobe_tool :: proc() -> string {
 	if configured := os.get_env("CAP_FFPROBE"); configured != "" {
 		defer delete(configured)
@@ -264,6 +332,23 @@ test_proxy_generate_writes_an_all_intra_proxy :: proc(t: ^testing.T) {
 		proxy_total,
 		source_keys,
 		source_total,
+	)
+
+	psnr, psnr_err := probe_psnr(proxy, source)
+	psnr_probe_failed := !testing.expectf(t, psnr_err == "", "probe proxy PSNR: %s", psnr_err)
+	if psnr_err != "" {
+		delete(psnr_err)
+	}
+	if psnr_probe_failed {
+		return
+	}
+	fmt.printf("proxy PSNR %.3f dB (floor %.3f dB)\n", psnr, PROXY_PSNR_FLOOR_DB)
+	testing.expectf(
+		t,
+		psnr >= PROXY_PSNR_FLOOR_DB,
+		"proxy PSNR %.2f dB is below the %.2f dB floor",
+		psnr,
+		PROXY_PSNR_FLOOR_DB,
 	)
 
 	testing.expect(t, seek_and_decode(proxy), "seeking to mid-stream and decoding one proxy frame")

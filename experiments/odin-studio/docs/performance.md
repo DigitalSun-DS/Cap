@@ -182,7 +182,20 @@ The default backend is one warm `IMFSourceReader` per source:
   requests NV12 by default (`CAP_SCRUB_NV12=0` selects ARGB32) and
   VideoProcessor-converts to BGRA on serve. The measurements below
   predate the pivot and describe the removed retention path; keep them
-  as history, not current behaviour.
+  as history, not current behaviour. Product-proxy picture quality (plan §4.8,
+  GTX 1050 Ti, testsrc2 1080p60 → 1280x720): the SinkWriter honors the
+  0.25 bits/pixel/frame `AVG_BITRATE` exactly (13.840 vs 13.824 Mbps), but
+  all-intra PSNR vs the source is 35.1 dB against a 49.2 dB x264-crf18
+  ceiling at the same resolution. The gap is rate- and mode-insensitive
+  (2x bitrate +0.16 dB; quality-based rate control +0.14 dB for +62% bytes
+  while escaping the `AVG_BITRATE` ceiling, so it was reverted;
+  PeakConstrainedVBR is a no-op on this encoder), and encoder-only isolation
+  puts it on the MF hardware encoder's all-intra ceiling (~34.9 dB vs
+  47.6 dB x264 at lower bitrate; decode scaler ≤0.2 dB). testsrc2 is
+  worst-case high-frequency content, so 35 dB is a pathological floor, not
+  a typical screen recording. A PSNR floor (30.4 dB against a 33.415 dB
+  synthetic-source measurement) gates `proxy_gpu` generation beside the
+  keyframe probe.
 - Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
   steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
   p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,
