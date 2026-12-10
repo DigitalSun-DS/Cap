@@ -852,10 +852,19 @@ retention change is proven by the property test rather than observed at runtime.
   behind a lost device. Output views validate size/format/`RENDER_TARGET`,
   `gpu_copy` validates its target, the input-view cache keys the full
   subresource, and a pure timeout does not poison a healthy reader.
-  Measured on the GTX 1050 Ti: `scrub-capture` Repeat 3 push-copy wait 2.53 s
-  (was 27.6 s), p95 189 ms, max 356 ms; `scrub` Repeat 3 p99 +21.3% (ok) against
-  a different-hardware baseline. Tests: mf 34, context_owner 10, tier 0 1171;
-  `quick.ps1` PASS.
+
+  Outcome: copy batching is disabled by default (`options.COPY_BATCH_DEFAULT =
+  1`) because it still loses the device and measures slower than the
+  synchronous path. Reproduced by driving the live window with real mouse input
+  (rapid 5 s <-> 20 s sweeps on the ruler, 704-wide scrub, `rust-social.mp4`):
+  at the old default K=6 the device was lost in 2/2 runs (`0x887a0006` once,
+  `0x887a0020` once, each followed by `retention batch wait failed 0x887a0005`
+  and `CreateVideoProcessorOutputView 0x80070057`), while K=1 survived 5/5 and
+  K=2/K=4 one run each. `scrub-capture` Repeat 3: K=6 p95 186 ms, max 362 ms;
+  K=1 p95 92 ms, max 179 ms. `CAP_SCRUB_COPY_BATCH` still selects a batch for
+  experiments; re-enabling it needs a completion primitive that cannot race
+  the decoder (a fence, samples held until retirement, or a small K).
+  Tests: mf 34, context_owner 10, tier 0 1171; `quick.ps1` PASS.
 
 Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
 measured user-visible win. The measurement is now in place: the scrub bench

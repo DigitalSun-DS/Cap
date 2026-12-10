@@ -22,7 +22,7 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, opts.playback.lead_seconds == 0.012, "the lead default comes from the model")
 	testing.expect(t, opts.scrub_window_frames == 0, "the scrub frame cap defaults to auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
-	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch defaults to six")
+	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch uses the compiled default")
 	testing.expect(t, opts.scrub_lookback_frames == -1, "the lookback budget defaults to unset")
 }
 

@@ -10,10 +10,14 @@ import "../model"
 SUITE_PATH :: "src/options"
 
 // One batched immediate-context turn records at most this many retention
-// copies; the decoder surface pool and the retirement ring bound the rest.
-// `mf.configure_copy_batch` owns the clamp, so the parsed value is passed
-// through unchanged.
-COPY_BATCH_DEFAULT :: 6
+// copies; `mf.configure_copy_batch` owns the clamp, so the parsed value is
+// passed through unchanged.
+//
+// Default 1 disables batching: a batch spanning reads lost the device under a
+// rapid bidirectional drag at K>=6 (GTX 1050 Ti), and measured slower than the
+// synchronous path (`scrub-capture` p95 186 ms vs 92 ms, max 362 ms vs
+// 179 ms). CAP_SCRUB_COPY_BATCH re-enables it for experiments.
+COPY_BATCH_DEFAULT :: 1
 
 Options :: struct {
 	ffmpeg:          string,
