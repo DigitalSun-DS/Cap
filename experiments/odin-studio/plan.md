@@ -274,32 +274,13 @@ edit.
 
 ### 1.6 Testability boundary (done)
 
-Goal: every decision that is not an adapter runs in a package with `@(test)`,
-and the document plus its edit composition can be driven end to end without
-BUI. `package main` is still large with no `@(test)` procs, so the order of
-edit/transport/draw operations is covered only by the BUI-linked `.App` rows.
-
-- Slice A: `composite.draw_plan` owns the opaque-layer draw list, and
-  `render_check.evaluate` owns the golden tolerance and pass rule.
-- Slice B: `editor_state.Tick_Plan` carries the resolved clip span;
-  `duration_decision` owns the adopt/error/wait rule; `src/capture_geometry`
-  owns the area-selection geometry.
-- Slice C: `src/editor_document` owns the timeline, selection, playhead/zoom,
-  dirty state and both history stacks over a `Ports` table. `Editor` embeds it
-  and the edit files are adapters. A tier-0 sequence drives edits, undo/redo and
-  export planning, and the headless `edit` row drives the same package.
-- Slice D: `history` snapshots the whole document through alias-safe
-  `timeline_copy`; embedded audio is `Audio_State {Unknown, Present, Absent}`;
-  `model.timeline_validate` rejects a corrupt file or document on load and save
-  instead of clamping.
-
-`scene.draw_spec` is the one derivation of a draw at an output time: the frame
-layers, the resolved zoom view, the crop gated once by the active-zoom threshold
-and the target sizes. Preview, export, the parity harness, the scrub overlay and
-the export-zoom check consume it, and `render.build` takes the spec instead of
-re-deriving it, so an effect is a pure function of metadata and time. Parity is a
-tier-0 boundary test in `src/scene/draw_test.odin` and `src/render/render_test.odin`.
-The windowed `player*` rows re-ran green on an active desktop.
+Done. Every non-adapter decision runs in a package with `@(test)`; the document and its edit
+composition are drivable end to end without BUI. Slice A: `composite.draw_plan`,
+`render_check.evaluate`; B: `editor_state.Tick_Plan`, `duration_decision`, `capture_geometry`;
+C: `editor_document` over `Ports` (`Editor` embeds it; tier-0 and headless `edit` rows drive it);
+D: alias-safe `history`/`timeline_copy`, `Audio_State {Unknown, Present, Absent}`,
+`model.timeline_validate`. `scene.draw_spec` is the one draw derivation for preview/export/
+parity/scrub (tier-0 parity tests; windowed `player*` rows re-ran green).
 
 ### 2. Video-track editing (done)
 
@@ -343,422 +324,47 @@ has no limiter, matching preview.
 
 ### 4.5 GPU render core and one video pipeline (done)
 
-Decision (2026-12-03): **GPU is a requirement.** Preview, scrub, the UI raster,
-export and capture run on hardware; there is no CPU/software fallback. A missing
-device, decoder or encoder is an actionable error. Export is performance-first:
-no software video renderer, no automatic software decode and no x264 in the
-product path. Audio decode/mix/encode and container muxing are the only CPU
-work; video pixels never leave the GPU. This supersedes the earlier "export may
-use software encoders" allowance in `AGENTS.md` for the product export path
-(thumbnails, probes and diagnostics may still use software).
-
-#### Floor (measured 2026-12-03)
-
-This development laptop is the minimum spec. Do not add fallbacks for anything
-with less capability.
-
-| Component | Floor |
-| --- | --- |
-| CPU | Intel Core i7-9750H, 6 C / 12 T, 2.6 GHz |
-| RAM | 32 GB |
-| iGPU | Intel UHD Graphics 630, driver 31.0.101.2115 |
-| dGPU | NVIDIA GeForce RTX 2060 6 GB (Turing), driver 591.74 |
-| OS | Windows 11, build 26300 |
-| Decode extensions | VP9 and AV1 extensions installed; **no HEVC extension** |
-
-Capability contract:
-
-- **Guaranteed source:** H.264 8-bit 4:2:0, hardware decoded.
-- **Guaranteed output:** MP4/MOV H.264 8-bit 4:2:0 + AAC at 1080p60, with a
-  fragmented-MP4/staging path for crash safety.
-- **Optional on the floor:** HEVC 8/10-bit encode through NVENC/QSV for smaller
-  files. HEVC **import** needs the Windows HEVC extension, which this floor
-  lacks, so HEVC import is not part of the contract.
-- **Unsupported at the floor:** AV1 decode/encode (Turing has neither; the
-  installed AV1 extension is a software decoder and is disallowed), VP9 encode,
-  ProRes, DNxHR, FFV1, alpha, true lossless, 4:4:4 and HDR.
-- A newer dGPU (Ada/RDNA3/Arc+) is above the floor and may add AV1; a machine
-  with only the UHD 630 is below the floor and gets an error, not a slower path.
-
-Goal: **one GPU renderer used by preview and export**, so an effect is
-implemented once and both contexts execute the same plan and shader. This is the
-OBS/Resolve/Nuke model: preview and output differ in resolution, sample count
-and destination, never in effect identity. Evidence (2026-12-03): OBS,
-Resolve/Fusion, Nuke, Unreal, Blender EEVEE and After Effects all run one effect
-graph/engine in two contexts; preview differs in resolution/sampling/proxy, and
-a split executor is temporary and labelled. A permanent pair of effect
-implementations always drifts.
-
-#### Pipeline and adapters
-
-```text
-Preview: decode -> render core (RGBA) -> BUI presents one textured quad
-Export : decode -> render core (RGBA) -> GPU RGB->NV12/P010
-         -> hardware encoder -> MF SinkWriter MP4/fMP4 + AAC
-         (audio decode/mix/encode and mux run on the CPU)
-```
-
-- **Export pins one adapter end to end.** Decode, composition, color conversion
-  and encode all run on the discrete GPU (the RTX 2060 here). There is no
-  cross-adapter texture sharing and no copy back to the iGPU. The export helper
-  selects the adapter with the required hardware encoder/decoder and fails if
-  there is none.
-- **Preview defaults to the adapter that owns the display swapchain** (the UHD
-  630 on this Optimus laptop), so presentation stays zero-copy. It renders the
-  same plan with the same HLSL compiled for that adapter.
-- **Preview/editor GPU is user-selectable (future).** Add a setting with `Auto`
-  (display adapter), integrated and discrete choices. Heavy effect-layered
-  projects may be faster on the dGPU; when the display is on the iGPU that
-  choice costs a cross-adapter presentation copy, and on a laptop with a MUX
-  switch both can run on the dGPU with no copy. Changing the adapter recreates
-  the D3D11 device, BUI host device, texture/PSO caches, decoders and pool, so
-  do it at project open or restart, never mid-playback. This choice affects
-  preview only; export still uses the best encoder adapter.
-- **Effects composite in RGBA in both contexts.** The RGB→NV12/P010 conversion
-  is an export-only output stage with one color module (BT.709 matrix/range,
-  chroma siting) and its own tests. This is what keeps preview and export
-  effects identical while the encoder wants YUV.
-- The render core is the only place that draws a frame; hosts choose adapter,
-  resolution and destination. No effect math in `player.odin`,
-  `src/composite` or `src/export`.
-
-#### Encoder, mux and audio
-
-- **MF SinkWriter is the default** for the floor: MP4/fMP4 + AAC, a DXGI device
-  manager and D3D11 surface buffers, feeding a verified vendor hardware encoder
-  MFT (NVENC here). The spike must assert the MFT is the hardware encoder, not
-  the Microsoft software H.264 MFT.
-- **FFmpeg libav with D3D11 frames** is the fallback only if MKV/WebM/Opus
-  becomes a requirement. The FFmpeg CLI cannot take our textures zero-copy and
-  is not the export video path.
-- **x264 is removed from the product.** Keep it, if at all, as a developer
-  benchmark/reference outside the product.
-- **Audio is the only CPU exception:** decode, resample, speed (`atempo`), gain,
-  delay, mix, AAC encode and container mux. The existing FFmpeg audio chain can
-  produce mixed PCM; MF encodes AAC and muxes it. Audio is small, so the CPU
-  cost is irrelevant.
-
-#### Formats at the floor
-
-| Output | Status |
-| --- | --- |
-| MP4/MOV H.264 8-bit + AAC | Guaranteed |
-| Fragmented MP4 H.264 + AAC | Guaranteed (crash-safe staging) |
-| MP4 HEVC 8/10-bit encode | Optional preset; NVENC/QSV support it |
-| MKV H.264/HEVC | Video hardware; mux via FFmpeg if needed |
-| AV1 | Not on the floor (Turing); optional on newer dGPUs |
-| VP9 / WebM | No hardware VP9 encode |
-| ProRes / DNxHR / FFV1 / alpha / lossless | No |
-| HDR (HEVC/AV1 10-bit) | Not a floor guarantee; separate slice |
-
-#### Architecture
-
-- `scene` stays pure and returns the semantic plan for an output time: layer
-  order, output→source mapping, zoom/camera/transition parameters.
-- `src/effect` owns effect ids/versions and normalized parameter schemas.
-- `src/render` is the D3D11 render core: device/adapter selection, HLSL shader
-  library (SM5.0, no vendor intrinsics), render graph, pass vocabulary (draw,
-  crop/scale, opacity, blend), texture pool sized for the 6 GB floor, PSO cache,
-  color management, and a single-frame `render_frame`.
-- Preview host renders the composed texture at viewport size and presents it as
-  one BUI quad. Export host renders at project size offscreen, steps time
-  deterministically, feeds a hardware encoder, and muxes audio.
-
-Transitional removed in E1: the FFmpeg video filter graph and
-`src/export/zoom.odin` chunker are gone. `scene.zoom_at`/`zoom_source_rect`, the
-audio mix (`audio_graph`), and export orchestration (staging, cancel, progress,
-rename) survive.
-
-All slices (A-F) are done; item 4.6 is next.
-
-Slices:
-
-- **A — encode spike (done).** `tools/encode-spike` (hardware-only, DXGI
-  samples) measured 1080p60 1800 frames in 2.60 s (692 fps) and 4K60 in 0.61 s
-  (490 fps) with zero CPU video readback, plus an H.264 round trip. The NVIDIA
-  H.264 MFT fails `ActivateObject` with `E_UNEXPECTED` on this Optimus laptop;
-  the Microsoft AVC DX12 HMFT is the usable hardware encoder, and the floor
-  registers no software H.264 MFT. NVENC-encoded HEVC fails `mf.open`
-  (`0xC00D5212`), so HEVC import is a hard error. SinkWriter is the measured
-  path; driving the MFT directly still needs `ICodecAPI` rate control. Numbers:
-  [`docs/performance.md`](docs/performance.md#gpu-encode-spike-2026-12-03).
-- **B — render core (done).** `src/render` is the pure plan (pass graph, opaque
-  start, zoom as one crop pass, adapter ranking, pool budget, BT.709 reference)
-  and `src/render_gpu` is the D3D11 executor (shared `mf` device, hardware-only,
-  VS/PS 5.0, pooled BGRA8 targets, passes on the shared immediate context under
-  one mutex). The windowless `render-core` row fails without an adapter and
-  compares three goldens.
-- **C — preview host and GPU setting (done).** `player.odin` builds one
-  `render.Source` per scene layer, renders the composed target once and presents
-  it as one BUI quad; the per-layer draw/zoom helpers, the ARGB fallback and
-  `composite.Draw`/`draw_plan` are gone, so a composition failure draws black
-  instead of masking a missing layer. Metrics keep their names plus
-  `composite_draws`/`composed_frames`/`composed_fallbacks`. The persisted
-  Preview GPU setting resolves before `mf.init_device` at process start;
-  `CAP_MF_ADAPTER` still wins. Open follow-ups: move source-selection/sizing
-  policy out of `package main` into a tested helper and share adapter resolution
-  (M1/M4); composed sources are assumed opaque, which breaks for a future alpha
-  overlay (M2); the error string from `render_gpu.open` is not freed on the
-  failure latch (L3).
-- **D — export host (done).** A separate process pins the dGPU, steps frames
-  deterministically, renders offscreen through the render core, converts to
-  NV12, feeds a hardware H.264 MFT and AAC through `src/mf/writer.odin`, and
-  stages `<output>.partial.mp4` with cancel/progress and rename.
-  - D1: `src/export/step.odin` owns the frame grid; `src/export_gpu` owns the
-    host and the windowless `export-gpu` row. `NV12_RING` is 32 and
-    `writer_wait_video` keeps the encoder below `NV12_QUEUE_LIMIT` (24) by
-    polling SinkWriter stats: without it the unbounded encoder queue overwrote
-    ring textures (frames exported ~5 s ahead, then a frozen tail). Global
-    SinkWriter throttling is not the fix (it serialized audio).
-  - D2: FFmpeg renders the audio mix as 48 kHz s16le PCM; `audio_feed` splits
-    pipe chunks into whole sample frames and stamps PTS from the cumulative
-    sample count; the child is killed on cancel/failure and a silent timeline
-    writes no audio stream.
-  - D3: the worker saves a timeline snapshot and spawns `--export-gpu-child`,
-    parsing `progress` lines into `Render_Control`; cancel writes a byte, kills
-    after 10 s and removes temp/staging files. The child is separate because
-    preview already owns a D3D11 device on the display adapter. `export-ui` is
-    a `.Hardware` row over this path.
-  - D4: `export-parity` decodes the encoded output and compares it with a
-    preview-policy render at the same output time (same plan, shaders and layer
-    times), gating parity and zoom parity RMSE.
-  - Follow-ups: a no-output stall watchdog; throttled progress on a separate
-    stderr pipe; move the child protocol constants out of `src/export` so
-    `src/cli` stops importing the export engine.
-- **E — migrate zoom (done).** E1 made `export-zoom` a `.Hardware`/`.App` row on
-  the multi-track project and retired the FFmpeg video graph,
-  `src/export/zoom.odin`, the CPU render path and its rows; the pad/cover
-  decisions stay covered by tier-0 plan tests. E2 added `--render-frame
-  <project> <png> <seconds>` and the UI "Render frame" action (Ctrl+Shift+E):
-  it snaps down to the frame grid, shares
-  `prepare_plan`/`prepare_output`/`render_output_frame` with the export host,
-  writes a PNG through `vendor:stb/image` and renames `<output>.partial.png`;
-  the child protocol gained an `output_kind`. Follow-ups: a `src/png` package
-  so the PNG writer can leave `export_gpu`; a multi-track export-ui fixture for
-  frame-at-zoom/upper-layer; the packed-clip model has no gaps, so the
-  zero-layer fill needs a gap-capable fixture; the cancel watcher is
-  process-only.
-- **F1 (done): effect library and grade.** `src/effect` is the versioned library
-  (`Id`/`Ref`/`Params`, capability matrix, name round-trip, version-gated
-  resolve, per-effect normalization). A clip carries one `effect.Ref`; project
-  v4 writes `effects` (unknown name/version, multiple entries or too many params
-  are load problems). `scene.frame_at` copies it onto the layer, `render.build`
-  onto the pass, `render.validate` rejects unsupported effects, and `render_gpu`
-  compiles one pixel shader per capability and packs params into the constant
-  buffer. Preview and export run the same pass; `render-core` gates the grade
-  golden.
-- **F2 (done): transitions and camera.** A transition is two inputs mixed by
-  output time; a camera is a transform on the composed target. Both reuse the
-  effect library's ids/versions, with UI and project editing for the
-  parameters. `Crossfade` is owned by the incoming clip (duration param); the
-  outgoing frame is projected at the previous clip's clamped out point. `Camera`
-  is a per-clip zoom start/end plus centre, folded into the existing crop
-  transform so there is one resample. Project version 5 writes optional
-  `transition`/`camera` objects per clip (v4 files load inactive). `render` adds
-  a two-input `Mix` pass with explicit `from_source` pairing, four targets and a
-  computed pass budget. `render_gpu` executes it with a second SRV and a mix
-  shader; `Layer_Sources{primary, from}` is the host contract, and adopted
-  decoder textures are marked opaque because MF RGB32 leaves alpha 0. Export
-  and parity decode both sides; the `export-parity-transition`,
-  `render-core` crossfade and `player-transition` rows cover the chain.
-  - **F2f2 (preview transition source).** At a prepared cut the player copies
-    the presented outgoing frame once into a retained GPU texture
-    (`render_gpu.Capture`); `src/preview_transition` owns the capture identity
-    (clip/track/source/from source), the crossfade window and the
-    mixed/missing counters. Known limit: a transition entered by seek or
-    mid-window playback has no capture, so it draws the incoming side only and
-    counts `transition_missing` instead of mixing a stale frame. The
-    `player-transition` row covers the real mix but needs an active desktop.
-
-Testing for fast iterations:
-
-- Tier 0: pure `scene`/`effect` plan, parameter packing, graph shape, audio.
-- New GPU offscreen tier (no window): tiny frames, golden images, fail if no
-  adapter, serialized like the benchmarks. `--render-frame` renders one frame
-  from a project without a full export.
-- Run the effect/parity rows on both floor adapters (UHD 630 and RTX 2060) with
-  per-adapter/driver goldens and tolerance; the preview-GPU setting row verifies
-  the device rebuild and, where applicable, the presentation copy.
-- Codec matrix: H.264 required; HEVC encode optional; HEVC import without the
-  extension and AV1 at the floor are negative tests that must error, not fall
-  back. No software decode, no x264.
-- Record adapter/driver with the goldens; no skips on GPU rows
-  (`--deny-skips`). A machine below the floor fails the row with a clear error
-  rather than skipping.
-- Acceptance: a few short full exports on the floor machine for wall time,
-  audio and container; not the inner loop.
-
-Open decisions for the next session:
-
-- Default preview-adapter policy: `Auto` vs prefer the dGPU when effects are
-  present; whether to expose the setting immediately or after Slice F.
-- Whether changing the preview GPU can be live or only on project open/restart
-  (current plan: open/restart).
-- MF SinkWriter is confirmed for the floor: it muxes MP4 + AAC and drives the
-  hardware H.264 MFT. The NVIDIA MFT cannot activate on this Optimus laptop, so
-  the Microsoft AVC DX12 HMFT is the usable encoder; no software MFT is
-  registered. FFmpeg libav D3D11 stays a fallback only for a container MF
-  cannot write.
-- Whether HEVC import is worth requiring the Windows extension, or stays out of
-  the contract until the extension is universal.
-- 4K guarantee after the spike; 1080p60 is the floor gate until measured.
-
-Done when a shader effect is implemented once and appears identically in preview
-and export at the same resolution/sample count, the preview GPU can be chosen
-and rebuilt safely, the inner loop renders one frame in well under a second, and
-no CPU/software video path remains in preview or export.
+Done. One GPU render core (`src/render` plan + `src/render_gpu` deferred-context executor) runs
+`scene.Draw_Spec` for preview, scrub, stills and export from the same plan. Export (`src/export_gpu`)
+is a GPU decode/compose/encode pipeline: bounded MF reader pool (`peak_readers` gated, LRU eviction),
+`.partial.mp4` + rename, hardware-only (no x264/software fallback in the product path). Effects are
+GPU-only and sized once from static timeline bounds. Frozen numbers live in `docs/performance.md`.
 
 ### 4.6 Architecture review follow-ups
 
-From the 2026-12-05 architecture review. Done: autosave defers while an edit
-session is open (`job.autosave_due` takes `editor_editing`); `editor_load_recording`
-probes before `editor_unload`; the `-SkipBuild` fingerprint covers embedded
-`assets/*.svg`; export decodes from `render.opaque_index`, so covered layers are
-never decoded.
-
-- Done: the program/anchor track rule is one `scene.program_track` (the first
-  visible media track with clips) for preview, exact scrub, audio mapping and
-  export; selection no longer changes the rendered frame or zoom anchor.
-  `active_clip` is the program clip only, a program-identity change pauses the
-  transport and re-derives it, the tick resolves the program track once, and
-  `active_source` stays the selected source.
-- Done: exact scrub draws the composed frame through the same draw spec and
-  render plan as preview, with the scrub-decoded texture as the program source:
-  `player_publish_composite` publishes covers at `editor.scrub_time` and
-  `shot-composite` gates `scrub_layers>=2` (drawn layers),
-  `scrub_composed_frames>=1`, `scrub_composite_draws>=1`,
-  `scrub_effect_draws>=1`, `scrub_program_draws>=1`,
-  `scrub_program_effect_draws>=1`, `scrub_program_override>=1` and
-  `scrub_fallbacks=0`.
-- Done: export composites at the first drawn layer's decoded resolution and
-  writes the exact output size in one final pass (`render.composite_anchor`),
-  and the parity host consumes the same rule instead of mirroring the old
-  output-size intermediate. `export-parity-mixed` runs a 320x180 program with a
-  1080p upper layer and pins the native canvas (`out_w=320;out_w>=320;out_h=180;
-  out_h>=180`, parity_rmse 0.054); `player-mixed` plays the same project
-  (layers=2, resize_reopens=0), and the pure
-  `test_each_slot_sizes_from_its_own_cover` proves each composite slot sizes
-  from its own cover.
-- Done: export readers are bounded by concurrent frame demand. `src/export`
-  owns the pure LRU table (`READER_POOL_MAX = 2 * model.MAX_MEDIA_TRACKS`) and
-  `src/export_gpu` maps its slots onto Media Foundation readers, trimming
-  outside a two-frame warm window and evicting the least recently used idle
-  reader before opening. The export rows gate `reader_evictions=0` and report
-  `peak_readers`/`reader_opens`/`reader_evictions`/`reader_cap`; the tiny fixture
-  measured peak 1 (peak 2 with a transition), and a longer multi-source project
-  peaks at its per-frame layer demand, not its source count.
-- Done: composite slot textures are pinned while the UI samples them.
-  `layer()` returns a pin, `unpin` releases it, the worker never writes a
-  pinned texture, pinned retires wait in a held list, exhaustion is reported,
-  and shutdown with a stale pin leaks loudly instead of deadlocking.
-- Done: handle gate. `src/bui` binds `BK_image_poll`/`BK_image_stats` and the
-  `lifecycle` row polls the cache after every unload (`lifecycle_reap`,
-  `image_entries`/`image_bytes` both 0). `lifecycle_handles_settled` waits for
-  the decode worker to be idle and the handle count to hold for 250 ms (3 s
-  deadline); the row samples 8 cycles and reports `handle_cycle_N`,
-  `handle_step_N`, `handle_steady` and `handle_min_step`, gating
-  `handle_min_step=0` (plus `live_leaks=0`). The local Odin core carries the
-  upstream `hThread` close patch; drop it when the toolchain is upgraded. Before
-  the patch the minimum 4-cycle step was always positive (2/3/1, 1/4/1, 1/3/3);
-  after it, three 8-cycle runs had steps 167/4/2/0/2/0/0, 1/2/0/2/1/0/0 and
-  2/0/0/0/2/0/0, all minimum 0. A per-open leak raises every step, while the
-  one-time lazy initialization raises only one, so the minimum-step gate is
-  tight without a loose total-delta gate. Four cycles were flaky on the first
-  run after a build (steps 2/2/2), hence 8.
+Done. Decisions own their packages (`editor_state` tick/cut/transport, `composite`, `job`, `project_io`,
+`recorder/loop` + `session_engine`); app service files are adapters only. Resource gates: the `lifecycle`
+row proves zero image handles/leaks over 8 load/unload cycles (`handle_min_step=0`); export readers are
+pool-bounded with eviction metrics.
 
 ### 4.7 Proxy mezzanine rendering
 
-Editor rendering (preview + scrub) decodes only from an editor-generated
-all-intra mezzanine proxy per source; export always decodes the original at
-full resolution. Scrubbing is random access; long-GOP H.264 is a sequential
-stream. The 4.7.1–4.7.13 retention machinery simulated random access on that
-stream (GOP fill, lookback prefetch, keyframe index, copy batching) and is
-removed; the proxy makes every frame a keyframe so any position costs one
-frame decode. `frame_budget` admission and the `mf/context_owner`
-immediate-context serialization survive — they bound the scrub cache and
-serialize the shared context, independent of retention.
+Done (slices 1–4; slice 1 at `a97e69d72` removed the retention scrub machinery, −6.5k lines). Editor
+preview/scrub decode only all-intra `<source>.proxy.mp4` mezzanines: `project_io` stamp/decision,
+`mf.writer_open_all_intra`, `proxy_gpu` transcode, `proxy_job` background generation, no fallback to
+originals (preview audio/export stay original). Slice 3 set capture GOP to 0.5 s. Acceptance on proxies:
+`scrub-capture-paced` misses=0, jump p95 ≈9 ms, back_small p95 ≈20–22 ms (25 ms gate — GTX 1050 Ti
+seek-flush limit, see `docs/performance.md`); `shot-composite-mixed` proves ≥1080p multi-layer scrub.
+Generated-proxy picture quality is poor — see 4.8.
 
-Slices:
+### 4.8 Proxy quality
 
-1. **Simplify (done with this rewrite).** Delete the retention window
-   (`mf/window`, `mf/retain*`), the keyframe index (`mf/keyframe`,
-   `mf/seek_info`), lookback policy and idle-retain calls in `scrub`, the
-   `media.Source` retention ports, all `retain_*`/`ring_peak` metrics and
-   their bench plumbing, and the `CAP_SCRUB_WINDOW_*` / `CAP_SCRUB_COPY_BATCH`
-   / `CAP_SCRUB_LOOKBACK_*` / retain-timing knobs. Scrub becomes direct
-   decode into the existing texture cache (seek to target, decode, VP-
-   convert NV12→BGRA when needed). Player and export did not consume
-   retention and are unaffected. Hardware-only stands: no CPU readback path
-   is introduced or retained.
-2. **Proxy ingest.** `project_io` owns the sidecar path and staleness
-   decision (adjacent `<source>.proxy.mp4` written via `.partial` + rename,
-   keyed on source size/mtime/hash). Generation is a sequential transcode
-   reusing the export host pattern (hardware encoder gate, `mf.Writer`
-   staging, `Nv12_Target`) plus one new surface: an all-intra GOP attribute
-   on the encoder media type — failure to negotiate all-intra is an explicit
-   error, never a silent long-GOP encode. A per-source background job
-   (`proxy_job` over the `src/job` pattern) generates on editor open;
-   preview and scrub readers then open the proxy while timeline dimensions
-   stay original for export and scene math, and `preview_policy`'s zoom
-   ceiling rebases on proxy dimensions. Editor rendering uses only the
-   proxy: a source with no generatable proxy reports unsupported instead of
-   falling back to scrubbing the long-GOP original.
-   - Done: ingest landed. `project_io` owns `<source>.proxy.mp4` (+
-     `.partial.mp4` staging, `.proxy.mp4.json` stamp keyed on
-     size+mtime_ns+proxy_width; Ready/Missing/Stale). `mf.writer_open_all_intra`
-     sets GOP=1 via `MF_MT_MAX_KEYFRAME_SPACING` +
-     `CODECAPI_AVEncMPVGOPSize` (HR-checked; no `MF_MT_MPEG2_GOP_SIZE`
-     exists); `proxy_gpu.generate` is a sequential hardware transcode
-     (test: source 1/30 keyframes → proxy 30/30, ffprobe-proven; 0.25
-     bits/pixel/frame clamped 2–120 Mbit/s). `proxy_job` (over `src/job`)
-     generates per source on activation (all sources ensured, serialized,
-     failure-latched per path); player/scrub/composite decode only the
-     proxy and report unsupported when absent — no fallback. Preview
-     audio, export, the BKVideo probe and thumbs stay on the original.
-     `preview_policy.proxy_width` caps generation at 2560x1440 from static
-     timeline zoom; fps comes from the reader rational. Fixture sidecars
-     are pre-generated by `fixtures.ps1` (freshness-skipped). Measured:
-     Tier 0 1111 tests pass; shot/shot-composite pass on proxies
-     (layers=2, missing=0); export-gpu rmse 0.049 unchanged; scrub bench
-     within baseline tolerance; shot/app cpu −59% vs baseline. Deferred
-     to slice 4: a lifecycle row exercising Missing→generate→stamp→preview
-     (generation is covered at the `proxy_gpu` level only), generated-proxy
-     quality at 1080p (fixture sidecars are x264 crf18 native-res, product
-     bitrate is lower), and the 10 desktop-locked player rows (unverified
-     in the landing session — locked desktop).
-3. **Capture GOP (optional, small).** Evaluate a 0.5 s GOP for the delivery
-   file. It does not affect proxy scrubbing (ingest is sequential); it only
-   helps external players and any direct-original decode.
-   - Done: capture encodes via an FFmpeg child (not `mf.Writer`), so the
-     change is one line in `src/recorder/encoder.odin`: `-g max(1, fps/2)`
-     (was 1 s). The `encode` row now ffprobe-proves it: 90 frames @30 fps
-     → keyframes=6 (GOP 15; the old 1 s GOP would give 3), gated
-     `keyframes>=6`. The 2 s-GOP `sync-capture` fixture stays as the
-     long-GOP stress source for the scrub-capture benches.
-4. **Acceptance.** On the proxy at preview resolution: request-to-frame p95
-   under one display interval for small steps and for jumps, zero misses
-   beyond the one-frame tolerance, `resize_reopens=0`, no software fallback,
-   and multi-layer scrub at ≥1080p sources with the missing-layer gate
-   (4.7.4's 320x180 fixture did not prove this).
-   - Done: scrub bench/suite rows resolve to fixture proxies in
-     `src/suite` (plan fails without a Ready sidecar; bench binaries abort
-     on non-proxy opens and emit `proxy_ready=1`). Numbers on proxies:
-     `scrub-capture-paced` back_small_p95 ≈20–22 ms, jump_p95 ≈9 ms,
-     misses=0 on every class, backend_mf=1/backend_ffmpeg=0;
-     `shot-composite-mixed` proves multi-layer scrub at ≥1080p
-     (layers=2, missing=0, 1080p upper layer compositing);
-     `resize_reopens=0` on shot rows drag-phase (the one load-phase
-     box-less retarget is a by-design correction, excluded by a stats
-     reset precedent from `player_test`); new `proxy-gen` row proves
-     Missing→generate→stamp→frame end to end. One recorded deviation:
-     back_small p95 exceeds one 60 fps interval on the GTX 1050 Ti (MF
-     seek-flush platform cost, §performance); gate is 25 ms with the
-     caveat documented. `player-mixed` resize_reopens remains
-     desktop-locked unverified. Baselines re-saved on proxy identity.
+Preview scrub speed is settled (4.7); generated-proxy picture quality is poor. All suite rows decode
+x264 crf18 fixture sidecars at native res, which masked this. Next steps:
 
-Done when: scrubbing any position in a captured/imported file is one decode
-from the proxy, the retention-era code and metrics are gone, and slice 4's
-numbers hold on `scrub-capture-paced` + the suite scrub rows.
+1. **Measure.** ffprobe a product-generated `<source>.proxy.mp4` (actual bitrate/resolution vs the
+   `proxy_bitrate` formula — verify the MF SinkWriter honors `AVG_BITRATE`); PSNR proxy vs source
+   (ffmpeg `psnr` filter) for the product proxy and the crf18 fixture proxy as ceiling. Suspects:
+   0.25 bits/pixel/frame all-intra is starved (no inter prediction), and no explicit encoder
+   quality/rate-control mode is set.
+2. **Quality-based rate control.** Set `CODECAPI_AVEncCommonQuality` ≈90–100 on the encoder (same
+   property class as the GOP attribute), keeping `AVG_BITRATE` as a ceiling only, so bitrate adapts
+   to content (static screen recordings stay small).
+3. **Fallback.** If a vendor encoder ignores quality mode, raise `proxy_bitrate` (e.g. 1.0
+   bits/pixel/frame) and accept storage/generation cost.
+4. **Guard.** Re-measure `scrub-capture-paced` p95 after the change (decode res/fps unchanged, expect
+   negligible movement) and add a PSNR floor assertion to the `proxy_gpu` test beside the keyframe
+   probe so quality cannot silently regress.
 
 ### 5. Capture polish
 
