@@ -505,6 +505,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
 | `project_io` | recording names, project paths, source metadata fill, and the proxy sidecar path/stamp/decision (plan 4.7) |
 | `proxy_gpu` | all-intra proxy generation: hardware-encoder gate, sequential original decode at proxy size, NV12 handoff to the all-intra SinkWriter, staging finalize/rename, progress and cancel; no render core (plan 4.7) |
+| `proxy_gpu/policy` | proxy bitrate, PSNR floor and ffprobe/ffmpeg probe parsing (pure part of `proxy_gpu`) |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
 | `recorder/audio_align` | mic/system offset alignment and mixing |
 | `recorder/loop` | capture and encoder pacing, eviction and frame repeat |

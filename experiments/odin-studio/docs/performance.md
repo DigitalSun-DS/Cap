@@ -195,7 +195,13 @@ The default backend is one warm `IMFSourceReader` per source:
   worst-case high-frequency content, so 35 dB is a pathological floor, not
   a typical screen recording. A PSNR floor (30.4 dB against a 33.415 dB
   synthetic-source measurement) gates `proxy_gpu` generation beside the
-  keyframe probe.
+  keyframe probe. Real footage reads the same: on `.build/rust-social.mp4`
+  (1080p60 capture, first 10 s at 1280x720) the MF leg measures 34.88 dB at
+  14.5 Mbps against the x264 crf18 ceiling of 42.20 dB — a ~7.3 dB gap, so
+  testsrc2 was representative. The floor now gates in the standing ladder:
+  pure bitrate/probe parsing runs in tier 0 (`proxy-policy`), and the
+  hardware check runs as the windowless `proxy-quality` suite row
+  (33.415 dB on the synthetic source).
 - Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
   steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
   p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,

@@ -367,6 +367,24 @@ encoder path, or x264 proxies as offline work) if real footage reads as poor as 
 wire `proxy_gpu` into the tier-0 aggregate so the floor runs in the standing ladder. Raw
 measurements: `.build/measure-48/results.txt` (scratch, not committed).
 
+Follow-up slice landed: the pure parts moved to `src/proxy_gpu/policy`
+(bitrate math, PSNR/keyframe probe parsing, the floor constant) and joined
+tier 0 (`proxy-policy`, 1115 tests); the hardware check itself is shared
+(`proxy_gpu/check.odin`) between the `@(test)` and the new windowless
+`proxy-quality` suite row, which gates `proxy_psnr_db>=30.4` and skips only
+on genuine absence (no hardware encoder, device init failure, path-like
+tool missing — a bare tool name missing from PATH fails). Real footage
+(`.build/rust-social.mp4`, first 10 s at 1280x720) reads at the same floor:
+MF all-intra 34.88 dB vs x264 crf18 42.20 dB, so the conditional above is
+triggered — the next slice is the x264 offline proxy branch (direct-MFT
+rejected: same MFTs, plus a muxer). Deferred review lows: tool-string
+ownership leaks at `ffmpeg_tool` call sites, and the duplicated
+hardware-encoder enumeration between `generate` and the quality preflight.
+Affected ladder: Tier 0 and 12/15 rows pass (`proxy-quality` 33.415 dB);
+`lifecycle-multi`/`player`/`player-mixed` fail only on the locked desktop
+of the agent session. Raw real-footage legs: `.build/measure-48-real/`
+(scratch, not committed).
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or

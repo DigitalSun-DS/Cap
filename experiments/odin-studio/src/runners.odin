@@ -158,6 +158,7 @@ APP_RUNNERS := [?]harness.Runner_Entry {
 	{"decode", decode_runner},
 	{"decode-compare", decode_compare_runner},
 	{"composite-pool", composite_runner},
+	{"proxy-quality", proxy_quality_runner},
 	{"render-core", render_core_runner},
 	{"export-gpu", export_gpu_runner},
 	{"export-zoom", export_zoom_runner},

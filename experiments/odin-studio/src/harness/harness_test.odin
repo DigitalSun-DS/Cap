@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
+import "../proxy_gpu/policy"
 import "../testargs"
 
 @(test)
@@ -32,6 +33,30 @@ test_parse_gate_rejects_malformed_values :: proc(t: ^testing.T) {
 		_, ok := parse_gate(value)
 		testing.expectf(t, !ok, "%q is rejected", value)
 	}
+}
+
+@(test)
+test_proxy_quality_gate_matches_policy_floor :: proc(t: ^testing.T) {
+	config, known := config_for("proxy-quality")
+	testing.expect(t, known, "the proxy-quality config exists")
+	found := false
+	for &item in strings.split(config.gates, ";", context.temp_allocator) {
+		item = strings.trim_space(item)
+		if gate_name(item) != "proxy_psnr_db" {
+			continue
+		}
+		found = true
+		gate, parsed := parse_gate(item)
+		testing.expect(t, parsed && gate.has_min, "the proxy_psnr_db gate is a parsed minimum")
+		testing.expectf(
+			t,
+			gate.min == policy.PROXY_PSNR_FLOOR_DB,
+			"the proxy-quality gate floor %v matches policy.PROXY_PSNR_FLOOR_DB %v",
+			gate.min,
+			policy.PROXY_PSNR_FLOOR_DB,
+		)
+	}
+	testing.expect(t, found, "the proxy-quality config gates proxy_psnr_db")
 }
 
 @(test)

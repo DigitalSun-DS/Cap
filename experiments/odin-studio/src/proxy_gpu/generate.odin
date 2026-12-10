@@ -7,6 +7,7 @@ import dxgi "vendor:directx/dxgi"
 
 import "../export"
 import "../mf"
+import "policy"
 
 generate :: proc(
 	source_path, proxy_path, staging_path: string,
@@ -87,7 +88,7 @@ generate :: proc(
 		total = int(info.Duration * f64(rate_n) / f64(rate_d))
 	}
 
-	bitrate := proxy_bitrate(width, height, rate_n, rate_d)
+	bitrate := policy.proxy_bitrate(width, height, rate_n, rate_d)
 	writer: mf.Writer
 	writer_ok, writer_err := mf.writer_open_all_intra(
 		&writer,

@@ -45,7 +45,8 @@ $packageRows = [ordered]@{
     "render" = @("render-core", "export-gpu", "export-parity", "export-parity-mixed", "export-parity-transition", "export-zoom")
     "render_gpu" = @("render-core", "export-gpu", "export-parity", "export-parity-mixed", "export-parity-transition", "export-zoom")
     "export_gpu" = @("export-gpu", "export-parity", "export-parity-mixed", "export-parity-transition", "export-ui", "export-zoom")
-    "proxy_gpu" = @("scrub", "player", "composite-pool", "shot", "shot-composite")
+    "proxy_gpu" = @("scrub", "player", "composite-pool", "shot", "shot-composite", "proxy-quality")
+    "proxy_gpu/policy" = @("proxy-quality")
     "render_check" = @("render")
     "capture_geometry" = @("record")
     "capture_options" = @("record")
@@ -91,6 +92,7 @@ $appRows = [ordered]@{
     "decode_compare" = @("decode-compare")
     "sharpness" = @("decode")
     "composite_check" = @("composite-pool")
+    "proxy_check" = @("proxy-quality")
     "bench" = @("scrub")
     "preview_audio" = @("audio")
     "audio_devices" = @("audio", "list-audio-devices")
@@ -111,7 +113,7 @@ $appRows = [ordered]@{
     "lifecycle_test" = @("lifecycle", "lifecycle-multi")
     "render_test" = @("render")
     "capture_test" = @("encode", "mic", "mux", "record")
-    "runners" = @("ui", "commands", "composite-pool", "lifecycle-multi", "export-gpu", "export-parity", "export-parity-mixed", "export-parity-transition", "export-zoom", "player-mixed")
+    "runners" = @("ui", "commands", "composite-pool", "proxy-quality", "lifecycle-multi", "export-gpu", "export-parity", "export-parity-mixed", "export-parity-transition", "export-zoom", "player-mixed")
 }
 
 $headlessRows = [ordered]@{

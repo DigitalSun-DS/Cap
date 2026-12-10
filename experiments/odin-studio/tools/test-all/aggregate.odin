@@ -36,6 +36,7 @@ import "../../src/preview_audio_engine"
 import "../../src/preview_policy"
 import "../../src/preview_transition"
 import "../../src/project_io"
+import "../../src/proxy_gpu/policy"
 import "../../src/recorder/audio_align"
 import "../../src/recorder/loop"
 import "../../src/recorder/pacing"
@@ -89,6 +90,7 @@ SUITE_PATHS := [?]string {
 	preview_policy.SUITE_PATH,
 	preview_transition.SUITE_PATH,
 	project_io.SUITE_PATH,
+	policy.SUITE_PATH,
 	audio_align.SUITE_PATH,
 	loop.SUITE_PATH,
 	pacing.SUITE_PATH,
