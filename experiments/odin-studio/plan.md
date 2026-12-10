@@ -397,12 +397,13 @@ ffmpeg is unavailable (the suite row is the real gate), and bare-name vs
 path-like tool-missing skip semantics stay as they were. Bare
 `odin test src/proxy_gpu` needs ffmpeg on PATH (or the suite exe's
 exe-relative bundled candidate); the standing ladder is unaffected.
-Affected ladder: Tier 0, `quick.ps1` and every executed combo row pass
+Affected ladder: Tier 0, `quick.ps1` and every combo row pass
 (scrub on x264-stamped fixtures: jump max 8.2 ms, back_small p95 0 ms;
-`shot` bench no regressions); `smoke`/`lifecycle-multi`/`player`/
-`player-transition`/`player-mixed`/`player-zoom`/`record` are blocked
-only on the locked desktop of the agent session and need one unlocked
-rerun. Raw
+`shot` bench no regressions). The windowed rows (`smoke`,
+`lifecycle-multi`, the four `player*` rows, `record`) first aborted on a
+locked-desktop false positive: `LockApp.exe` lingers after unlock and the
+check keyed on it; keyed on `LogonUI` only, all seven pass (player
+drops=5 at the <=5 gate, record drops=0). Raw
 real-footage legs: `.build/measure-48-real/` and
 `.build/measure-48-presets/` (scratch, not committed).
 
@@ -429,8 +430,8 @@ holds drive the scrub session); a preview GPU picker beside Preview quality plus
 an Export panel (resolution, frame rate, quality) that reaches the child
 process; and a themed native title bar with an in-panel export button and
 progress. `shot-zoom` still fails at HEAD in this environment
-(`scrub_zoom_draws=0`); the desktop-lock check can false-positive on a resident
-`LockApp`.
+(`scrub_zoom_draws=0`); the desktop-lock check keys on `LogonUI` only
+(`LockApp.exe` lingers after unlock and false-positived).
 
 - Remaining: horizontal scroll/zoom affordances for long timelines, a committed
   light-theme golden (the icon re-tint was verified with a throwaway offscreen

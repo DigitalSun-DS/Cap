@@ -374,7 +374,9 @@ function Invoke-ProcessWithTimeout {
 }
 
 function Test-DesktopLocked {
-    return $null -ne (Get-Process LogonUI, LockApp -ErrorAction SilentlyContinue)
+    # LockApp.exe lingers after unlock; LogonUI only runs on the secure
+    # logon desktop, so its presence is the locked signal.
+    return $null -ne (Get-Process LogonUI -ErrorAction SilentlyContinue)
 }
 
 function Invoke-PackageCheck {
