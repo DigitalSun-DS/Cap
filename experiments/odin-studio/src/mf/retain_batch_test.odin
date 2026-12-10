@@ -71,3 +71,19 @@ test_batch_wait_step_retries_then_times_out :: proc(t: ^testing.T) {
 	testing.expect_value(t, state, Batch_Wait.Failed)
 	testing.expect_value(t, result, removed)
 }
+
+@(test)
+test_size_change_abandons_the_copy_batch_before_clearing :: proc(t: ^testing.T) {
+	reader := Reader{}
+	reader.retained.has_desc = true
+	reader.retained.desc = {Width = 1, Height = 1, Format = .B8G8R8A8_UNORM}
+	held := Fake_Sample{}
+	reader.copy_batch.pending[0] = Pending_Copy{sample = fake_sample(&held)}
+	reader.copy_batch.count = 1
+
+	_, ok := acquire_texture(&reader, {Width = 2, Height = 1, Format = .B8G8R8A8_UNORM})
+
+	testing.expect(t, !ok, "no device creates no texture")
+	testing.expect_value(t, reader.copy_batch.count, 0)
+	testing.expect_value(t, held.releases, 1)
+}

@@ -23,7 +23,8 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, opts.scrub_window_frames == 0, "the scrub frame cap defaults to auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
 	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch uses the compiled default")
-	testing.expect(t, opts.scrub_lookback_frames == -1, "the lookback budget defaults to unset")
+	testing.expect(t, opts.scrub_lookback_frames == 0, "the lookback budget defaults to off")
+	testing.expect(t, opts.scrub_lookback_idle == 1, "the lookback idle threshold defaults to one")
 }
 
 @(test)
@@ -92,7 +93,7 @@ test_invalid_values_fall_back :: proc(t: ^testing.T) {
 	testing.expect(t, opts.record_stall_ms == 60_000, "the stall hook is clamped")
 	testing.expect(t, opts.scrub_window_frames == 0, "a zero frame cap stays auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "a negative byte cap keeps the default")
-	testing.expect(t, opts.scrub_lookback_frames == -1, "a non-number lookback keeps the default")
+	testing.expect(t, opts.scrub_lookback_frames == 0, "a non-number lookback keeps the off default")
 	testing.expect(t, opts.playback.snap_seconds == 0.150, "a negative interval keeps the default")
 }
 
@@ -108,14 +109,34 @@ test_copy_batch_passes_the_tuning_value_through :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_lookback_disabled_passes_zero :: proc(t: ^testing.T) {
+test_lookback_defaults_off_and_zero_disables :: proc(t: ^testing.T) {
 	values := map[string]string{"CAP_SCRUB_LOOKBACK_FRAMES" = "0"}
 	defer delete(values)
 	opts := from_strings(values)
 	testing.expect_value(t, opts.scrub_lookback_frames, 0)
 	empty_values: map[string]string
 	empty := from_strings(empty_values)
-	testing.expect_value(t, empty.scrub_lookback_frames, -1)
+	testing.expect_value(t, empty.scrub_lookback_frames, 0)
+}
+
+@(test)
+test_lookback_idle_is_clamped :: proc(t: ^testing.T) {
+	cases := map[string]int {
+		"0"   = 0,
+		"4"   = 4,
+		"32"  = 32,
+		"999" = 32,
+		"abc" = 1,
+		"-3"  = 1,
+	}
+	defer delete(cases)
+	for value, expected in cases {
+		values := map[string]string{"CAP_SCRUB_LOOKBACK_IDLE" = value}
+		opts := from_strings(values)
+		testing.expectf(t, opts.scrub_lookback_idle == expected, "%q: got %d, want %d", value, opts.scrub_lookback_idle, expected)
+		destroy(&opts)
+		delete(values)
+	}
 }
 
 @(test)

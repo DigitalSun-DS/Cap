@@ -136,3 +136,16 @@ test_frame_duration_falls_back_to_the_nominal_interval :: proc(t: ^testing.T) {
 	testing.expect_value(t, frame_duration(400000, 333333), i64(400000))
 	testing.expect_value(t, frame_duration(0, 0), i64(0))
 }
+
+@(test)
+test_forward_read_latches_an_error_when_the_read_loop_is_exhausted :: proc(t: ^testing.T) {
+	reader := Reader{}
+	source := Fake_Source{starve = true}
+	reader.reader = fake_source(&source)
+
+	_, _, _, ok := read_forward_sample(&reader, -1, false)
+
+	testing.expect(t, !ok, "a starving stream returns no sample")
+	testing.expect(t, reader.error, "the exhausted loop latches an error")
+	testing.expect(t, !reader.eos, "exhaustion is not reported as end of stream")
+}

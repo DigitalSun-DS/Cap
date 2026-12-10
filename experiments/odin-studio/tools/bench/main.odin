@@ -28,6 +28,7 @@ main :: proc() {
 	mf.configure_copy_batch(opts.scrub_copy_batch)
 	mf.configure_retain_timing(opts.retain_gpu_timing)
 	scrub.configure_lookback(opts.scrub_lookback_frames)
+	scrub.configure_lookback_idle(opts.scrub_lookback_idle)
 
 	parsed := cli.parse(os.args)
 	if parsed.unknown != "" {

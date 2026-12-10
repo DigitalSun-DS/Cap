@@ -309,6 +309,7 @@ Fake_Source :: struct {
 	read_count:  int,
 	next_ts:     i64,
 	output:      Fake_Sample,
+	starve:      bool,
 }
 
 fake_source_set_position :: proc "system" (
@@ -340,6 +341,12 @@ fake_source_read_sample :: proc "system" (
 	}
 	if stream_flags != nil {
 		stream_flags^ = 0
+	}
+	if fake.starve {
+		if sample != nil {
+			sample^ = nil
+		}
+		return 0
 	}
 	if timestamp != nil {
 		timestamp^ = ts
@@ -631,4 +638,49 @@ test_prefetch_partition_with_an_unknown_gop_end_pins_the_head :: proc(t: ^testin
 		nil,
 	)
 	testing.expect_value(t, outcome, window.Push_Outcome.Stored)
+}
+
+@(test)
+test_prefetch_free_denies_an_unknown_gop_end :: proc(t: ^testing.T) {
+	reader := Reader{}
+	defer keyframe.destroy(&reader.keyframes)
+	keyframe.configure(&reader.keyframes, 8)
+	keyframe.record(&reader.keyframes, 0)
+	keyframe.record(&reader.keyframes, 5_000_000)
+	reader.retained.has_desc = true
+	reader.retained.desc = {Width = 320, Height = 180, Format = .B8G8R8A8_UNORM}
+	reader.retained.limits = {frames = 64, bytes = 64 * 320 * 180 * 4}
+	reader.fps_n, reader.fps_d = 30, 1
+
+	reader.scrub_last_ts = 7_000_000
+	testing.expect_value(t, prefetch_free(&reader), 0)
+
+	reader.scrub_last_ts = 4_000_000
+	testing.expect(t, prefetch_free(&reader) > 0, "a known GOP end leaves prefetch room")
+}
+
+@(test)
+test_next_sample_latches_an_error_when_the_read_loop_is_exhausted :: proc(t: ^testing.T) {
+	reader := Reader{}
+	source := Fake_Source{starve = true}
+	reader.reader = fake_source(&source)
+
+	_, _, _, ok := next_sample(&reader)
+
+	testing.expect(t, !ok, "a starving stream returns no sample")
+	testing.expect(t, reader.error, "the exhausted loop latches an error")
+	testing.expect(t, !reader.eos, "exhaustion is not reported as end of stream")
+}
+
+@(test)
+test_backward_read_latches_an_error_when_the_read_loop_is_exhausted :: proc(t: ^testing.T) {
+	reader := Reader{}
+	source := Fake_Source{starve = true}
+	reader.reader = fake_source(&source)
+
+	_, _, _, stop := read_backward_sample(&reader)
+
+	testing.expect_value(t, stop, Read_Stop.Error)
+	testing.expect(t, reader.error, "the exhausted loop latches an error")
+	testing.expect(t, !reader.eos, "exhaustion is not reported as end of stream")
 }

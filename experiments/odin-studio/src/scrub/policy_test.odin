@@ -118,6 +118,25 @@ test_idle_forward_refuses_a_seek_or_a_new_request :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_lookback_budget_caps_by_free_prefetch :: proc(t: ^testing.T) {
+	expect_equal(t, lookback_budget(8, 8), 8, "the window capacity binds")
+	expect_equal(t, lookback_budget(3, 8), 3, "free frames cap the configured budget")
+	expect_equal(t, lookback_budget(64, 8), 8, "the configured budget still binds")
+	expect_equal(t, lookback_budget(0, 8), 0, "no capacity disables lookback")
+	expect_equal(t, lookback_budget(-1, 8), 0, "an invalid capacity report disables lookback")
+	expect_equal(t, lookback_budget(8, 0), 0, "a zero budget stays zero")
+}
+
+@(test)
+test_lookback_ready_threshold :: proc(t: ^testing.T) {
+	testing.expect(t, lookback_ready(0, 0), "a zero threshold is always ready")
+	testing.expect(t, !lookback_ready(0, 1), "the first opportunity is not ready")
+	testing.expect(t, lookback_ready(1, 1), "the second opportunity is ready")
+	testing.expect(t, !lookback_ready(2, 3), "a longer threshold waits")
+	testing.expect(t, lookback_ready(3, 3), "the threshold is inclusive")
+}
+
+@(test)
 test_idle_backward_fills_the_previous_gop :: proc(t: ^testing.T) {
 	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 8, 64), 8, "prefetch limit binds")
 	expect_equal(t, idle_backward_frames(130, 100, 120, true, true, 16, false, 8, 3), 3, "the budget binds")

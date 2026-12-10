@@ -81,6 +81,10 @@ Source :: struct {
 	// Optional: the previous GOP's span around `at` (100ns ticks): its start and
 	// exclusive end. ok=false when no previous span is known.
 	gop_prev: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool),
+	// Optional: free frames the retention window can still hold as prefetch
+	// right now. Zero (or nil) denies speculative lookback: without capacity
+	// info it could only displace the serve head.
+	prefetch_free: proc(user: rawptr) -> int,
 	// Optional: decode and retain the previous GOP as best-effort prefetch.
 	// Repeated calls for one span continue it; `cancel` is checked before every
 	// frame.

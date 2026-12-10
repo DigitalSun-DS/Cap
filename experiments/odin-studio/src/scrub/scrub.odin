@@ -22,21 +22,27 @@ CACHE_BYTES :: 64 * 1024 * 1024
 RELEASE_HANDOFF :: 32 * 1024 * 1024
 PREFETCH_FRAMES :: 8
 // Backward lookback prefetch budget; tunable at runtime for A/B comparisons.
-lookback_frames := PREFETCH_FRAMES
+// The measured A/B was negative at both widths, so the unset default is off.
+lookback_frames := 0
+// Consecutive backward idle opportunities at which no newer request was pending
+// before a lookback starts. 0 lets the first one run. The configured value comes
+// from options; 1 is the package fallback for tools and tests.
+lookback_idle := 1
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
 // The editor accepts one frame of overshoot from a seek, so a served frame
 // within this distance of the request is a hit, not a miss.
 MISS_TOLERANCE_FRAMES :: 1
 
-// A negative value keeps the default; otherwise the backward lookback budget is
-// clamped to [0, 256], and zero disables the lookback.
+// The backward lookback budget is clamped to [0, 256]; zero disables it.
 configure_lookback :: proc(frames: int) {
-	if frames < 0 {
-		lookback_frames = PREFETCH_FRAMES
-		return
-	}
 	lookback_frames = clamp(frames, 0, 256)
+}
+
+// The idle threshold is clamped to [0, 32]. Zero starts a lookback on the first
+// idle opportunity.
+configure_lookback_idle :: proc(opportunities: int) {
+	lookback_idle = clamp(opportunities, 0, 32)
 }
 
 Hooks :: struct {
@@ -217,6 +223,14 @@ Service :: struct {
 	texture_key:  u64,
 	request:       Request,
 	has_request:   bool,
+	// Consecutive backward idle opportunities at which no newer request was
+	// pending: evidence the worker is keeping up with the pace, not a
+	// since-request idle time (a request is dequeued before it is served).
+	quiet_streak:  int,
+	// Snapshot of the lookback tuning taken at init, so a worker never reads
+	// the mutable package globals mid-request.
+	lookback_frames: int,
+	lookback_idle:   int,
 	close_pending: bool,
 	last_key:      Key,
 	has_last_key:  bool,
@@ -258,6 +272,8 @@ init :: proc(
 	service.budget_trims = 0
 	service.budget_denied = 0
 	service.prefetch_bytes = 0
+	service.lookback_frames = lookback_frames
+	service.lookback_idle = lookback_idle
 }
 
 // A nil budget means the service's own ledger. Never store &local_budget in
@@ -889,9 +905,10 @@ idle_retain_forward :: proc(service: ^Service, req: Request, rate: f64) {
 }
 
 // After delivery and the texture prefetch, fill the retention window backward
-// into the previous GOP. The request must be near that GOP's end; the pure
-// policy decides. Only a backward request does it; a forward or undirected one
-// does none.
+// into the previous GOP. The request must be near that GOP's end, the idle
+// streak must reach its threshold, and the window must report free prefetch
+// frames; the pure policy decides the rest. Only a backward request does it; a
+// forward or undirected one does none.
 idle_retain_backward :: proc(service: ^Service, req: Request, rate: f64) {
 	if service.source.retain_backward == nil || service.source.gop_prev == nil || rate <= 0 {
 		return
@@ -905,7 +922,32 @@ idle_retain_backward :: proc(service: ^Service, req: Request, rate: f64) {
 	end_frame := int(math.round(f64(end_ts) / 1e7 * rate))
 	sync.lock(&service.mutex)
 	superseded := service.has_request
+	// The quiet streak counts consecutive backward idle opportunities at which
+	// no newer request was pending. A pending request resets it. Readiness uses
+	// the streak before this opportunity, so the default threshold 1 keeps the
+	// first one from starting lookback; a quiet opportunity extends it.
+	if superseded {
+		service.quiet_streak = 0
+	}
+	streak := service.quiet_streak
+	if !superseded {
+		service.quiet_streak += 1
+	}
 	sync.unlock(&service.mutex)
+	if superseded || !lookback_ready(streak, service.lookback_idle) {
+		return
+	}
+	// Speculative work needs capacity info: a nil port or a zero report is
+	// denied, so the lookback can never displace the serve head.
+	free_frames := 0
+	capacity_port := service.source.prefetch_free
+	if capacity_port != nil {
+		free_frames = capacity_port(service.source.data)
+	}
+	budget := lookback_budget(free_frames, service.lookback_frames)
+	if budget <= 0 {
+		return
+	}
 	frames := idle_backward_frames(
 		req.frame,
 		start_frame,
@@ -913,9 +955,9 @@ idle_retain_backward :: proc(service: ^Service, req: Request, rate: f64) {
 		has_span,
 		has_span,
 		end_frame - start_frame,
-		superseded,
-		lookback_frames,
-		lookback_frames,
+		false,
+		service.lookback_frames,
+		budget,
 	)
 	if frames <= 0 {
 		return

@@ -55,6 +55,9 @@ Fake :: struct {
 	backward_ends:     [4]i64,
 	backward_stop_after: int,
 	backward_supersede_after: int,
+	prefetch_free_value: int,
+	prefetch_free_calls: int,
+	prefetch_free_nil:   bool,
 }
 
 Fake_Texture :: struct {
@@ -256,6 +259,12 @@ fake_retain_forward :: proc(
 	}
 }
 
+fake_prefetch_free :: proc(data: rawptr) -> int {
+	fake := cast(^Fake)data
+	fake.prefetch_free_calls += 1
+	return fake.prefetch_free_value
+}
+
 fake_gop_prev :: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool) {
 	fake := cast(^Fake)data
 	fake.gop_prev_at = at
@@ -322,6 +331,9 @@ fake_source :: proc(fake: ^Fake) -> media.Source {
 	}
 	if fake.use_texture {
 		source.read_at_texture = fake_read_at_texture
+	}
+	if !fake.prefetch_free_nil {
+		source.prefetch_free = fake_prefetch_free
 	}
 	return source
 }
@@ -1132,6 +1144,9 @@ idle_init :: proc(service: ^Service, fake: ^Fake) {
 		fake_source(fake),
 		Hooks{texture_create = fake_texture_create, texture_destroy = fake_texture_destroy},
 	)
+	// The product default is lookback off; these tests exercise the span and
+	// limit policy, so give the service a nonzero budget.
+	service.lookback_frames = PREFETCH_FRAMES
 }
 
 @(test)
@@ -1243,7 +1258,17 @@ make_idle_backward_fake :: proc(prev_start, prev_end: int) -> Fake {
 	fake.gop_prev_known = true
 	fake.gop_prev_start = prev_start
 	fake.gop_prev_end = prev_end
+	// Plenty of prefetch room, so the capacity gate does not bind unless a test
+	// sets it lower.
+	fake.prefetch_free_value = 64
 	return fake
+}
+
+// Pretends one quiet opportunity already passed: the default threshold blocks
+// the first one, so a test that wants a lookback on its only call primes the
+// quiet streak instead of mutating the global threshold.
+prime_idle :: proc(service: ^Service) {
+	service.quiet_streak = 1
 }
 
 @(test)
@@ -1252,6 +1277,7 @@ test_idle_backward_retains_within_the_previous_gop :: proc(t: ^testing.T) {
 	service: Service
 	idle_init(&service, &fake)
 	defer shutdown(&service)
+	prime_idle(&service)
 
 	at := 14.0 / 30.0
 	request(&service, 0, "fake.mp4", at, 30, 16, .Backward)
@@ -1285,6 +1311,7 @@ test_idle_backward_stops_at_the_previous_gop_start :: proc(t: ^testing.T) {
 	service: Service
 	idle_init(&service, &fake)
 	defer shutdown(&service)
+	prime_idle(&service)
 
 	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
 	testing.expect(t, step(&service), "the request is processed")
@@ -1301,6 +1328,7 @@ test_idle_backward_stops_after_one_frame_when_superseded :: proc(t: ^testing.T) 
 	service: Service
 	idle_init(&service, &fake)
 	defer shutdown(&service)
+	prime_idle(&service)
 
 	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
 	testing.expect(t, step(&service), "the request is processed")
@@ -1328,6 +1356,7 @@ test_idle_backward_second_call_continues_the_same_span :: proc(t: ^testing.T) {
 	service: Service
 	idle_init(&service, &fake)
 	defer shutdown(&service)
+	prime_idle(&service)
 
 	req := Request {
 		path      = "fake.mp4",
@@ -1343,4 +1372,119 @@ test_idle_backward_second_call_continues_the_same_span :: proc(t: ^testing.T) {
 	testing.expect_value(t, fake.backward_calls, 2)
 	testing.expect_value(t, fake.backward_starts[1], fake.backward_starts[0])
 	testing.expect_value(t, fake.backward_ends[1], fake.backward_ends[0])
+}
+
+backward_idle_request :: proc() -> Request {
+	return {
+		path      = "fake.mp4",
+		source    = 0,
+		at        = 14.0 / 30.0,
+		fps       = 30,
+		out_w     = 16,
+		frame     = 14,
+		direction = .Backward,
+	}
+}
+
+@(test)
+test_idle_backward_waits_one_quiet_opportunity :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_backward_is_denied_without_prefetch_capacity :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	fake.prefetch_free_value = 0
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	prime_idle(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.prefetch_free_calls, 1)
+	testing.expect_value(t, fake.backward_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_backward_is_denied_without_a_capacity_port :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	fake.prefetch_free_nil = true
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	prime_idle(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_calls, 0)
+	release(&service)
+}
+
+@(test)
+test_idle_backward_caps_the_budget_by_free_capacity :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	fake.prefetch_free_value = 3
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	prime_idle(&service)
+
+	request(&service, 0, "fake.mp4", 14.0 / 30.0, 30, 16, .Backward)
+	testing.expect(t, step(&service), "the request is processed")
+	testing.expect_value(t, fake.backward_budget, 3)
+	testing.expect_value(t, fake.backward_frames, 3)
+	release(&service)
+}
+
+@(test)
+test_quiet_streak_resets_on_a_newer_request :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	service.quiet_streak = 5
+	service.has_request = true
+
+	idle_retain_backward(&service, backward_idle_request(), 30)
+	testing.expect_value(t, service.quiet_streak, 0)
+	testing.expect_value(t, fake.backward_calls, 0)
+}
+
+@(test)
+test_idle_backward_opens_after_a_quiet_opportunity :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	req := backward_idle_request()
+
+	idle_retain_backward(&service, req, 30)
+	testing.expect_value(t, fake.backward_calls, 0)
+	testing.expect_value(t, service.quiet_streak, 1)
+	idle_retain_backward(&service, req, 30)
+	testing.expect_value(t, fake.backward_calls, 1)
+	testing.expect_value(t, service.quiet_streak, 2)
+}
+
+@(test)
+test_idle_backward_is_off_by_default :: proc(t: ^testing.T) {
+	fake := make_idle_backward_fake(0, 10)
+	service: Service
+	idle_init(&service, &fake)
+	defer shutdown(&service)
+	service.lookback_frames = 0
+	prime_idle(&service)
+
+	idle_retain_backward(&service, backward_idle_request(), 30)
+	testing.expect_value(t, fake.backward_calls, 0)
 }

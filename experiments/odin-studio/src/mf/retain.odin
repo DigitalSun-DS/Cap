@@ -135,8 +135,7 @@ acquire_texture :: proc(
 	ret := &r.retained
 	if ret.has_desc &&
 	   (desc.Width != ret.desc.Width || desc.Height != ret.desc.Height || desc.Format != ret.desc.Format) {
-		retain_clear(ret)
-		r.prefetch = prefetch_cursor_empty()
+		retention_reset(r)
 	}
 	if entry, ok := window.ring_take(&ret.ring, ret.key); ok {
 		return entry.texture, true
@@ -251,6 +250,30 @@ retain_kind :: proc(partition: window.Partition, ts: i64) -> window.Kind {
 		return .Reserve
 	}
 	return .Prefetch
+}
+
+// Free prefetch frames in the retention window right now: the head partition's
+// prefetch room minus the frames already held as prefetch. Zero when there is
+// no window yet (no decoded frame) or no capacity info, so speculative lookback
+// is denied rather than allowed to displace the serve head.
+prefetch_free :: proc(r: ^Reader) -> int {
+	ret := &r.retained
+	if !ret.has_desc || ret.desc.Width == 0 || ret.desc.Height == 0 {
+		return 0
+	}
+	frame_bytes := window.bgra_bytes(int(ret.desc.Width), int(ret.desc.Height))
+	partition, gop_frames := retain_partition(r, r.scrub_last_ts)
+	if gop_frames == 0 {
+		return 0
+	}
+	room := window.capacity(frame_bytes, gop_frames, ret.limits)
+	held := 0
+	for slot in ret.store.slots {
+		if retain_kind(partition, slot.ts) == .Prefetch {
+			held += 1
+		}
+	}
+	return window.prefetch_free(room, held)
 }
 
 // Copies a decoded sample into a retained texture, evicting (and recycling) the

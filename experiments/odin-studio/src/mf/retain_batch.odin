@@ -247,6 +247,11 @@ retain_enqueue :: proc(
 		retain_failed(r, class)
 		return false
 	}
+	if !copy_batch_ensure(r) {
+		_ = owned->Release()
+		retain_failed(r, class)
+		return false
+	}
 	partition, gop_frames := retain_partition(r, request)
 	capacity := window.capacity(bytes, gop_frames, ret.limits)
 	b := &r.copy_batch

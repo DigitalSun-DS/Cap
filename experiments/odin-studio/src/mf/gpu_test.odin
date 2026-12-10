@@ -4,6 +4,8 @@ import "core:testing"
 
 import d3d11 "vendor:directx/d3d11"
 
+import "window"
+
 @(test)
 test_output_texture_requires_size_format_and_render_target :: proc(t: ^testing.T) {
 	desc := d3d11.TEXTURE2D_DESC {
@@ -40,4 +42,30 @@ test_input_view_parts_split_array_slice_and_mip :: proc(t: ^testing.T) {
 	slice, mip = input_view_parts(7, 0)
 	testing.expect_value(t, slice, u32(7))
 	testing.expect_value(t, mip, u32(0))
+}
+
+@(test)
+test_retain_serve_failure_drops_the_window_and_cursor :: proc(t: ^testing.T) {
+	reader := Reader{}
+	defer window.destroy(&reader.retained.store)
+	outcome := window.push_with(
+		&reader.retained.store,
+		100,
+		33,
+		1,
+		Entry{},
+		window.Limits{frames = 4, bytes = 64},
+		{},
+		nil,
+		nil,
+	)
+	testing.expect_value(t, outcome, window.Push_Outcome.Stored)
+	reader.prefetch = Prefetch_Cursor{start = 100, end = 200, interrupted = true}
+
+	retain_serve_failed(&reader)
+
+	testing.expect_value(t, reader.retention_failures, 1)
+	testing.expect_value(t, window.count(&reader.retained.store), 0)
+	testing.expect_value(t, reader.prefetch.start, i64(-1))
+	testing.expect(t, !reader.prefetch.interrupted, "a dropped window is not resumable")
 }

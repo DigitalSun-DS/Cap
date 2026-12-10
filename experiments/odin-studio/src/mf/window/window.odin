@@ -141,6 +141,14 @@ capacity :: proc(
 	}
 }
 
+// Free prefetch frames right now: the prefetch room the capacity left minus the
+// frames already held as prefetch, never negative. Zero means speculative
+// lookback must not run, because it could only displace the pinned active GOP or
+// the reversal reserve.
+prefetch_free :: proc(room: Capacity, held_prefetch: int) -> int {
+	return max(room.prefetch - max(held_prefetch, 0), 0)
+}
+
 timestamp_distance :: proc(a, b: i64) -> u64 {
 	if a >= b {
 		return u64(a) - u64(b)

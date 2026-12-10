@@ -169,6 +169,7 @@ read_forward_sample :: proc(
 		}
 		return frame_sample, actual, retained_duration(r, frame_sample), true
 	}
+	r.error = true
 	return nil, 0, 0, false
 }
 

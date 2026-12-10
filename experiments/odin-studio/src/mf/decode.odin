@@ -1336,6 +1336,7 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 		}
 		return sample, actual, 0, true
 	}
+	r.error = true
 	return nil, 0, 0, false
 }
 

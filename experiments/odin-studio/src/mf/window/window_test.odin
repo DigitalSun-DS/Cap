@@ -372,6 +372,25 @@ test_capacity_auto_is_bounded_for_a_tiny_frame :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_prefetch_free_clamps_at_zero :: proc(t: ^testing.T) {
+	room := Capacity{prefetch = 4}
+	testing.expect_value(t, prefetch_free(room, 0), 4)
+	testing.expect_value(t, prefetch_free(room, 3), 1)
+	testing.expect_value(t, prefetch_free(room, 4), 0)
+	testing.expect_value(t, prefetch_free(room, 9), 0)
+	testing.expect_value(t, prefetch_free(room, -2), 4)
+	testing.expect_value(t, prefetch_free(Capacity{}, 0), 0)
+}
+
+@(test)
+test_prefetch_free_is_zero_when_the_gop_fills_the_window :: proc(t: ^testing.T) {
+	frame_bytes := 1280 * 720 * 4
+	room := capacity(frame_bytes, 120, Limits{frames = 0, bytes = 256 << 20})
+	testing.expect_value(t, room.prefetch, 0)
+	testing.expect_value(t, prefetch_free(room, 0), 0)
+}
+
+@(test)
 test_prefetch_never_evicts_the_pinned_gop :: proc(t: ^testing.T) {
 	store: Store(int)
 	defer destroy(&store)

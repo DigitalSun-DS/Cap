@@ -111,6 +111,10 @@ mf_gop_prev :: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool) {
 	return mf.gop_prev(cast(^mf.Reader)data, at)
 }
 
+mf_prefetch_free :: proc(data: rawptr) -> int {
+	return mf.prefetch_free(cast(^mf.Reader)data)
+}
+
 mf_retain_backward :: proc(
 	data: rawptr,
 	span_start, span_end: i64,
@@ -146,6 +150,7 @@ reader_source :: proc(reader: ^mf.Reader) -> media.Source {
 		gop_end = mf_gop_end,
 		retain_forward = mf_retain_forward,
 		gop_prev = mf_gop_prev,
+		prefetch_free = mf_prefetch_free,
 		retain_backward = mf_retain_backward,
 		eof = mf_eof,
 		close = mf_close,

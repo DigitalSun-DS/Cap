@@ -424,6 +424,14 @@ read_next_gpu :: proc(r: ^Reader) -> (frame: Frame_Gpu, pts, dur: i64, ok: bool)
 	return built_frame, sample_ts, duration, true
 }
 
+// A retained texture that could not be served is dropped with its window, so
+// the bad entry is not served and re-failed on every request.
+retain_serve_failed :: proc(r: ^Reader) {
+	r.retention_failures += 1
+	retain_clear(&r.retained)
+	r.prefetch = prefetch_cursor_empty()
+}
+
 read_frame_into :: proc(
 	r: ^Reader,
 	target_seconds: f64,
@@ -447,9 +455,7 @@ read_frame_into :: proc(
 		// The retained texture could not be served; drop the window so the bad
 		// entry is not served and re-failed on every request, and take the plain
 		// seek for this one.
-		r.retention_failures += 1
-		retain_clear(&r.retained)
-		r.prefetch = prefetch_cursor_empty()
+		retain_serve_failed(r)
 		plain, plain_found := read_frame_sample(r, target_seconds, false)
 		if !plain_found || plain.sample == nil {
 			return 0, 0, false

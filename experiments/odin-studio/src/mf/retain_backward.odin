@@ -282,7 +282,6 @@ read_backward_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, ts, dur: i64, s
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
 			release_sample(&frame_sample)
 			r.eos = true
-			r.prefetch.done = true
 			return nil, 0, 0, .End_Of_Stream
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
@@ -308,6 +307,7 @@ read_backward_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, ts, dur: i64, s
 		note_sample(r, frame_sample, actual)
 		return frame_sample, actual, retained_duration(r, frame_sample), .Ok
 	}
+	r.error = true
 	return nil, 0, 0, .Error
 }
 

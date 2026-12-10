@@ -43,6 +43,28 @@ session_serves :: proc(
 	return frame >= s.next_frame && frame <= s.next_frame + s.catchup_frames
 }
 
+// How many frames a backward lookback may decode now: the configured lookback
+// length capped by the free prefetch frames the window reports. Zero free frames
+// (or a nil/unsupported report) disables it, exactly like a zero configured
+// budget, because lookback without capacity could only displace the serve head.
+lookback_budget :: proc(prefetch_free_frames, prefetch_limit: int) -> int {
+	if prefetch_limit <= 0 || prefetch_free_frames <= 0 {
+		return 0
+	}
+	return min(prefetch_free_frames, prefetch_limit)
+}
+
+// Whether the quiet streak is long enough to start a backward lookback. The
+// streak counts consecutive backward idle opportunities with no newer request
+// pending. A zero threshold is always ready; otherwise the streak must reach it
+// first, so the default 1 keeps the first opportunity from starting work.
+lookback_ready :: proc(quiet_streak, min_idle: int) -> bool {
+	if min_idle <= 0 {
+		return true
+	}
+	return quiet_streak >= min_idle
+}
+
 // How many frames a forward continuation may read while the worker is idle. A
 // backward drag or a pending newer request allows none. With a known GOP end it
 // stays inside the span, so continuing needs no seek. An unknown end reads a

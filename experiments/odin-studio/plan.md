@@ -967,9 +967,11 @@ Remaining:
    BGRA->NV12 is rejected: it adds a pass to the 983-frame push bottleneck),
    then bounded lookback; preview-capped scale is dominated because copy time is
    not bandwidth-bound and it softens the pane. 4.7.11 removed the partition
-   displacement and the redundant re-seek, and the paced A/B still did not move:
-   at 720p the window has no prefetch capacity, so the next step is
-   capacity/idle gating (or a second reader), not `retain_from`.
+   displacement and the redundant re-seek, and the paced A/B still did not move.
+   4.7.12 added the capacity/idle gate and defaulted lookback off; the A/B is
+   still negative where capacity exists (704p: misses 9 -> 7.5 but reader seeks
+   9 -> 29 and drag p95 159 -> 173 ms), so the next step is a second reader (or
+   native NV12 output), not `retain_from`.
 2. Acceptance: a measured before/after on the real file, p95 request-to-frame
    under one display interval for small steps and a large cut allowed for
    backward jumps, with `resize_reopens=0` and no software fallback.
@@ -994,6 +996,31 @@ Remaining:
   move it to a second reader; the review's low findings (copy-batch entries not
   abandoned on a size-change clear, the 10k-loop error not latching `r.error`,
   the dead EOS `done`, the untested GPU-clear branch).
+
+- 4.7.12 lookback capacity/idle gate, default off, and 4.7.11 review fixes:
+  `media.Source.prefetch_free` is an optional port (nil = unsupported -> 0);
+  `mf.prefetch_free` reports free prefetch frames from the head partition
+  (`window.prefetch_free` = max(0, room.prefetch - held)) and 0 when the active
+  GOP span is unknown. `scrub.lookback_budget` caps the configured lookback by
+  that free count, and `scrub.lookback_ready` requires a quiet streak of
+  `CAP_SCRUB_LOOKBACK_IDLE` (default 1) consecutive backward idle opportunities
+  with no newer request pending. The default lookback is now 0 (was 8): the knob
+  stays for experiments, but the app does not prefetch backward. A/B on
+  `scrub-capture-paced`, 60 steps, 2 repeats, `-NoBaseline`, this machine
+  (misses / serves / seeks / drag mean-p95 / back_small p50-p95 / stall ms):
+  720p lookback 0: 9 / 11.5 / 9 / 42.8-161.7 / 0.48-168.0 / 1291.5; 720p
+  lookback 8: 6.5 / 2.5 / 12 / 63.2-174.7 / 81.5-179.6 / 1409.9; 704p lookback
+  0: 9 / 25.5 / 9 / 28.5-159.4 / 0.23-159.4 / 1233.2; 704p lookback 8: 7.5 / 15 /
+  29 / 36.2-172.9 / 0.33-173.2 / 1275.2. The gate is correct, but lookback is
+  still a net loss even with prefetch capacity: it trades a few misses for serve
+  displacement, extra reader seeks and a worse p95. Review fixes folded in: a
+  size-change clear abandons the copy batch first, the bounded 10k loops latch
+  `r.error` only on exhaustion, the dead EOS `done` write is gone,
+  `retain_serve_failed` is extracted and tested, and `retain_enqueue` re-checks
+  `copy_batch_ensure` after `acquire_texture` so a discarded batch is never
+  dereferenced nil (the failure path is real-COM only, so it has no tier-0
+  regression test). Tests: mf 51, scrub 66, options 7, window 29; tier 0 1183;
+  the 12-row lane passes except `smoke` (desktop locked, environment).
 
 ### 5. Capture polish
 

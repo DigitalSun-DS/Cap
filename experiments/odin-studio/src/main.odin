@@ -1717,6 +1717,7 @@ main :: proc() {
 	mf.configure_copy_batch(opts.scrub_copy_batch)
 	mf.configure_retain_timing(opts.retain_gpu_timing)
 	scrub.configure_lookback(opts.scrub_lookback_frames)
+	scrub.configure_lookback_idle(opts.scrub_lookback_idle)
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)
