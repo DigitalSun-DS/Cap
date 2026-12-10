@@ -4,7 +4,6 @@ import "core:testing"
 
 import d3d11 "vendor:directx/d3d11"
 
-import "window"
 
 @(test)
 test_output_texture_requires_size_format_and_render_target :: proc(t: ^testing.T) {
@@ -102,76 +101,3 @@ test_input_view_parts_split_array_slice_and_mip :: proc(t: ^testing.T) {
 	testing.expect_value(t, mip, u32(0))
 }
 
-@(test)
-test_surface_bytes_counts_the_aligned_allocation :: proc(t: ^testing.T) {
-	nv12 := d3d11.TEXTURE2D_DESC{Width = 1920, Height = 1088, Format = .NV12}
-	bytes, known := surface_bytes(nv12)
-	testing.expect(t, known, "NV12 is a retainable surface format")
-	testing.expect_value(t, bytes, 1920 * 1088 * 3 / 2)
-	visible, _ := surface_bytes(d3d11.TEXTURE2D_DESC{Width = 1920, Height = 1080, Format = .NV12})
-	testing.expect(t, bytes > visible, "the aligned height is not shrunk to the visible height")
-
-	bgra, bgra_known := surface_bytes(d3d11.TEXTURE2D_DESC{Width = 1280, Height = 720, Format = .B8G8R8A8_UNORM})
-	testing.expect(t, bgra_known, "BGRA is a retainable surface format")
-	testing.expect_value(t, bgra, 1280 * 720 * 4)
-
-	_, known = surface_bytes(d3d11.TEXTURE2D_DESC{Width = 640, Height = 360, Format = .P010})
-	testing.expect(t, !known, "P010 is not retained")
-
-	_, x8_known := window_format(.B8G8R8X8_UNORM)
-	testing.expect(t, !x8_known, "B8G8R8X8 is not retained")
-
-	reader := Reader{out_w = 1920, out_h = 1080}
-	box := retain_copy_box(&reader, nv12)
-	testing.expect_value(t, box.right, u32(1920))
-	testing.expect_value(t, box.bottom, u32(1080))
-}
-
-@(test)
-test_retain_copy_box_bgra_copies_the_full_surface :: proc(t: ^testing.T) {
-	reader := Reader{out_w = 1920, out_h = 1080}
-	desc := d3d11.TEXTURE2D_DESC{Width = 640, Height = 360, Format = .B8G8R8A8_UNORM}
-	box := retain_copy_box(&reader, desc)
-	testing.expect_value(t, box.left, u32(0))
-	testing.expect_value(t, box.top, u32(0))
-	testing.expect_value(t, box.front, u32(0))
-	testing.expect_value(t, box.right, u32(640))
-	testing.expect_value(t, box.bottom, u32(360))
-	testing.expect_value(t, box.back, u32(1))
-}
-
-@(test)
-test_retain_copy_box_nv12_never_exceeds_the_surface :: proc(t: ^testing.T) {
-	reader := Reader{out_w = 1280, out_h = 720}
-	desc := d3d11.TEXTURE2D_DESC{Width = 640, Height = 360, Format = .NV12}
-	box := retain_copy_box(&reader, desc)
-	testing.expect_value(t, box.right, u32(640))
-	testing.expect_value(t, box.bottom, u32(360))
-	testing.expect_value(t, box.back, u32(1))
-}
-
-@(test)
-test_retain_serve_failure_drops_the_window_and_cursor :: proc(t: ^testing.T) {
-	reader := Reader{}
-	defer window.destroy(&reader.retained.store)
-	outcome := window.push_with(
-		&reader.retained.store,
-		100,
-		33,
-		1,
-		Entry{},
-		window.Limits{frames = 4, bytes = 64},
-		{},
-		nil,
-		nil,
-	)
-	testing.expect_value(t, outcome, window.Push_Outcome.Stored)
-	reader.prefetch = Prefetch_Cursor{start = 100, end = 200, interrupted = true}
-
-	retain_serve_failed(&reader)
-
-	testing.expect_value(t, reader.retention_failures, 1)
-	testing.expect_value(t, window.count(&reader.retained.store), 0)
-	testing.expect_value(t, reader.prefetch.start, i64(-1))
-	testing.expect(t, !reader.prefetch.interrupted, "a dropped window is not resumable")
-}

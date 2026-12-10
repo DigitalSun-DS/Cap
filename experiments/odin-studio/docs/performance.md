@@ -157,39 +157,15 @@ The default backend is one warm `IMFSourceReader` per source:
 - `SetCurrentPosition` seeks to the keyframe at/before the target; frames up to
   the target are decoded but not packed. Requests within 20 frames of the current
   position decode forward instead of seeking;
-- any backward request seeks, so the scrub reader keeps a bounded backward
-  window (`src/mf/retain.odin`, policy in `src/mf/window`) of recently decoded
-  BGRA frames, scoped to the scrub reader only. Consecutive backward steps are
-  served by a 1:1 `CopySubresourceRegion` without a seek. A miss seeks straight
-  to the target (no artificial rewind), decodes keyframe..target and retains
-  every frame, so the span stays contiguous and accumulates across the drag
-  instead of restarting. The window survives seeks that stay within two frames
-  of its span and is dropped on open/close, a media-type change, a seek past
-  either end by more than two frames, EOS or a read error, a sequential
-  `next_sample`, and a failed retention serve. Eviction is by cap and
-  distance-to-request: a backward fill drops the newest end, a forward append
-  the oldest, so the span nearest the drag survives.
-  `CAP_SCRUB_WINDOW_FRAMES` / `CAP_SCRUB_WINDOW_BYTES` set the caps (default
-  auto / 256 MiB: frames = 0 sizes the window from the byte cap and the real
-  frame, parsed once in `src/options` and handed to the reader).
-  The window is partitioned by the keyframe index: the active GOP around the
-  request is pinned, the next `REVERSAL_RESERVE_FRAMES` frames are a reversal
-  reserve, and prefetch is everything else, best effort. A prefetch push is
-  rejected rather than evict a pinned frame. Capacity is derived from the real
-  decoded frame (BGRA at the output size) and the GOP span: the frame count is
-  auto by default (byte cap / bytes per frame; `CAP_SCRUB_WINDOW_FRAMES`
-  overrides it), the GOP is pinned first, the reserve takes the next slice and
-  prefetch only the remainder. Decision: the
-  prefetch span is capped to the free window rather than raising the 256 MiB
-  default. At 742x416 one 120-frame GOP is 141 MiB (1,234,688 bytes/frame) and
-  fits with 89 prefetch frames; at 1280x720 it is 422 MiB (3,686,400
-  bytes/frame), so only 72 frames fit and prefetch is 0. Raising the default to
-  pin two 720p GOPs would cost 888 MiB; the active-GOP pin and reserve already
-  bound the churn, so the cap stays and the large-frame case keeps a partial
-  GOP instead.
-  Evicted textures return to a reuse ring instead of a per-frame
-  `CreateTexture2D`. The scrub reader requests ARGB32 so the retained A8 surface
-  copies exactly; no automated row yet checks color on that ARGB32 path.
+- any backward request seeks straight to the target and decodes
+  keyframe..target. There is no retention window: it was removed with the
+  proxy pivot (plan §4.7) in favour of an all-intra mezzanine proxy, one
+  decode per position. Until the proxy lands, consecutive backward steps
+  re-decode from the keyframe; the `src/scrub` texture cache is the only
+  frame store. The scrub reader requests NV12 by default
+  (`CAP_SCRUB_NV12=0` selects ARGB32) and VideoProcessor-converts to BGRA
+  on serve. The measurements below predate the pivot and describe the
+  removed retention path; keep them as history, not current behaviour.
 - Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
   steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
   p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,

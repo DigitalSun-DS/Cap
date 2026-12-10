@@ -27,8 +27,6 @@ import "../../src/media"
 import "../../src/media_ffmpeg"
 import "../../src/mf/context_owner"
 import "../../src/mf/format"
-import "../../src/mf/keyframe"
-import "../../src/mf/window"
 import "../../src/model"
 import "../../src/options"
 import "../../src/playback_engine"
@@ -82,8 +80,6 @@ SUITE_PATHS := [?]string {
 	media_ffmpeg.SUITE_PATH,
 	context_owner.SUITE_PATH,
 	format.SUITE_PATH,
-	keyframe.SUITE_PATH,
-	window.SUITE_PATH,
 	model.SUITE_PATH,
 	options.SUITE_PATH,
 	playback_engine.SUITE_PATH,

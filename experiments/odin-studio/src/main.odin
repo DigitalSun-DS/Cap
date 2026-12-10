@@ -27,7 +27,6 @@ import "preview_policy"
 import "project_io"
 import "recorder"
 import "render"
-import "scrub"
 import "settings"
 
 APP_TITLE :: "Cap Studio — Odin spike"
@@ -1713,12 +1712,7 @@ main :: proc() {
 	settings.configure(opts.settings_path)
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
-	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
-	mf.configure_copy_batch(opts.scrub_copy_batch)
 	mf.configure_scrub_nv12(opts.scrub_nv12)
-	mf.configure_retain_timing(opts.retain_gpu_timing)
-	scrub.configure_lookback(opts.scrub_lookback_frames)
-	scrub.configure_lookback_idle(opts.scrub_lookback_idle)
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)

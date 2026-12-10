@@ -21,29 +21,11 @@ CACHE_BYTES :: 64 * 1024 * 1024
 // headroom or the live entries would shrink by one handoff.
 RELEASE_HANDOFF :: 32 * 1024 * 1024
 PREFETCH_FRAMES :: 8
-// Backward lookback prefetch budget; tunable at runtime for A/B comparisons.
-// The measured A/B was negative at both widths, so the unset default is off.
-lookback_frames := 0
-// Consecutive backward idle opportunities at which no newer request was pending
-// before a lookback starts. 0 lets the first one run. The configured value comes
-// from options; 1 is the package fallback for tools and tests.
-lookback_idle := 1
 CATCHUP_FRAMES :: 24
 READ_LIMIT :: 4096
 // The editor accepts one frame of overshoot from a seek, so a served frame
 // within this distance of the request is a hit, not a miss.
 MISS_TOLERANCE_FRAMES :: 1
-
-// The backward lookback budget is clamped to [0, 256]; zero disables it.
-configure_lookback :: proc(frames: int) {
-	lookback_frames = clamp(frames, 0, 256)
-}
-
-// The idle threshold is clamped to [0, 32]. Zero starts a lookback on the first
-// idle opportunity.
-configure_lookback_idle :: proc(opportunities: int) {
-	lookback_idle = clamp(opportunities, 0, 32)
-}
 
 Hooks :: struct {
 	thread_init:     proc() -> (bool, string),
@@ -80,31 +62,13 @@ Stats :: struct {
 	has_backend:   bool,
 	last_hardware: bool,
 	last_error:    media.Error,
-	retained:           int,
-	retention_failures: int,
-	ring_bytes:         int,
 	// `seeks` above counts the service's source seeks; `reader_seeks` is the
 	// decoder's SetCurrentPosition count. The rest are per-request costs
 	// mirrored from the open reader (cumulative, reset on reopen).
 	reader_seeks:       int,
 	decoded_frames:     int,
-	retain_serves:      int,
-	retain_misses:      int,
-	retain_miss_first_gop:   int,
-	retain_miss_gop_evicted: int,
-	retain_miss_unknown_gop: int,
-	retain_miss_gop_held:    int,
 	seek_ns:            i64,
 	read_ns:            i64,
-	retain_copy_ns:     i64,
-	retain_lock_ns:     i64,
-	retain_serve_copy_ns: i64,
-	retain_push_copy_ns:  i64,
-	retain_gpu_ns:        i64,
-	retain_timing_resolved: int,
-	retain_timing_pending:  int,
-	retain_timing_dropped:  int,
-	retain_timing_disjoint: int,
 	blit_ns:            i64,
 	cache_entries:      int,
 	cache_bytes:        int,
@@ -165,28 +129,10 @@ Session :: struct {
 	gpu:        bool,
 	prefetch:   int,
 	buffer:     []u32,
-	retained:           int,
-	retention_failures: int,
-	ring_bytes:         int,
 	reader_seeks:       int,
 	decoded_frames:     int,
-	retain_serves:      int,
-	retain_misses:      int,
-	retain_miss_first_gop:   int,
-	retain_miss_gop_evicted: int,
-	retain_miss_unknown_gop: int,
-	retain_miss_gop_held:    int,
 	seek_ns:            i64,
 	read_ns:            i64,
-	retain_copy_ns:     i64,
-	retain_lock_ns:     i64,
-	retain_serve_copy_ns: i64,
-	retain_push_copy_ns:  i64,
-	retain_gpu_ns:        i64,
-	retain_timing_resolved: int,
-	retain_timing_pending:  int,
-	retain_timing_dropped:  int,
-	retain_timing_disjoint: int,
 	blit_ns:            i64,
 }
 
@@ -223,14 +169,6 @@ Service :: struct {
 	texture_key:  u64,
 	request:       Request,
 	has_request:   bool,
-	// Consecutive backward idle opportunities at which no newer request was
-	// pending: evidence the worker is keeping up with the pace, not a
-	// since-request idle time (a request is dequeued before it is served).
-	quiet_streak:  int,
-	// Snapshot of the lookback tuning taken at init, so a worker never reads
-	// the mutable package globals mid-request.
-	lookback_frames: int,
-	lookback_idle:   int,
 	close_pending: bool,
 	last_key:      Key,
 	has_last_key:  bool,
@@ -272,8 +210,6 @@ init :: proc(
 	service.budget_trims = 0
 	service.budget_denied = 0
 	service.prefetch_bytes = 0
-	service.lookback_frames = lookback_frames
-	service.lookback_idle = lookback_idle
 }
 
 // A nil budget means the service's own ledger. Never store &local_budget in
@@ -476,34 +412,16 @@ finish_step :: proc(service: ^Service) {
 	sync.unlock(&service.mutex)
 	info := media.Info{}
 	if active && service.source.info != nil {
-		// The worker owns the reader here, so refreshing the retention counters
+		// The worker owns the reader here, so refreshing the reader counters
 		// is safe outside the mutex; they are published under it for stats().
 		info = service.source.info(service.source.data)
 	}
 	sync.lock(&service.mutex)
 	if active && service.session.active {
-		service.session.retained = info.retained
-		service.session.retention_failures = info.retention_failures
-		service.session.ring_bytes = info.ring_bytes
 		service.session.reader_seeks = info.reader_seeks
 		service.session.decoded_frames = info.decoded_frames
-		service.session.retain_serves = info.retain_serves
-		service.session.retain_misses = info.retain_misses
-		service.session.retain_miss_first_gop = info.retain_miss_first_gop
-		service.session.retain_miss_gop_evicted = info.retain_miss_gop_evicted
-		service.session.retain_miss_unknown_gop = info.retain_miss_unknown_gop
-		service.session.retain_miss_gop_held = info.retain_miss_gop_held
 		service.session.seek_ns = info.seek_ns
 		service.session.read_ns = info.read_ns
-		service.session.retain_copy_ns = info.retain_copy_ns
-		service.session.retain_lock_ns = info.retain_lock_ns
-		service.session.retain_serve_copy_ns = info.retain_serve_copy_ns
-		service.session.retain_push_copy_ns = info.retain_push_copy_ns
-		service.session.retain_gpu_ns = info.retain_gpu_ns
-		service.session.retain_timing_resolved = info.retain_timing_resolved
-		service.session.retain_timing_pending = info.retain_timing_pending
-		service.session.retain_timing_dropped = info.retain_timing_dropped
-		service.session.retain_timing_disjoint = info.retain_timing_disjoint
 		service.session.blit_ns = info.blit_ns
 	}
 	if !service.ready && !service.has_request {
@@ -680,28 +598,10 @@ stats :: proc(service: ^Service) -> Stats {
 		has_backend   = service.opened_any,
 		last_hardware = service.last_hardware,
 		last_error    = service.last_error,
-		retained           = service.session.retained,
-		retention_failures = service.session.retention_failures,
-		ring_bytes         = service.session.ring_bytes,
 		reader_seeks       = service.session.reader_seeks,
 		decoded_frames     = service.session.decoded_frames,
-		retain_serves      = service.session.retain_serves,
-		retain_misses      = service.session.retain_misses,
-		retain_miss_first_gop   = service.session.retain_miss_first_gop,
-		retain_miss_gop_evicted = service.session.retain_miss_gop_evicted,
-		retain_miss_unknown_gop = service.session.retain_miss_unknown_gop,
-		retain_miss_gop_held    = service.session.retain_miss_gop_held,
 		seek_ns            = service.session.seek_ns,
 		read_ns            = service.session.read_ns,
-		retain_copy_ns     = service.session.retain_copy_ns,
-		retain_lock_ns     = service.session.retain_lock_ns,
-		retain_serve_copy_ns = service.session.retain_serve_copy_ns,
-		retain_push_copy_ns  = service.session.retain_push_copy_ns,
-		retain_gpu_ns        = service.session.retain_gpu_ns,
-		retain_timing_resolved = service.session.retain_timing_resolved,
-		retain_timing_pending  = service.session.retain_timing_pending,
-		retain_timing_dropped  = service.session.retain_timing_dropped,
-		retain_timing_disjoint = service.session.retain_timing_disjoint,
 		blit_ns            = service.session.blit_ns,
 		cache_entries      = len(service.cache),
 		cache_bytes        = service.cache_bytes,
@@ -808,161 +708,6 @@ source_eof :: proc(service: ^Service) -> bool {
 		return false
 	}
 	return service.source.eof(service.source.data)
-}
-
-source_gop_end :: proc(service: ^Service, at: i64) -> (end: i64, ok: bool) {
-	if service.source.gop_end == nil {
-		return 0, false
-	}
-	return service.source.gop_end(service.source.data, at)
-}
-
-source_retain_forward :: proc(
-	service: ^Service,
-	request: i64,
-	budget: int,
-	cancel: proc(userdata: rawptr) -> bool,
-	cancel_userdata: rawptr,
-) {
-	if service.source.retain_forward == nil {
-		return
-	}
-	service.source.retain_forward(
-		service.source.data,
-		request,
-		budget,
-		cancel,
-		cancel_userdata,
-	)
-}
-
-source_gop_prev :: proc(service: ^Service, at: i64) -> (start, end: i64, ok: bool) {
-	if service.source.gop_prev == nil {
-		return 0, 0, false
-	}
-	return service.source.gop_prev(service.source.data, at)
-}
-
-source_retain_backward :: proc(
-	service: ^Service,
-	span_start, span_end: i64,
-	budget: int,
-	cancel: proc(userdata: rawptr) -> bool,
-	cancel_userdata: rawptr,
-) {
-	if service.source.retain_backward == nil {
-		return
-	}
-	service.source.retain_backward(
-		service.source.data,
-		span_start,
-		span_end,
-		budget,
-		cancel,
-		cancel_userdata,
-	)
-}
-
-// The idle prefetch's cancellation check: a newer request, a closing session or
-// an invalidated source stops it before the next frame decode.
-scrub_prefetch_cancel :: proc(userdata: rawptr) -> bool {
-	service := cast(^Service)userdata
-	sync.lock(&service.mutex)
-	defer sync.unlock(&service.mutex)
-	return service.has_request || service.close_pending || service.session.killed
-}
-
-// After delivery and the texture prefetch, fill the retention window forward
-// inside the request's GOP. It neither blits nor seeks, so it cannot reopen the
-// decoder, and the pure policy decides how many frames are worth reading. Only
-// a forward request does it; a backward or undirected one does none.
-idle_retain_forward :: proc(service: ^Service, req: Request, rate: f64) {
-	if service.source.retain_forward == nil || service.source.gop_end == nil || rate <= 0 {
-		return
-	}
-	if req.direction != .Forward {
-		return
-	}
-	request_ts := i64(req.at * 1e7 + 0.5)
-	end_ts, has_end := source_gop_end(service, request_ts)
-	gop_end := int(math.round(f64(end_ts) / 1e7 * rate))
-	sync.lock(&service.mutex)
-	superseded := service.has_request
-	sync.unlock(&service.mutex)
-	frames := idle_forward_frames(
-		req.frame,
-		gop_end,
-		has_end,
-		false,
-		superseded,
-		PREFETCH_FRAMES,
-		PREFETCH_FRAMES,
-	)
-	if frames <= 0 {
-		return
-	}
-	source_retain_forward(service, request_ts, frames, scrub_prefetch_cancel, service)
-}
-
-// After delivery and the texture prefetch, fill the retention window backward
-// into the previous GOP. The request must be near that GOP's end, the idle
-// streak must reach its threshold, and the window must report free prefetch
-// frames; the pure policy decides the rest. Only a backward request does it; a
-// forward or undirected one does none.
-idle_retain_backward :: proc(service: ^Service, req: Request, rate: f64) {
-	if service.source.retain_backward == nil || service.source.gop_prev == nil || rate <= 0 {
-		return
-	}
-	if req.direction != .Backward {
-		return
-	}
-	request_ts := i64(req.at * 1e7 + 0.5)
-	start_ts, end_ts, has_span := source_gop_prev(service, request_ts)
-	start_frame := int(math.round(f64(start_ts) / 1e7 * rate))
-	end_frame := int(math.round(f64(end_ts) / 1e7 * rate))
-	sync.lock(&service.mutex)
-	superseded := service.has_request
-	// The quiet streak counts consecutive backward idle opportunities at which
-	// no newer request was pending. A pending request resets it. Readiness uses
-	// the streak before this opportunity, so the default threshold 1 keeps the
-	// first one from starting lookback; a quiet opportunity extends it.
-	if superseded {
-		service.quiet_streak = 0
-	}
-	streak := service.quiet_streak
-	if !superseded {
-		service.quiet_streak += 1
-	}
-	sync.unlock(&service.mutex)
-	if superseded || !lookback_ready(streak, service.lookback_idle) {
-		return
-	}
-	// Speculative work needs capacity info: a nil port or a zero report is
-	// denied, so the lookback can never displace the serve head.
-	free_frames := 0
-	capacity_port := service.source.prefetch_free
-	if capacity_port != nil {
-		free_frames = capacity_port(service.source.data)
-	}
-	budget := lookback_budget(free_frames, service.lookback_frames)
-	if budget <= 0 {
-		return
-	}
-	frames := idle_backward_frames(
-		req.frame,
-		start_frame,
-		end_frame,
-		has_span,
-		has_span,
-		end_frame - start_frame,
-		false,
-		service.lookback_frames,
-		budget,
-	)
-	if frames <= 0 {
-		return
-	}
-	source_retain_backward(service, start_ts, end_ts, frames, scrub_prefetch_cancel, service)
 }
 
 session_state :: proc(session: ^Session) -> Session_State {
@@ -1214,14 +959,10 @@ deliver :: proc(service: ^Service, req: Request, rate: f64) -> Deliver_Result {
 		if label >= req.frame {
 			prefetched += 1
 			if req.direction != .Forward || prefetched > prefetch_limit {
-				idle_retain_forward(service, req, rate)
-				idle_retain_backward(service, req, rate)
 				return .Done
 			}
 		}
 	}
-	idle_retain_forward(service, req, rate)
-	idle_retain_backward(service, req, rate)
 	return .Done
 }
 
@@ -1393,15 +1134,11 @@ deliver_at_texture :: proc(service: ^Service, req: Request, rate: f64) -> Delive
 		if delivered {
 			prefetched += 1
 			if req.direction != .Forward || prefetched > prefetch_limit {
-				idle_retain_forward(service, req, rate)
-				idle_retain_backward(service, req, rate)
 				return .Done
 			}
 		}
 		target = (f64(label + 1) + 0.5) / rate
 	}
-	idle_retain_forward(service, req, rate)
-	idle_retain_backward(service, req, rate)
 	return .Done
 }
 

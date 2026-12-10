@@ -13,7 +13,6 @@ mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 	reader := cast(^mf.Reader)data
 	subtype := mf.scrub_nv12_enabled() ? mf.MFVideoFormat_NV12 : mf.MFVideoFormat_ARGB32
 	opened, err := mf.open_subtype(reader, path, out_w, subtype, decoder_pool = true)
-	reader.retention_enabled = opened
 	if !opened {
 		if err == "" {
 			return false, media.make_error("Media Foundation rejected the source")
@@ -33,28 +32,10 @@ mf_info :: proc(data: rawptr) -> media.Info {
 		out_h = int(info.Out_H),
 		fps = fps,
 		hardware = true,
-		retained = info.Retained,
-		retention_failures = info.Retention_Failures,
-		ring_bytes = info.Ring_Bytes,
 		reader_seeks = info.Seeks,
 		decoded_frames = info.Decoded_Frames,
-		retain_serves = info.Retain_Serves,
-		retain_misses = info.Retain_Misses,
-		retain_miss_first_gop = info.Retain_Miss_First_Gop,
-		retain_miss_gop_evicted = info.Retain_Miss_Gop_Evicted,
-		retain_miss_unknown_gop = info.Retain_Miss_Unknown_Gop,
-		retain_miss_gop_held = info.Retain_Miss_Gop_Held,
 		seek_ns = info.Seek_Ns,
 		read_ns = info.Read_Ns,
-		retain_copy_ns = info.Retain_Copy_Ns,
-		retain_lock_ns = info.Retain_Lock_Ns,
-		retain_serve_copy_ns = info.Retain_Serve_Copy_Ns,
-		retain_push_copy_ns = info.Retain_Push_Copy_Ns,
-		retain_gpu_ns = info.Retain_Gpu_Ns,
-		retain_timing_resolved = info.Retain_Timing_Resolved,
-		retain_timing_pending = info.Retain_Timing_Pending,
-		retain_timing_dropped = info.Retain_Timing_Dropped,
-		retain_timing_disjoint = info.Retain_Timing_Disjoint,
 		blit_ns = info.Blit_Ns,
 	}
 }
@@ -91,45 +72,6 @@ mf_eof :: proc(data: rawptr) -> bool {
 	return reader.eos && !reader.error
 }
 
-mf_gop_end :: proc(data: rawptr, at: i64) -> (end: i64, ok: bool) {
-	return mf.gop_end(cast(^mf.Reader)data, at)
-}
-
-mf_retain_forward :: proc(
-	data: rawptr,
-	request: i64,
-	budget: int,
-	cancel: proc(userdata: rawptr) -> bool,
-	cancel_userdata: rawptr,
-) {
-	_ = mf.retain_forward(cast(^mf.Reader)data, request, budget, cancel, cancel_userdata)
-}
-
-mf_gop_prev :: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool) {
-	return mf.gop_prev(cast(^mf.Reader)data, at)
-}
-
-mf_prefetch_free :: proc(data: rawptr) -> int {
-	return mf.prefetch_free(cast(^mf.Reader)data)
-}
-
-mf_retain_backward :: proc(
-	data: rawptr,
-	span_start, span_end: i64,
-	budget: int,
-	cancel: proc(userdata: rawptr) -> bool,
-	cancel_userdata: rawptr,
-) {
-	_ = mf.retain_backward(
-		cast(^mf.Reader)data,
-		span_start,
-		span_end,
-		budget,
-		cancel,
-		cancel_userdata,
-	)
-}
-
 mf_close :: proc(data: rawptr) {
 	mf.close(cast(^mf.Reader)data)
 }
@@ -145,11 +87,6 @@ reader_source :: proc(reader: ^mf.Reader) -> media.Source {
 		seek = mf_seek,
 		read_texture = mf_read_texture,
 		read_at_texture = mf_read_at_texture,
-		gop_end = mf_gop_end,
-		retain_forward = mf_retain_forward,
-		gop_prev = mf_gop_prev,
-		prefetch_free = mf_prefetch_free,
-		retain_backward = mf_retain_backward,
 		eof = mf_eof,
 		close = mf_close,
 	}

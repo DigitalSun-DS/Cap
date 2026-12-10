@@ -9,8 +9,6 @@ import d3d11 "vendor:directx/d3d11"
 import dxgi "vendor:directx/dxgi"
 
 import "format"
-import "keyframe"
-import "window"
 
 foreign import mfplat "system:mfplat.lib"
 foreign import mfreadwrite "system:mfreadwrite.lib"
@@ -34,8 +32,9 @@ MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED :: u32(0x0000_0020)
 MF_SOURCE_READERF_STREAMTICK :: u32(0x0000_0100)
 
 FRAME_SEEK_THRESHOLD :: i64(20)
-KEYFRAME_CAPACITY :: 4096
 MF_E_INVALID_POSITION :: u32(0xC00D36E5)
+MF_E_SAMPLEALLOCATOR_EMPTY :: u32(0xC00D4A3E)
+S_OK_HR :: HRESULT(0)
 RPC_E_CHANGED_MODE :: i32(-2147417850)
 
 PROPVARIANT :: struct #align(8) {
@@ -238,7 +237,6 @@ MF_RANGE_LIMITED :: u32(2)
 MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING := GUID{0x0F81DA2C, 0xB537, 0x4672, {0xA8, 0xB2, 0xA6, 0x81, 0xB1, 0x73, 0x07, 0xA3}}
 MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS := GUID{0xA634A91C, 0x822B, 0x41B9, {0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0}}
 MF_PD_DURATION := GUID{0x6C990D33, 0xBB8E, 0x477A, {0x85, 0x98, 0x0D, 0x5D, 0x96, 0xFC, 0xD8, 0x8A}}
-MFSampleExtension_CleanPoint := GUID{0x9CDF01D8, 0xA0F0, 0x43BA, {0xB0, 0x77, 0xEA, 0xA0, 0x6C, 0xBD, 0x72, 0x8A}}
 
 IID_IMFDXGIBuffer := GUID{0xE7174CFA, 0x1C9E, 0x48B1, {0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58}}
 IID_ID3D10Multithread := GUID{0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}}
@@ -275,51 +273,18 @@ Reader :: struct {
 	pending:        ^IMFSample,
 	pending_ts:     i64,
 	position:       i64,
-	// The scrub head is the last request, not the physical position: a lookback
-	// prefetch can leave the stream in GOP N-1 while the user still scrubs
-	// backward inside GOP N. Not reset by a seek.
-	scrub_last_ts:  i64,
-	prefetch:       Prefetch_Cursor,
-	// A lookback prefetch moved the decoder away from the serve head and left
-	// no delivered sample to resume from, so the next serve decode must
-	// reposition instead of reading forward from the prefetch position.
-	prefetch_displaced: bool,
 	eos:            bool,
 	error:          bool,
 	seeks:          int,
 	// Per-request instrumentation. Counters are cumulative for this reader and
-	// reset when it is reopened; they never steer decode, seek or retention.
+	// reset when it is reopened; they never steer decode or seek.
 	decoded_frames: int,
-	retain_serves:  int,
-	retain_misses:  int,
-	retain_miss_first_gop:   int,
-	retain_miss_gop_evicted: int,
-	retain_miss_unknown_gop: int,
-	retain_miss_gop_held:    int,
 	seek_ns:        i64,
 	read_ns:        i64,
-	retain_copy_ns: i64,
-	retain_lock_ns: i64,
-	retain_serve_copy_ns: i64,
-	retain_push_copy_ns:  i64,
 	blit_ns:        i64,
 	unsupported:    bool,
 	staging:        Staging,
 	gpu:            Gpu_Output,
-	retained:       Retention,
-	copy_batch:     Copy_Batch,
-	// Only the scrub reader enables backward retention; playback keeps its own
-	// queue and must not pin decoder surfaces here.
-	retention_enabled:  bool,
-	retained_frames:    int,
-	retention_failures: int,
-	keyframes:          keyframe.Index,
-	visited:            keyframe.Visited,
-	seek_info:          ^IMFSeekInfo,
-	gop_probe_lo:       i64,
-	gop_probe_hi:       i64,
-	gop_probe_valid:    bool,
-	after_seek:         bool,
 }
 
 Info :: struct {
@@ -328,27 +293,9 @@ Info :: struct {
 	Fps_N, Fps_D: u32,
 	Duration:     f64,
 	Seeks:        int,
-	Retained:     int,
-	Retention_Failures: int,
-	Ring_Bytes:   int,
 	Decoded_Frames: int,
-	Retain_Serves:  int,
-	Retain_Misses:  int,
-	Retain_Miss_First_Gop:   int,
-	Retain_Miss_Gop_Evicted: int,
-	Retain_Miss_Unknown_Gop: int,
-	Retain_Miss_Gop_Held:    int,
 	Seek_Ns:        i64,
 	Read_Ns:        i64,
-	Retain_Copy_Ns: i64,
-	Retain_Lock_Ns: i64,
-	Retain_Serve_Copy_Ns: i64,
-	Retain_Push_Copy_Ns:  i64,
-	Retain_Gpu_Ns:        i64,
-	Retain_Timing_Resolved: int,
-	Retain_Timing_Pending:  int,
-	Retain_Timing_Dropped:  int,
-	Retain_Timing_Disjoint: int,
 	Blit_Ns:        i64,
 }
 
@@ -362,27 +309,9 @@ info :: proc(r: ^Reader) -> Info {
 		Fps_D = r.fps_d,
 		Duration = f64(r.duration_100ns) / 1e7,
 		Seeks = r.seeks,
-		Retained = r.retained_frames,
-		Retention_Failures = r.retention_failures,
-		Ring_Bytes = r.retained.ring_peak,
 		Decoded_Frames = r.decoded_frames,
-		Retain_Serves = r.retain_serves,
-		Retain_Misses = r.retain_misses,
-		Retain_Miss_First_Gop = r.retain_miss_first_gop,
-		Retain_Miss_Gop_Evicted = r.retain_miss_gop_evicted,
-		Retain_Miss_Unknown_Gop = r.retain_miss_unknown_gop,
-		Retain_Miss_Gop_Held = r.retain_miss_gop_held,
 		Seek_Ns = r.seek_ns,
 		Read_Ns = r.read_ns,
-		Retain_Copy_Ns = r.retain_copy_ns,
-		Retain_Lock_Ns = r.retain_lock_ns,
-		Retain_Serve_Copy_Ns = r.retain_serve_copy_ns,
-		Retain_Push_Copy_Ns = r.retain_push_copy_ns,
-		Retain_Gpu_Ns = r.retained.timing.gpu_ns,
-		Retain_Timing_Resolved = r.retained.timing.resolved,
-		Retain_Timing_Pending = timing_pending(&r.retained.timing),
-		Retain_Timing_Dropped = r.retained.timing.dropped,
-		Retain_Timing_Disjoint = r.retained.timing.disjoint,
 		Blit_Ns = r.blit_ns,
 	}
 }
@@ -445,16 +374,6 @@ adapter_override: int = -1
 
 configure_adapter :: proc(index: int) {
 	adapter_override = index
-}
-
-// The scrub retention caps are parsed once from the environment (package
-// options) and configured here before any reader opens. A zero frame cap is
-// auto: the window derives its frame count from the real frame size and the
-// byte cap, then partitions it by the keyframe index.
-scrub_retention_limits := window.Limits{frames = 0, bytes = window.DEFAULT_BYTES}
-
-configure_retention :: proc(frames, bytes: int) {
-	scrub_retention_limits = {frames = max(frames, 0), bytes = max(bytes, 1)}
 }
 
 // Parsed once from CAP_SCRUB_NV12 (package options) and configured before a
@@ -680,11 +599,6 @@ release_sample :: proc(sample: ^^IMFSample) {
 close :: proc(r: ^Reader) {
 	release_sample(&r.held)
 	release_sample(&r.pending)
-	copy_batch_destroy(r)
-	retain_destroy(&r.retained)
-	keyframe.destroy(&r.keyframes)
-	keyframe.visited_destroy(&r.visited)
-	seek_info_release(r)
 	gpu_release(r)
 	if r.staging.tex != nil {
 		_ = r.staging.tex->Release()
@@ -703,24 +617,19 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 
 open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decoder_pool := false) -> (ok: bool, err: string) {
 	// A reopen must not leak the previous reader, GPU session, staging texture
-	// or retained window; close owns every one of those releases.
+	// close owns every one of those releases.
 	close(r)
 	if device_lost() {
 		return false, fmt.aprintf("the GPU device was lost; restart the app")
 	}
-	keyframe.configure(&r.keyframes, KEYFRAME_CAPACITY)
-	keyframe.visited_configure(&r.visited, KEYFRAME_CAPACITY)
 	if d3d_manager == nil {
 		return false, fmt.aprintf("DXVA is unavailable")
 	}
 	r.seeks = 0
 	r.position = -1
-	r.scrub_last_ts = -1
-	r.prefetch = prefetch_cursor_empty()
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.fps_n, r.fps_d = 30, 1
-	retain_configure(&r.retained, scrub_retention_limits)
 
 	attrs: ^IMFAttributes
 	hr := MFCreateAttributes(&attrs, 4)
@@ -755,8 +664,6 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decode
 		close(r)
 		return false, fmt.aprintf("SetStreamSelection: 0x%x", u32(hr))
 	}
-
-	seek_info_open(r)
 
 	native: ^IMFMediaType
 	hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native)
@@ -860,9 +767,6 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	if r.reader == nil {
 		return false
 	}
-	// A seek is a batch boundary: submit what was recorded for the old
-	// position before the decoder jumps.
-	copy_batch_flush(r)
 	position_100ns := target
 	if r.duration_100ns > 0 {
 		position_100ns = clamp(position_100ns, 0, max(r.duration_100ns - 1, 0))
@@ -878,35 +782,13 @@ seek_100ns :: proc(r: ^Reader, target: i64) -> bool {
 	r.seek_ns += i64(time.tick_since(seek_started))
 	release_sample(&r.held)
 	release_sample(&r.pending)
-	// A backward drag accumulates retained frames across seeks; only a jump
-	// that leaves the span behind is worth dropping (policy in window).
-	if !retain_keeps_seek(r, position_100ns) {
-		retention_reset(r)
-	}
 	r.position = -1
 	r.held_ts = -1
 	r.pending_ts = -1
 	r.eos = false
 	r.error = false
-	r.after_seek = true
-	r.prefetch_displaced = false
 	r.seeks += 1
 	return true
-}
-
-retain_keeps_seek :: proc(r: ^Reader, target: i64) -> bool {
-	store := &r.retained.store
-	if len(store.slots) == 0 {
-		return false
-	}
-	return keyframe.keep_on_seek(
-		&r.keyframes,
-		target,
-		store.slots[0].ts,
-		store.slots[len(store.slots) - 1].ts,
-		window.SEEK_KEEP_FRAMES,
-		window.frame_100ns(r.fps_n, r.fps_d),
-	)
 }
 
 seek :: proc(r: ^Reader, seconds: f64) -> bool {
@@ -1057,70 +939,13 @@ sample_duration :: proc(sample: ^IMFSample) -> i64 {
 	return 0
 }
 
-// A frame's coverage: the measured duration when the decoder supplies one, so a
-// missing duration still covers one nominal frame instead of a zero-width slot
-// that window.find would treat as unbounded.
-frame_duration :: proc(measured, nominal: i64) -> i64 {
-	if measured > 0 {
-		return measured
-	}
-	return max(nominal, 0)
-}
-
-// A retained frame's coverage. A sample without a duration falls back to the
-// nominal frame interval so the window can still tell a gap from a hit.
-retained_duration :: proc(r: ^Reader, sample: ^IMFSample) -> i64 {
-	return frame_duration(sample_duration(sample), window.frame_100ns(r.fps_n, r.fps_d))
-}
-
-// One decoded frame: either a decoder sample (owned by the reader) or a
-// retained texture (also reader-owned). Callers copy from it synchronously and
-// never release it.
 Frame_Source :: struct {
-	sample:  ^IMFSample,
-	texture: ^d3d11.ITexture2D,
-	ts:      i64,
-	dur:     i64,
+	sample: ^IMFSample,
+	ts:     i64,
+	dur:    i64,
 }
 
-// A decoder clean point is only a hint. When the container's seek info is
-// available it is the authority, and some drivers mark every output sample
-// clean, which would collapse every GOP to one frame.
-clean_point_is_keyframe :: proc(has_seek_info: bool, clean: u32) -> bool {
-	return !has_seek_info && clean != 0
-}
-
-// Records a sync sample. MF lands on a keyframe after every seek, so the first
-// sample then counts even when the source does not set the clean-point
-// attribute on it.
-note_sample :: proc(r: ^Reader, sample: ^IMFSample, ts: i64) {
-	first := r.after_seek
-	if first {
-		r.after_seek = false
-	}
-	if first {
-		keyframe.record(&r.keyframes, ts)
-		return
-	}
-	clean: u32
-	if succeeded(sample->GetUINT32(&MFSampleExtension_CleanPoint, &clean)) &&
-	   clean_point_is_keyframe(r.seek_info != nil, clean) {
-		keyframe.record(&r.keyframes, ts)
-	}
-}
-
-// The scrub head follows the requests, not the physical position: a lookback
-// prefetch may leave the stream in GOP N-1 while the user still scrubs backward
-// inside GOP N. A first request has no head yet.
-scrub_head_backward :: proc(last_ts, target: i64) -> bool {
-	return last_ts >= 0 && target < last_ts
-}
-
-read_frame_sample :: proc(
-	r: ^Reader,
-	target_seconds: f64,
-	allow_retention := true,
-) -> (
+read_frame_sample :: proc(r: ^Reader, target_seconds: f64) -> (
 	frame: Frame_Source,
 	ok: bool,
 ) {
@@ -1132,15 +957,6 @@ read_frame_sample :: proc(
 		target = clamp(target, 0, r.duration_100ns)
 	}
 	target_frame := format.frame_index(r.fps_n, r.fps_d, target)
-	head_backward := scrub_head_backward(r.scrub_last_ts, target)
-	r.scrub_last_ts = target
-	// A partial batch never outlives the request that produced it, so a serve
-	// or an error return cannot leave decoder surfaces held.
-	defer {
-		if copy_batch_enabled(r) {
-			copy_batch_flush(r)
-		}
-	}
 
 	if r.held != nil && target >= r.held_ts &&
 	   (r.pending == nil || target < r.pending_ts) {
@@ -1162,46 +978,11 @@ read_frame_sample :: proc(
 		position_frame = format.frame_index(r.fps_n, r.fps_d, position_ts)
 	}
 	backward := position_frame >= 0 && target_frame < position_frame
-	retaining := allow_retention && r.retention_enabled && !r.eos
-	if retaining && head_backward {
-		if index, found := retain_find(&r.retained, target); found {
-			if texture, retained_ts, retained_dur, served := retain_serve(&r.retained, index); served {
-				r.retain_serves += 1
-				return Frame_Source{texture = texture, ts = retained_ts, dur = retained_dur}, true
-			}
-		}
-		switch keyframe.classify_miss(&r.keyframes, &r.visited, target) {
-		case .First_Gop_Entry:
-			r.retain_miss_first_gop += 1
-		case .Gop_Evicted:
-			r.retain_miss_gop_evicted += 1
-		case .Unknown_Gop:
-			r.retain_miss_unknown_gop += 1
-		}
-		r.retain_miss_gop_held += keyframe.held_in_gop(
-			r.retained.store.slots[:],
-			&r.keyframes,
-			target,
-		)
-		r.retain_misses += 1
-	}
-	filling := false
-	needs_seek := r.eos || r.prefetch_displaced || position_frame < 0 || backward
-	if !needs_seek && target_frame > position_frame + FRAME_SEEK_THRESHOLD {
-		// A forward target inside a known GOP decodes forward from the current
-		// keyframe; an unknown GOP keeps the threshold seek.
-		needs_seek = !keyframe.forward_same_gop(&r.keyframes, position_ts, target)
-	}
+	needs_seek := r.eos || position_frame < 0 || backward || target_frame > position_frame + FRAME_SEEK_THRESHOLD
 	if needs_seek {
-		// A backward miss seeks straight to the target: MF lands on its
-		// keyframe and decodes only keyframe..target, so the retained span
-		// stays contiguous with no artificial rewind and no redundant decode.
 		if !seek_100ns(r, target) {
 			return {}, false
 		}
-		// Retention is only worth filling while pushes succeed; after a failure
-		// the request keeps the plain seek result.
-		filling = head_backward && retaining && r.retention_failures == 0
 	}
 
 	if r.pending != nil && target >= r.pending_ts {
@@ -1228,43 +1009,34 @@ read_frame_sample :: proc(
 		)
 		r.read_ns += i64(time.tick_since(read_started))
 		if !succeeded(hr) {
-			// The batch is holding decoder surfaces. Settle it and retry a few
-			// times before treating the read as a real failure.
+			// Retry a few times before treating the read as a real failure.
 			if u32(hr) == MF_E_SAMPLEALLOCATOR_EMPTY {
 				if allocator_retries < 4 {
 					allocator_retries += 1
-					copy_batch_flush(r)
 					continue
 				}
-				// The pool is smaller than requested: drop the retained window
-				// and let the next request try again instead of latching the
-				// reader as failed.
-				retention_reset(r)
+				// The pool is smaller than requested: fail this request and let
+				// the next one try again instead of latching the reader as failed.
 				break
 			}
 			r.error = true
-			retention_reset(r)
 			break
 		}
 		allocator_retries = 0
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			r.eos = true
 			r.error = true
-			retention_reset(r)
 			break
 		}
 		if flags & MF_SOURCE_READERF_ENDOFSTREAM != 0 {
 			release_sample(&frame_sample)
 			r.eos = true
-			// Drop the window deliberately: the next request re-seeks from EOS
-			// rather than trusting samples decoded before the stream ended.
-			retention_reset(r)
 			break
 		}
 		if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED != 0 {
-			// A media-type change invalidates every retained texture, whether
-			// or not the new output size is acceptable.
-			retention_reset(r)
+			// A media-type change invalidates the cached position, whether or
+			// not the new output size is acceptable.
+			r.position = -1
 			if !check_output_size(r) {
 				release_sample(&frame_sample)
 				r.error = true
@@ -1277,32 +1049,19 @@ read_frame_sample :: proc(
 		actual: i64
 		if !succeeded(frame_sample->GetSampleTime(&actual)) {
 			frame_sample->Release()
-			retention_reset(r)
 			break
 		}
 		r.position = actual
 		r.decoded_frames += 1
-		note_sample(r, frame_sample, actual)
 		if actual > target {
 			release_sample(&r.pending)
 			r.pending = frame_sample
 			r.pending_ts = actual
-			// Retain the last decoded frame at or before the target too, so the
-			// span is contiguous through it. The sample stays held for serving.
-			if filling && r.held != nil {
-				_ = retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
-			}
+			// The held sample stays the last frame at or before the target, so
+			// the caller serves it while this one waits as pending.
 			break
 		}
-		if filling {
-			if r.held != nil {
-				// The retained copy is independent, so the sample can go.
-				_ = retain_frame(r, target, r.held, r.held_ts, retained_duration(r, r.held))
-				release_sample(&r.held)
-			}
-		} else {
-			release_sample(&r.held)
-		}
+		release_sample(&r.held)
 		r.held = frame_sample
 		r.held_ts = actual
 	}
@@ -1324,12 +1083,7 @@ read_frame_argb :: proc(r: ^Reader, target_seconds: f64, dst: []u32) -> (pts, du
 	if !found {
 		return 0, 0, false
 	}
-	result := Readback_Result.Failed
-	if frame.texture != nil {
-		result = texture_argb(r, frame.texture, 0, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h))
-	} else {
-		result = readback_dxgi(r, frame.sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h))
-	}
+	result := readback_dxgi(r, frame.sample, cast(rawptr)raw_data(dst), int(r.out_w), int(r.out_h))
 	switch result {
 	case .Ok:
 		return frame.ts, frame.dur, true
@@ -1349,9 +1103,6 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 	if r.reader == nil {
 		return nil, 0, 0, false
 	}
-	// Sequential reads move the position past any retained window, so it can no
-	// longer answer a backward request correctly.
-	retention_reset(r)
 	for _ in 0 ..< 10_000 {
 		stream, flags: u32
 		sample_ts: i64
@@ -1400,7 +1151,6 @@ next_sample :: proc(r: ^Reader) -> (sample: ^IMFSample, pts, dur: i64, ok: bool)
 		}
 		r.position = actual
 		r.decoded_frames += 1
-		r.after_seek = false
 		duration: i64
 		if succeeded(sample->GetSampleDuration(&duration)) {
 			return sample, actual, duration, true

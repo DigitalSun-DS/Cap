@@ -666,390 +666,55 @@ never decoded.
   tight without a loose total-delta gate. Four cycles were flaky on the first
   run after a build (steps 2/2/2), hence 8.
 
-### 4.7 Streaming media graph
+### 4.7 Proxy mezzanine rendering
 
-The direction in [Media pipeline direction](#media-pipeline-direction), sliced so
-each step is measurable on its own:
+Editor rendering (preview + scrub) decodes only from an editor-generated
+all-intra mezzanine proxy per source; export always decodes the original at
+full resolution. Scrubbing is random access; long-GOP H.264 is a sequential
+stream. The 4.7.1–4.7.13 retention machinery simulated random access on that
+stream (GOP fill, lookback prefetch, keyframe index, copy batching) and is
+removed; the proxy makes every frame a keyframe so any position costs one
+frame decode. `frame_budget` admission and the `mf/context_owner`
+immediate-context serialization survive — they bound the scrub cache and
+serialize the shared context, independent of retention.
 
-1. **Keyframe index.** Probe sync-sample timestamps and GOP spans per source
-   into a pure, tested table; the reader consults it for seek and eviction
-   instead of guessing. Low risk, no behavior change beyond less wasted decode.
-2. **Async prefetch for the scrub session.** A decode agent fills the retained
-   window toward the drag direction while the UI serves the closest ready
-   frame; every request becomes non-blocking. Gate on UI frame time (no block),
-   misses below a threshold, and memory under the budget.
-3. **Global frame budget and scheduler.** Replace per-reader caps with one
-   budget and program-first priority across the program reader and the
-   composite followers; the shared immediate context gets an explicit owner.
-4. **Multi-layer scrub.** Composite scrub across visible tracks with per-layer
-   priority and cancellation, reusing the same budget.
+Slices:
 
-Each slice keeps the decision logic out of `editor*.odin`, measures
-forward/backward p95, miss count, mean stall and peak memory, and never
-introduces a decoder reopen, a software fallback or a UI-thread wait.
+1. **Simplify (done with this rewrite).** Delete the retention window
+   (`mf/window`, `mf/retain*`), the keyframe index (`mf/keyframe`,
+   `mf/seek_info`), lookback policy and idle-retain calls in `scrub`, the
+   `media.Source` retention ports, all `retain_*`/`ring_peak` metrics and
+   their bench plumbing, and the `CAP_SCRUB_WINDOW_*` / `CAP_SCRUB_COPY_BATCH`
+   / `CAP_SCRUB_LOOKBACK_*` / retain-timing knobs. Scrub becomes direct
+   decode into the existing texture cache (seek to target, decode, VP-
+   convert NV12→BGRA when needed). Player and export did not consume
+   retention and are unaffected. Hardware-only stands: no CPU readback path
+   is introduced or retained.
+2. **Proxy ingest.** `project_io` owns the sidecar path and staleness
+   decision (adjacent `<source>.proxy.mp4` written via `.partial` + rename,
+   keyed on source size/mtime/hash). Generation is a sequential transcode
+   reusing the export host pattern (hardware encoder gate, `mf.Writer`
+   staging, `Nv12_Target`) plus one new surface: an all-intra GOP attribute
+   on the encoder media type — failure to negotiate all-intra is an explicit
+   error, never a silent long-GOP encode. A per-source background job
+   (`proxy_job` over the `src/job` pattern) generates on editor open;
+   preview and scrub readers then open the proxy while timeline dimensions
+   stay original for export and scene math, and `preview_policy`'s zoom
+   ceiling rebases on proxy dimensions. Editor rendering uses only the
+   proxy: a source with no generatable proxy reports unsupported instead of
+   falling back to scrubbing the long-GOP original.
+3. **Capture GOP (optional, small).** Evaluate a 0.5 s GOP for the delivery
+   file. It does not affect proxy scrubbing (ingest is sequential); it only
+   helps external players and any direct-original decode.
+4. **Acceptance.** On the proxy at preview resolution: request-to-frame p95
+   under one display interval for small steps and for jumps, zero misses
+   beyond the one-frame tolerance, `resize_reopens=0`, no software fallback,
+   and multi-layer scrub at ≥1080p sources with the missing-layer gate
+   (4.7.4's 320x180 fixture did not prove this).
 
-Done: 1. Keyframe index. `src/mf/keyframe` owns the bounded sync-sample table
-(GOP spans, same-GOP forward reads, retention keep); the MF reader records clean
-points and the first sample after a seek, skips a forward seek inside a known
-GOP and keeps a retained span when the target's GOP keyframe is inside it. The
-retention rule is a strict superset of the old frame tolerance, so the index can
-only add keeps. 18 pure tests; tier 0 1077 tests pass; the decode and scrub rows
-pass. The scrub row is a forward drag (`seeks=0`, `retained=0`), so the
-retention change is proven by the property test rather than observed at runtime.
-
-- 4.7.2 scrub prefetch: `src/scrub` prefetches only forward past the request (CPU
-  and texture paths), keeps a session that already delivered a frame at EOF or a
-  size change, drains its release queue under the mutex in batches, and reports
-  the live cache peak, misses beyond a one-frame tolerance and the UI block
-  time. Measured on the perf row: `scrub_misses=0`, `cache_peak_bytes=70041600`,
-  `ui_block_max_ms=0.021`; the default-scale bench is p95 6.761 ms (-10.0%),
-  p99 7.482 ms (-16.5%) and first seek 32.98 ms (-69.6%) against the baseline.
-
-- 4.7.3 frame budget and context owner: `src/frame_budget` is one shared
-  reservation ledger with priority caps. Owners reserve for memory they hold
-  and release when it is destroyed; Program commits over budget, lower classes
-  are denied without mutation, and the ledger never evicts for another owner.
-  `Shared` is mutex-guarded and created once at process start. The app passes it
-  to `playback_engine` (per player-slot texture, Program), `composite` (per
-  follower texture, Composite; denial is reported as exhaustion), `scrub` (per
-  cached frame, Scrub; queued textures stay counted until `drain_release`), and
-  the export host (per reader, Export). `scrub` evicts its own LRU on denial.
-  `src/mf/context_owner` orders immediate-context turns (Program first, bounded
-  aging, FIFO tickets, holder never preempted); threads declare Program,
-  Composite, Scrub or Export at entry, and an undeclared thread runs at the
-  lowest class. `mf` exposes per-class waits, grants and worst wait, reset per
-  row with monotonic ticks. Admission retries once after draining a queued
-  eviction instead of dropping the decoded frame. Measured: scrub row
-  `budget_bytes=66355200` of `budget_limit=301989888`, `budget_denied=0`;
-  decode row `budget_scrub_bytes=22118400`, `budget_total_bytes=22118400`;
-  composite-pool `ctx_program_wait_max_ms=0`. Default-scale bench scrub p50
-  4.593 ms (-3.6%), p95 6.385 ms (-15.0%), p99 7.504 ms (-16.3%), first seek
-  36.687 ms (-66.2%); tier 0 1116 tests pass.
-
-- 4.7.4 multi-layer scrub: `scene.visible_start` is the one opaque rule shared by
-  `render` and `composite`; `composite.scrub_order` ranks the topmost drawable
-  layer first (it always gets a slot) then nearest-to-program, reports layers
-  that got no slot, and the pump steps slots in rank order (playback keeps its
-  topmost-first order). `cancels` counts only a completed read discarded by a
-  retarget, and the program/scrub layer is outside the follower pool. Followers
-  reserve from the same `frame_budget` as the scrub cache. `shot-composite`
-  resets composite stats at scrub begin and gates `scrub_missing_layers=0` with
-  `cancels <= steps`; measured serves 27, cancels 17, budget 460800, fallbacks 0.
-  The scrub bench is p95 6.740 ms (-10.3%), p99 7.478 ms (-16.6%), first seek
-  31.251 ms (-71.2%); tier 0 1126 tests pass. Open: the fixture is 320x180, so
-  1080p multi-layer scrub VRAM behavior is unproven; the missing-layer gate is
-  the guard.
-
-- 4.7.5 same-GOP idle-forward retain prefetch: `media.Source` gained optional
-  `gop_end` and `retain_forward` ports (nil = unsupported); `mf.retain_forward`
-  decodes forward without seeking or blitting and retains through a new
-  `Retain_Class.Prefetch` that forces `window.Kind.Prefetch` (so `evict_for` can
-  only reclaim prefetch slots and a rejection never touches
-  `retention_failures`, which now counts only `.Fill`). It stops at the known
-  GOP boundary and checks cancellation before every read.
-  `scrub.idle_retain_forward` wires the existing `idle_forward_frames` policy
-  into both deliver loops for forward requests only. Tier 0 1149 tests; the 10
-  affected rows pass; scrub bench p95 1.580 ms (-79.0%), p50 0.009 ms, first seek
-  30.508 ms (-71.9%), misses 0, retention_failures 0. Drag p99 12.611 ms (+40.7%)
-  and max 15.789 ms (+55.9%) are against a baseline from other hardware, so they
-  are not a regression claim; the tail could be the one extra decode before
-  cancellation. Open: the keyframe index has no GOP end on a first pass (no probe
-  at open), so the path is a no-op until the index is warmed;
-  `read_forward_sample` is a third copy of the MF read loop; a prefetch EOS is not
-  servable until a seek; the pending frame at the prefetch start is not retained;
-  a flush-time rejection is bounded but unobserved.
-
-- 4.7.6 first-pass seed for idle forward prefetch: `keyframe.crossed_end` is
-  the post-read boundary rule; `read_forward_sample` stops at the request's GOP
-  end (captured once per run, not the reader position's span, so a reader parked
-  on the boundary keyframe cannot walk into the next GOP) and drops the sample
-  that completes an unknown span after recording its keyframe;
-  `idle_forward_frames` grants `min(prefetch_limit, budget_frames)` while the
-  end is unknown, so the run both retains and learns the span. Pure tests:
-  keyframe 19, mf 12, scrub 48; the 7 affected rows pass. Paced `scrub-perf`
-  first pass (the only forward row with idle time; the default bench is unpaced,
-  so every prefetch is superseded): `retained=60`, `retention_failures=0`,
-  `seeks=0`, p95 1.210 ms with `CAP_SCRUB_WINDOW_FRAMES=160` and 1.172 ms at
-  auto. No retain serve hit, because the drag never reverses: the retained
-  frames only pay off on a reversal. Open: a source whose samples never set a
-  clean point never learns the end; a GOP longer than the budget needs several
-  idle runs; `crossed_end` is blind when the entry position precedes the first
-  recorded keyframe.
-
-- 4.7.7 retention-miss attribution: `keyframe.classify_miss` splits every
-  backward retention miss into first-GOP-entry (no frame of the requested GOP
-  was ever retained this session), GOP-evicted (retained earlier, frame gone -
-  the window may have been cleared by a seek) or unknown-GOP, over a bounded
-  FIFO visited-GOP history sized like the keyframe table; a stale index start is
-  reported unknown rather than a false first entry. Counters flow mf -> media ->
-  scrub -> scrub_bench (`retain_miss_first_gop`, `_gop_evicted`, `_unknown_gop`,
-  `_gop_held`, top-level and per class; the three buckets sum to
-  `retain_misses`). The forward rows report 0 misses, so the probe is the
-  backward `scrub-capture` row: retained 974, serves 137, misses 13 = 9 first +
-  4 evicted + 0 unknown, held 0, p95 92.229 ms, p99 183.593 ms. Nine of thirteen
-  misses are compulsory GOP-boundary misses, so capacity alone cannot remove
-  the tail: backward lookback prefetch is the next lever, with the 4 evicted
-  misses left to the capacity decision. Open: the suite report caps parsed
-  metrics at 32, so the new counters are absent from the summary text but
-  present in the raw row JSON; a GOP whose pushes were all rejected reads as a
-  first entry.
-
-- 4.7.8 backward lookback plumbing: `keyframe.previous_gop_span` returns the GOP
-  below a target; the pure `scrub.idle_backward_frames` decides the lookback
-  budget from the request head, the previous span and a trigger of one GOP.
-  `mf.retain_backward` keeps a per-reader `Prefetch_Cursor` (a repeated call
-  continues the same span without re-seeking, a new span seeks, a finished span
-  is a no-op), decodes [start, end) retaining `.Prefetch` frames from
-  `retain_from` on, releases its samples every call and seeks additively through
-  `seek_prefetch`, which never calls `retain_keeps_seek` or clears the active
-  GOP. `media.Source` gained optional `gop_prev`/`retain_backward` ports with MF
-  adapters, and `scrub.idle_retain_backward` runs beside every forward idle call.
-  `Reader.scrub_last_ts` decouples the scrub head from the physical position for
-  the retention lookup (the seek decision stays position-honest), and
-  `prefetch_displaced` forces the next real serve decode to reposition: without
-  it a leftover prefetch position that rounded to the request's frame skipped
-  the seek and the request hung for 20 s (frame 839). One `scrub-capture` run
-  after the fix: 13 retention misses (9 first-GOP + 4 evicted + 0 unknown), 137
-  serves, retained 975, `retention_failures=0`, p95 93.472 ms, p99 179.151 ms -
-  within noise of 4.7.7, because the unpaced row supersedes every prefetch and
-  this hardware flags every decoded sample as a clean point, so the keyframe
-  index holds one stamp per frame and `previous_gop_span` cannot anchor a real
-  GOP. Regression test: `test_prefetch_displacement_forces_the_next_serve_to_seek`.
-
-- 4.7.9 trustworthy GOP index and paced backward row: `mf` obtains the media
-  source's `IMFSeekInfo` and probes exact keyframe boundaries on demand from
-  `gop_end`/`gop_prev` (the query at the target names its GOP, the query below
-  that keyframe names the previous one), caching one GOP's answer. When the
-  service is available the decoder's `CleanPoint` hint is ignored, because some
-  drivers mark every output sample clean and collapse each GOP to one frame;
-  the first sample after a seek is still recorded. Failure to obtain the
-  service is non-fatal and keeps the old hint path. `scrub-capture-paced` is a
-  standalone paced backward row with its own baseline key (`tools/bench` no
-  longer renames every backward case to `scrub-back`), and
-  `CAP_SCRUB_LOOKBACK_FRAMES` exposes the lookback budget for A/B runs (0
-  disables). A/B on sync-capture-1080p60 at 1280x720, 60 steps, 2 repeats,
-  lookback 0 vs 8: misses 19.5 -> 15, total stall 2364 -> 2178 ms, but
-  per-request p95 161.4 -> 175.1 ms, mean 46.8 -> 65.4 ms, `back_small` p50
-  0.40 -> 93.3 ms, serves 29.5 -> 14.5 and reader seeks 27 -> 61.5. The worker
-  coalesces about twice as many requests when it prefetches, so the
-  per-request tail is not like-for-like; the small-step p50 loss is the real
-  signal, because lookback on the shared reader displaces the serve head. No
-  p95 gate was added to the row.
-
-- 4.7.10 device-loss containment and retention batching: the retention batch
-  waited on its `EVENT` query with `&done, size_of(done)` and treated `S_FALSE`
-  as success, so targets were recycled and the query was `End`ed again while the
-  GPU copy was still in flight - invalid D3D11 usage on the hot scrub path. The
-  wait is now `GetData(nil, 0, DONOTFLUSH)` after an explicit `Flush`, only
-  `S_OK` is complete, and a failed or timed-out wait drops the query and
-  releases (never recycles) its targets. Decoder samples are released once the
-  command list owns them, so the decoder cannot deadlock against the wait. The
-  scrub reader asks the decoder transform for 10 output samples
-  (`MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT(_PROGRESSIVE)`, stored 10) and a batch now
-  spans reads; an allocator-empty read settles the batch and retries. `mf`
-  latches removal from `GetDeviceRemovedReason`; `context_lock` returns false on
-  loss and resets the context-owner policy by generation, so the UI cannot park
-  behind a lost device. Output views validate size/format/`RENDER_TARGET`,
-  `gpu_copy` validates its target, the input-view cache keys the full
-  subresource, and a pure timeout does not poison a healthy reader.
-
-  Outcome: copy batching is disabled by default (`options.COPY_BATCH_DEFAULT =
-  1`) because it still loses the device and measures slower than the
-  synchronous path. Reproduced by driving the live window with real mouse input
-  (rapid 5 s <-> 20 s sweeps on the ruler, 704-wide scrub, `rust-social.mp4`):
-  at the old default K=6 the device was lost in 2/2 runs (`0x887a0006` once,
-  `0x887a0020` once, each followed by `retention batch wait failed 0x887a0005`
-  and `CreateVideoProcessorOutputView 0x80070057`), while K=1 survived 5/5 and
-  K=2/K=4 one run each. `scrub-capture` Repeat 3: K=6 p95 186 ms, max 362 ms;
-  K=1 p95 92 ms, max 179 ms. `CAP_SCRUB_COPY_BATCH` still selects a batch for
-  experiments; re-enabling it needs a completion primitive that cannot race
-  the decoder (a fence, samples held until retirement, or a small K).
-  Tests: mf 34, context_owner 10, tier 0 1171; `quick.ps1` PASS.
-
-Follow-up: real-media scrub latency. 4.7 delivered the streaming plumbing but no
-measured user-visible win. The measurement is now in place: the scrub bench
-classifies each request (`fwd_small`/`back_small`/`jump`/`warmup`) and reports
-per-class latency plus reader seeks, decoded frames, retention serves/misses and
-seek/read/copy/lock/blit time, all forwarded from the MF reader.
-
-Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, 742 px wide, 30x4):
-forward is p50 5.1 / p95 10.0 ms. Backward is p50 0.18 / p95 13.5 / p99 183 ms
-with 7 misses and 1.13 s of stall; a backward run's 9 retention misses cost
-772 ms of retention copy, 271 ms of decode, 11 ms of seek, 0.8 ms of context lock
-and 5 ms of blit. The copy is one `CopySubresourceRegion` per decoded frame plus
-one per serve and is size-independent (668 ms at 320x180 versus 772 ms at
-742x416), so it tracks the decoder pipeline, not bandwidth or handoff. A refill
-decodes about 90 of the 120-frame GOP and total decode work over a drag is
-already near the minimum.
-
-Attribution (slice A, GPU timestamp queries behind `CAP_RETAIN_GPU_TIMING`;
-per-class `gpu_ms`, `copy_wait_ms`, `serve_copy_ms`, `push_copy_ms`): a backward
-drag on the same file at 1280x720 output makes about 1100 retention copies (983
-decoded frames plus 135 serves). CPU time inside the copies is 75-112 ms when
-the queries bracket them but 791-1654 ms without them, their GPU-timestamp
-duration is 400-452 ms, the context lock is 0.8 ms, and serve copies are about
-3 ms against 72-109 ms for push copies. At 320x180 output the GPU duration is
-unchanged (about 505 ms), so it is not bandwidth. The copy's CPU cost is
-blocking behind the decoder/GPU queue, not mutex or per-call overhead; the
-decoder read itself is 329-404 ms. Deferred-context batching would have to hold
-decoder surfaces and defer texture recycling, so it is not a cheap fix.
-
-Remaining:
-
-1. Idle-time GOP prefetch. The worker is idle between retention hits, so it can
-   fill the adjacent GOP below the target while the drag consumes the current
-   one. Needed: an incremental one-frame retain read in `mf` (decode forward,
-   retain, no blit), a keyframe-below query from the keyframe index through the
-   source port, and a pure prefetch policy in `scrub` (start when the next miss
-   is within a trigger distance; stop on a new request, a forward reversal, a
-   source change or the span end; check cancellation between frames so a real
-   request waits at most one frame decode). Retention capacity is the
-   constraint: two 2 s GOPs are 240 frames = 295 MiB at 742x416, which fits a
-   384 MiB window but not the 256 MiB default, and 888 MiB at 1280x720, which
-   does not fit. Eviction is distance-to-request, so a prefetch anchored at its
-   frontier protects the drag direction; decide between raising the default
-   window and capping the prefetch span to the free window.
-Done: 2. Paced bench mode. `--bench-pace-ms` (the `scrub-perf` row passes 8 ms,
-120 Hz; the CLI default is 0 = unpaced) schedules requests by deadline and
-coalesces to the newest slot when the worker is behind; `pace_decide` is pure
-and tested. `scrub-perf` now runs paced (`bench_pace_ms=8`,
-`bench_coalesced=76`, `drag_p95_ms=3.749`).
-
-Done: 3. Capture-like fixture and row. `sync-capture-1080p60.mp4` (1920x1080,
-60 fps, 30 s, Main, no B-frames, 2 s GOP, 58,147,772 bytes) with a non-variant
-`scrub-capture` row. The row now runs a backward drag (`--bench-direction
-backward`) so it exercises retention (137 serves, 11 misses,
-`retention_failures=0`). Its baseline was saved on the current non-reference
-hardware and reverted; save it on the reference machine.
-
-Done: 4. Retention capacity. `frame_bytes = W*H*4`; `frame_cap = byte_cap /
-frame_bytes` unless `CAP_SCRUB_WINDOW_FRAMES` is set (0 = auto). The store is
-partitioned into a pinned active-GOP range, an 8-frame reversal reserve and
-best-effort prefetch (a new `Prefetch` budget class below `Scrub`); a prefetch
-push is rejected rather than evicting a pinned or reserve frame. Decision: cap
-the prefetch to the free window, do not raise the 256 MiB default (512 MiB gave
-457 vs 545 ms copy with the same 13 misses; 64 MiB gave 23 misses and 988 ms).
-At 742x416 that is 217 frames (120 pinned, 8 reserve, 89 prefetch); at 720p, 72
-frames; at 1080p, 32.
-
-Done: copy batching, bounded by the decoder allocator. `CAP_SCRUB_COPY_BATCH`
-(default 6, clamp 1-8) records retention copies on a reader-owned deferred
-context and submits one `ExecuteCommandList` per immediate-context turn, with
-the GPU wait outside the context lock. The decoder has no spare output sample
-while any is held (`MF_E_SAMPLEALLOCATOR_EMPTY`), and `IMFSourceReader` exposes
-no pool-size setting, so the batch is flushed before every read and the
-effective batch is one copy. The ~45% GPU-copy drop measured with K=6 (83.85 ->
-45.7 ms median, copy CPU ~5.2 -> ~1.8 ms, misses 13, back p95 ~91.6 ms) was that
-batching, now disabled by the allocator constraint; a final run at effective
-batch one was push-copy GPU 100.4 ms, misses 11, p95 93.85 ms. Sizing the pool
-through a `GetServiceForStream` transform probe is the remaining route to
-amortize copies.
-
-Hardware note: the system's GPU changed, so the committed baselines may describe
-different hardware and no cross-machine number above is a regression. The
-current machine is a GTX 1050 Ti (4 GB). Re-baseline deliberately on the
-reference machine; `scrub-perf` also records new args and is incomparable until
-then.
-
-Remaining:
-
-1. Backward lookback prefetch (the p95 lever now: misses, not copies, dominate
-   it). 4.7.9 resolved both blockers: a paced backward row observes the
-   prefetch, and the GOP index now comes from `IMFSeekInfo` container truth
-   instead of the decoder's per-frame `CleanPoint`. The A/B is mixed (4.7.9):
-   fewer misses and less total stall, but worse per-request p95/mean and a
-   `back_small` p50 that loses its retention hits, because the prefetch
-   displaces the serve head on the shared reader. Do not tune `retain_from`
-   before fixing that displacement. The evicted misses need a separate
-   capacity choice: at 720p BGRA one GOP is 422 MiB against a 256 MiB window.
-   Consultant ranking: native NV12
-   decoder output + NV12 retention + a 3D-shader convert on serve (per-push
-   BGRA->NV12 is rejected: it adds a pass to the 983-frame push bottleneck),
-   then bounded lookback; preview-capped scale is dominated because copy time is
-   not bandwidth-bound and it softens the pane. 4.7.11 removed the partition
-   displacement and the redundant re-seek, and the paced A/B still did not move.
-   4.7.12 added the capacity/idle gate and defaulted lookback off; the A/B is
-   still negative where capacity exists (704p: misses 9 -> 7.5 but reader seeks
-   9 -> 29 and drag p95 159 -> 173 ms), so the next step is a second reader (or
-   native NV12 output), not `retain_from`.
-2. Acceptance: a measured before/after on the real file, p95 request-to-frame
-   under one display interval for small steps and a large cut allowed for
-   backward jumps, with `resize_reopens=0` and no software fallback.
-
-- 4.7.11 head-anchored lookback retention and a resumable prefetch: a backward
-  prefetch push is partitioned on the logical scrub head
-  (`lookback_partition_request`) instead of the prefetched sample, so a prefetch
-  into the previous GOP cannot evict the head GOP's active or reserve frames
-  (before, the partition followed the sample and unpinned everything above the
-  8-frame reserve). `Prefetch_Cursor` survives a cancellation (`interrupted`) and
-  `prefetch_resume` continues without `SetCurrentPosition` while the span is
-  unchanged and the reader is inside it; allocator-empty is a soft stop that
-  keeps the span, EOS and hard errors reset it, and every store clear resets the
-  cursor. Measured on `scrub-capture-paced` (1280x720 out, 8 ms pace, this
-  machine, 2 runs per arm): lookback 0 vs 8 leaves misses equal (8-9, all
-  first-GOP) and gives retain serves 11 vs 2.5, back_small reader seeks 9 vs
-  18.5, seek 38 vs 112 ms, back_small p50 0.5 vs 117 ms, drag mean 43.6 vs
-  63.0 ms. Both fixes are correct but neither moves the A/B: at 720p a 120-frame
-  GOP pins the whole 72-frame window, so the prefetch budget is zero and
-  lookback can only displace the serve. Tests mf 44, scrub 57; the 7-row lane
-  passes. Open: gate lookback on prefetch capacity and a long idle window, or
-  move it to a second reader; the review's low findings (copy-batch entries not
-  abandoned on a size-change clear, the 10k-loop error not latching `r.error`,
-  the dead EOS `done`, the untested GPU-clear branch).
-
-- 4.7.12 lookback capacity/idle gate, default off, and 4.7.11 review fixes:
-  `media.Source.prefetch_free` is an optional port (nil = unsupported -> 0);
-  `mf.prefetch_free` reports free prefetch frames from the head partition
-  (`window.prefetch_free` = max(0, room.prefetch - held)) and 0 when the active
-  GOP span is unknown. `scrub.lookback_budget` caps the configured lookback by
-  that free count, and `scrub.lookback_ready` requires a quiet streak of
-  `CAP_SCRUB_LOOKBACK_IDLE` (default 1) consecutive backward idle opportunities
-  with no newer request pending. The default lookback is now 0 (was 8): the knob
-  stays for experiments, but the app does not prefetch backward. A/B on
-  `scrub-capture-paced`, 60 steps, 2 repeats, `-NoBaseline`, this machine
-  (misses / serves / seeks / drag mean-p95 / back_small p50-p95 / stall ms):
-  720p lookback 0: 9 / 11.5 / 9 / 42.8-161.7 / 0.48-168.0 / 1291.5; 720p
-  lookback 8: 6.5 / 2.5 / 12 / 63.2-174.7 / 81.5-179.6 / 1409.9; 704p lookback
-  0: 9 / 25.5 / 9 / 28.5-159.4 / 0.23-159.4 / 1233.2; 704p lookback 8: 7.5 / 15 /
-  29 / 36.2-172.9 / 0.33-173.2 / 1275.2. The gate is correct, but lookback is
-  still a net loss even with prefetch capacity: it trades a few misses for serve
-  displacement, extra reader seeks and a worse p95. Review fixes folded in: a
-  size-change clear abandons the copy batch first, the bounded 10k loops latch
-  `r.error` only on exhaustion, the dead EOS `done` write is gone,
-  `retain_serve_failed` is extracted and tested, and `retain_enqueue` re-checks
-  `copy_batch_ensure` after `acquire_texture` so a discarded batch is never
-  dereferenced nil (the failure path is real-COM only, so it has no tier-0
-  regression test). Tests: mf 51, scrub 66, options 7, window 29; tier 0 1183;
-  the 12-row lane passes except `smoke` (desktop locked, environment).
-
-- 4.7.13 NV12 scrub retention, default on: the scrub reader requests NV12
-  decoder output (`CAP_SCRUB_NV12`, default on; `0` selects ARGB32) and the
-  retention window stores NV12 textures (`mf/window.frame_bytes` is
-  format-aware; `surface_bytes` counts the full aligned allocation). Serve
-  converts NV12→BGRA with VideoProcessor into the caller's budget-reserved
-  texture; the miss path uses the same VP machinery with the color space
-  pinned from the captured MF matrix/range (BT709 ≥720p / BT601 SD defaults).
-  The player reader is untouched. Measured on `scrub-capture-paced`
-  (sync-capture-1080p60 at 1280x720 out, 60 steps, Repeat 3 medians):
-  BGRA misses 11 (9 first-GOP + 2 evicted), back serves 11, stall 1303 ms,
-  drag p95 172.2 ms, ring peak 3,686,400; NV12 misses 9 (9/0/0), back serves
-  27, stall 1217.8 ms (-6.6%), drag p95 159.0 ms (-7.7%), push copy
-  51.4 → 42.5 ms, serve copy 0.4 → 4.1 ms (the VP convert), ring peak
-  1,382,400 (-62.5%), `retention_failures=0`. At 720p one 120-frame GOP is
-  now 158 MiB and fits the 256 MiB window beside the 8-frame reserve; at
-  1080p it is 356 MiB and still does not. Decode gradient: NV12 0.752 vs
-  BGRA 0.764 after fixing the MF color constants and the VP output range
-  bits (pre-fix 0.668); the residual 0.012 is consistent with chroma
-  subsampling. Tests: window 30, mf 58, options 8; tier 0 1185 (the `mf`
-  suite is not in the test-all aggregate — pre-existing gap); affected rows
-  pass except `smoke` (desktop locked). Open: no row content-checks the
-  pixels of a retention-served frame (the miss-path gradient is the proxy;
-  serve uses the same VP setup); the K>1 deferred-batch NV12 path is
-  implemented but not GPU-exercised (default K=1); the 1088-aligned
-  full-resolution rect path is unexercised on this machine (scaled surfaces
-  are exact); lookback stays default off — NV12 removed the evictions but
-  the 9 first-GOP misses are unchanged, so retest the lookback A/B on NV12
-  capacity before enabling it.
+Done when: scrubbing any position in a captured/imported file is one decode
+from the proxy, the retention-era code and metrics are gone, and slice 4's
+numbers hold on `scrub-capture-paced` + the suite scrub rows.
 
 ### 5. Capture polish
 

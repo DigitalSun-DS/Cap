@@ -30,17 +30,10 @@ IMFTransform_VTable :: struct {
 	) -> HRESULT,
 }
 
-decoder_sample_count :: proc(batch_limit: int) -> u32 {
-	return u32(clamp(batch_limit + 4, 4, 32))
-}
-
 decoder_output_sample_count :: proc() -> u32 {
-	return decoder_sample_count(copy_batch_limit)
+	return 5
 }
 
-// The decoder sizes its output surface ring from these stream attributes. A
-// larger ring lets a retention batch hold its samples while the copies drain,
-// instead of settling before every read.
 request_decoder_output_samples :: proc(reader: ^IMFSourceReader, count: u32) {
 	service: GUID
 	iid := IID_IMFTransform

@@ -18,37 +18,13 @@ Info :: struct {
 	out_w, out_h: int,
 	fps:          f64,
 	hardware:     bool,
-	// Reader-owned retention counters, refreshed while a session is open.
-	retained:           int,
-	retention_failures: int,
-	ring_bytes:         int,
 	// Per-request instrumentation. `reader_seeks` is the decoder's own
 	// SetCurrentPosition count, distinct from the scrub service's seek count.
 	// The counters are cumulative for the open reader and reset on reopen.
 	reader_seeks:   int,
 	decoded_frames: int,
-	retain_serves:  int,
-	retain_misses:  int,
-	// Backward-miss attribution: the three buckets are mutually exclusive and
-	// sum to retain_misses; the held count is the GOP frames still retained.
-	retain_miss_first_gop:   int,
-	retain_miss_gop_evicted: int,
-	retain_miss_unknown_gop: int,
-	retain_miss_gop_held:    int,
 	seek_ns:        i64,
 	read_ns:        i64,
-	retain_copy_ns: i64,
-	retain_lock_ns: i64,
-	// GPU-timed attribution of the retention copies: the copy's own GPU
-	// duration versus CPU time blocked in the call, split by serve/push, plus
-	// the query bookkeeping of the diagnostic timer.
-	retain_serve_copy_ns: i64,
-	retain_push_copy_ns:  i64,
-	retain_gpu_ns:        i64,
-	retain_timing_resolved: int,
-	retain_timing_pending:  int,
-	retain_timing_dropped:  int,
-	retain_timing_disjoint: int,
 	blit_ns:        i64,
 }
 
@@ -65,36 +41,6 @@ Source :: struct {
 	// cannot: the caller then reads `dst` on the CPU.
 	read_texture:    proc(data: rawptr, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
 	read_at_texture: proc(data: rawptr, seconds: f64, dst: []u32, texture: rawptr) -> (pts, dur: i64, ok: bool),
-	// Optional: the exclusive end of the GOP containing `at` (100ns ticks),
-	// from the keyframe index. ok=false when the end is not known.
-	gop_end: proc(data: rawptr, at: i64) -> (end: i64, ok: bool),
-	// Optional: decode and retain frames forward from the current position
-	// without producing a cache frame. `cancel` is checked before every frame,
-	// so a newer request waits at most one decode.
-	retain_forward: proc(
-		data: rawptr,
-		request: i64,
-		budget: int,
-		cancel: proc(userdata: rawptr) -> bool,
-		cancel_userdata: rawptr,
-	),
-	// Optional: the previous GOP's span around `at` (100ns ticks): its start and
-	// exclusive end. ok=false when no previous span is known.
-	gop_prev: proc(data: rawptr, at: i64) -> (start, end: i64, ok: bool),
-	// Optional: free frames the retention window can still hold as prefetch
-	// right now. Zero (or nil) denies speculative lookback: without capacity
-	// info it could only displace the serve head.
-	prefetch_free: proc(user: rawptr) -> int,
-	// Optional: decode and retain the previous GOP as best-effort prefetch.
-	// Repeated calls for one span continue it; `cancel` is checked before every
-	// frame.
-	retain_backward: proc(
-		data: rawptr,
-		span_start, span_end: i64,
-		budget: int,
-		cancel: proc(userdata: rawptr) -> bool,
-		cancel_userdata: rawptr,
-	),
 	eof:     proc(data: rawptr) -> bool,
 	close:   proc(data: rawptr),
 }

@@ -255,7 +255,7 @@ run without BUI, MSVC, a GPU or a window.
 imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
 `--bench-direction backward` drives the loop in reverse over the same source.
-`CAP_SCRUB_NV12` (default on) selects NV12 decoder output + retention for the
+`CAP_SCRUB_NV12` (default on) selects NV12 decoder output for the
 scrub source; `0` selects the ARGB32 path for A/B runs.
 `--bench-pace-ms <ms>` spaces requests at pointer rate instead of
 back-to-back (0, the default, keeps the current behavior): the loop waits until
@@ -263,15 +263,9 @@ the next scheduled slot and, when the worker is behind, coalesces to the newest
 due slot so a slow frame does not build a backlog. It reports `bench_pace_ms`
 and `bench_coalesced`; the idle time between requests is what lets the scrub
 worker prefetch. The `scrub-perf` row passes `--bench-pace-ms {BenchPaceMs}`.
-The backward drag is bimodal (hits plus a seek-and-refill miss), so it reports
+The backward drag is bimodal (hits plus a seek-and-decode miss), so it reports
 `drag_back_misses`, `drag_back_mean_ms` and `drag_back_stall_ms` beside the
-percentiles, plus the reader's `retained`/`retention_failures` counters, the
-retention-miss attribution (`retain_miss_first_gop`, `retain_miss_gop_evicted`,
-`retain_miss_unknown_gop`, `retain_miss_gop_held`; see the per-class fields
-below) and the
-reuse ring high-water mark `ring_peak_bytes`; do not
-read p95 alone as a regression. The window bookkeeping is the pure `mf-window`
-suite (`odin test src/mf/window`), registered as `mf-window` in `TEST_SPECS`.
+percentiles; do not read p95 alone as a regression.
 
 The scrub rows also report the cache's `cache_entries`, `cache_bytes` and
 `cache_peak_bytes` (live bytes, including textures waiting in the release
@@ -288,23 +282,7 @@ analysis-only - they have no `bench_report` spec and never gate - and are named
 `<class>_<field>`: `count`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `misses`
 (latency >= 50 ms), `frames` (decoder samples read), `reader_seeks` (the MF
 `SetCurrentPosition` count, distinct from the top-level `seeks` service count),
-`retain_serves` / `retain_misses`, `retain_miss_first_gop`,
-`retain_miss_gop_evicted`, `retain_miss_unknown_gop`, `retain_miss_gop_held`,
-`seek_ms`, `read_ms`, `copy_ms`, `lock_ms`,
-`blit_ms` and `restarts`. The three miss buckets are mutually exclusive and sum
-to `retain_misses`: `first_gop` means no frame of the requested GOP was ever
-retained this session (a compulsory GOP-boundary miss), `gop_evicted` means that
-GOP was retained earlier this session but the requested frame is gone (the
-window may since have been cleared by a seek), and `unknown_gop` means the
-keyframe index cannot name the GOP start or a full visited-GOP history may have
-dropped it, so neither claim is safe.
-`retain_miss_gop_held` sums the requested GOP's frames still held at each
-miss (0 when the index cannot name the GOP start). The visited-GOP history is a
-bounded FIFO capped like the keyframe table, evicting oldest first; its overflow
-reports `unknown_gop`, never a false `first_gop`. A GOP whose frames were all
-rejected by the window is never visited, so it later reads as `first_gop`; the
-held count of a trailing GOP without a recorded end can include later frames. `copy_ms` and `lock_ms` cover retention fills and
-serves with the context wait timed separately; `blit_ms` is lock-inclusive CPU
+`seek_ms`, `read_ms`, `blit_ms` and `restarts`. `blit_ms` is lock-inclusive CPU
 submission time, not GPU completion. A counter snapshot waits for the worker to
 publish the request's counters (`completed`); `counter_lag` counts a wait that
 timed out and `counter_resets` a decoder reopen, which undercounts the part
@@ -408,9 +386,9 @@ benchmark; the perf lock serializes agents only.
 base's `scrub/bench` baseline key, while this row must keep its own
 `scrub-capture/bench` key so the capture-like fixture never re-baselines the
 default scrub case. `scrub-capture-paced` follows the same rule with its own
-`scrub-capture-paced/bench` key: it is a paced backward drag, so the scrub
-worker has idle time between requests and the backward lookback prefetch can
-actually run and be observed.
+`scrub-capture-paced/bench` key: it is a paced backward drag: each step is a
+direct decode (seek to target, decode one frame), so pacing shows
+request-to-frame latency at pointer rate.
 
 `-Scale default` is the inner loop (3 s playback, 30-step scrub);
 `-Scale perf` selects the acceptance rows (60 s playback, 60-step
