@@ -1,7 +1,8 @@
 ---
 description: Implement one odin-studio slice while keeping decisions in packages and using the cheapest failing loop
 mode: subagent
-model: subq/subq-savant-latest#high
+#model: subq/subq-savant-latest#high
+model: opencode-go/muse-ember-1.1-free#high
 permissions:
   - action: shell
     resource: "git push*"

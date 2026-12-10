@@ -1,7 +1,8 @@
 ---
 description: Run the odin-studio validation ladder and benchmarks, and report compact results
 mode: subagent
-model: subq/subq-savant-latest#high
+#model: subq/subq-savant-latest#high
+model: opencode-go/muse-ember-1.1-free#high
 permissions:
   - action: edit
     resource: "*"

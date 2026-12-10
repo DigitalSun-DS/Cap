@@ -1,7 +1,8 @@
 ---
 description: Read-only map of an odin-studio area: files, interfaces, ownership, tests and cheapest checks
 mode: subagent
-model: subq/subq-savant-latest#low
+#model: subq/subq-savant-latest#low
+model: opencode-go/muse-ember-1.1-free#low
 permissions:
   - action: edit
     resource: "*"

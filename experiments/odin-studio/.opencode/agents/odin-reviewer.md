@@ -1,7 +1,8 @@
 ---
 description: Read-only review of an odin-studio change set with severity-ranked findings
 mode: subagent
-model: subq/subq-savant-latest#high
+#model: subq/subq-savant-latest#high
+model: opencode-go/muse-ember-1.1-free#max
 permissions:
   - action: edit
     resource: "*"
