@@ -1,12 +1,15 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 
 import "composite"
 import "harness"
 import "media"
 import "mf"
 import "model"
+import "preview_policy"
+import "project_io"
 import "scene"
 
 COMPOSITE_SAMPLE :: 0.5
@@ -27,6 +30,34 @@ run_composite_test :: proc(project_path: string) {
 	if !harness.test_require(loaded, "project: %s", load_err) {
 		harness.test_end()
 		return
+	}
+
+	for &source in timeline.sources {
+		if source.proxy_path != "" {
+			delete(source.proxy_path)
+			source.proxy_path = ""
+		}
+		ready := false
+		if source.width > 0 && source.height > 0 && source.path != "" {
+			wanted_w := preview_policy.proxy_width(
+				source.width,
+				source.height,
+				scene.timeline_max_zoom(&timeline),
+			)
+			if project_io.proxy_decision(source.path, wanted_w) == .Ready {
+				if stamp, stamp_ok := project_io.read_proxy_stamp(source.path); stamp_ok && stamp.proxy_width > 0 {
+					source.proxy_path = project_io.proxy_path(source.path)
+					source.proxy_w = stamp.proxy_width
+					source.proxy_h = preview_policy.proxy_height(source.width, source.height, stamp.proxy_width)
+					ready = true
+				}
+			}
+		}
+		if !ready {
+			source.proxy_path = strings.clone(source.path)
+			source.proxy_w = source.width
+			source.proxy_h = source.height
+		}
 	}
 
 	ok, init_err := mf.thread_init()

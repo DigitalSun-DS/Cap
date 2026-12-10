@@ -671,6 +671,14 @@ frequency content for the MF-vs-FFmpeg comparison.
 `sync-capture-1080p60.mp4` is the same 30 s 1080p60 testsrc2 content with a 2 s
 GOP (120 frames) instead of the default 1 s, matching a capture file's seek
 distance; the `scrub-capture` row measures the drag over it.
+`scripts/fixtures.ps1` also generates `<fixture>.proxy.mp4` all-intra
+sidecars plus `.proxy.mp4.json` stamps (size/mtime_ns/proxy_width) for
+every manifest video fixture; editor rows decode only proxies (plan 4.7),
+so these make the editor's Ready branch fire synchronously in tests. They
+are unmanifested extras in `.build/fixtures/`; `-ProxiesOnly` refreshes
+just the sidecars and skips fresh ones (exact stamp match). A
+missing/stale sidecar makes the editor regenerate it in place during the
+row.
 `tiny-b-320x180-30.mp4` is SMPTE bars rather than a copy of the testsrc2 clip,
 so the tiny cut project has two visibly different sources and its export can
 prove the source change.

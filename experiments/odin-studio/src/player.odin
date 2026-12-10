@@ -68,6 +68,30 @@ player_preview_width :: proc(src_w, src_h: int) -> int {
 	)
 }
 
+player_preview_source :: proc(path: string) -> (proxy: string, w, h: int, ok: bool) {
+	for &source in editor.timeline.sources {
+		if source.path == path {
+			if source.proxy_path == "" {
+				return "", 0, 0, false
+			}
+			return source.proxy_path, source.proxy_w, source.proxy_h, true
+		}
+	}
+	return "", 0, 0, false
+}
+
+player_proxy_unavailable :: proc(path: string) {
+	if player_error_shown {
+		return
+	}
+	player_error_shown = true
+	if proxy_job_active() && proxy_job.source_path == path {
+		set_status("Generating a proxy preview for this source…")
+		return
+	}
+	set_status("This source needs a proxy preview that is not available")
+}
+
 cut_timing_on :: proc() -> bool {
 	return cut_timing_enabled
 }
@@ -452,18 +476,23 @@ player_shutdown_render :: proc() {
 // ---------------------------------------------------------------------------
 // Control
 
-player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: int) {
+player_play :: proc(path: string, source_time: f64, speed: f64) -> bool {
 	if !player.initialized {
-		return
+		return false
+	}
+	player_error_shown = false
+	proxy, proxy_w, proxy_h, proxy_ok := player_preview_source(path)
+	if !proxy_ok {
+		player_proxy_unavailable(path)
+		return false
 	}
 	player_end_transition()
 	player_start()
-	player_error_shown = false
 	preview_quality_active = preview_quality
 	player_resolve_playhead_zoom()
 	box_w, box_h := editor_preview_box()
 	player.opened_without_box = box_w <= 0 || box_h <= 0
-	playback_engine.play(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
+	playback_engine.play(&player.engine, proxy, source_time, speed, player_preview_width(proxy_w, proxy_h))
 	if player.node != nil {
 		if player.win != nil && playback_engine.playing(&player.engine) {
 			bui.BK_window_request_frame(player.win, 1)
@@ -471,6 +500,7 @@ player_play :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: in
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
 	}
+	return true
 }
 
 player_pause :: proc() {
@@ -481,18 +511,23 @@ player_pause :: proc() {
 	playback_engine.pause(&player.engine)
 }
 
-player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
+player_show :: proc(path: string, source_time: f64) -> bool {
 	if !player.initialized {
-		return
+		return false
+	}
+	player_error_shown = false
+	proxy, proxy_w, proxy_h, proxy_ok := player_preview_source(path)
+	if !proxy_ok {
+		player_proxy_unavailable(path)
+		return false
 	}
 	player_end_transition()
 	player_start()
-	player_error_shown = false
 	preview_quality_active = preview_quality
 	player_resolve_playhead_zoom()
 	box_w, box_h := editor_preview_box()
 	player.opened_without_box = box_w <= 0 || box_h <= 0
-	playback_engine.show(&player.engine, path, source_time, player_preview_width(src_w, src_h))
+	playback_engine.show(&player.engine, proxy, source_time, player_preview_width(proxy_w, proxy_h))
 	if player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -500,16 +535,22 @@ player_show :: proc(path: string, source_time: f64, src_w, src_h: int) {
 	if player.win != nil {
 		bui.BK_window_timer(player.win, 16)
 	}
+	return true
 }
 
-player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: int) -> bool {
+player_switch :: proc(path: string, source_time: f64, speed: f64) -> bool {
 	if !player.initialized {
 		return false
 	}
 	player_error_shown = false
+	proxy, proxy_w, proxy_h, proxy_ok := player_preview_source(path)
+	if !proxy_ok {
+		player_proxy_unavailable(path)
+		return false
+	}
 	preview_quality_active = preview_quality
 	player_resolve_playhead_zoom()
-	switched := playback_engine.switch_to(&player.engine, path, source_time, speed, player_preview_width(src_w, src_h))
+	switched := playback_engine.switch_to(&player.engine, proxy, source_time, speed, player_preview_width(proxy_w, proxy_h))
 	if switched && player.node != nil {
 		bui.BK_custom_request_frame(player.node, 0)
 		bui.BK_node_invalidate(player.node)
@@ -517,13 +558,18 @@ player_switch :: proc(path: string, source_time: f64, speed: f64, src_w, src_h: 
 	return switched
 }
 
-player_stage :: proc(path: string, target: f64, src_w, src_h: int) {
+player_stage :: proc(path: string, target: f64) {
 	if !player.initialized {
+		return
+	}
+	proxy, proxy_w, proxy_h, proxy_ok := player_preview_source(path)
+	if !proxy_ok {
+		player_proxy_unavailable(path)
 		return
 	}
 	preview_quality_active = preview_quality
 	player_resolve_playhead_zoom()
-	playback_engine.stage(&player.engine, path, target, player_preview_width(src_w, src_h))
+	playback_engine.stage(&player.engine, proxy, target, player_preview_width(proxy_w, proxy_h))
 }
 
 player_clear :: proc() {
@@ -569,7 +615,12 @@ player_staged_ready :: proc(path: string, target: f64) -> bool {
 	if !player.initialized {
 		return false
 	}
-	return playback_engine.staged_ready(&player.engine, path, target)
+	proxy, _, _, proxy_ok := player_preview_source(path)
+	if !proxy_ok {
+		player_proxy_unavailable(path)
+		return false
+	}
+	return playback_engine.staged_ready(&player.engine, proxy, target)
 }
 
 player_presented_time :: proc() -> f64 {
@@ -737,10 +788,15 @@ player_update :: proc() {
 	if playing {
 		if layer, has_layer := editor_player_layer(); has_layer {
 			source := &editor.timeline.sources[layer.source]
+			proxy, _, _, proxy_ok := player_preview_source(source.path)
+			if !proxy_ok {
+				player_proxy_unavailable(source.path)
+				return
+			}
 			selected = playback_engine.update(
 				&player.engine,
 				now,
-				source.path,
+				proxy,
 				layer.source_time,
 				layer.speed,
 				player.hold_clock,
@@ -946,9 +1002,13 @@ player_retarget_width :: proc(force: bool) {
 		return
 	}
 	source := &editor.timeline.sources[layer.source]
+	_, proxy_w, proxy_h, proxy_ok := player_preview_source(source.path)
+	if !proxy_ok {
+		return
+	}
 	box_w, box_h := editor_preview_box()
 	layout_settled := player.opened_without_box && box_w > 0 && box_h > 0
-	wanted := player_preview_width(int(source.width), int(source.height))
+	wanted := player_preview_width(proxy_w, proxy_h)
 	if playback_engine.resize_width(&player.engine, wanted, force || layout_settled) {
 		preview_quality_active = preview_quality
 		if box_w > 0 && box_h > 0 {

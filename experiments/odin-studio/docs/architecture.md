@@ -491,7 +491,7 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `jsonfile` | atomic JSON write and temp cleanup |
 | `media` | source port, error ownership and the offline/diagnostic fallback selection |
 | `media_ffmpeg` | the FFmpeg PPM source adapter |
-| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe; NV12 decoder output and VideoProcessor convert-on-serve for the scrub reader (`CAP_SCRUB_NV12`, default on) |
+| `mf` | Media Foundation/DXVA reader, RGB32/NV12 adapters, GPU slot textures and the Blt path, the priority-ordered immediate-context owner and D3D11 readiness, DXGI adapter/encoder capability probe, the GPU BGRA→NV12 encoder target, DXGI encoder samples and the encoder-queue backpressure that keeps the NV12 ring safe; NV12 decoder output and VideoProcessor convert-on-serve for the scrub reader (`CAP_SCRUB_NV12`, default on), and the all-intra writer variant (`writer_open_all_intra`) for proxy generation |
 | `mf/context_owner` | immediate-context turns: class priority, bounded aging and FIFO tickets, with the holder never preempted |
 | `mf/format` | MF frame index, PAR output size and row packing |
 | `model` | track timeline model, track/clip mutations, project JSON v5 (v1-v4 migrate) with timeline zoom regions and per-clip grade/transition/camera effects, the embedded-audio tri-state, structural validation, and playback selection |
@@ -501,9 +501,10 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `ppm` | PPM header framing and ARGB packing |
 | `preview_audio_engine` | preview audio pump, slot activation and position |
 | `preview_transition` | preview crossfade capture identity (clip/track/source/from source), window end and mixed/missing counters |
-| `preview_policy` | preview/scrub sizing (quality caps, zoom ceiling, exact pane target), reopen deadband, rate and frame index |
+| `preview_policy` | preview/scrub sizing (quality caps, zoom ceiling, exact pane target), proxy generation size (`proxy_width`/`proxy_height`), reopen deadband, rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
-| `project_io` | recording names, project paths and source metadata fill |
+| `project_io` | recording names, project paths, source metadata fill, and the proxy sidecar path/stamp/decision (plan 4.7) |
+| `proxy_gpu` | all-intra proxy generation: hardware-encoder gate, sequential original decode at proxy size, NV12 handoff to the all-intra SinkWriter, staging finalize/rename, progress and cancel; no render core (plan 4.7) |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
 | `recorder/audio_align` | mic/system offset alignment and mixing |
 | `recorder/loop` | capture and encoder pacing, eviction and frame repeat |

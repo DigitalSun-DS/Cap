@@ -160,12 +160,21 @@ The default backend is one warm `IMFSourceReader` per source:
 - any backward request seeks straight to the target and decodes
   keyframe..target. There is no retention window: it was removed with the
   proxy pivot (plan §4.7) in favour of an all-intra mezzanine proxy, one
-  decode per position. Until the proxy lands, consecutive backward steps
-  re-decode from the keyframe; the `src/scrub` texture cache is the only
-  frame store. The scrub reader requests NV12 by default
-  (`CAP_SCRUB_NV12=0` selects ARGB32) and VideoProcessor-converts to BGRA
-  on serve. The measurements below predate the pivot and describe the
-  removed retention path; keep them as history, not current behaviour.
+  decode per position. The proxy landed in slice 4.7.2: preview/scrub
+  decode only `<source>.proxy.mp4` (all-intra, GOP=1; the `proxy_gpu`
+  transcode is ffprobe-verified every-frame-keyframe), sized by
+  `preview_policy.proxy_width` from static timeline zoom (cap 2560x1440)
+  at 0.25 bits/pixel/frame (2–120 Mbit/s). With a Ready proxy the scrub
+  cache is the only frame store and backward steps never re-decode from a
+  keyframe. Measured after the landing (fixture sidecars are x264 crf18
+  at native res, so these bound the decode side, not product proxy
+  quality): the `scrub` bench drag_p95 median is 1.153 ms (baseline
+  1.027 ms, within tolerance) with `scrub_misses=0`; `shot/app` cpu_s is
+  −59% and drag_p95 −50% vs the pre-proxy baseline. The scrub reader
+  requests NV12 by default (`CAP_SCRUB_NV12=0` selects ARGB32) and
+  VideoProcessor-converts to BGRA on serve. The measurements below
+  predate the pivot and describe the removed retention path; keep them
+  as history, not current behaviour.
 - Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
   steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
   p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,

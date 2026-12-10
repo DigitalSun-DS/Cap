@@ -1,9 +1,13 @@
 package project_io
 
+import "core:encoding/json"
+import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 import "../cursor"
+import "../jsonfile"
 import "../model"
 
 SUITE_PATH :: "src/project_io"
@@ -132,4 +136,113 @@ attach_missing_cursors :: proc(timeline: ^model.Timeline) -> int {
 		}
 	}
 	return attached
+}
+
+PROXY_SUFFIX :: ".proxy.mp4"
+PROXY_STAGING_SUFFIX :: ".partial.mp4"
+PROXY_STAMP_SUFFIX :: ".json"
+
+Proxy_State :: enum {
+	Ready,
+	Missing,
+	Stale,
+}
+
+Proxy_Stamp :: struct {
+	size:        i64 `json:"size"`,
+	mtime_ns:    i64 `json:"mtime_ns"`,
+	proxy_width: int `json:"proxy_width"`,
+}
+
+proxy_path :: proc(source: string, allocator := context.allocator) -> string {
+	if source == "" {
+		return ""
+	}
+	return strings.concatenate({source, PROXY_SUFFIX}, allocator)
+}
+
+proxy_staging_path :: proc(source: string, allocator := context.allocator) -> string {
+	if source == "" {
+		return ""
+	}
+	proxy := proxy_path(source, context.temp_allocator)
+	defer delete(proxy, context.temp_allocator)
+	return strings.concatenate({proxy, PROXY_STAGING_SUFFIX}, allocator)
+}
+
+proxy_stamp_path :: proc(source: string, allocator := context.allocator) -> string {
+	if source == "" {
+		return ""
+	}
+	proxy := proxy_path(source, context.temp_allocator)
+	defer delete(proxy, context.temp_allocator)
+	return strings.concatenate({proxy, PROXY_STAMP_SUFFIX}, allocator)
+}
+
+source_stamp :: proc(path: string) -> (Proxy_Stamp, bool) {
+	if path == "" {
+		return {}, false
+	}
+	info, err := os2.stat(path, context.temp_allocator)
+	if err != nil {
+		return {}, false
+	}
+	return {size = info.size, mtime_ns = time.time_to_unix_nano(info.modification_time)}, true
+}
+
+read_proxy_stamp :: proc(source: string) -> (Proxy_Stamp, bool) {
+	path := proxy_stamp_path(source, context.temp_allocator)
+	if path == "" {
+		return {}, false
+	}
+	defer delete(path, context.temp_allocator)
+	data, err := os2.read_entire_file_from_path(path, context.allocator)
+	if err != nil {
+		return {}, false
+	}
+	defer delete(data, context.allocator)
+	stamp: Proxy_Stamp
+	if unmarshal_err := json.unmarshal(data, &stamp, json.DEFAULT_SPECIFICATION, context.temp_allocator); unmarshal_err != nil {
+		return {}, false
+	}
+	return stamp, true
+}
+
+write_proxy_stamp :: proc(source: string, proxy_width: int) -> bool {
+	if proxy_width < 0 {
+		return false
+	}
+	stamp, ok := source_stamp(source)
+	if !ok {
+		return false
+	}
+	stamp.proxy_width = proxy_width
+	path := proxy_stamp_path(source, context.temp_allocator)
+	if path == "" {
+		return false
+	}
+	defer delete(path, context.temp_allocator)
+	written, _ := jsonfile.write_atomic(path, stamp, {pretty = false})
+	return written
+}
+
+proxy_decision :: proc(source: string, wanted_proxy_width: int) -> Proxy_State {
+	proxy := proxy_path(source, context.temp_allocator)
+	if proxy == "" {
+		return .Missing
+	}
+	defer delete(proxy, context.temp_allocator)
+	if _, proxy_ok := source_stamp(proxy); !proxy_ok {
+		return .Missing
+	}
+	current, source_ok := source_stamp(source)
+	if !source_ok {
+		return .Stale
+	}
+	stamped, stamp_ok := read_proxy_stamp(source)
+	if !stamp_ok || stamped.size != current.size || stamped.mtime_ns != current.mtime_ns ||
+	   stamped.proxy_width < wanted_proxy_width {
+		return .Stale
+	}
+	return .Ready
 }

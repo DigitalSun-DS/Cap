@@ -78,6 +78,9 @@ Timeline_Source :: struct {
 	mic:         Timeline_Audio_Track,
 	system:      Timeline_Audio_Track,
 	cursor:      cursor.Track,
+	proxy_path:  string,
+	proxy_w:     int,
+	proxy_h:     int,
 }
 
 Timeline_Clip :: struct {
@@ -1243,6 +1246,7 @@ timeline_clear :: proc(timeline: ^Timeline) {
 	for &source in timeline.sources {
 		delete(source.path)
 		delete(source.name)
+		delete(source.proxy_path)
 		delete(source.mic.path)
 		delete(source.system.path)
 		cursor.track_destroy(&source.cursor)
@@ -1312,6 +1316,9 @@ timeline_copy :: proc(destination: ^Timeline, source: ^Timeline) {
 					start = item.system.start,
 					gain = item.system.gain,
 				},
+				proxy_path = strings.clone(item.proxy_path),
+				proxy_w = item.proxy_w,
+				proxy_h = item.proxy_h,
 			},
 		)
 		cursor.track_copy(&destination.sources[len(destination.sources) - 1].cursor, item.cursor)

@@ -1536,6 +1536,7 @@ on_timer :: proc "c" (_: rawptr, win: ^bui.BKWindow, _: c.int) {
 	}
 	editor_autosave_tick()
 	export_job_update()
+	proxy_job_update()
 	if win != nil {
 		fast := export_job_active() || recorder.session_stop_pending()
 		bui.BK_window_timer(win, fast ? 250 : 1000)

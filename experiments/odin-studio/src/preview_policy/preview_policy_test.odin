@@ -56,6 +56,48 @@ test_width_for_never_upscales :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_proxy_width_scales_with_zoom :: proc(t: ^testing.T) {
+	expect_equal(t, proxy_width(1920, 1080, 1), 1280, "a 1080p source at 1x keeps the preview width")
+	expect_equal(t, proxy_width(1920, 1080, 2), 1920, "a 1080p source at 2x is capped at the source width")
+	expect_equal(t, proxy_width(3840, 2160, 1), 1280, "a 4K source at 1x keeps the preview width")
+	expect_equal(t, proxy_width(3840, 2160, 2), 2560, "a 4K source at 2x reaches the proxy cap")
+	expect_equal(t, proxy_width(3840, 2160, 4), 2560, "a 4K source at 4x stays at the proxy cap")
+	expect_equal(t, proxy_width(320, 180, 1), 320, "a tiny source at 1x keeps its width")
+	expect_equal(t, proxy_width(320, 180, 2), 320, "a tiny source at 2x is not upscaled")
+}
+
+@(test)
+test_proxy_height_scales_by_aspect :: proc(t: ^testing.T) {
+	expect_equal(t, proxy_height(1920, 1080, 1280), 720, "a 1080p source at half width keeps the aspect")
+	expect_equal(t, proxy_height(1920, 1080, 1920), 1080, "the source width keeps the source height")
+	expect_equal(t, proxy_height(1080, 1920, 720), 1280, "a portrait source scales by width")
+	expect_equal(t, proxy_height(320, 180, 320), 180, "a tiny source keeps its height")
+}
+
+@(test)
+test_proxy_height_even_and_minimum :: proc(t: ^testing.T) {
+	expect_equal(t, proxy_height(1920, 1080, 1279), 718, "an odd scaled height rounds down to even")
+	expect_equal(t, proxy_height(1920, 1080, 2), 2, "the height never drops below 2")
+}
+
+@(test)
+test_proxy_height_degenerate_dimensions :: proc(t: ^testing.T) {
+	expect_equal(t, proxy_height(0, 1080, 1280), 2, "a zero source width keeps the minimum height")
+	expect_equal(t, proxy_height(1920, 0, 1280), 2, "a zero source height keeps the minimum height")
+	expect_equal(t, proxy_height(1920, 1080, 0), 2, "a zero proxy width keeps the minimum height")
+}
+
+@(test)
+test_proxy_width_degenerate_dimensions :: proc(t: ^testing.T) {
+	expect_equal(t, proxy_width(0, 0, 1), 1280, "unknown dimensions at 1x keep the default width")
+	expect_equal(t, proxy_width(0, 0, 2), 2560, "unknown dimensions at 2x reach the proxy cap")
+	expect_equal(t, proxy_width(0, 1080, 2), 2560, "a zero source width skips the source and height caps")
+	expect_equal(t, proxy_width(1920, 0, 2), 1920, "a zero source height skips the height cap")
+	expect_equal(t, proxy_width(1920, 1080, 0), 1280, "a zero zoom keeps the preview width")
+	expect_equal(t, proxy_width(1920, 1080, math.nan_f64()), 1280, "a nan zoom keeps the preview width")
+}
+
+@(test)
 test_quality_presets :: proc(t: ^testing.T) {
 	expect_equal(t, preview_width(1920, 1080, 0, 0, 0, .Full), 1280, "an unset pane keeps the 720p height cap")
 	expect_equal(t, preview_width(1920, 1080, 0, 0, 0, .Half), 960, "half is half the source")

@@ -374,7 +374,7 @@ editor_drag_trim :: proc(x: f32) {
 		}
 		if time.since(editor.last_seek) > 100 * time.Millisecond {
 			src := &editor.timeline.sources[clips[editor.trim.clip].source]
-			player_show(src.path, update.source_time, src.width, src.height)
+			player_show(src.path, update.source_time)
 			editor.last_seek = time.now()
 		}
 	}

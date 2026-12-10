@@ -96,6 +96,25 @@ writer_open :: proc(
 	width, height, fps_n, fps_d, bitrate: u32,
 	with_audio: bool,
 ) -> (ok: bool, err: string) {
+	return writer_open_gop(w, path, width, height, fps_n, fps_d, bitrate, with_audio, 0)
+}
+
+writer_open_all_intra :: proc(
+	w: ^Writer,
+	path: string,
+	width, height, fps_n, fps_d, bitrate: u32,
+	with_audio: bool,
+) -> (ok: bool, err: string) {
+	return writer_open_gop(w, path, width, height, fps_n, fps_d, bitrate, with_audio, 1)
+}
+
+writer_open_gop :: proc(
+	w: ^Writer,
+	path: string,
+	width, height, fps_n, fps_d, bitrate: u32,
+	with_audio: bool,
+	gop_size: u32,
+) -> (ok: bool, err: string) {
 	attributes: ^IMFAttributes
 	hr := MFCreateAttributes(&attributes, 4)
 	if !succeeded(hr) || attributes == nil {
@@ -144,6 +163,13 @@ writer_open :: proc(
 		return false, "H.264 output type failed"
 	}
 	defer output->Release()
+	if gop_size > 0 {
+		hr = output->SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, gop_size)
+		if !succeeded(hr) {
+			writer_close(w)
+			return false, fmt.aprintf("SetUINT32(MF_MT_MAX_KEYFRAME_SPACING GOP) 0x%08x", u32(hr))
+		}
+	}
 	hr = sink->AddStream(output, &w.video_index)
 	if !succeeded(hr) {
 		writer_close(w)
@@ -155,7 +181,26 @@ writer_open :: proc(
 		return false, "NV12 input type failed"
 	}
 	defer input->Release()
-	hr = sink->SetInputMediaType(w.video_index, input, nil)
+	enc_params: ^IMFAttributes
+	defer if enc_params != nil {
+		_ = enc_params->Release()
+	}
+	if gop_size > 0 {
+		// There is no MF_MT_MPEG2_GOP_SIZE media-type attribute; the codec
+		// property reaches the SinkWriter-owned encoder only as encoding
+		// parameters on SetInputMediaType.
+		hr = MFCreateAttributes(&enc_params, 1)
+		if !succeeded(hr) || enc_params == nil {
+			writer_close(w)
+			return false, fmt.aprintf("MFCreateAttributes(encoder params) 0x%08x", u32(hr))
+		}
+		hr = enc_params->SetUINT32(&CODECAPI_AVEncMPVGOPSize, gop_size)
+		if !succeeded(hr) {
+			writer_close(w)
+			return false, fmt.aprintf("SetUINT32(CODECAPI_AVEncMPVGOPSize) 0x%08x", u32(hr))
+		}
+	}
+	hr = sink->SetInputMediaType(w.video_index, input, enc_params)
 	if !succeeded(hr) {
 		writer_close(w)
 		return false, fmt.aprintf("SetInputMediaType NV12 0x%08x", u32(hr))

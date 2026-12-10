@@ -3,7 +3,8 @@ param(
     [string]$Dir = ".build/fixtures",
     [switch]$Force,
     [switch]$Verify,
-    [switch]$UpdateManifest
+    [switch]$UpdateManifest,
+    [switch]$ProxiesOnly
 )
 
 Set-StrictMode -Version Latest
@@ -257,6 +258,91 @@ function Add-ProbeProblems {
     }
     if ([math]::Abs($Probe["fps"] - $Spec["fps"]) -gt $fpsTolerance) {
         [void]$Problems.Add(("{0} fps {1:N2}, expected {2}" -f $Name, $Probe["fps"], $Spec["fps"]))
+    }
+}
+
+function Test-ProxyFresh {
+    param([string]$SourcePath)
+    $proxyPath = "$SourcePath.proxy.mp4"
+    $stampPath = "$proxyPath.json"
+    if (-not (Test-Path -LiteralPath $proxyPath -PathType Leaf)) {
+        return $false
+    }
+    if ((Get-Item -LiteralPath $proxyPath).Length -le 0) {
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
+        return $false
+    }
+    try {
+        $stamp = (Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json)
+        if ($null -eq $stamp) {
+            return $false
+        }
+        if ([int]$stamp.proxy_width -le 0) {
+            return $false
+        }
+        $item = Get-Item -LiteralPath $SourcePath
+        $mtimeNs = ($item.LastWriteTimeUtc.ToFileTimeUtc() - 116444736000000000) * 100
+        return ([long]$stamp.size -eq [long]$item.Length -and [long]$stamp.mtime_ns -eq [long]$mtimeNs)
+    } catch {
+        return $false
+    }
+}
+
+function New-ProxySidecars {
+    param([string]$FixtureDir)
+    $names = New-Object System.Collections.ArrayList
+    foreach ($spec in $videoFixtures) {
+        [void]$names.Add([string]$spec["name"])
+    }
+    [void]$names.Add($copyFixture)
+    foreach ($name in $names) {
+        $sourcePath = Join-Path $FixtureDir $name
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            Write-Output "proxy: $name missing, skipped $sourcePath"
+            continue
+        }
+        $proxyPath = "$sourcePath.proxy.mp4"
+        if (Test-ProxyFresh $sourcePath) {
+            Write-Output "proxy: $name fresh, skipped $proxyPath"
+            continue
+        }
+        $tempPath = "$proxyPath.partial.mp4"
+        $arguments = @(
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-i", $sourcePath,
+            "-an",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "18",
+            "-g", "1",
+            "-keyint_min", "1",
+            "-sc_threshold", "0",
+            $tempPath
+        )
+        try {
+            Invoke-Ffmpeg $arguments $tempPath
+            Move-Item -LiteralPath $tempPath -Destination $proxyPath -Force
+        } catch {
+            if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
+                Remove-Item -LiteralPath $tempPath -Force
+            }
+            throw
+        }
+        $probe = Get-MediaProbe $proxyPath
+        $item = Get-Item -LiteralPath $sourcePath
+        $mtimeNs = ($item.LastWriteTimeUtc.ToFileTimeUtc() - 116444736000000000) * 100
+        $stamp = [ordered]@{
+            size = [long]$item.Length
+            mtime_ns = [long]$mtimeNs
+            proxy_width = [int]$probe["width"]
+        }
+        $stampPath = "$proxyPath.json"
+        Write-TextFile $stampPath (($stamp | ConvertTo-Json -Compress -Depth 2) + [Environment]::NewLine)
+        Write-Output ([string]::Format($invariant, "proxy: {0} {1} bytes width {2} stamp {3} {4}", $name, (Get-Item -LiteralPath $proxyPath).Length, $probe["width"], $stampPath, $proxyPath))
     }
 }
 
@@ -593,6 +679,15 @@ $fixtureDir = Resolve-UserPath $Dir $studio
 $ffmpeg = Resolve-Tool "ffmpeg" "CAP_FFMPEG" (Join-Path $studio "../../target/ffmpeg/bin/ffmpeg.exe")
 $ffprobe = Resolve-Tool "ffprobe" "CAP_FFPROBE" (Join-Path $studio "../../target/ffmpeg/bin/ffprobe.exe")
 
+if ($ProxiesOnly) {
+    if (-not (Test-Path -LiteralPath $fixtureDir -PathType Container)) {
+        throw "the fixtures directory does not exist: $fixtureDir (run scripts/fixtures.ps1 without -ProxiesOnly first)"
+    }
+    New-ProxySidecars $fixtureDir
+    Write-Output "proxies ok: $fixtureDir"
+    exit 0
+}
+
 if ($Verify) {
     $problems = New-Object System.Collections.ArrayList
     foreach ($spec in $videoFixtures) {
@@ -863,4 +958,5 @@ if ($UpdateManifest) {
     Write-TextFile $committedManifestPath ($manifestJson + [Environment]::NewLine)
     Write-Output "manifest: $committedManifestPath"
 }
+New-ProxySidecars $fixtureDir
 Write-Output "fixtures ok: $fixtureDir"

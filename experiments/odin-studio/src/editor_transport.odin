@@ -141,7 +141,7 @@ editor_show_time :: proc(
 			editor_show_video()
 		}
 		source := &editor.timeline.sources[layer.source]
-		player_show(source.path, layer.source_time, source.width, source.height)
+		player_show(source.path, layer.source_time)
 		editor.last_seek = time.now()
 	}
 	editor_update_labels()
@@ -360,7 +360,7 @@ editor_prepare_candidate :: proc(
 	}
 	cut_timing_span("editor.prepare.audio", arm_start)
 	stage_start := time.tick_now()
-	player_stage(source.path, clip.source_in, source.width, source.height)
+	player_stage(source.path, clip.source_in)
 	cut_timing_span("editor.prepare.stage", stage_start)
 	editor.prepared = {
 		valid     = true,
@@ -429,17 +429,22 @@ editor_play_from :: proc(output: f64, wait_audio := false) {
 		audio_ready,
 		time.duration_milliseconds(time.tick_since(audio_start)),
 	)
-	editor_state.transport_start(&editor.transport, editor.playhead, time.now(), audio_ready)
-	player_hold_clock(audio_ready)
 	source := &editor.timeline.sources[layer.source]
 	player_start := time.tick_now()
 	diag_mark_stage(.Play_From_Player)
-	player_play(source.path, layer.source_time, layer.speed, source.width, source.height)
+	played := player_play(source.path, layer.source_time, layer.speed)
 	cut_timing_span("editor.player_play", player_start)
 	diag_log(
 		"editor_play_from player in %.1f ms",
 		time.duration_milliseconds(time.tick_since(player_start)),
 	)
+	if played {
+		editor_state.transport_start(&editor.transport, editor.playhead, time.now(), audio_ready)
+		player_hold_clock(audio_ready)
+	} else {
+		editor_state.transport_stop(&editor.transport)
+		player_hold_clock(false)
+	}
 	editor_update_play_button()
 	editor_update_labels()
 	editor_invalidate_timeline()
@@ -534,7 +539,7 @@ editor_handoff_switch :: proc(
 	speed: f64,
 	width, height: int,
 ) -> bool {
-	return player_switch(path, source_in, speed, width, height)
+	return player_switch(path, source_in, speed)
 }
 
 editor_handoff_restart :: proc(data: rawptr, output: f64) {

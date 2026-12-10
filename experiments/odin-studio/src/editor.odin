@@ -40,6 +40,7 @@ Editor :: struct {
 	did_fit:        bool,
 	project_path:   string,
 	project_name:   string,
+	proxy_failed_paths: [dynamic]string,
 	last_edit:      time.Time,
 	autosave_failed: bool,
 
@@ -206,6 +207,11 @@ editor_reset :: proc() {
 		delete(editor.project_name)
 		editor.project_name = ""
 	}
+	for path in editor.proxy_failed_paths {
+		delete(path)
+	}
+	delete(editor.proxy_failed_paths)
+	editor.proxy_failed_paths = nil
 	editor.last_edit = {}
 	editor.autosave_failed = false
 	editor.preview_media = -1
@@ -255,6 +261,7 @@ editor_reset :: proc() {
 }
 
 editor_unload :: proc() {
+	proxy_job_shutdown()
 	editor_timeline_height_commit()
 	editor_clear_prepared()
 	preview_audio_stop()

@@ -1372,6 +1372,36 @@ test_timeline_copy_preserves_the_audio_state :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_timeline_copy_preserves_the_proxy :: proc(t: ^testing.T) {
+	timeline: Timeline
+	defer timeline_clear(&timeline)
+	source := timeline_add_source(&timeline, "a.mp4", 10, 1920, 1080, 30, .Present)
+	timeline.sources[source].proxy_path = strings.clone("a.mp4.proxy.mp4")
+	timeline.sources[source].proxy_w = 1920
+	timeline.sources[source].proxy_h = 1080
+	empty_source := timeline_add_source(&timeline, "b.mp4", 10, 320, 180, 30, .Present)
+
+	copied: Timeline
+	defer timeline_clear(&copied)
+	stale := timeline_add_source(&copied, "stale.mp4", 10, 320, 180, 30, .Present)
+	copied.sources[stale].proxy_path = strings.clone("stale.mp4.proxy.mp4")
+	copied.sources[stale].proxy_w = 320
+	timeline_copy(&copied, &timeline)
+
+	testing.expect(t, copied.sources[source].proxy_path == "a.mp4.proxy.mp4", "a ready proxy path survives the copy")
+	expect_equal(t, copied.sources[source].proxy_w, 1920, "the proxy width survives the copy")
+	expect_equal(t, copied.sources[source].proxy_h, 1080, "the proxy height survives the copy")
+	testing.expect(
+		t,
+		raw_data(copied.sources[source].proxy_path) != raw_data(timeline.sources[source].proxy_path),
+		"proxy paths are deep copied",
+	)
+	testing.expect(t, copied.sources[empty_source].proxy_path == "", "an absent proxy stays absent")
+	expect_equal(t, copied.sources[empty_source].proxy_w, 0, "an absent proxy width stays zero")
+	expect_equal(t, copied.sources[empty_source].proxy_h, 0, "an absent proxy height stays zero")
+}
+
+@(test)
 test_project_round_trips_the_audio_state :: proc(t: ^testing.T) {
 	dir := test_temp_dir()
 	defer {

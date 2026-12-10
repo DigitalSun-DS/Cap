@@ -191,6 +191,9 @@ make_timeline :: proc(sources: int) -> model.Timeline {
 		path := fmt.aprintf("source-%d.mp4", index)
 		defer delete(path)
 		_ = model.timeline_add_source(&timeline, path, 10, 1920, 1080, 30, .Absent)
+		timeline.sources[index].proxy_path = fmt.aprintf("source-%d.mp4.proxy.mp4", index)
+		timeline.sources[index].proxy_w = 1280
+		timeline.sources[index].proxy_h = 720
 	}
 	return timeline
 }
@@ -215,7 +218,7 @@ cover_for :: proc(key: Layer_Key, source: int, at: f64) -> Cover {
 		source = source,
 		source_time = at,
 		fps = 30,
-		path = fmt.aprintf("source-%d.mp4", source, allocator = context.temp_allocator),
+		path = fmt.aprintf("source-%d.mp4.proxy.mp4", source, allocator = context.temp_allocator),
 	}
 }
 
@@ -317,6 +320,49 @@ test_plan_leaves_a_topmost_program_uncovered :: proc(t: ^testing.T) {
 	covers: [FOLLOWERS]Cover
 	count := plan(&timeline, frame, top, &covers)
 	testing.expect(t, count == 0, "a layer under an opaque program is not decoded")
+}
+
+@(test)
+test_cover_of_uses_the_proxy_path_and_dimensions :: proc(t: ^testing.T) {
+	timeline := make_timeline(1)
+	defer model.timeline_clear(&timeline)
+
+	source := timeline.sources[0]
+	retrieved, ok := cover_of(&timeline, {track = 1, source = 0, source_time = 1.5})
+	testing.expect(t, ok, "a source with a ready proxy is covered")
+	testing.expect_value(t, retrieved.path, source.proxy_path)
+	testing.expect(t, retrieved.path != source.path, "the cover never decodes the original")
+	testing.expect_value(t, retrieved.src_w, source.proxy_w)
+	testing.expect_value(t, retrieved.src_h, source.proxy_h)
+	testing.expect(
+		t,
+		retrieved.src_w != source.width && retrieved.src_h != source.height,
+		"the cover sizes from the proxy, not the original",
+	)
+	testing.expect_value(t, retrieved.source, 0)
+	testing.expect_value(t, retrieved.source_time, 1.5)
+}
+
+@(test)
+test_cover_of_rejects_a_source_without_a_ready_proxy :: proc(t: ^testing.T) {
+	timeline := make_timeline(2)
+	defer model.timeline_clear(&timeline)
+	delete(timeline.sources[1].proxy_path)
+	timeline.sources[1].proxy_path = ""
+	testing.expect(t, timeline.sources[1].path != "", "the original path is present but unused")
+
+	_, ok := cover_of(&timeline, {track = 1, source = 1, source_time = 1})
+	testing.expect(t, !ok, "a source with no ready proxy gets no cover")
+
+	frame: scene.Frame
+	frame.count = 2
+	frame.layers[0] = {track = 0, source = 0, opacity = 1}
+	frame.layers[1] = {track = 1, source = 1, opacity = 0.5}
+	covers: [FOLLOWERS]Cover
+	missing := -1
+	count := plan(&timeline, frame, 0, &covers, nearest_first = true, missing = &missing)
+	testing.expect_value(t, count, 0)
+	testing.expect_value(t, missing, 1)
 }
 
 @(test)

@@ -6,6 +6,8 @@ SUITE_PATH :: "src/preview_policy"
 
 PREVIEW_WIDTH :: 1280
 PREVIEW_MAX_HEIGHT :: 720
+PROXY_MAX_WIDTH :: 2560
+PROXY_MAX_HEIGHT :: 1440
 SCRUB_MIN_WIDTH :: 320
 
 Quality :: enum u8 {
@@ -151,6 +153,20 @@ width_for_height :: proc(src_w, src_h, cap, max_height: int) -> int {
 		}
 	}
 	return max(width &~ 1, 2)
+}
+
+proxy_width :: proc(src_w, src_h: int, max_zoom: f64) -> int {
+	base := width_for(src_w, src_h, 0)
+	wanted := zoom_ceiling_width(base, src_w, max_zoom, .Full)
+	return width_for_height(src_w, src_h, min(wanted, PROXY_MAX_WIDTH), PROXY_MAX_HEIGHT)
+}
+
+proxy_height :: proc(src_w, src_h, proxy_w: int) -> int {
+	if src_w <= 0 || src_h <= 0 || proxy_w <= 0 {
+		return 2
+	}
+	height := max(src_h * proxy_w / src_w, 2)
+	return height &~ 1
 }
 
 scrub_width :: proc(src_w, src_h, cap, box_w, box_h: int, viewport: f64 = 1) -> int {

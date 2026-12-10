@@ -598,7 +598,7 @@ cover_of :: proc(timeline: ^model.Timeline, stack_layer: scene.Layer) -> (Cover,
 		return {}, false
 	}
 	source := timeline.sources[stack_layer.source]
-	if source.path == "" {
+	if source.proxy_path == "" {
 		return {}, false
 	}
 	return {
@@ -606,9 +606,9 @@ cover_of :: proc(timeline: ^model.Timeline, stack_layer: scene.Layer) -> (Cover,
 		source      = stack_layer.source,
 		source_time = stack_layer.source_time,
 		fps         = source.fps > 0 ? f64(source.fps) : 30,
-		src_w       = source.width,
-		src_h       = source.height,
-		path        = source.path,
+		src_w       = source.proxy_w,
+		src_h       = source.proxy_h,
+		path        = source.proxy_path,
 	}, true
 }
 

@@ -10,6 +10,7 @@ import "bui"
 import "editor_core"
 import "editor_state"
 import "preview_policy"
+import "project_io"
 import "scene"
 import "thumbs"
 
@@ -346,14 +347,90 @@ editor_request_scrub_frame :: proc(direction: preview_policy.Scrub_Direction = .
 		return
 	}
 	source := &editor.timeline.sources[layer.source]
+	proxy, proxy_w, proxy_h, proxy_ok := player_preview_source(source.path)
+	if !proxy_ok {
+		player_proxy_unavailable(source.path)
+		return
+	}
 	decode_request(
 		layer.source,
-		source.path,
+		proxy,
 		layer.source_time,
 		f64(source.fps),
-		editor_scrub_width(int(source.width), int(source.height)),
+		editor_scrub_width(proxy_w, proxy_h),
 		direction,
 	)
+}
+
+editor_ensure_proxy :: proc(index: int) {
+	if index < 0 || index >= len(editor.timeline.sources) {
+		return
+	}
+	source := &editor.timeline.sources[index]
+	if source.path == "" || source.width <= 0 || source.height <= 0 {
+		return
+	}
+	wanted_w := preview_policy.proxy_width(
+		source.width,
+		source.height,
+		scene.timeline_max_zoom(&editor.timeline),
+	)
+	if source.proxy_path != "" && source.proxy_w >= wanted_w {
+		return
+	}
+	switch project_io.proxy_decision(source.path, wanted_w) {
+	case .Ready:
+		stamp, stamp_ok := project_io.read_proxy_stamp(source.path)
+		if !stamp_ok || stamp.proxy_width <= 0 {
+			return
+		}
+		expected := project_io.proxy_path(source.path, context.temp_allocator)
+		defer delete(expected, context.temp_allocator)
+		expected_h := preview_policy.proxy_height(source.width, source.height, stamp.proxy_width)
+		if source.proxy_path != expected || source.proxy_w != stamp.proxy_width ||
+		   source.proxy_h != expected_h {
+			if source.proxy_path != "" {
+				delete(source.proxy_path)
+			}
+			source.proxy_path = project_io.proxy_path(source.path)
+			source.proxy_w = stamp.proxy_width
+			source.proxy_h = expected_h
+		}
+	case .Missing, .Stale:
+		if source.proxy_path != "" {
+			delete(source.proxy_path)
+			source.proxy_path = ""
+			source.proxy_w = 0
+			source.proxy_h = 0
+			decode_invalidate()
+			if editor.transport.playing {
+				return
+			}
+		}
+		if proxy_job_active() {
+			return
+		}
+		if proxy_failure_latched(source.path) {
+			return
+		}
+		proxy := project_io.proxy_path(source.path)
+		defer delete(proxy)
+		staging := project_io.proxy_staging_path(source.path)
+		defer delete(staging)
+		if !proxy_job_begin(
+			source.path,
+			proxy,
+			staging,
+			wanted_w,
+			preview_policy.proxy_height(source.width, source.height, wanted_w),
+			0,
+			0,
+			0,
+			index,
+		) {
+			proxy_latch_failure(source.path)
+		}
+	}
 }
 
 editor_set_active_source :: proc(index: int) {
@@ -373,4 +450,11 @@ editor_set_active_source :: proc(index: int) {
 	editor_media_attach(index)
 	editor_start_thumbs(index)
 	editor.waiting_duration = editor_core.waits_for_duration(editor.timeline.sources[index].duration)
+	proxy_clear_failure(editor.timeline.sources[index].path)
+	editor_ensure_proxy(index)
+	for other in 0 ..< len(editor.timeline.sources) {
+		if other != index {
+			editor_ensure_proxy(other)
+		}
+	}
 }
