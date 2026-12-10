@@ -14,14 +14,10 @@ import "window"
 // GPU synchronize, so the cost is per submission, not per byte; one turn for K
 // copies amortizes it.
 //
-// The decoder's output sample allocator has no spare surface while a batch
-// holds its samples: holding them across a read makes ReadSample fail with
-// MF_E_SAMPLEALLOCATOR_EMPTY on this hardware, and the source reader has no
-// documented setting for that pool (MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT is an MFT
-// attribute). The decode loop therefore settles the batch before every read, so
-// the effective batch is one copy and the batch cannot amortize across reads;
-// the deferred context and the timing queries still own the submission
-// accounting.
+// The decoder's output surface ring is sized from the sample-count attributes
+// the scrub reader sets on the decoder transform, so a batch can hold its
+// samples across reads. If the pool is ever exhausted, the read loop settles the
+// batch and retries instead of failing the read.
 
 COPY_BATCH_MAX :: 8
 
@@ -325,11 +321,22 @@ copy_batch_flush :: proc(r: ^Reader) {
 	d3d_context->ExecuteCommandList(b.command, false)
 	exec_elapsed := i64(time.tick_since(exec_started))
 	d3d_context->End(event_async(b.event))
+	d3d_context->Flush()
 	timing_end(&r.retained.timing, timing)
 	// The batch is queued in submission order, so a later Program turn cannot
-	// overtake it; waiting outside the turn keeps the shared immediate context
-	// free while this thread blocks on the GPU.
+	// overtake it; polling outside the turn keeps the shared immediate context
+	// free while the GPU drains.
 	context_unlock()
+
+	// The submitted command list owns the source resources now. Releasing the
+	// decoder samples here lets the decoder keep producing while this thread
+	// waits for the copies; holding them would deadlock the decoder against a
+	// wait that its own queued work has to complete. D3D11 keeps the resource
+	// alive for the queued command, and later decoder writes on the same
+	// immediate context are ordered after the copy.
+	for index in 0 ..< b.count {
+		release_sample(&b.pending[index].sample)
+	}
 
 	wait_started := time.tick_now()
 	wait_result: HRESULT
@@ -344,15 +351,12 @@ copy_batch_flush :: proc(r: ^Reader) {
 		time.sleep(time.Millisecond)
 	}
 	wait_elapsed := i64(time.tick_since(wait_started))
-	// The blocking wait is CPU time spent on this copy, not GPU work: the
-	// timestamp queries measure the GPU duration, so counting the wait here
-	// keeps copy_wait_ms = copy_ms - gpu_ms honest.
+	// The wait is CPU time spent on this copy, not GPU work: the timestamp
+	// queries measure the GPU duration, so counting the wait here keeps
+	// copy_wait_ms = copy_ms - gpu_ms honest.
 	r.retain_copy_ns += exec_elapsed + wait_elapsed
 	r.retain_push_copy_ns += exec_elapsed + wait_elapsed
 
-	for index in 0 ..< b.count {
-		release_sample(&b.pending[index].sample)
-	}
 	_ = b.command->Release()
 	b.command = nil
 

@@ -14,7 +14,7 @@ mf_open :: proc(data: rawptr, path: string, out_w: u32) -> (bool, media.Error) {
 	// ARGB32 keeps the decoder output B8G8R8A8, matching the caller texture so
 	// the retention window can serve with a lossless 1:1 copy instead of a
 	// video-processor blit.
-	opened, err := mf.open_subtype(reader, path, out_w, mf.MFVideoFormat_ARGB32)
+	opened, err := mf.open_subtype(reader, path, out_w, mf.MFVideoFormat_ARGB32, decoder_pool = true)
 	reader.retention_enabled = opened
 	if !opened {
 		if err == "" {

@@ -195,9 +195,6 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
-	if device_check() {
-		return false
-	}
 	return true
 }
 
@@ -311,10 +308,6 @@ retain_push :: proc(
 	lock_started = time.tick_now()
 	context_unlock()
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
-	if device_check() {
-		release_texture(Entry{texture = owned, bytes = bytes})
-		return false
-	}
 	outcome := window.push_with(
 		&ret.store,
 		ts,

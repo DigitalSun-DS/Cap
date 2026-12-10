@@ -339,7 +339,7 @@ gpu_copy :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32, desc: d3d11.TEXTU
 	}
 	d3d_context->CopySubresourceRegion(cast(^d3d11.IResource)target, 0, 0, 0, 0, cast(^d3d11.IResource)tex, sub, nil)
 	context_unlock()
-	return !device_check()
+	return true
 }
 
 gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2D) -> bool {

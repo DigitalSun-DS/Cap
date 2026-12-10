@@ -660,7 +660,7 @@ open :: proc(r: ^Reader, path: string, out_w: u32) -> (ok: bool, err: string) {
 	return open_subtype(r, path, out_w, MFVideoFormat_RGB32)
 }
 
-open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok: bool, err: string) {
+open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decoder_pool := false) -> (ok: bool, err: string) {
 	// A reopen must not leak the previous reader, GPU session, staging texture
 	// or retained window; close owns every one of those releases.
 	close(r)
@@ -769,6 +769,9 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID) -> (ok
 	if !succeeded(hr) {
 		close(r)
 		return false, fmt.aprintf("output type rejected: 0x%x", u32(hr))
+	}
+	if decoder_pool {
+		request_decoder_output_samples(reader, decoder_output_sample_count())
 	}
 
 	duration: PROPVARIANT
@@ -1062,8 +1065,10 @@ read_frame_sample :: proc(
 	r.scrub_last_ts = target
 	// A partial batch never outlives the request that produced it, so a serve
 	// or an error return cannot leave decoder surfaces held.
-	if copy_batch_enabled(r) {
-		defer copy_batch_flush(r)
+	defer {
+		if copy_batch_enabled(r) {
+			copy_batch_flush(r)
+		}
 	}
 
 	if r.held != nil && target >= r.held_ts &&
@@ -1136,10 +1141,8 @@ read_frame_sample :: proc(
 		r.pending_ts = -1
 	}
 
+	allocator_retries := 0
 	for _ in 0 ..< 10_000 {
-		// The decoder's sample allocator has no spare surface while a batch
-		// holds its samples, so settle the batch before every read.
-		copy_batch_flush(r)
 		stream, flags: u32
 		sample_ts: i64
 		frame_sample: ^IMFSample
@@ -1154,10 +1157,25 @@ read_frame_sample :: proc(
 		)
 		r.read_ns += i64(time.tick_since(read_started))
 		if !succeeded(hr) {
+			// The batch is holding decoder surfaces. Settle it and retry a few
+			// times before treating the read as a real failure.
+			if u32(hr) == MF_E_SAMPLEALLOCATOR_EMPTY {
+				if allocator_retries < 4 {
+					allocator_retries += 1
+					copy_batch_flush(r)
+					continue
+				}
+				// The pool is smaller than requested: drop the retained window
+				// and let the next request try again instead of latching the
+				// reader as failed.
+				retention_reset(r)
+				break
+			}
 			r.error = true
 			retention_reset(r)
 			break
 		}
+		allocator_retries = 0
 		if flags & MF_SOURCE_READERF_ERROR != 0 {
 			r.eos = true
 			r.error = true

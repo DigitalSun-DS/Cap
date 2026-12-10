@@ -271,8 +271,10 @@ retain_backward :: proc(
 	if r.reader == nil || !r.retention_enabled || r.eos || r.error {
 		return {}
 	}
-	if copy_batch_enabled(r) {
-		defer copy_batch_flush(r)
+	defer {
+		if copy_batch_enabled(r) {
+			copy_batch_flush(r)
+		}
 	}
 	state := Backward_Reader {
 		r               = r,

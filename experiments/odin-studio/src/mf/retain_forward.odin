@@ -222,8 +222,10 @@ retain_forward :: proc(
 	if r.reader == nil || !r.retention_enabled || r.eos || r.error {
 		return {last_index = -1}
 	}
-	if copy_batch_enabled(r) {
-		defer copy_batch_flush(r)
+	defer {
+		if copy_batch_enabled(r) {
+			copy_batch_flush(r)
+		}
 	}
 	state := Forward_Reader{r = r, cancel = cancel, cancel_userdata = cancel_userdata}
 	state.request_end, state.has_request_end = gop_end(r, request)

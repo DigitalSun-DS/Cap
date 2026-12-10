@@ -98,7 +98,7 @@ context_lock :: proc(class: context_owner.Class) -> bool {
 			sync.unlock(&d3d_context_mutex)
 			return false
 		}
-		if device_check() {
+		if device_lost() {
 			context_owner.reset(&context_state)
 			sync.cond_broadcast(&context_cond)
 			sync.unlock(&d3d_context_mutex)
@@ -108,7 +108,10 @@ context_lock :: proc(class: context_owner.Class) -> bool {
 			break
 		}
 		blocked = true
-		_ = sync.cond_wait_with_timeout(&context_cond, &d3d_context_mutex, CONTEXT_LOSS_CHECK)
+		woke := sync.cond_wait_with_timeout(&context_cond, &d3d_context_mutex, CONTEXT_LOSS_CHECK)
+		if !woke {
+			_ = device_check()
+		}
 	}
 	if blocked {
 		waited := i64(time.tick_since(started))
