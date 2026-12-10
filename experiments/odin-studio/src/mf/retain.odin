@@ -3,20 +3,22 @@ package mf
 import "core:time"
 
 import d3d11 "vendor:directx/d3d11"
+import dxgi "vendor:directx/dxgi"
 
 import "keyframe"
 import "window"
 
-// MF wrapper around the pure retention store. It owns one BGRA texture per
-// retained frame and hands it back to a reuse ring when the store evicts it, so
-// a drag does not allocate a texture per decoded frame. Every texture has one
-// owner at a time (store, ring or released) and is released exactly once.
+// MF wrapper around the pure retention store. It owns one texture per
+// retained frame, in the decoder output format (BGRA8, or NV12 when the scrub
+// reader is opened for NV12), and hands it back to a reuse ring when the
+// store evicts it, so a drag does not allocate a texture per decoded frame.
+// Every texture has one owner at a time (store, ring or released) and is
+// released exactly once.
 //
-// The scrub reader asks for ARGB32, so the decoder hands out B8G8R8A8 surfaces
-// at the drawn size. A retained frame is a 1:1 CopySubresourceRegion into a
-// reader-owned texture of the same size and format, and serving is the same
-// 1:1 copy into the caller texture. No video processor, no format conversion
-// and no wrapper sample is involved.
+// A retained frame is a CopySubresourceRegion into a reader-owned texture of
+// the decoder surface's size and format. Serving a BGRA frame into a BGRA
+// caller texture is the same 1:1 copy; serving an NV12 frame converts through
+// the video processor in `gpu_texture_into`.
 //
 // Only the scrub worker thread mutates a Retention. A served texture is
 // borrowed for the duration of the synchronous copy in the same call, so it
@@ -121,6 +123,41 @@ texture_key :: proc(desc: d3d11.TEXTURE2D_DESC) -> i64 {
 	return i64(u64(desc.Width) << 40 | u64(desc.Height) << 16 | (u64(desc.Format) & 0xffff))
 }
 
+window_format :: proc(format: dxgi.FORMAT) -> (window.Format, bool) {
+	if format == .NV12 {
+		return .NV12, true
+	}
+	if format == .B8G8R8A8_UNORM {
+		return .BGRA, true
+	}
+	return .BGRA, false
+}
+
+// The retained allocation for a surface: the full surface size, so an aligned
+// NV12 height (1088 for 1080p) is counted at its real allocation. Copies into
+// the retained texture use the output size; the padding rows are never read.
+surface_bytes :: proc(desc: d3d11.TEXTURE2D_DESC) -> (int, bool) {
+	format, known := window_format(desc.Format)
+	if !known {
+		return 0, false
+	}
+	return window.frame_bytes(format, int(desc.Width), int(desc.Height)), true
+}
+
+retain_copy_box :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> d3d11.BOX {
+	if desc.Format == .NV12 {
+		return {
+			left   = 0,
+			top    = 0,
+			front  = 0,
+			right  = min(desc.Width, r.out_w),
+			bottom = min(desc.Height, r.out_h),
+			back   = 1,
+		}
+	}
+	return {left = 0, top = 0, front = 0, right = desc.Width, bottom = desc.Height, back = 1}
+}
+
 // Takes a texture from the ring or creates one. A size or format change drops
 // the store and the ring first, so no old-size texture can be served; the
 // lookback cursor is dropped too, since resuming past the hole would skip
@@ -147,7 +184,11 @@ acquire_texture :: proc(
 	owned_desc.MipLevels = 1
 	owned_desc.ArraySize = 1
 	owned_desc.Usage = .DEFAULT
-	owned_desc.BindFlags = {.SHADER_RESOURCE, .RENDER_TARGET}
+	if desc.Format == .NV12 {
+		owned_desc.BindFlags = {.SHADER_RESOURCE, .DECODER}
+	} else {
+		owned_desc.BindFlags = {.SHADER_RESOURCE, .RENDER_TARGET}
+	}
 	texture: ^d3d11.ITexture2D
 	if !succeeded(d3d_device->CreateTexture2D(&owned_desc, nil, &texture)) {
 		return nil, false
@@ -158,10 +199,12 @@ acquire_texture :: proc(
 	return texture, true
 }
 
-// Copies a retained frame into a caller texture. Both textures are the same
-// BGRA size and format, so this is a lossless 1:1 copy on the shared immediate
-// context. The source is borrowed: only the scrub worker mutates the store and
-// the copy completes in the same call, before any eviction can run.
+// Copies a retained frame into a caller texture. A same-format, same-size
+// pair is a lossless 1:1 copy on the shared immediate context; an NV12
+// retained frame into a BGRA caller texture converts through the video
+// processor instead. The source is borrowed: only the scrub worker mutates
+// the store and the copy completes in the same call, before any eviction
+// can run.
 retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	if source == nil || target == nil {
 		return false
@@ -169,9 +212,20 @@ retain_copy :: proc(r: ^Reader, source, target: ^d3d11.ITexture2D) -> bool {
 	source_desc, target_desc: d3d11.TEXTURE2D_DESC
 	source->GetDesc(&source_desc)
 	target->GetDesc(&target_desc)
-	if source_desc.Width != target_desc.Width ||
-	   source_desc.Height != target_desc.Height ||
-	   source_desc.Format != target_desc.Format {
+	if source_desc.Format != target_desc.Format ||
+	   source_desc.Width != target_desc.Width ||
+	   source_desc.Height != target_desc.Height {
+		if source_desc.Format == .NV12 &&
+		   target_desc.Format == .B8G8R8A8_UNORM &&
+		   target_desc.Width == r.out_w &&
+		   target_desc.Height == r.out_h {
+			convert_started := time.tick_now()
+			converted := gpu_texture_into(r, source, 0, target)
+			elapsed := i64(time.tick_since(convert_started))
+			r.retain_copy_ns += elapsed
+			r.retain_serve_copy_ns += elapsed
+			return converted
+		}
 		return false
 	}
 	lock_started := time.tick_now()
@@ -261,7 +315,10 @@ prefetch_free :: proc(r: ^Reader) -> int {
 	if !ret.has_desc || ret.desc.Width == 0 || ret.desc.Height == 0 {
 		return 0
 	}
-	frame_bytes := window.bgra_bytes(int(ret.desc.Width), int(ret.desc.Height))
+	frame_bytes, known := surface_bytes(ret.desc)
+	if !known || frame_bytes <= 0 {
+		return 0
+	}
 	partition, gop_frames := retain_partition(r, r.scrub_last_ts)
 	if gop_frames == 0 {
 		return 0
@@ -305,10 +362,8 @@ retain_push :: proc(
 	defer tex->Release()
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
-	bytes := window.bgra_bytes(int(desc.Width), int(desc.Height))
-	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
-	// A8 decoder surface can be retained; anything else falls back to a seek.
-	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
+	bytes, known := surface_bytes(desc)
+	if !known || bytes == 0 {
 		retain_failed(r, class)
 		return false
 	}
@@ -328,6 +383,7 @@ retain_push :: proc(
 	r.retain_lock_ns += i64(time.tick_since(lock_started))
 	slot := timing_begin(&ret.timing)
 	copy_started := time.tick_now()
+	copy_box := retain_copy_box(r, desc)
 	d3d_context->CopySubresourceRegion(
 		cast(^d3d11.IResource)owned,
 		0,
@@ -336,7 +392,7 @@ retain_push :: proc(
 		0,
 		cast(^d3d11.IResource)tex,
 		sub,
-		nil,
+		&copy_box,
 	)
 	copy_elapsed := i64(time.tick_since(copy_started))
 	r.retain_copy_ns += copy_elapsed

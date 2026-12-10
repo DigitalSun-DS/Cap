@@ -61,13 +61,28 @@ frame_100ns :: proc(fps_n, fps_d: u32) -> i64 {
 	return TICKS_PER_SECOND * i64(fps_d) / i64(fps_n)
 }
 
-// Bytes of a decoded BGRA surface at the drawn size. The real allocation is
-// pitch-rounded, so this is the documented lower-bound estimate used for caps.
-bgra_bytes :: proc(width, height: int) -> int {
+Format :: enum u8 {
+	BGRA,
+	NV12,
+}
+
+// Bytes of a decoded surface at `width`×`height`. The real allocation is
+// pitch-rounded, so this is the documented lower-bound estimate used for
+// caps. Callers pass the actual surface size (e.g. a 1088-aligned 1080p
+// decoder surface), so the estimate never shrinks below the retained
+// allocation it accounts for. NV12 output height is even (`format.output_size`
+// clears the low bit) and the caller evens the width for the NV12 subtype.
+frame_bytes :: proc(format: Format, width, height: int) -> int {
 	if width <= 0 || height <= 0 {
 		return 0
 	}
-	return width * height * 4
+	switch format {
+	case .BGRA:
+		return width * height * 4
+	case .NV12:
+		return width * height * 3 / 2
+	}
+	return 0
 }
 
 // A retained frame's role in the window partition. The active GOP around the

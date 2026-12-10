@@ -255,6 +255,8 @@ run without BUI, MSVC, a GPU or a window.
 imbuf conversion), so decoder work iterates without the suite host or a window.
 Use the suite row for acceptance and the bench target for the inner loop.
 `--bench-direction backward` drives the loop in reverse over the same source.
+`CAP_SCRUB_NV12` (default on) selects NV12 decoder output + retention for the
+scrub source; `0` selects the ARGB32 path for A/B runs.
 `--bench-pace-ms <ms>` spaces requests at pointer rate instead of
 back-to-back (0, the default, keeps the current behavior): the loop waits until
 the next scheduled slot and, when the worker is behind, coalesces to the newest

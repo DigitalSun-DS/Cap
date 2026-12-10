@@ -12,6 +12,78 @@ Frame_Gpu :: struct {
 	height:  u32,
 }
 
+Yuv_Matrix :: enum u8 {
+	BT601,
+	BT709,
+}
+
+Nominal_Range :: enum u8 {
+	Limited,
+	Full,
+}
+
+matrix_from_mf :: proc(value: u32) -> (Yuv_Matrix, bool) {
+	if value == MF_MATRIX_BT709 {
+		return .BT709, true
+	}
+	if value == MF_MATRIX_BT601 {
+		return .BT601, true
+	}
+	return .BT601, false
+}
+
+range_from_mf :: proc(value: u32) -> (Nominal_Range, bool) {
+	if value == MF_RANGE_FULL {
+		return .Full, true
+	}
+	if value == MF_RANGE_LIMITED {
+		return .Limited, true
+	}
+	return .Limited, false
+}
+
+Color_Provided :: struct {
+	matrix_provided: bool,
+	range_provided:  bool,
+}
+
+fill_captured_color :: proc(
+	r: ^Reader,
+	provided: ^Color_Provided,
+	matrix_value: u32,
+	has_matrix: bool,
+	range_value: u32,
+	has_range: bool,
+) {
+	if !provided.matrix_provided && has_matrix {
+		if mapped, ok := matrix_from_mf(matrix_value); ok {
+			r.yuv_matrix = mapped
+			provided.matrix_provided = true
+		}
+	}
+	if !provided.range_provided && has_range {
+		if nominal, ok := range_from_mf(range_value); ok {
+			r.nominal_range = nominal
+			provided.range_provided = true
+		}
+	}
+}
+
+// D3D11_VIDEO_PROCESSOR_COLOR_SPACE bit fields: YCbCr_Matrix (bit 2) selects
+// BT709 when set and BT601 when clear; Nominal_Range (bits 4-5) is 1 for
+// 16-235 and 2 for 0-255.
+vp_stream_color_space :: proc(yuv_matrix: Yuv_Matrix, nominal_range: Nominal_Range) -> d3d11.VIDEO_PROCESSOR_COLOR_SPACE {
+	value: u32 = nominal_range == .Full ? (2 << 4) : (1 << 4)
+	if yuv_matrix == .BT709 {
+		value |= 1 << 2
+	}
+	return transmute(d3d11.VIDEO_PROCESSOR_COLOR_SPACE)value
+}
+
+vp_output_color_space :: proc() -> d3d11.VIDEO_PROCESSOR_COLOR_SPACE {
+	return transmute(d3d11.VIDEO_PROCESSOR_COLOR_SPACE)u32(2 << 4)
+}
+
 Gpu_Debug :: struct {
 	blt_hr: u32,
 }
@@ -189,6 +261,20 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		gpu_fail(r, "CreateVideoProcessorEnumerator", hr)
 		return false
 	}
+	if desc.Format == .NV12 {
+		input_flags: u32
+		check_hr := g.enumerator->CheckVideoProcessorFormat(.NV12, &input_flags)
+		if !succeeded(check_hr) || input_flags & u32(d3d11.VIDEO_PROCESSOR_FORMAT_SUPPORT.INPUT) == 0 {
+			gpu_fail(r, "video processor cannot input NV12", check_hr)
+			return false
+		}
+		output_flags: u32
+		check_hr = g.enumerator->CheckVideoProcessorFormat(.B8G8R8A8_UNORM, &output_flags)
+		if !succeeded(check_hr) || output_flags & u32(d3d11.VIDEO_PROCESSOR_FORMAT_SUPPORT.OUTPUT) == 0 {
+			gpu_fail(r, "video processor cannot output BGRA8", check_hr)
+			return false
+		}
+	}
 
 	hr = d3d_video_device->CreateVideoProcessor(g.enumerator, 0, &g.processor)
 	if !succeeded(hr) {
@@ -201,10 +287,20 @@ gpu_setup :: proc(r: ^Reader, desc: d3d11.TEXTURE2D_DESC) -> bool {
 		return false
 	}
 	d3d_video_context->VideoProcessorSetStreamFrameFormat(g.processor, 0, .PROGRESSIVE)
+	if desc.Format == .NV12 {
+		stream_color := vp_stream_color_space(r.yuv_matrix, r.nominal_range)
+		output_color := vp_output_color_space()
+		d3d_video_context->VideoProcessorSetStreamColorSpace(g.processor, 0, &stream_color)
+		d3d_video_context->VideoProcessorSetOutputColorSpace(g.processor, &output_color)
+	}
 	if desc.Width > r.out_w || desc.Height > r.out_h {
 		rect := d3d11.RECT {
 			right  = i32(min(desc.Width, max(r.src_w, r.out_w))),
 			bottom = i32(min(desc.Height, max(r.src_h, r.out_h))),
+		}
+		if desc.Format == .NV12 {
+			rect.right = i32(min(desc.Width, r.out_w))
+			rect.bottom = i32(min(desc.Height, r.out_h))
 		}
 		d3d_video_context->VideoProcessorSetStreamSourceRect(g.processor, 0, true, &rect)
 	}
@@ -275,10 +371,10 @@ input_view_parts :: proc(sub, mips: u32) -> (slice, mip: u32) {
 	return sub / levels, sub % levels
 }
 
-gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
+gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> (ok: bool, hr: HRESULT) {
 	g := &r.gpu
 	if g.input_view != nil && g.input_texture == tex && g.input_sub == sub {
-		return true
+		return true, S_OK_HR
 	}
 	if g.input_view != nil {
 		_ = g.input_view->Release()
@@ -292,19 +388,19 @@ gpu_input_view :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32) -> bool {
 	slice, mip := input_view_parts(sub, mips)
 	iv := d3d11.VIDEO_PROCESSOR_INPUT_VIEW_DESC{ViewDimension = .TEXTURE2D}
 	iv.Texture2D = {MipSlice = mip, ArraySlice = slice}
-	hr := d3d_video_device->CreateVideoProcessorInputView(
+	hr = d3d_video_device->CreateVideoProcessorInputView(
 		cast(^d3d11.IResource)tex,
 		g.enumerator,
 		&iv,
 		&g.input_view,
 	)
 	if !succeeded(hr) {
-		return false
+		return false, hr
 	}
 	_ = tex->AddRef()
 	g.input_texture = tex
 	g.input_sub = sub
-	return true
+	return true, S_OK_HR
 }
 
 gpu_blit :: proc(r: ^Reader) -> HRESULT {
@@ -342,16 +438,10 @@ gpu_copy :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32, desc: d3d11.TEXTU
 	return true
 }
 
-gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2D) -> bool {
-	if r.gpu.failed {
+gpu_texture_into :: proc(r: ^Reader, tex: ^d3d11.ITexture2D, sub: u32, target: ^d3d11.ITexture2D) -> bool {
+	if r.gpu.failed || tex == nil || target == nil {
 		return false
 	}
-	tex, sub, result := dxgi_texture(sample)
-	if result != .Ok {
-		return false
-	}
-	defer tex->Release()
-
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
 	probe_hardware_desc(r, tex, sub)
@@ -370,7 +460,9 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 	}
 
 	blit_started := time.tick_now()
-	if gpu_input_view(r, tex, sub) {
+	planar_nv12 := desc.Format == .NV12
+	have_view, view_hr := gpu_input_view(r, tex, sub)
+	if have_view {
 		hr := gpu_blit(r)
 		if succeeded(hr) {
 			r.blit_ns += i64(time.tick_since(blit_started))
@@ -384,6 +476,14 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 			g.debug.blt_hr = u32(hr)
 			fmt.eprintf("mf: VideoProcessorBlt 0x%08x; falling back to a copy\n", u32(hr))
 		}
+		if planar_nv12 {
+			return false
+		}
+	} else if planar_nv12 {
+		if device_check() {
+			gpu_fail(r, "CreateVideoProcessorInputView", view_hr)
+		}
+		return false
 	}
 	if gpu_copy(r, tex, sub, desc, target) {
 		r.blit_ns += i64(time.tick_since(blit_started))
@@ -391,6 +491,18 @@ gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2
 	}
 	gpu_fail(r, "GPU frame copy", HRESULT(g.debug.blt_hr))
 	return false
+}
+
+gpu_sample_into :: proc(r: ^Reader, sample: ^IMFSample, target: ^d3d11.ITexture2D) -> bool {
+	if r.gpu.failed {
+		return false
+	}
+	tex, sub, result := dxgi_texture(sample)
+	if result != .Ok {
+		return false
+	}
+	defer tex->Release()
+	return gpu_texture_into(r, tex, sub, target)
 }
 
 gpu_frame :: proc(r: ^Reader, sample: ^IMFSample) -> (frame: Frame_Gpu, ok: bool) {

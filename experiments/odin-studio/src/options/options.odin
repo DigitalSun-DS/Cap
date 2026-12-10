@@ -39,6 +39,9 @@ Options :: struct {
 	// Retention copies recorded per immediate-context turn. 1 disables batching;
 	// the measured tuning range is 4-8.
 	scrub_copy_batch:    int,
+	// Native NV12 decoder output for the scrub reader; on by default
+	// (CAP_SCRUB_NV12=0 selects ARGB32). The player reader never reads it.
+	scrub_nv12:          bool,
 	// Backward lookback prefetch budget; 0 (the default) disables it. The
 	// measured A/B was negative, so it is an experiment knob, not a default.
 	scrub_lookback_frames: int,
@@ -63,6 +66,7 @@ ENV_NAMES := [?]string {
 	"CAP_SCRUB_WINDOW_FRAMES",
 	"CAP_SCRUB_WINDOW_BYTES",
 	"CAP_SCRUB_COPY_BATCH",
+	"CAP_SCRUB_NV12",
 	"CAP_SCRUB_LOOKBACK_FRAMES",
 	"CAP_SCRUB_LOOKBACK_IDLE",
 	"CAP_PLAYER_LEAD_MS",
@@ -117,6 +121,7 @@ from_strings :: proc(values: map[string]string) -> Options {
 		out.scrub_window_bytes = window.DEFAULT_BYTES
 	}
 	out.scrub_copy_batch = int_number(values, "CAP_SCRUB_COPY_BATCH", COPY_BATCH_DEFAULT)
+	out.scrub_nv12 = !is_off(lookup(values, "CAP_SCRUB_NV12"))
 	out.scrub_lookback_frames = int_number(values, "CAP_SCRUB_LOOKBACK_FRAMES", 0)
 	out.scrub_lookback_idle = clamp(int_number(values, "CAP_SCRUB_LOOKBACK_IDLE", 1), 0, 32)
 	out.player_stage = !is_off(lookup(values, "CAP_PLAYER_STAGE"))

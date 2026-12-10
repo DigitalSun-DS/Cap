@@ -251,11 +251,33 @@ test_frame_100ns :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_bgra_bytes :: proc(t: ^testing.T) {
-	testing.expect_value(t, bgra_bytes(1280, 720), 1280 * 720 * 4)
-	testing.expect_value(t, bgra_bytes(1920, 1080), 1920 * 1080 * 4)
-	testing.expect_value(t, bgra_bytes(0, 720), 0)
-	testing.expect_value(t, bgra_bytes(1280, 0), 0)
+test_frame_bytes :: proc(t: ^testing.T) {
+	testing.expect_value(t, frame_bytes(.BGRA, 1280, 720), 1280 * 720 * 4)
+	testing.expect_value(t, frame_bytes(.BGRA, 1920, 1080), 1920 * 1080 * 4)
+	testing.expect_value(t, frame_bytes(.NV12, 1280, 720), 1280 * 720 * 3 / 2)
+	testing.expect_value(t, frame_bytes(.NV12, 1920, 1080), 1920 * 1080 * 3 / 2)
+	testing.expect_value(t, frame_bytes(.BGRA, 0, 720), 0)
+	testing.expect_value(t, frame_bytes(.NV12, 1280, 0), 0)
+	testing.expect_value(t, frame_bytes(.NV12, 0, 0), 0)
+	testing.expect(t, frame_bytes(.NV12, 1280, 720) * 8 == frame_bytes(.BGRA, 1280, 720) * 3, "NV12 is 3/8 of BGRA")
+	testing.expect(
+		t,
+		frame_bytes(.NV12, 1920, 1088) > frame_bytes(.NV12, 1920, 1080),
+		"an aligned surface height is accounted at its real size, not shrunk to the visible height",
+	)
+}
+
+@(test)
+test_capacity_nv12_holds_more_frames_at_the_same_byte_cap :: proc(t: ^testing.T) {
+	bgra := frame_bytes(.BGRA, 1280, 720)
+	nv12 := frame_bytes(.NV12, 1280, 720)
+	bgra_cap := capacity(bgra, 120, Limits{frames = 0, bytes = DEFAULT_BYTES})
+	nv12_cap := capacity(nv12, 120, Limits{frames = 0, bytes = DEFAULT_BYTES})
+	testing.expect_value(t, bgra_cap.limits.frames, DEFAULT_BYTES / bgra)
+	testing.expect_value(t, nv12_cap.limits.frames, DEFAULT_BYTES / nv12)
+	ratio_x100 := nv12_cap.limits.frames * 100 / max(bgra_cap.limits.frames, 1)
+	testing.expect(t, ratio_x100 >= 260 && ratio_x100 <= 273, "the same byte cap holds about 2.67x NV12 frames")
+	testing.expect(t, nv12_cap.prefetch > bgra_cap.prefetch, "prefetch room grows with the NV12 frame count")
 }
 
 Ring_Collector :: struct {

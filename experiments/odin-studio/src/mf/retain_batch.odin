@@ -235,10 +235,8 @@ retain_enqueue :: proc(
 	defer tex->Release()
 	desc: d3d11.TEXTURE2D_DESC
 	tex->GetDesc(&desc)
-	bytes := window.bgra_bytes(int(desc.Width), int(desc.Height))
-	// The serve path is a 1:1 copy into a B8G8R8A8 caller texture, so only an
-	// A8 decoder surface can be retained; anything else falls back to a seek.
-	if bytes == 0 || desc.Format != .B8G8R8A8_UNORM {
+	bytes, known := surface_bytes(desc)
+	if !known || bytes == 0 {
 		retain_failed(r, class)
 		return false
 	}
@@ -255,6 +253,7 @@ retain_enqueue :: proc(
 	partition, gop_frames := retain_partition(r, request)
 	capacity := window.capacity(bytes, gop_frames, ret.limits)
 	b := &r.copy_batch
+	copy_box := retain_copy_box(r, desc)
 	b.deferred->CopySubresourceRegion(
 		cast(^d3d11.IResource)owned,
 		0,
@@ -263,7 +262,7 @@ retain_enqueue :: proc(
 		0,
 		cast(^d3d11.IResource)tex,
 		sub,
-		nil,
+		&copy_box,
 	)
 	sample->AddRef()
 	b.pending[b.count] = Pending_Copy {

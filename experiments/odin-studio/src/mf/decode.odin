@@ -227,6 +227,13 @@ MF_MT_FRAME_RATE := GUID{0xC459A2E8, 0x3D2C, 0x4E44, {0xB1, 0x32, 0xFE, 0xE5, 0x
 MF_MT_PIXEL_ASPECT_RATIO := GUID{0xC6376A1E, 0x8D0A, 0x4027, {0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6}}
 MF_MT_INTERLACE_MODE := GUID{0xE2724BB8, 0xE676, 0x4806, {0xB4, 0xB2, 0xA8, 0xD6, 0xEF, 0xB4, 0x4C, 0xCD}}
 MF_MT_VIDEO_ROTATION := GUID{0xC380465D, 0x2271, 0x428C, {0x9B, 0x83, 0xEC, 0xEA, 0x3B, 0x4A, 0x85, 0xC1}}
+MF_MT_YUV_MATRIX := GUID{0x3E23D450, 0x2C75, 0x4D25, {0xA0, 0x0E, 0xB9, 0x16, 0x70, 0xD1, 0x23, 0x27}}
+MF_MT_VIDEO_NOMINAL_RANGE := GUID{0xC21B8EE5, 0xB956, 0x4071, {0x8D, 0xAF, 0x32, 0x5E, 0xDF, 0x5C, 0xAB, 0x11}}
+
+MF_MATRIX_BT709 :: u32(1)
+MF_MATRIX_BT601 :: u32(2)
+MF_RANGE_FULL :: u32(1)
+MF_RANGE_LIMITED :: u32(2)
 
 MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING := GUID{0x0F81DA2C, 0xB537, 0x4672, {0xA8, 0xB2, 0xA6, 0x81, 0xB1, 0x73, 0x07, 0xA3}}
 MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS := GUID{0xA634A91C, 0x822B, 0x41B9, {0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0}}
@@ -258,6 +265,11 @@ Reader :: struct {
 	src_w, src_h:   u32,
 	fps_n, fps_d:   u32,
 	out_w, out_h:   u32,
+	// Color description of the decoder output, captured at open. The NV12
+	// serve/miss conversions pin the video processor to it; it is fixed for
+	// the reader's life because the output format is fixed at open.
+	yuv_matrix:     Yuv_Matrix,
+	nominal_range:  Nominal_Range,
 	held:           ^IMFSample,
 	held_ts:        i64,
 	pending:        ^IMFSample,
@@ -443,6 +455,35 @@ scrub_retention_limits := window.Limits{frames = 0, bytes = window.DEFAULT_BYTES
 
 configure_retention :: proc(frames, bytes: int) {
 	scrub_retention_limits = {frames = max(frames, 0), bytes = max(bytes, 1)}
+}
+
+// Parsed once from CAP_SCRUB_NV12 (package options) and configured before a
+// scrub reader opens. The player reader never reads it.
+scrub_nv12_output: bool
+
+configure_scrub_nv12 :: proc(on: bool) {
+	scrub_nv12_output = on
+}
+
+scrub_nv12_enabled :: proc() -> bool {
+	return scrub_nv12_output
+}
+
+guid_equal :: proc(a, b: GUID) -> bool {
+	return a.Data1 == b.Data1 && a.Data2 == b.Data2 && a.Data3 == b.Data3 && a.Data4 == b.Data4
+}
+
+default_color_description :: proc(r: ^Reader) {
+	r.yuv_matrix = r.src_h >= 720 ? .BT709 : .BT601
+	r.nominal_range = .Limited
+}
+
+capture_color_description :: proc(r: ^Reader, mt: ^IMFMediaType, provided: ^Color_Provided) {
+	matrix_value: u32
+	has_matrix := succeeded(mt->GetUINT32(&MF_MT_YUV_MATRIX, &matrix_value))
+	range_value: u32
+	has_range := succeeded(mt->GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, &range_value))
+	fill_captured_color(r, provided, matrix_value, has_matrix, range_value, has_range)
 }
 
 adapter_override_get :: proc() -> int {
@@ -744,6 +785,9 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decode
 		close(r)
 		return false, fmt.aprintf("rotated video is not supported by the hardware decoder")
 	}
+	default_color_description(r)
+	color_provided: Color_Provided
+	capture_color_description(r, native, &color_provided)
 	native->Release()
 
 	if r.src_w == 0 || r.src_h == 0 {
@@ -751,6 +795,9 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decode
 		return false, fmt.aprintf("the native media type has no frame size")
 	}
 	r.out_w, r.out_h = format.output_size(out_w, r.src_w, r.src_h, par_n, par_d)
+	if guid_equal(subtype, MFVideoFormat_NV12) {
+		r.out_w &~= 1
+	}
 
 	mt: ^IMFMediaType
 	hr = MFCreateMediaType(&mt)
@@ -769,6 +816,30 @@ open_subtype :: proc(r: ^Reader, path: string, out_w: u32, subtype: GUID, decode
 	if !succeeded(hr) {
 		close(r)
 		return false, fmt.aprintf("output type rejected: 0x%x", u32(hr))
+	}
+	nv12_output := guid_equal(subtype, MFVideoFormat_NV12)
+	{
+		current: ^IMFMediaType
+		if !succeeded(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current)) || current == nil {
+			if nv12_output {
+				close(r)
+				return false, fmt.aprintf("NV12 output type is unavailable")
+			}
+		} else {
+			defer current->Release()
+			if nv12_output {
+				actual: GUID
+				if !succeeded(current->GetGUID(&MF_MT_SUBTYPE, &actual)) {
+					close(r)
+					return false, fmt.aprintf("NV12 output subtype is unavailable")
+				}
+				if !guid_equal(actual, MFVideoFormat_NV12) {
+					close(r)
+					return false, fmt.aprintf("the decoder did not provide NV12 output")
+				}
+			}
+			capture_color_description(r, current, &color_provided)
+		}
 	}
 	if decoder_pool {
 		request_decoder_output_samples(reader, decoder_output_sample_count())

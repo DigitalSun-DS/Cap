@@ -1022,6 +1022,35 @@ Remaining:
   regression test). Tests: mf 51, scrub 66, options 7, window 29; tier 0 1183;
   the 12-row lane passes except `smoke` (desktop locked, environment).
 
+- 4.7.13 NV12 scrub retention, default on: the scrub reader requests NV12
+  decoder output (`CAP_SCRUB_NV12`, default on; `0` selects ARGB32) and the
+  retention window stores NV12 textures (`mf/window.frame_bytes` is
+  format-aware; `surface_bytes` counts the full aligned allocation). Serve
+  converts NV12→BGRA with VideoProcessor into the caller's budget-reserved
+  texture; the miss path uses the same VP machinery with the color space
+  pinned from the captured MF matrix/range (BT709 ≥720p / BT601 SD defaults).
+  The player reader is untouched. Measured on `scrub-capture-paced`
+  (sync-capture-1080p60 at 1280x720 out, 60 steps, Repeat 3 medians):
+  BGRA misses 11 (9 first-GOP + 2 evicted), back serves 11, stall 1303 ms,
+  drag p95 172.2 ms, ring peak 3,686,400; NV12 misses 9 (9/0/0), back serves
+  27, stall 1217.8 ms (-6.6%), drag p95 159.0 ms (-7.7%), push copy
+  51.4 → 42.5 ms, serve copy 0.4 → 4.1 ms (the VP convert), ring peak
+  1,382,400 (-62.5%), `retention_failures=0`. At 720p one 120-frame GOP is
+  now 158 MiB and fits the 256 MiB window beside the 8-frame reserve; at
+  1080p it is 356 MiB and still does not. Decode gradient: NV12 0.752 vs
+  BGRA 0.764 after fixing the MF color constants and the VP output range
+  bits (pre-fix 0.668); the residual 0.012 is consistent with chroma
+  subsampling. Tests: window 30, mf 58, options 8; tier 0 1185 (the `mf`
+  suite is not in the test-all aggregate — pre-existing gap); affected rows
+  pass except `smoke` (desktop locked). Open: no row content-checks the
+  pixels of a retention-served frame (the miss-path gradient is the proxy;
+  serve uses the same VP setup); the K>1 deferred-batch NV12 path is
+  implemented but not GPU-exercised (default K=1); the 1088-aligned
+  full-resolution rect path is unexercised on this machine (scaled surfaces
+  are exact); lookback stays default off — NV12 removed the evictions but
+  the 9 first-GOP misses are unchanged, so retest the lookback A/B on NV12
+  capacity before enabling it.
+
 ### 5. Capture polish
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or

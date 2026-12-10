@@ -1715,6 +1715,7 @@ main :: proc() {
 	mf.configure_adapter(opts.mf_adapter)
 	mf.configure_retention(opts.scrub_window_frames, opts.scrub_window_bytes)
 	mf.configure_copy_batch(opts.scrub_copy_batch)
+	mf.configure_scrub_nv12(opts.scrub_nv12)
 	mf.configure_retain_timing(opts.retain_gpu_timing)
 	scrub.configure_lookback(opts.scrub_lookback_frames)
 	scrub.configure_lookback_idle(opts.scrub_lookback_idle)

@@ -23,6 +23,7 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	testing.expect(t, opts.scrub_window_frames == 0, "the scrub frame cap defaults to auto")
 	testing.expect(t, opts.scrub_window_bytes == window.DEFAULT_BYTES, "the scrub byte cap has a default")
 	testing.expect(t, opts.scrub_copy_batch == COPY_BATCH_DEFAULT, "the copy batch uses the compiled default")
+	testing.expect(t, opts.scrub_nv12, "native NV12 scrub output defaults on")
 	testing.expect(t, opts.scrub_lookback_frames == 0, "the lookback budget defaults to off")
 	testing.expect(t, opts.scrub_lookback_idle == 1, "the lookback idle threshold defaults to one")
 }
@@ -106,6 +107,21 @@ test_copy_batch_passes_the_tuning_value_through :: proc(t: ^testing.T) {
 	empty_values: map[string]string
 	empty := from_strings(empty_values)
 	testing.expect_value(t, empty.scrub_copy_batch, COPY_BATCH_DEFAULT)
+}
+
+@(test)
+test_scrub_nv12_defaults_on_and_zero_disables :: proc(t: ^testing.T) {
+	values := map[string]string{"CAP_SCRUB_NV12" = "1"}
+	defer delete(values)
+	opts := from_strings(values)
+	testing.expect(t, opts.scrub_nv12, "CAP_SCRUB_NV12=1 enables native NV12 scrub output")
+	empty_values: map[string]string
+	empty := from_strings(empty_values)
+	testing.expect(t, empty.scrub_nv12, "an absent CAP_SCRUB_NV12 defaults on")
+	zero_values := map[string]string{"CAP_SCRUB_NV12" = "0"}
+	defer delete(zero_values)
+	zero := from_strings(zero_values)
+	testing.expect(t, !zero.scrub_nv12, "CAP_SCRUB_NV12=0 stays off")
 }
 
 @(test)
