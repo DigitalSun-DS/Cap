@@ -958,8 +958,15 @@ read_frame_sample :: proc(r: ^Reader, target_seconds: f64) -> (
 	}
 	target_frame := format.frame_index(r.fps_n, r.fps_d, target)
 
+	// With no pending lookahead, held covers only its own frame unless EOS or
+	// an error latched, in which case it is the last frame served. Frame-bucket
+	// equality assumes CFR (capture/proxy sources); VFR multi-sample buckets
+	// serve the first sample in the bucket.
 	if r.held != nil && target >= r.held_ts &&
-	   (r.pending == nil || target < r.pending_ts) {
+	   ((r.pending != nil && target < r.pending_ts) ||
+	    (r.pending == nil &&
+	     (r.eos || r.error ||
+	      target_frame == format.frame_index(r.fps_n, r.fps_d, r.held_ts)))) {
 		return Frame_Source{sample = r.held, ts = r.held_ts, dur = sample_duration(r.held)}, true
 	}
 
@@ -1064,6 +1071,9 @@ read_frame_sample :: proc(r: ^Reader, target_seconds: f64) -> (
 		release_sample(&r.held)
 		r.held = frame_sample
 		r.held_ts = actual
+		if format.frame_index(r.fps_n, r.fps_d, actual) == target_frame {
+			break
+		}
 	}
 
 	if r.held == nil {

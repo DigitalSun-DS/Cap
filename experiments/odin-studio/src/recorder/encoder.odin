@@ -75,7 +75,7 @@ encoder_start :: proc(
 
 	size_arg := fmt.aprintf("%dx%d", in_w, in_h)
 	fps_arg := fmt.aprintf("%d", fps)
-	gop_arg := fmt.aprintf("%d", max(fps, 1))
+	gop_arg := fmt.aprintf("%d", max(1, fps / 2))
 	scale_arg := ""
 	if out_w != in_w || out_h != in_h {
 		scale_arg = fmt.aprintf("scale=%d:%d:flags=fast_bilinear,setsar=1", out_w, out_h)

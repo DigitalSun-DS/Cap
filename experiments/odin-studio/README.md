@@ -18,7 +18,7 @@ change the Rust desktop app; it adds a parallel implementation under
   - Source picker for monitors and top-level windows, Refresh, and a
     full-screen layered area selector with a live size label.
   - FFmpeg hardware H.264 capture (NVENC/QSV/AMF only; x264 is diagnostic
-    only), quality cap, one-second GOPs, CFR pacing, microphone and optional
+    only), quality cap, half-second GOPs, CFR pacing, microphone and optional
     system audio with AAC mux. Capture feeds a bounded frame queue with a
     dedicated encoder worker, so an encoder stall does not stall capture;
     mic/loopback start offsets are aligned from their first callbacks.

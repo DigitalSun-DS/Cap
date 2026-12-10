@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -7,7 +8,10 @@ import "core:time"
 
 import win32 "core:sys/windows"
 
+import "child"
+import "ffmpeg"
 import "harness"
+import "options"
 import "recorder"
 import "recorder/wav"
 import "settings"
@@ -21,6 +25,62 @@ stat_size :: proc(path: string) -> f64 {
 		return f64(info.size)
 	}
 	return 0
+}
+
+probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
+	tool := ffprobe_tool()
+	args := []string{
+		tool,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-select_streams", "v:0",
+		"-count_frames",
+		"-show_entries", "frame=key_frame",
+		"-of", "csv=p=0",
+		path,
+	}
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		tool_err := fmt.aprintf("ffprobe (%s) could not start: %s", tool, run_err)
+		delete(run_err)
+		return 0, 0, tool_err
+	}
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return 0, 0, fmt.aprintf(
+			"ffprobe (%s) failed with code %d: %s",
+			tool,
+			captured.state.exit_code,
+			string(captured.stderr),
+		)
+	}
+	for line in strings.split(string(captured.stdout), "\n", context.temp_allocator) {
+		value := strings.trim_space(line)
+		if value == "" {
+			continue
+		}
+		total += 1
+		if value == "1" {
+			keyframes += 1
+		}
+	}
+	return total, keyframes, ""
+}
+
+ffprobe_tool :: proc() -> string {
+	if configured := os.get_env("CAP_FFPROBE"); configured != "" {
+		defer delete(configured)
+		return strings.clone(configured)
+	}
+	bundled := "C:/development/projects/cap/target/ffmpeg/bin/ffprobe.exe"
+	if os.exists(bundled) {
+		return bundled
+	}
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
+	return ffmpeg.ffprobe_path()
 }
 
 run_encode_test :: proc() {
@@ -70,6 +130,26 @@ run_encode_test :: proc() {
 	harness.test_metric("bytes", bytes)
 	_ = harness.test_require(ok, "encoder finish: %s", finish_err)
 	_ = harness.test_require(bytes > 0, "the output is empty")
+	probed_frames, keyframes, probe_err := probe_keyframes(path)
+	harness.test_metric("keyframes", f64(keyframes))
+	if probe_err != "" {
+		_ = harness.test_fail("ffprobe keyframes: %s", probe_err)
+		delete(probe_err)
+	} else {
+		_ = harness.test_require(
+			probed_frames >= 85,
+			"probed %d frames, expected at least 85 of %d",
+			probed_frames,
+			written,
+		)
+		_ = harness.test_require(
+			keyframes >= 6 && keyframes <= 7,
+			"probed %d keyframes in %d frames, expected 6 or 7 at GOP %d",
+			keyframes,
+			probed_frames,
+			max(1, fps / 2),
+		)
+	}
 	harness.test_end()
 }
 

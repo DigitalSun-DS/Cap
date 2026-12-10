@@ -1,12 +1,15 @@
 package suite
 
 import "core:fmt"
+import "core:os"
 import "core:os/os2"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import "../harness"
+import "../project_io"
 import "../testargs"
 
 test_paths :: proc() -> Paths {
@@ -15,6 +18,37 @@ test_paths :: proc() -> Paths {
 
 test_args :: proc() -> testargs.Args {
 	return testargs.defaults()
+}
+
+proxy_test_paths :: proc(t: ^testing.T) -> Paths {
+	base := os.get_env("CAP_TEST_DIR")
+	if base == "" {
+		base = os.get_env("TEMP")
+	}
+	unique := time.time_to_unix_nano(time.now())
+	dir := ""
+	if base == "" {
+		dir = fmt.tprintf("odin-studio-suite-proxy-test-%d", unique)
+	} else {
+		defer delete(base)
+		dir = fmt.tprintf("%s/odin-studio-suite-proxy-test-%d", base, unique)
+	}
+	_ = os2.make_directory_all(dir)
+	paths: Paths
+	names := [2]string{"sync-a-1080p60.mp4", "sync-capture-1080p60.mp4"}
+	for name in names {
+		original := filepath.join([]string{dir, name}, context.temp_allocator) or_else name
+		_ = os2.write_entire_file_from_string(original, "fixture")
+		proxy := project_io.proxy_path(original, context.temp_allocator)
+		_ = os2.write_entire_file_from_string(proxy, "proxy")
+		testing.expect(t, project_io.write_proxy_stamp(original, 1920), "stamp the proxy")
+		if name == "sync-a-1080p60.mp4" {
+			paths.fixture = original
+		} else {
+			paths.capture_fixture = original
+		}
+	}
+	return paths
 }
 
 @(test)
@@ -79,7 +113,8 @@ test_selection_replaces_a_perf_scale_row :: proc(t: ^testing.T) {
 @(test)
 test_selection_skips_perf_variants_without_perf :: proc(t: ^testing.T) {
 	args := test_args()
-	paths := test_paths()
+	paths := proxy_test_paths(t)
+	defer os2.remove_all(filepath.dir(paths.fixture, context.temp_allocator))
 	rows, problems := select_rows(Select{tier = 2, scopes = .App}, paths, &args)
 	testing.expectf(t, len(problems) == 0, "the tier 2 rows are scheduled: %v", problems)
 	base := -1
@@ -122,7 +157,8 @@ test_unknown_only_name_is_reported :: proc(t: ^testing.T) {
 @(test)
 test_skip_benchmarks_drops_the_scrub_rows :: proc(t: ^testing.T) {
 	args := test_args()
-	paths := test_paths()
+	paths := proxy_test_paths(t)
+	defer os2.remove_all(filepath.dir(paths.fixture, context.temp_allocator))
 	rows, problems := select_rows(Select{tier = 2, skip_benchmarks = true, scopes = .App}, paths, &args)
 	testing.expectf(t, len(problems) == 0, "the remaining tier 2 rows are scheduled: %v", problems)
 	for row in rows {
@@ -132,6 +168,10 @@ test_skip_benchmarks_drops_the_scrub_rows :: proc(t: ^testing.T) {
 	testing.expectf(t, len(kept_problems) == 0, "an explicit scrub selection is kept: %v", kept_problems)
 	testing.expect(t, len(kept) == 1 && kept[0].name == "scrub", "an explicit selection ignores -SkipBenchmarks")
 	testing.expect(t, kept[0].benchmark, "the scrub row carries its benchmark flag")
+	if len(kept) == 1 {
+		kept_args := row_arguments(kept[0], paths, false)
+		testing.expect(t, len(kept_args) > 3 && strings.has_suffix(kept_args[3], ".proxy.mp4"), "the scrub row opens the fixture proxy")
+	}
 }
 
 @(test)
@@ -353,27 +393,29 @@ test_write_json_records_the_row_identity :: proc(t: ^testing.T) {
 test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	args := test_args()
 	paths := test_paths()
+	proxy_paths := proxy_test_paths(t)
+	defer os2.remove_all(filepath.dir(proxy_paths.fixture, context.temp_allocator))
 
-	scrub, scrub_err := bench_plan("scrub", .Default, &args, paths)
+	scrub, scrub_err := bench_plan("scrub", .Default, &args, proxy_paths)
 	testing.expect_value(t, scrub_err, "")
 	testing.expect_value(t, scrub.target, Bench_Target.Bench)
 	testing.expect_value(t, scrub.runner, "bench")
 	testing.expect_value(t, scrub.test, "scrub")
 	testing.expect_value(t, scrub.scale, Bench_Scale.Default)
 	testing.expect_value(t, scrub.args, "--bench-steps 30 --bench-step-frames 4")
-	testing.expect(t, strings.has_suffix(scrub.fixture, "sync-a-1080p60.mp4"), "the scrub case opens the 1080p fixture")
+	testing.expect(t, strings.has_suffix(scrub.fixture, "sync-a-1080p60.mp4.proxy.mp4"), "the scrub case opens the 1080p fixture proxy")
 
-	scrub_perf, scrub_perf_err := bench_plan("scrub", .Perf, &args, paths)
+	scrub_perf, scrub_perf_err := bench_plan("scrub", .Perf, &args, proxy_paths)
 	testing.expect_value(t, scrub_perf_err, "")
 	testing.expect_value(t, scrub_perf.scale, Bench_Scale.Perf)
 	testing.expect_value(t, scrub_perf.args, "--bench-steps 60 --bench-step-frames 4 --bench-pace-ms 8")
 
-	capture, capture_err := bench_plan("scrub-capture", .Default, &args, paths)
+	capture, capture_err := bench_plan("scrub-capture", .Default, &args, proxy_paths)
 	testing.expect_value(t, capture_err, "")
 	testing.expect_value(t, capture.case_name, "scrub-capture")
 	testing.expect_value(t, capture.target, Bench_Target.Bench)
 	testing.expect_value(t, capture.test, "scrub-capture")
-	testing.expect(t, strings.has_suffix(capture.fixture, "sync-capture-1080p60.mp4"), "the capture case opens the capture fixture")
+	testing.expect(t, strings.has_suffix(capture.fixture, "sync-capture-1080p60.mp4.proxy.mp4"), "the capture case opens the capture fixture proxy")
 
 	player, player_err := bench_plan("player", .Default, &args, paths)
 	testing.expect_value(t, player_err, "")
@@ -397,7 +439,7 @@ test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	_, unknown_err := bench_plan("not-a-row", .Default, &args, paths)
 	testing.expect(t, unknown_err != "", "an unknown case is rejected")
 
-	scrub_perf_alias, scrub_perf_alias_err := bench_plan("scrub-perf", .Default, &args, paths)
+	scrub_perf_alias, scrub_perf_alias_err := bench_plan("scrub-perf", .Default, &args, proxy_paths)
 	testing.expect_value(t, scrub_perf_alias_err, "")
 	testing.expect_value(t, scrub_perf_alias.case_name, "scrub")
 	testing.expect_value(t, scrub_perf_alias.test, "scrub")
@@ -414,6 +456,12 @@ test_bench_plan_routes_the_fast_and_suite_lanes :: proc(t: ^testing.T) {
 	testing.expect_value(t, shot.target, Bench_Target.Suite)
 	testing.expect_value(t, shot.scale, Bench_Scale.Perf)
 	testing.expect_value(t, shot.test, "shot")
+
+	_, missing_scrub_err := bench_plan("scrub", .Default, &args, paths)
+	testing.expect(t, strings.contains(missing_scrub_err, "-ProxiesOnly"), "a missing proxy names the regenerate hint")
+
+	_, missing_capture_err := bench_plan("scrub-capture-paced", .Default, &args, paths)
+	testing.expect(t, strings.contains(missing_capture_err, "-ProxiesOnly"), "a missing capture proxy names the regenerate hint")
 }
 
 @(test)

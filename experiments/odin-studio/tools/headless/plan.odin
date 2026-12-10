@@ -7,6 +7,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../../src/harness"
+import "../../src/project_io"
 import "../../src/runplan"
 import "../../src/suite"
 import "../../src/testargs"
@@ -180,6 +181,7 @@ check_plan :: proc(args: []string) {
 			require(&required, &required_count, join_or_empty(directory, "sync-b-1080p60.mp4"))
 		}
 	}
+	require_scrub_proxies(request, plan.headless, paths)
 	for required_index in 0 ..< required_count {
 		fmt.printf("require=%s\n", required[required_index])
 	}
@@ -342,6 +344,51 @@ needs_text :: proc(request: runplan.Request, headless: bool) -> string {
 		strings.write_string(&builder, runplan.fixture_name(fixture))
 	}
 	return strings.to_string(builder)
+}
+
+require_scrub_proxies :: proc(request: runplan.Request, headless: bool, paths: suite.Paths) {
+	for spec in harness.test_specs() {
+		if !spec.json || spec.scope == .Package {
+			continue
+		}
+		if headless && spec.scope != .Headless {
+			continue
+		}
+		if int(spec.tier) < 1 || int(spec.tier) > request.tier {
+			continue
+		}
+		if len(request.only) > 0 && !only_selected(request.only, spec.name) {
+			continue
+		}
+		config, known := harness.config_for(harness.runner_name(spec.name))
+		if !known || config.bench_runner != .Bench {
+			continue
+		}
+		original := ""
+		switch spec.source {
+		case .File:
+			original = paths.fixture
+		case .Capture_File:
+			original = paths.capture_fixture
+		case .None, .Compare_File, .File_Or_Project, .Cut_Project, .Tiny_Cut_Project, .Multi_Track_Project, .Mixed_Project, .Tiny_File, .Transition_Project:
+		}
+		if original == "" {
+			continue
+		}
+		stamp, stamp_ok := project_io.read_proxy_stamp(original)
+		if !stamp_ok || project_io.proxy_decision(original, stamp.proxy_width) != .Ready {
+			plan_fail("%s needs a ready proxy for %s; run scripts/fixtures.ps1 -ProxiesOnly", spec.name, original)
+		}
+	}
+}
+
+only_selected :: proc(only: []string, name: string) -> bool {
+	for candidate in only {
+		if strings.equal_fold(candidate, name) {
+			return true
+		}
+	}
+	return false
 }
 
 require :: proc(list: ^[MAX_ONLY]string, count: ^int, path: string) {

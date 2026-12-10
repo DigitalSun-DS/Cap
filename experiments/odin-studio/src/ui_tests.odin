@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:os/os2"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -12,6 +14,7 @@ import "effect"
 import "harness"
 import "preview_policy"
 import "proc_metrics"
+import "project_io"
 import "scene"
 import "scrub_bench"
 import "testargs"
@@ -38,6 +41,7 @@ UI_RUNNERS := [?]Ui_Runner_Entry {
 	{"commands", ui_commands_test},
 	{"lifecycle", ui_lifecycle_test},
 	{"lifecycle-multi", run_lifecycle_multi_test},
+	{"proxy-gen", run_proxy_gen_test},
 	{"ui", ui_dispatch_test},
 	{"export-ui", ui_export_test},
 	{"player", ui_player_test},
@@ -158,6 +162,7 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		time.sleep(10 * time.Millisecond)
 	}
 	render_shot(1180, 760, strings.clone_to_cstring(shot_path, context.temp_allocator))
+	player_stats_reset()
 
 	if editor.timeline_draw_w > 0 {
 		w := f32(editor.timeline_draw_w)
@@ -216,6 +221,49 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			"backend", stats.backend,
 		)
 		if args.name == "shot-composite" {
+			probe_fps := 30.0
+			if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) {
+				probe_fps = f64(editor.timeline.sources[editor.active_source].fps)
+			}
+			probe_frame := 1 / preview_policy.rate(probe_fps)
+			probe_time := editor_duration() * 0.5
+			found_probe := false
+			for attempt in 0 ..< 64 {
+				if found_probe {
+					break
+				}
+				base := f64(attempt) * probe_frame
+				candidates := [2]f64 {
+					min(probe_time + base, max(editor_duration() - probe_frame, 0)),
+					max(probe_time - base, 0),
+				}
+				for candidate in candidates {
+					target := candidate + 0.75 * probe_frame
+					probed, ok := scene.frame_at(&editor.timeline, target)
+					if !ok {
+						continue
+					}
+					if probed.count >= 2 {
+						probe_time = target
+						found_probe = true
+						break
+					}
+				}
+			}
+			_ = harness.test_require(
+				found_probe,
+				"shot-composite: no output time with >= 2 layers to sample covers at (duration %.3f)",
+				editor_duration(),
+			)
+			if found_probe {
+				editor_show_time(probe_time, true)
+				probe_deadline := time.now()
+				for (player_seek_pending() || !player_has_frame()) &&
+				    time.since(probe_deadline) < 2 * time.Second {
+					player_update()
+					time.sleep(5 * time.Millisecond)
+				}
+			}
 			// Poll real pool state, not a settling interval: the upper layer
 			// must have resolved before the offscreen draw samples the graph.
 			covers_deadline := time.now()
@@ -223,6 +271,14 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 				timeline_frame(nil, editor.timeline_node)
 				time.sleep(2 * time.Millisecond)
 			}
+			_ = harness.test_require(
+				player_covers_ready(),
+				"shot-composite: covers not ready at probe time %.3f (cover_count=%d budget=%d missing=%d)",
+				probe_time,
+				player.cover_count,
+				composite.stats(&player.compositor).budget_composite_bytes,
+				player.cover_missing,
+			)
 			player_publish_composite(false)
 			// Half-opacity upper layer so the program layer is drawn too, which
 			// is what makes a broken override or program grade observable.
@@ -235,6 +291,7 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 		scrub_path := harness.test_path("scrub-shot.png")
 		defer delete(scrub_path)
 		render_shot(1180, 760, strings.clone_to_cstring(scrub_path, context.temp_allocator))
+		harness.test_metric("resize_reopens", f64(player_stats().resizes))
 		harness.test_metric("scrub_zoom_draws", f64(editor.scrub_zoom_draws))
 		harness.test_metric("scrub_zoom_src_min", editor.scrub_zoom_src_min)
 		harness.test_metric("scrub_layers", f64(editor.scrub_layers_max))
@@ -360,6 +417,93 @@ run_shot_test :: proc(args: ^testargs.Args, win: ^bui.BKWindow) {
 			"a scrub release re-resolves the zoom under the playhead",
 		)
 	}
+	harness.test_end()
+}
+
+run_proxy_gen_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
+	harness.test_begin("proxy-gen", .Hardware)
+	if args.open_path == "" {
+		harness.test_abort("needs --open <video> (the tiny fixture)")
+		return
+	}
+	data, read_err := os2.read_entire_file_from_path(args.open_path, context.allocator)
+	if read_err != nil {
+		harness.test_abort("could not read the fixture %s: %v", args.open_path, read_err)
+		return
+	}
+	defer delete(data)
+	base := harness.test_dir()
+	defer delete(base)
+	dir := fmt.aprintf("%s/proxy-gen-%d", base, time.time_to_unix_nano(time.now()))
+	defer delete(dir)
+	if mkdir_err := os2.make_directory_all(dir); mkdir_err != nil {
+		harness.test_abort("could not create the proxy-gen dir %s: %v", dir, mkdir_err)
+		return
+	}
+	defer os2.remove_all(dir)
+	copy_path := filepath.join([]string{dir, filepath.base(args.open_path)}) or_else ""
+	if copy_path == "" {
+		harness.test_abort("could not build the proxy-gen copy path in %s", dir)
+		return
+	}
+	defer delete(copy_path)
+	if write_err := os2.write_entire_file(copy_path, data); write_err != nil {
+		harness.test_abort("could not copy the fixture to %s: %v", copy_path, write_err)
+		return
+	}
+	editor_load_recording(copy_path)
+	deadline := time.now()
+	for time.since(deadline) < 30 * time.Second {
+		proxy_job_update()
+		player_update()
+		if editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources) &&
+		   editor.timeline.sources[editor.active_source].proxy_path != "" &&
+		   !player_seek_pending() && player_has_frame() {
+			break
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	has_source := editor.active_source >= 0 && editor.active_source < len(editor.timeline.sources)
+	source_proxy := has_source ? editor.timeline.sources[editor.active_source].proxy_path : ""
+	stamp, stamp_ok := project_io.read_proxy_stamp(copy_path)
+	decision := project_io.Proxy_State.Missing
+	if stamp_ok {
+		decision = project_io.proxy_decision(copy_path, stamp.proxy_width)
+	}
+	expected := project_io.proxy_path(copy_path, context.temp_allocator)
+	defer delete(expected, context.temp_allocator)
+	has_frame := player_has_frame()
+	seek_pending := player_seek_pending()
+	ready := has_source && stamp_ok && source_proxy != "" && source_proxy == expected &&
+		decision == .Ready && has_frame && !seek_pending
+	harness.test_metric("proxy_ready", ready ? 1 : 0)
+	_ = harness.test_require(has_source, "proxy-gen: no active source after loading %s", copy_path)
+	_ = harness.test_require(
+		source_proxy != "",
+		"proxy-gen: stuck with an empty proxy_path (no proxy generated or applied)",
+	)
+	_ = harness.test_require(
+		source_proxy == expected,
+		"proxy-gen: stuck with proxy_path %s, expected %s",
+		source_proxy,
+		expected,
+	)
+	_ = harness.test_require(stamp_ok, "proxy-gen: stuck with no proxy stamp for %s", copy_path)
+	_ = harness.test_require(
+		decision == .Ready,
+		"proxy-gen: stuck with proxy_decision %v for %s (want Ready at width %d)",
+		decision,
+		copy_path,
+		stamp.proxy_width,
+	)
+	_ = harness.test_require(has_frame, "proxy-gen: stuck with no presented frame")
+	_ = harness.test_require(
+		!seek_pending,
+		"proxy-gen: stuck with seek pending after the proxy switch (proxy_path=%s has_frame=%v)",
+		source_proxy,
+		has_frame,
+	)
+	editor_unload()
 	harness.test_end()
 }
 

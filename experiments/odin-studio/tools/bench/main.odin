@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 
 import "../../src/cli"
 import "../../src/ffmpeg"
@@ -15,6 +16,10 @@ import "../../src/scrub_source"
 
 bench_texture_destroy :: proc(texture: rawptr, _: u64) {
 	mf.frame_texture_destroy(texture)
+}
+
+is_proxy_path :: proc(path: string) -> bool {
+	return len(path) >= len(".proxy.mp4") && strings.equal_fold(path[len(path) - len(".proxy.mp4"):], ".proxy.mp4")
 }
 
 main :: proc() {
@@ -64,6 +69,11 @@ main :: proc() {
 		harness.test_abort("the source needs a duration and frame rate")
 		return
 	}
+	if !is_proxy_path(args.open_path) {
+		harness.test_abort("scrub bench opened a non-proxy source %s; route it through the fixture proxy (scripts/fixtures.ps1 -ProxiesOnly)", args.open_path)
+		return
+	}
+	harness.test_metric("proxy_ready", 1)
 
 	last_frame := int(duration * f64(fps)) - 1
 	frames := scrub_bench.drag_frames(args.bench_steps, args.bench_step_frames)

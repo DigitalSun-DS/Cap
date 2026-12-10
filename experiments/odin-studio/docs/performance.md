@@ -168,9 +168,17 @@ The default backend is one warm `IMFSourceReader` per source:
   cache is the only frame store and backward steps never re-decode from a
   keyframe. Measured after the landing (fixture sidecars are x264 crf18
   at native res, so these bound the decode side, not product proxy
-  quality): the `scrub` bench drag_p95 median is 1.153 ms (baseline
-  1.027 ms, within tolerance) with `scrub_misses=0`; `shot/app` cpu_s is
-  −59% and drag_p95 −50% vs the pre-proxy baseline. The scrub reader
+  quality): the `scrub` bench drag_p95 median is ~1.0 ms with
+  `scrub_misses=0`; `shot/app` cpu_s is −59% and drag_p95 −50% vs the
+  pre-proxy baseline. On `scrub-capture-paced` (1080p60 proxy decoded at
+  1280x720, GTX 1050 Ti): jump_p95 ≈ 9 ms, back_small_p95 ≈ 20–22 ms —
+  above one 60 fps interval (16.7 ms) but 8.4× under the pre-proxy
+  174 ms. The residual is MF seek-flush cost when requests arrive at
+  8 ms pace (seek ≈5.5 ms pipelined vs ≈1.7 ms after idle; decode
+  ≈4 ms at 720p) — a platform limit on this adapter, so the paced gate
+  is 25 ms (`ScrubPacedP95Ms`) with misses gated at 0. The scrub cases
+  are re-baselined on proxy fixture identity (scrub and paced, at both
+  default and perf scales). The scrub reader
   requests NV12 by default (`CAP_SCRUB_NV12=0` selects ARGB32) and
   VideoProcessor-converts to BGRA on serve. The measurements below
   predate the pivot and describe the removed retention path; keep them

@@ -165,7 +165,11 @@ bench_plan :: proc(
 		gates = gate_list,
 		env = split_env(env_text),
 	}
-	if _, path := source_argument(chosen.source, paths); path != "" {
+	_, path, problem := source_argument(chosen.name, chosen.source, paths)
+	if problem != "" {
+		return {}, problem
+	}
+	if path != "" {
 		plan.fixture = path
 	}
 	return plan, ""

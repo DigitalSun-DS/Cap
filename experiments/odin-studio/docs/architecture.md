@@ -245,7 +245,7 @@ editor:
 
 Trimming keeps the filmstrip fallback: a generated strip shows 1–4 thumbs per
 second, and if no strip is ready the trim preview uses a throttled `player_show`
-seek every 100 ms. A one-second GOP keeps the final exact seek short.
+seek every 100 ms. The all-intra proxy keeps the final exact seek to one decode.
 
 Preview audio is the master clock: `src/preview_audio_engine` opens a miniaudio
 playback device through the `src/audio_sink` port and streams FFmpeg `s16le` PCM
@@ -312,7 +312,7 @@ describes behaviour, caps and the design trade-offs behind them.
 - Preview playback decodes on a worker, queues four frames and presents through
   BUI's GPU raster from the audio-mastered clock. Measured cadence and A/V sync
   are in [`performance.md`](performance.md).
-- Recordings use 1 s GOPs; longer GOPs make paused seeks and post-scrub frames
+- Recordings use 0.5 s GOPs; longer GOPs make paused seeks and post-scrub frames
   slower.
 - The worker keeps one warm Media Foundation source reader per source. A D3D11
   device plus `IMFDXGIDeviceManager` enables DXVA; the reader outputs RGB32 at

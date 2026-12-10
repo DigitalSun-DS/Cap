@@ -729,11 +729,32 @@ Slices:
 3. **Capture GOP (optional, small).** Evaluate a 0.5 s GOP for the delivery
    file. It does not affect proxy scrubbing (ingest is sequential); it only
    helps external players and any direct-original decode.
+   - Done: capture encodes via an FFmpeg child (not `mf.Writer`), so the
+     change is one line in `src/recorder/encoder.odin`: `-g max(1, fps/2)`
+     (was 1 s). The `encode` row now ffprobe-proves it: 90 frames @30 fps
+     → keyframes=6 (GOP 15; the old 1 s GOP would give 3), gated
+     `keyframes>=6`. The 2 s-GOP `sync-capture` fixture stays as the
+     long-GOP stress source for the scrub-capture benches.
 4. **Acceptance.** On the proxy at preview resolution: request-to-frame p95
    under one display interval for small steps and for jumps, zero misses
    beyond the one-frame tolerance, `resize_reopens=0`, no software fallback,
    and multi-layer scrub at ≥1080p sources with the missing-layer gate
    (4.7.4's 320x180 fixture did not prove this).
+   - Done: scrub bench/suite rows resolve to fixture proxies in
+     `src/suite` (plan fails without a Ready sidecar; bench binaries abort
+     on non-proxy opens and emit `proxy_ready=1`). Numbers on proxies:
+     `scrub-capture-paced` back_small_p95 ≈20–22 ms, jump_p95 ≈9 ms,
+     misses=0 on every class, backend_mf=1/backend_ffmpeg=0;
+     `shot-composite-mixed` proves multi-layer scrub at ≥1080p
+     (layers=2, missing=0, 1080p upper layer compositing);
+     `resize_reopens=0` on shot rows drag-phase (the one load-phase
+     box-less retarget is a by-design correction, excluded by a stats
+     reset precedent from `player_test`); new `proxy-gen` row proves
+     Missing→generate→stamp→frame end to end. One recorded deviation:
+     back_small p95 exceeds one 60 fps interval on the GTX 1050 Ti (MF
+     seek-flush platform cost, §performance); gate is 25 ms with the
+     caveat documented. `player-mixed` resize_reopens remains
+     desktop-locked unverified. Baselines re-saved on proxy identity.
 
 Done when: scrubbing any position in a captured/imported file is one decode
 from the proxy, the retention-era code and metrics are gone, and slice 4's

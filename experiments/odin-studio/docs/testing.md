@@ -86,7 +86,7 @@ run without BUI, MSVC, a GPU or a window.
   truth is covered by `composite-pool`, `render-core` and the export-plan
   tests, not by the encoded pixels.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `export-parity-mixed`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-composite-mixed`, `proxy-gen`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `export-parity-mixed`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -195,7 +195,11 @@ run without BUI, MSVC, a GPU or a window.
   `scrub_effect_draws>=1`, `scrub_program_draws>=1`,
   `scrub_program_effect_draws>=1`, `scrub_program_override>=1` and
   `scrub_fallbacks=0`: the scrub overlay must draw the composed graph with the
-  scrub texture as program source, not one decoded texture. `shot-zoom`
+  scrub texture as program source, not one decoded texture.
+  `shot-composite-mixed` is the same loop over the mixed-res project (320x180
+  program, 1080p60 upper layer) gating composite scrub at ≥1080p.
+  `proxy-gen` copies the tiny fixture without sidecars and proves the
+  Missing→generate→stamp→frame lifecycle end to end. `shot-zoom`
   runs the same loop against the two-media-track project and gates
   `scrub_zoom_draws>=1` and `scrub_zoom_src_min=0.9` (a maximum): the scrub
   overlay must resolve the project's zoom region and pass a crop smaller than
@@ -669,8 +673,10 @@ regenerate hint; `-Verify` also probes the media. The sync pair is Main profile
 without B-frames to match the capture encoder, and `bars-1080p60.mp4` is the low
 frequency content for the MF-vs-FFmpeg comparison.
 `sync-capture-1080p60.mp4` is the same 30 s 1080p60 testsrc2 content with a 2 s
-GOP (120 frames) instead of the default 1 s, matching a capture file's seek
-distance; the `scrub-capture` row measures the drag over it.
+GOP (120 frames) instead of the default 1 s — a long-GOP stress source,
+deliberately longer than the capture encoder's 0.5 s GOP; the
+`scrub-capture` rows measure the drag over its all-intra proxy sidecar
+(since plan 4.7 scrub rows open proxies, resolved in `src/suite`).
 `scripts/fixtures.ps1` also generates `<fixture>.proxy.mp4` all-intra
 sidecars plus `.proxy.mp4.json` stamps (size/mtime_ns/proxy_width) for
 every manifest video fixture; editor rows decode only proxies (plan 4.7),

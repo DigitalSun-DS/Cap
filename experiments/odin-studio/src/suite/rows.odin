@@ -6,6 +6,7 @@ import "core:strconv"
 import "core:strings"
 
 import "../harness"
+import "../project_io"
 import "../testargs"
 
 DEFAULT_FIXTURE :: ".build/fixtures/sync-a-1080p60.mp4"
@@ -216,6 +217,15 @@ select_rows :: proc(options: Select, paths: Paths, args: ^testargs.Args) -> (row
 		return nil, issues[:]
 	}
 
+	for row in selection {
+		if _, _, problem := source_argument(row.name, row.source, paths); problem != "" {
+			append(&issues, problem)
+		}
+	}
+	if len(issues) > 0 {
+		return nil, issues[:]
+	}
+
 	ordered := make([dynamic]Row, 0, len(selection), context.temp_allocator)
 	for row in selection {
 		if row.preferred {
@@ -343,7 +353,7 @@ row_arguments :: proc(row: Row, paths: Paths, perf: bool) -> []string {
 	if perf {
 		append(&argv, "--perf")
 	}
-	if flag, path := source_argument(row.source, paths); flag != "" {
+	if flag, path, problem := source_argument(row.name, row.source, paths); problem == "" && flag != "" {
 		append(&argv, flag, path)
 	}
 	if fields, field_err := strings.fields(row.args, context.temp_allocator); field_err == nil {
@@ -362,36 +372,52 @@ row_arguments :: proc(row: Row, paths: Paths, perf: bool) -> []string {
 	return argv[:]
 }
 
-source_argument :: proc(source: harness.Test_Source, paths: Paths) -> (flag: string, path: string) {
+scrub_bench_row :: proc(name: string) -> bool {
+	config, known := harness.config_for(harness.runner_name(name))
+	return known && config.bench_runner == .Bench
+}
+
+scrub_source_argument :: proc(name: string, original: string) -> (flag: string, path: string, err: string) {
+	if !scrub_bench_row(name) {
+		return "--open", original, ""
+	}
+	stamp, stamp_ok := project_io.read_proxy_stamp(original)
+	if !stamp_ok || project_io.proxy_decision(original, stamp.proxy_width) != .Ready {
+		return "", "", fmt.tprintf("%s needs a ready proxy for %s; run scripts/fixtures.ps1 -ProxiesOnly", name, original)
+	}
+	return "--open", project_io.proxy_path(original, context.temp_allocator), ""
+}
+
+source_argument :: proc(name: string, source: harness.Test_Source, paths: Paths) -> (flag: string, path: string, err: string) {
 	switch source {
 	case .None:
 	case .File:
-		return "--open", paths.fixture
+		return scrub_source_argument(name, paths.fixture)
 	case .Compare_File:
-		return "--open", paths.compare_fixture
+		return "--open", paths.compare_fixture, ""
 	case .Capture_File:
-		return "--open", paths.capture_fixture
+		return scrub_source_argument(name, paths.capture_fixture)
 	case .File_Or_Project:
 		switch {
 		case paths.open_project != "":
-			return "--open-project", paths.open_project
+			return "--open-project", paths.open_project, ""
 		case:
-			return "--open", paths.fixture
+			return "--open", paths.fixture, ""
 		}
 	case .Cut_Project:
-		return "--open-project", paths.cut_project
+		return "--open-project", paths.cut_project, ""
 	case .Tiny_Cut_Project:
-		return "--open-project", paths.tiny_cut_project
+		return "--open-project", paths.tiny_cut_project, ""
 	case .Multi_Track_Project:
-		return "--open-project", paths.multi_track_project
+		return "--open-project", paths.multi_track_project, ""
 	case .Mixed_Project:
-		return "--open-project", paths.mixed_project
+		return "--open-project", paths.mixed_project, ""
 	case .Transition_Project:
-		return "--open-project", paths.transition_project
+		return "--open-project", paths.transition_project, ""
 	case .Tiny_File:
-		return "--open", paths.tiny_fixture
+		return "--open", paths.tiny_fixture, ""
 	}
-	return "", ""
+	return "", "", ""
 }
 
 gate_argument :: proc(gate: harness.Gate) -> string {

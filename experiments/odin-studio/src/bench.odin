@@ -1,10 +1,16 @@
 package main
 
+import "core:strings"
+
 import "ffmpeg"
 import "harness"
 import "preview_policy"
 import "scrub_bench"
 import "testargs"
+
+is_proxy_path :: proc(path: string) -> bool {
+	return len(path) >= len(".proxy.mp4") && strings.equal_fold(path[len(path) - len(".proxy.mp4"):], ".proxy.mp4")
+}
 
 bench_direction :: proc(direction: testargs.Bench_Direction) -> scrub_bench.Direction {
 	return direction == .Backward ? .Backward : .Forward
@@ -33,6 +39,11 @@ run_scrub_benchmark :: proc(
 		harness.test_abort("the source needs a duration and frame rate")
 		return
 	}
+	if !is_proxy_path(path) {
+		harness.test_abort("scrub bench opened a non-proxy source %s; route it through the fixture proxy (scripts/fixtures.ps1 -ProxiesOnly)", path)
+		return
+	}
+	harness.test_metric("proxy_ready", 1)
 
 	last_frame := int(duration * f64(fps)) - 1
 	frames := scrub_bench.drag_frames(steps, step_frames)
