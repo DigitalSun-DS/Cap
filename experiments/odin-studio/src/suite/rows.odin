@@ -6,7 +6,9 @@ import "core:strconv"
 import "core:strings"
 
 import "../harness"
+import "../options"
 import "../project_io"
+import "../proxy_gpu/policy"
 import "../testargs"
 
 DEFAULT_FIXTURE :: ".build/fixtures/sync-a-1080p60.mp4"
@@ -377,13 +379,21 @@ scrub_bench_row :: proc(name: string) -> bool {
 	return known && config.bench_runner == .Bench
 }
 
+wanted_proxy_encoder_name :: proc() -> string {
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	return policy.proxy_encoder_name_for(opts.proxy_encoder)
+}
+
 scrub_source_argument :: proc(name: string, original: string) -> (flag: string, path: string, err: string) {
 	if !scrub_bench_row(name) {
 		return "--open", original, ""
 	}
 	stamp, stamp_ok := project_io.read_proxy_stamp(original)
-	if !stamp_ok || project_io.proxy_decision(original, stamp.proxy_width) != .Ready {
-		return "", "", fmt.tprintf("%s needs a ready proxy for %s; run scripts/fixtures.ps1 -ProxiesOnly", name, original)
+	wanted_encoder := wanted_proxy_encoder_name()
+	if !stamp_ok ||
+	   project_io.proxy_decision(original, stamp.proxy_width, wanted_encoder) != .Ready {
+		return "", "", fmt.tprintf("%s needs a ready x264 proxy for %s; fixtures.ps1 -ProxiesOnly writes x264 proxies, so an mf run needs CAP_PROXY_ENCODER unset or a proxy regenerated via the editor", name, original)
 	}
 	return "--open", project_io.proxy_path(original, context.temp_allocator), ""
 }

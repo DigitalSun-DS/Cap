@@ -13,6 +13,7 @@ import "export"
 import "job"
 import "project_io"
 import "proxy_gpu"
+import "proxy_gpu/policy"
 
 Proxy_Job :: struct {
 	thread:       ^thread.Thread,
@@ -27,6 +28,7 @@ Proxy_Job :: struct {
 	fps_n:        u32,
 	fps_d:        u32,
 	adapter_luid: u64,
+	encoder:      policy.Proxy_Encoder,
 	source_index: int,
 	last_pct:     int,
 }
@@ -98,6 +100,7 @@ proxy_job_port_run :: proc(ctx, control: rawptr) -> (ok: bool, err: string) {
 		entry.fps_n,
 		entry.fps_d,
 		entry.adapter_luid,
+		entry.encoder,
 		cast(^export.Render_Control)control,
 	)
 }
@@ -148,6 +151,7 @@ proxy_job_clear_params :: proc(entry: ^Proxy_Job) {
 	entry.fps_n = 0
 	entry.fps_d = 0
 	entry.adapter_luid = 0
+	entry.encoder = .X264
 	entry.source_index = -1
 	entry.last_pct = -1
 }
@@ -172,6 +176,7 @@ proxy_job_begin :: proc(
 	proxy_job.fps_n = fps_n
 	proxy_job.fps_d = fps_d
 	proxy_job.adapter_luid = adapter_luid
+	proxy_job.encoder = proxy_gpu.configured_encoder()
 	proxy_job.source_index = source_index
 	proxy_job.last_pct = -1
 	job.bind(&proxy_job.engine, proxy_job_port())
@@ -229,8 +234,9 @@ proxy_job_update :: proc() {
 		job_proxy_path := proxy_job.proxy_path
 		proxy_w := proxy_job.width
 		proxy_h := proxy_job.height
+		encoder_name := policy.proxy_encoder_name(proxy_job.encoder)
 		source_index := proxy_job.source_index
-		succeeded := ok && !cancelled && project_io.write_proxy_stamp(source_path, proxy_w)
+		succeeded := ok && !cancelled && project_io.write_proxy_stamp(source_path, proxy_w, encoder_name)
 		if succeeded {
 			target := -1
 			if source_index >= 0 && source_index < len(editor.timeline.sources) &&

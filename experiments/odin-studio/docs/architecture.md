@@ -503,9 +503,9 @@ goes to the package that owns it, and an app file (`editor*.odin`, `player.odin`
 | `preview_transition` | preview crossfade capture identity (clip/track/source/from source), window end and mixed/missing counters |
 | `preview_policy` | preview/scrub sizing (quality caps, zoom ceiling, exact pane target), proxy generation size (`proxy_width`/`proxy_height`), reopen deadband, rate and frame index |
 | `proc_metrics` | process CPU time and peak RSS for benchmark rows |
-| `project_io` | recording names, project paths, source metadata fill, and the proxy sidecar path/stamp/decision (plan 4.7) |
-| `proxy_gpu` | all-intra proxy generation: hardware-encoder gate, sequential original decode at proxy size, NV12 handoff to the all-intra SinkWriter, staging finalize/rename, progress and cancel; no render core (plan 4.7) |
-| `proxy_gpu/policy` | proxy bitrate, PSNR floor and ffprobe/ffmpeg probe parsing (pure part of `proxy_gpu`) |
+| `project_io` | recording names, project paths, source metadata fill, and the proxy sidecar path/stamp/decision including encoder identity (plan 4.7/4.8) |
+| `proxy_gpu` | all-intra proxy generation: encoder selection (`CAP_PROXY_ENCODER`, default x264; `mf` selects the hardware SinkWriter path), sequential original decode at proxy size + NV12 handoff (MF) or the offline ffmpeg libx264 child (x264), staging finalize/rename, progress and cancel; no render core (plan 4.7/4.8) |
+| `proxy_gpu/policy` | proxy bitrate, encoder selection, x264 argv and `-progress`/duration parsing, PSNR floors and ffprobe/ffmpeg probe parsing (pure part of `proxy_gpu`) |
 | `recorder` | capture adapters (DXGI/WGC, miniaudio, FFmpeg) and the session |
 | `recorder/audio_align` | mic/system offset alignment and mixing |
 | `recorder/loop` | capture and encoder pacing, eviction and frame repeat |

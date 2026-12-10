@@ -361,8 +361,8 @@ test_proxy_decision_missing_without_a_proxy :: proc(t: ^testing.T) {
 	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3}), "create source media") {
 		return
 	}
-	testing.expect(t, proxy_decision(video, 640) == .Missing, "no proxy file is missing")
-	testing.expect(t, proxy_decision("", 640) == .Missing, "an empty source has no proxy")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Missing, "no proxy file is missing")
+	testing.expect(t, proxy_decision("", 640, "x264") == .Missing, "an empty source has no proxy")
 }
 
 @(test)
@@ -380,24 +380,24 @@ test_proxy_decision_ready_then_stale_then_missing :: proc(t: ^testing.T) {
 	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
 		return
 	}
-	testing.expect(t, proxy_decision(video, 640) == .Stale, "a proxy without a stamp is stale")
-	if !testing.expect(t, write_proxy_stamp(video, 640), "write the proxy stamp") {
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "a proxy without a stamp is stale")
+	if !testing.expect(t, write_proxy_stamp(video, 640, "x264"), "write the proxy stamp") {
 		return
 	}
-	testing.expect(t, proxy_decision(video, 640) == .Ready, "a stamped proxy matching the source is ready")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Ready, "a stamped proxy matching the source is ready")
 
 	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3, 4}), "change the source size") {
 		return
 	}
-	testing.expect(t, proxy_decision(video, 640) == .Stale, "a size change makes the proxy stale")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "a size change makes the proxy stale")
 
 	stamp := proxy_stamp_path(video)
 	defer delete(stamp)
 	_ = os2.remove(stamp)
-	testing.expect(t, proxy_decision(video, 640) == .Stale, "a deleted stamp makes the proxy stale")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "a deleted stamp makes the proxy stale")
 
 	_ = os2.remove(proxy)
-	testing.expect(t, proxy_decision(video, 640) == .Missing, "a deleted proxy is missing")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Missing, "a deleted proxy is missing")
 }
 
 @(test)
@@ -415,11 +415,11 @@ test_proxy_decision_stale_when_the_source_is_gone_but_the_proxy_remains :: proc(
 	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
 		return
 	}
-	if !testing.expect(t, write_proxy_stamp(video, 640), "write the proxy stamp") {
+	if !testing.expect(t, write_proxy_stamp(video, 640, "x264"), "write the proxy stamp") {
 		return
 	}
 	_ = os2.remove(video)
-	testing.expect(t, proxy_decision(video, 640) == .Stale, "a missing source with a proxy is stale")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "a missing source with a proxy is stale")
 }
 
 @(test)
@@ -443,7 +443,7 @@ test_proxy_decision_stale_when_the_stamp_is_unreadable :: proc(t: ^testing.T) {
 		testing.expectf(t, false, "write a corrupt stamp: %v", err)
 		return
 	}
-	testing.expect(t, proxy_decision(video, 640) == .Stale, "an unreadable stamp is stale")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "an unreadable stamp is stale")
 	_, stamp_ok := read_proxy_stamp(video)
 	testing.expect(t, !stamp_ok, "a corrupt stamp does not read back")
 }
@@ -463,7 +463,8 @@ test_proxy_stamp_round_trips_through_write_and_read :: proc(t: ^testing.T) {
 	testing.expect_value(t, expected.size, i64(3))
 	testing.expect(t, expected.mtime_ns != 0, "the source mtime is recorded")
 	expected.proxy_width = 640
-	if !testing.expect(t, write_proxy_stamp(video, 640), "write the proxy stamp") {
+	expected.encoder = "x264"
+	if !testing.expect(t, write_proxy_stamp(video, 640, "x264"), "write the proxy stamp") {
 		return
 	}
 	got, got_ok := read_proxy_stamp(video)
@@ -474,7 +475,7 @@ test_proxy_stamp_round_trips_through_write_and_read :: proc(t: ^testing.T) {
 	defer delete(missing)
 	_, missing_ok := source_stamp(missing)
 	testing.expect(t, !missing_ok, "a missing source does not stat")
-	testing.expect(t, !write_proxy_stamp(missing, 640), "a missing source writes no stamp")
+	testing.expect(t, !write_proxy_stamp(missing, 640, "x264"), "a missing source writes no stamp")
 	missing_stamp := proxy_stamp_path(missing)
 	defer delete(missing_stamp)
 	testing.expect(t, !os2.exists(missing_stamp), "no stamp is left for a missing source")
@@ -495,11 +496,140 @@ test_proxy_decision_compares_the_wanted_width_to_the_stamped_width :: proc(t: ^t
 	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
 		return
 	}
-	if !testing.expect(t, write_proxy_stamp(video, 640), "write the proxy stamp") {
+	if !testing.expect(t, write_proxy_stamp(video, 640, "x264"), "write the proxy stamp") {
 		return
 	}
-	testing.expect(t, proxy_decision(video, 641) == .Stale, "a wanted width above the stamped width is stale")
-	testing.expect(t, proxy_decision(video, 640) == .Ready, "a wanted width equal to the stamped width is ready")
-	testing.expect(t, proxy_decision(video, 320) == .Ready, "a wanted width below the stamped width is ready")
-	testing.expect(t, !write_proxy_stamp(video, -1), "a negative proxy width writes no stamp")
+	testing.expect(t, proxy_decision(video, 641, "x264") == .Stale, "a wanted width above the stamped width is stale")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Ready, "a wanted width equal to the stamped width is ready")
+	testing.expect(t, proxy_decision(video, 320, "x264") == .Ready, "a wanted width below the stamped width is ready")
+	testing.expect(t, !write_proxy_stamp(video, -1, "x264"), "a negative proxy width writes no stamp")
+}
+
+@(test)
+test_proxy_decision_treats_a_legacy_stamp_without_encoder_as_mf :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	video := test_temp_path(dir, "clip.mp4")
+	defer delete(video)
+	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3}), "create source media") {
+		return
+	}
+	proxy := proxy_path(video)
+	defer delete(proxy)
+	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
+		return
+	}
+	current, current_ok := source_stamp(video)
+	testing.expect(t, current_ok, "the source stats")
+	stamp := proxy_stamp_path(video)
+	defer delete(stamp)
+	legacy := fmt.aprintf(
+		"{{\"size\":%d,\"mtime_ns\":%d,\"proxy_width\":640}}",
+		current.size,
+		current.mtime_ns,
+	)
+	defer delete(legacy)
+	if err := os2.write_entire_file_from_string(stamp, legacy); err != nil {
+		testing.expectf(t, false, "write a legacy stamp: %v", err)
+		return
+	}
+	got, got_ok := read_proxy_stamp(video)
+	testing.expect(t, got_ok, "a legacy stamp parses")
+	testing.expect(t, got.encoder == "", "a legacy stamp has no encoder")
+	testing.expect(t, proxy_decision(video, 640, "mf") == .Ready, "a legacy stamp is ready for mf")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "a legacy stamp is stale for x264")
+}
+
+@(test)
+test_proxy_decision_stale_when_the_encoder_mismatches :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	video := test_temp_path(dir, "clip.mp4")
+	defer delete(video)
+	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3}), "create source media") {
+		return
+	}
+	proxy := proxy_path(video)
+	defer delete(proxy)
+	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
+		return
+	}
+	if !testing.expect(t, write_proxy_stamp(video, 640, "x264"), "write the proxy stamp") {
+		return
+	}
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Ready, "a matching encoder is ready")
+	testing.expect(t, proxy_decision(video, 640, "mf") == .Stale, "a mismatched encoder is stale")
+	got, got_ok := read_proxy_stamp(video)
+	testing.expect(t, got_ok, "the written stamp reads back")
+	testing.expect(t, got.encoder == "x264", "the stamp round-trips the encoder")
+}
+
+write_raw_stamp :: proc(t: ^testing.T, video, encoder: string) -> bool {
+	current, current_ok := source_stamp(video)
+	testing.expect(t, current_ok, "the source stats")
+	stamp := proxy_stamp_path(video)
+	defer delete(stamp)
+	text := fmt.aprintf(
+		"{{\"size\":%d,\"mtime_ns\":%d,\"proxy_width\":640,\"encoder\":\"%s\"}}",
+		current.size,
+		current.mtime_ns,
+		encoder,
+	)
+	defer delete(text)
+	err := os2.write_entire_file_from_string(stamp, text)
+	testing.expectf(t, err == nil, "write a raw stamp: %v", err)
+	return err == nil
+}
+
+@(test)
+test_proxy_decision_canonicalizes_encoder_aliases :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	video := test_temp_path(dir, "clip.mp4")
+	defer delete(video)
+	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3}), "create source media") {
+		return
+	}
+	proxy := proxy_path(video)
+	defer delete(proxy)
+	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
+		return
+	}
+	if !write_raw_stamp(t, video, "libx264") {
+		return
+	}
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Ready, "a libx264 stamp is ready for x264")
+	testing.expect(t, proxy_decision(video, 640, "mf") == .Stale, "a libx264 stamp is stale for mf")
+	if !write_raw_stamp(t, video, "h264_mf") {
+		return
+	}
+	testing.expect(t, proxy_decision(video, 640, "mf") == .Ready, "an h264_mf stamp is ready for mf")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Stale, "an h264_mf stamp is stale for x264")
+}
+
+@(test)
+test_write_proxy_stamp_canonicalizes_the_encoder :: proc(t: ^testing.T) {
+	dir := test_temp_dir()
+	defer os2.remove_all(dir)
+	defer delete(dir)
+	video := test_temp_path(dir, "clip.mp4")
+	defer delete(video)
+	if !testing.expect(t, os.write_entire_file(video, []u8{1, 2, 3}), "create source media") {
+		return
+	}
+	proxy := proxy_path(video)
+	defer delete(proxy)
+	if !testing.expect(t, os.write_entire_file(proxy, []u8{0}), "create proxy media") {
+		return
+	}
+	if !testing.expect(t, write_proxy_stamp(video, 640, "libx264"), "write the proxy stamp") {
+		return
+	}
+	got, got_ok := read_proxy_stamp(video)
+	testing.expect(t, got_ok, "the written stamp reads back")
+	testing.expect(t, got.encoder == "x264", "the stored encoder is canonical")
+	testing.expect(t, proxy_decision(video, 640, "x264") == .Ready, "the canonical stamp is ready for x264")
 }

@@ -11,7 +11,6 @@ import win32 "core:sys/windows"
 import "child"
 import "ffmpeg"
 import "harness"
-import "options"
 import "recorder"
 import "recorder/wav"
 import "settings"
@@ -28,7 +27,8 @@ stat_size :: proc(path: string) -> f64 {
 }
 
 probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
-	tool := ffprobe_tool()
+	tool := ffmpeg.ffprobe_path_owned()
+	defer delete(tool)
 	args := []string{
 		tool,
 		"-hide_banner",
@@ -66,21 +66,6 @@ probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
 		}
 	}
 	return total, keyframes, ""
-}
-
-ffprobe_tool :: proc() -> string {
-	if configured := os.get_env("CAP_FFPROBE"); configured != "" {
-		defer delete(configured)
-		return strings.clone(configured)
-	}
-	bundled := "C:/development/projects/cap/target/ffmpeg/bin/ffprobe.exe"
-	if os.exists(bundled) {
-		return bundled
-	}
-	opts := options.from_env()
-	defer options.destroy(&opts)
-	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
-	return ffmpeg.ffprobe_path()
 }
 
 run_encode_test :: proc() {

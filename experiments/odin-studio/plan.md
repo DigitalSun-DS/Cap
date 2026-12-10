@@ -375,15 +375,36 @@ tier 0 (`proxy-policy`, 1115 tests); the hardware check itself is shared
 on genuine absence (no hardware encoder, device init failure, path-like
 tool missing — a bare tool name missing from PATH fails). Real footage
 (`.build/rust-social.mp4`, first 10 s at 1280x720) reads at the same floor:
-MF all-intra 34.88 dB vs x264 crf18 42.20 dB, so the conditional above is
-triggered — the next slice is the x264 offline proxy branch (direct-MFT
-rejected: same MFTs, plus a muxer). Deferred review lows: tool-string
-ownership leaks at `ffmpeg_tool` call sites, and the duplicated
-hardware-encoder enumeration between `generate` and the quality preflight.
-Affected ladder: Tier 0 and 12/15 rows pass (`proxy-quality` 33.415 dB);
-`lifecycle-multi`/`player`/`player-mixed` fail only on the locked desktop
-of the agent session. Raw real-footage legs: `.build/measure-48-real/`
-(scratch, not committed).
+MF all-intra 34.88 dB vs x264 crf18 42.20 dB, so the conditional above was
+triggered. The x264 offline branch has landed (direct-MFT rejected: same
+MFTs, plus a muxer): proxy generation defaults to an ffmpeg libx264 child
+(preset veryfast, crf 18, GOP 1 — measured 41.72 dB @ 21.25 Mbps, ~224 fps
+encode, within 0.5 dB of medium at the same bitrate; see
+`docs/performance.md`), selected by `CAP_PROXY_ENCODER` (unset/unknown ->
+x264, `mf` reselects the hardware SinkWriter, unrecognized values warn
+once). Generation is the existing staging-file flow with cancel-kill and
+duration-based progress; preview decode stays MF/DXVA. Proxy stamps now
+record the encoder (legacy stamps read as `mf`, aliases canonicalized), so
+existing MF proxies regenerate once under the new default; fixture
+sidecars already were libx264 and their stamps now say so. Quality gates:
+synthetic x264 measures 45.813 dB against a 42.8 dB floor
+(`proxy-quality-x264`, `.Software`, ffmpeg seek-decode) beside the MF row
+(33.415 dB / 30.4 dB). The deferred review lows are fixed (owned tool
+strings via one resolver in `src/ffmpeg`, shared hardware-encoder
+enumeration, single `proxy_encoder_name_for` for planners/main);
+accepted follow-ups: the package-level x264 test passes vacuously when
+ffmpeg is unavailable (the suite row is the real gate), and bare-name vs
+path-like tool-missing skip semantics stay as they were. Bare
+`odin test src/proxy_gpu` needs ffmpeg on PATH (or the suite exe's
+exe-relative bundled candidate); the standing ladder is unaffected.
+Affected ladder: Tier 0, `quick.ps1` and every executed combo row pass
+(scrub on x264-stamped fixtures: jump max 8.2 ms, back_small p95 0 ms;
+`shot` bench no regressions); `smoke`/`lifecycle-multi`/`player`/
+`player-transition`/`player-mixed`/`player-zoom`/`record` are blocked
+only on the locked desktop of the agent session and need one unlocked
+rerun. Raw
+real-footage legs: `.build/measure-48-real/` and
+`.build/measure-48-presets/` (scratch, not committed).
 
 ### 5. Capture polish
 

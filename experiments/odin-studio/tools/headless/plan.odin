@@ -7,7 +7,9 @@ import "core:strconv"
 import "core:strings"
 
 import "../../src/harness"
+import "../../src/options"
 import "../../src/project_io"
+import "../../src/proxy_gpu/policy"
 import "../../src/runplan"
 import "../../src/suite"
 import "../../src/testargs"
@@ -376,10 +378,18 @@ require_scrub_proxies :: proc(request: runplan.Request, headless: bool, paths: s
 			continue
 		}
 		stamp, stamp_ok := project_io.read_proxy_stamp(original)
-		if !stamp_ok || project_io.proxy_decision(original, stamp.proxy_width) != .Ready {
-			plan_fail("%s needs a ready proxy for %s; run scripts/fixtures.ps1 -ProxiesOnly", spec.name, original)
+		wanted_encoder := wanted_proxy_encoder_name()
+		if !stamp_ok ||
+		   project_io.proxy_decision(original, stamp.proxy_width, wanted_encoder) != .Ready {
+			plan_fail("%s needs a ready x264 proxy for %s; fixtures.ps1 -ProxiesOnly writes x264 proxies, so an mf run needs CAP_PROXY_ENCODER unset or a proxy regenerated via the editor", spec.name, original)
 		}
 	}
+}
+
+wanted_proxy_encoder_name :: proc() -> string {
+	opts := options.from_env()
+	defer options.destroy(&opts)
+	return policy.proxy_encoder_name_for(opts.proxy_encoder)
 }
 
 only_selected :: proc(only: []string, name: string) -> bool {

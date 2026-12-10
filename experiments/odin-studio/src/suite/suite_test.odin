@@ -41,7 +41,7 @@ proxy_test_paths :: proc(t: ^testing.T) -> Paths {
 		_ = os2.write_entire_file_from_string(original, "fixture")
 		proxy := project_io.proxy_path(original, context.temp_allocator)
 		_ = os2.write_entire_file_from_string(proxy, "proxy")
-		testing.expect(t, project_io.write_proxy_stamp(original, 1920), "stamp the proxy")
+		testing.expect(t, project_io.write_proxy_stamp(original, 1920, wanted_proxy_encoder_name()), "stamp the proxy")
 		if name == "sync-a-1080p60.mp4" {
 			paths.fixture = original
 		} else {

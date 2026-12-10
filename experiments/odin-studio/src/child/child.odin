@@ -171,6 +171,11 @@ spawn_stderr :: proc(args: []string) -> (c: Child, ok: bool, err: string) {
 	return
 }
 
+spawn_stderr_only :: proc(args: []string) -> (c: Child, ok: bool, err: string) {
+	c, _, ok, err = spawn_streams(args, {stderr = true})
+	return
+}
+
 spawn_stdin :: proc(
 	args: []string,
 	stderr: ^os2.File = nil,

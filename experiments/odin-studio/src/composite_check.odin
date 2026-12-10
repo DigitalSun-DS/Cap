@@ -10,6 +10,8 @@ import "mf"
 import "model"
 import "preview_policy"
 import "project_io"
+import "proxy_gpu"
+import "proxy_gpu/policy"
 import "scene"
 
 COMPOSITE_SAMPLE :: 0.5
@@ -44,7 +46,11 @@ run_composite_test :: proc(project_path: string) {
 				source.height,
 				scene.timeline_max_zoom(&timeline),
 			)
-			if project_io.proxy_decision(source.path, wanted_w) == .Ready {
+			if project_io.proxy_decision(
+				source.path,
+				wanted_w,
+				policy.proxy_encoder_name(proxy_gpu.configured_encoder()),
+			) == .Ready {
 				if stamp, stamp_ok := project_io.read_proxy_stamp(source.path); stamp_ok && stamp.proxy_width > 0 {
 					source.proxy_path = project_io.proxy_path(source.path)
 					source.proxy_w = stamp.proxy_width

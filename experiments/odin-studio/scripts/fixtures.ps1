@@ -282,6 +282,9 @@ function Test-ProxyFresh {
         if ([int]$stamp.proxy_width -le 0) {
             return $false
         }
+        if ([string]$stamp.encoder -ne "x264") {
+            return $false
+        }
         $item = Get-Item -LiteralPath $SourcePath
         $mtimeNs = ($item.LastWriteTimeUtc.ToFileTimeUtc() - 116444736000000000) * 100
         return ([long]$stamp.size -eq [long]$item.Length -and [long]$stamp.mtime_ns -eq [long]$mtimeNs)
@@ -319,6 +322,7 @@ function New-ProxySidecars {
             "-preset", "veryfast",
             "-crf", "18",
             "-g", "1",
+            "-pix_fmt", "yuv420p",
             "-keyint_min", "1",
             "-sc_threshold", "0",
             $tempPath
@@ -339,6 +343,7 @@ function New-ProxySidecars {
             size = [long]$item.Length
             mtime_ns = [long]$mtimeNs
             proxy_width = [int]$probe["width"]
+            encoder = "x264"
         }
         $stampPath = "$proxyPath.json"
         Write-TextFile $stampPath (($stamp | ConvertTo-Json -Compress -Depth 2) + [Environment]::NewLine)

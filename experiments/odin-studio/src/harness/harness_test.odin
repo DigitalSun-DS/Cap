@@ -37,26 +37,36 @@ test_parse_gate_rejects_malformed_values :: proc(t: ^testing.T) {
 
 @(test)
 test_proxy_quality_gate_matches_policy_floor :: proc(t: ^testing.T) {
-	config, known := config_for("proxy-quality")
-	testing.expect(t, known, "the proxy-quality config exists")
-	found := false
-	for &item in strings.split(config.gates, ";", context.temp_allocator) {
-		item = strings.trim_space(item)
-		if gate_name(item) != "proxy_psnr_db" {
-			continue
-		}
-		found = true
-		gate, parsed := parse_gate(item)
-		testing.expect(t, parsed && gate.has_min, "the proxy_psnr_db gate is a parsed minimum")
-		testing.expectf(
-			t,
-			gate.min == policy.PROXY_PSNR_FLOOR_DB,
-			"the proxy-quality gate floor %v matches policy.PROXY_PSNR_FLOOR_DB %v",
-			gate.min,
-			policy.PROXY_PSNR_FLOOR_DB,
-		)
+	cases := [2]struct {
+		name:  string,
+		floor: f64,
+	} {
+		{name = "proxy-quality", floor = policy.PROXY_PSNR_FLOOR_DB},
+		{name = "proxy-quality-x264", floor = policy.PROXY_PSNR_FLOOR_DB_X264},
 	}
-	testing.expect(t, found, "the proxy-quality config gates proxy_psnr_db")
+	for row_case in cases {
+		config, known := config_for(row_case.name)
+		testing.expectf(t, known, "the %s config exists", row_case.name)
+		found := false
+		for &item in strings.split(config.gates, ";", context.temp_allocator) {
+			item = strings.trim_space(item)
+			if gate_name(item) != "proxy_psnr_db" {
+				continue
+			}
+			found = true
+			gate, parsed := parse_gate(item)
+			testing.expect(t, parsed && gate.has_min, "the proxy_psnr_db gate is a parsed minimum")
+			testing.expectf(
+				t,
+				gate.min == row_case.floor,
+				"the %s gate floor %v matches its policy floor %v",
+				row_case.name,
+				gate.min,
+				row_case.floor,
+			)
+		}
+		testing.expectf(t, found, "the %s config gates proxy_psnr_db", row_case.name)
+	}
 }
 
 @(test)

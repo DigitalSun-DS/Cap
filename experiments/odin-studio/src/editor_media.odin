@@ -11,6 +11,8 @@ import "editor_core"
 import "editor_state"
 import "preview_policy"
 import "project_io"
+import "proxy_gpu"
+import "proxy_gpu/policy"
 import "scene"
 import "thumbs"
 
@@ -378,7 +380,11 @@ editor_ensure_proxy :: proc(index: int) {
 	if source.proxy_path != "" && source.proxy_w >= wanted_w {
 		return
 	}
-	switch project_io.proxy_decision(source.path, wanted_w) {
+	switch project_io.proxy_decision(
+		source.path,
+		wanted_w,
+		policy.proxy_encoder_name(proxy_gpu.configured_encoder()),
+	) {
 	case .Ready:
 		stamp, stamp_ok := project_io.read_proxy_stamp(source.path)
 		if !stamp_ok || stamp.proxy_width <= 0 {

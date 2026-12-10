@@ -9,6 +9,7 @@ import "core:time"
 import "../cursor"
 import "../jsonfile"
 import "../model"
+import "../proxy_gpu/policy"
 
 SUITE_PATH :: "src/project_io"
 
@@ -148,10 +149,25 @@ Proxy_State :: enum {
 	Stale,
 }
 
+// Stamp fields are decoded with the temp allocator: `encoder` borrows that
+// storage (valid until the temp arena resets). Clone it to retain it, and
+// never free it with the default allocator.
 Proxy_Stamp :: struct {
 	size:        i64 `json:"size"`,
 	mtime_ns:    i64 `json:"mtime_ns"`,
 	proxy_width: int `json:"proxy_width"`,
+	encoder:     string `json:"encoder"`,
+}
+
+canonical_stamp_encoder :: proc(encoder: string) -> string {
+	if encoder == "" {
+		return "mf"
+	}
+	return policy.proxy_encoder_name(policy.parse_proxy_encoder(encoder))
+}
+
+canonical_wanted_encoder :: proc(encoder: string) -> string {
+	return policy.proxy_encoder_name_for(encoder)
 }
 
 proxy_path :: proc(source: string, allocator := context.allocator) -> string {
@@ -190,6 +206,8 @@ source_stamp :: proc(path: string) -> (Proxy_Stamp, bool) {
 	return {size = info.size, mtime_ns = time.time_to_unix_nano(info.modification_time)}, true
 }
 
+// The returned stamp's `encoder` string borrows temp-allocator storage from
+// the JSON decode; clone it to retain, never delete it with the default allocator.
 read_proxy_stamp :: proc(source: string) -> (Proxy_Stamp, bool) {
 	path := proxy_stamp_path(source, context.temp_allocator)
 	if path == "" {
@@ -208,7 +226,7 @@ read_proxy_stamp :: proc(source: string) -> (Proxy_Stamp, bool) {
 	return stamp, true
 }
 
-write_proxy_stamp :: proc(source: string, proxy_width: int) -> bool {
+write_proxy_stamp :: proc(source: string, proxy_width: int, encoder: string) -> bool {
 	if proxy_width < 0 {
 		return false
 	}
@@ -217,6 +235,7 @@ write_proxy_stamp :: proc(source: string, proxy_width: int) -> bool {
 		return false
 	}
 	stamp.proxy_width = proxy_width
+	stamp.encoder = canonical_stamp_encoder(encoder)
 	path := proxy_stamp_path(source, context.temp_allocator)
 	if path == "" {
 		return false
@@ -226,7 +245,7 @@ write_proxy_stamp :: proc(source: string, proxy_width: int) -> bool {
 	return written
 }
 
-proxy_decision :: proc(source: string, wanted_proxy_width: int) -> Proxy_State {
+proxy_decision :: proc(source: string, wanted_proxy_width: int, wanted_encoder: string) -> Proxy_State {
 	proxy := proxy_path(source, context.temp_allocator)
 	if proxy == "" {
 		return .Missing
@@ -241,7 +260,8 @@ proxy_decision :: proc(source: string, wanted_proxy_width: int) -> Proxy_State {
 	}
 	stamped, stamp_ok := read_proxy_stamp(source)
 	if !stamp_ok || stamped.size != current.size || stamped.mtime_ns != current.mtime_ns ||
-	   stamped.proxy_width < wanted_proxy_width {
+	   stamped.proxy_width < wanted_proxy_width ||
+	   canonical_stamp_encoder(stamped.encoder) != canonical_wanted_encoder(wanted_encoder) {
 		return .Stale
 	}
 	return .Ready

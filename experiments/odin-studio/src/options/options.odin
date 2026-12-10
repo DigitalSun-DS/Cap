@@ -12,6 +12,7 @@ Options :: struct {
 	ffmpeg:          string,
 	ffprobe:         string,
 	encoder:         string,
+	proxy_encoder:   string,
 	export_bpp:      f64,
 	settings_path:   string,
 	mf_adapter:      int,
@@ -30,6 +31,7 @@ ENV_NAMES := [?]string {
 	"CAP_FFMPEG",
 	"CAP_FFPROBE",
 	"CAP_ENCODER",
+	"CAP_PROXY_ENCODER",
 	"CAP_EXPORT_BPP",
 	"CAP_SETTINGS_PATH",
 	"CAP_MF_ADAPTER",
@@ -77,6 +79,7 @@ from_strings :: proc(values: map[string]string) -> Options {
 	out.ffmpeg = clone_value(values, "CAP_FFMPEG")
 	out.ffprobe = clone_value(values, "CAP_FFPROBE")
 	out.encoder = clone_value(values, "CAP_ENCODER")
+	out.proxy_encoder = clone_value(values, "CAP_PROXY_ENCODER")
 	out.settings_path = clone_value(values, "CAP_SETTINGS_PATH")
 	out.export_bpp = number(values, "CAP_EXPORT_BPP", 0)
 	out.mf_adapter = int_number(values, "CAP_MF_ADAPTER", -1)
@@ -100,6 +103,7 @@ destroy :: proc(opts: ^Options) {
 	delete(opts.ffmpeg)
 	delete(opts.ffprobe)
 	delete(opts.encoder)
+	delete(opts.proxy_encoder)
 	delete(opts.settings_path)
 	opts^ = {}
 }

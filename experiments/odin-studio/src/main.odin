@@ -25,6 +25,8 @@ import "model"
 import "options"
 import "preview_policy"
 import "project_io"
+import "proxy_gpu"
+import "proxy_gpu/policy"
 import "recorder"
 import "render"
 import "settings"
@@ -1714,6 +1716,10 @@ main :: proc() {
 	diag_configure(opts.diag)
 	mf.configure_adapter(opts.mf_adapter)
 	mf.configure_scrub_nv12(opts.scrub_nv12)
+	if opts.proxy_encoder != "" && !policy.proxy_encoder_recognized(opts.proxy_encoder) {
+		fmt.eprintfln("warning: CAP_PROXY_ENCODER=%s is not recognized; falling back to x264 (valid: x264, libx264, mf, h264_mf)", opts.proxy_encoder)
+	}
+	proxy_gpu.configure_encoder(policy.parse_proxy_encoder(opts.proxy_encoder))
 	record_stall_ms = opts.record_stall_ms
 	settings.settings_load()
 	quality := preview_policy.quality_from_name(settings.app_settings.preview_quality)

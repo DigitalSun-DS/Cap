@@ -11,6 +11,7 @@ test_defaults_need_no_environment :: proc(t: ^testing.T) {
 	defer destroy(&opts)
 
 	testing.expect(t, opts.ffmpeg == "", "no ffmpeg override by default")
+	testing.expect(t, opts.proxy_encoder == "", "no proxy encoder override by default")
 	testing.expect(t, opts.export_bpp == 0, "no export bitrate by default")
 	testing.expect(t, opts.mf_adapter == -1, "no adapter override by default")
 	testing.expect(t, opts.preview_width == 0, "no preview width cap by default")
@@ -27,6 +28,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 	values := map[string]string {
 		"CAP_FFMPEG"                  = "C:/tools/ffmpeg.exe",
 		"CAP_ENCODER"                 = "nvenc",
+		"CAP_PROXY_ENCODER"           = "mf",
 		"CAP_EXPORT_BPP"              = "0.12",
 		"CAP_MF_ADAPTER"              = "1",
 		"CAP_PREVIEW_WIDTH"           = "960",
@@ -44,6 +46,7 @@ test_values_override_the_defaults :: proc(t: ^testing.T) {
 
 	testing.expectf(t, opts.ffmpeg == "C:/tools/ffmpeg.exe", "ffmpeg path: %s", opts.ffmpeg)
 	testing.expect(t, opts.encoder == "nvenc", "encoder override")
+	testing.expect(t, opts.proxy_encoder == "mf", "proxy encoder override")
 	testing.expect(t, abs(opts.export_bpp - 0.12) < 1e-9, "export bpp")
 	testing.expect(t, opts.mf_adapter == 1, "adapter index")
 	testing.expect(t, opts.preview_width == 960, "preview width")
@@ -97,6 +100,7 @@ test_destroy_releases_owned_strings :: proc(t: ^testing.T) {
 		"CAP_FFMPEG"        = "a",
 		"CAP_FFPROBE"       = "b",
 		"CAP_ENCODER"       = "c",
+		"CAP_PROXY_ENCODER" = "e",
 		"CAP_SETTINGS_PATH" = "d",
 	}
 	defer delete(values)
@@ -107,5 +111,6 @@ test_destroy_releases_owned_strings :: proc(t: ^testing.T) {
 	testing.expect(t, opts.ffmpeg == "", "destroy clears the struct")
 	testing.expect(t, opts.ffprobe == "", "destroy clears every owned string")
 	testing.expect(t, opts.encoder == "", "destroy clears every owned string")
+	testing.expect(t, opts.proxy_encoder == "", "destroy clears every owned string")
 	testing.expect(t, opts.settings_path == "", "destroy clears every owned string")
 }

@@ -63,40 +63,53 @@ configure :: proc(ffmpeg_path, ffprobe_path, encoder_name: string) {
 	encoder_override = encoder_name
 }
 
-ffmpeg_path :: proc() -> string {
-	if ffmpeg_tool != "" {
-		return ffmpeg_tool
+tool_path_resolved :: proc(configured, exe_name, bare_name: string) -> (path: string, owned: bool) {
+	if configured != "" {
+		return configured, false
 	}
-
 	exe_dir := filepath.dir(os.args[0])
 	candidates := [?]string{
-		filepath.join([]string{exe_dir, "ffmpeg.exe"}) or_else "",
-		filepath.join([]string{exe_dir, "..", "..", "..", "target", "ffmpeg", "bin", "ffmpeg.exe"}) or_else "",
+		filepath.join([]string{exe_dir, exe_name}) or_else "",
+		filepath.join([]string{exe_dir, "..", "..", "..", "target", "ffmpeg", "bin", exe_name}) or_else "",
 	}
+	delete(exe_dir)
 	for candidate in candidates {
 		if candidate != "" && os.exists(candidate) {
-			return candidate
+			return candidate, true
+		}
+		if candidate != "" {
+			delete(candidate)
 		}
 	}
-	return "ffmpeg"
+	return bare_name, false
+}
+
+ffmpeg_path :: proc() -> string {
+	path, _ := tool_path_resolved(ffmpeg_tool, "ffmpeg.exe", "ffmpeg")
+	return path
+}
+
+ffmpeg_path_owned :: proc() -> string {
+	path, owned := tool_path_resolved(ffmpeg_tool, "ffmpeg.exe", "ffmpeg")
+	cloned := strings.clone(path)
+	if owned {
+		delete(path)
+	}
+	return cloned
 }
 
 ffprobe_path :: proc() -> string {
-	if ffprobe_tool != "" {
-		return ffprobe_tool
-	}
+	path, _ := tool_path_resolved(ffprobe_tool, "ffprobe.exe", "ffprobe")
+	return path
+}
 
-	exe_dir := filepath.dir(os.args[0])
-	candidates := [?]string{
-		filepath.join([]string{exe_dir, "ffprobe.exe"}) or_else "",
-		filepath.join([]string{exe_dir, "..", "..", "..", "target", "ffmpeg", "bin", "ffprobe.exe"}) or_else "",
+ffprobe_path_owned :: proc() -> string {
+	path, owned := tool_path_resolved(ffprobe_tool, "ffprobe.exe", "ffprobe")
+	cloned := strings.clone(path)
+	if owned {
+		delete(path)
 	}
-	for candidate in candidates {
-		if candidate != "" && os.exists(candidate) {
-			return candidate
-		}
-	}
-	return "ffprobe"
+	return cloned
 }
 
 encoder_codec_name :: proc(kind: Encoder_Kind) -> string {

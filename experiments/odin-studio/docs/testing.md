@@ -86,7 +86,7 @@ run without BUI, MSVC, a GPU or a window.
   truth is covered by `composite-pool`, `render-core` and the export-plan
   tests, not by the encoded pixels.
 - Tier 2 is the `-Suite` app binary (the suite host). Windowless rows
-  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-composite-mixed`, `proxy-gen`, `proxy-quality`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `export-parity-mixed`, `decode`,
+  (`commands`, `lifecycle`, `ui`, `export-ui`, `export-zoom`, `shot`, `shot-composite`, `shot-composite-mixed`, `proxy-gen`, `proxy-quality`, `proxy-quality-x264`, `shot-zoom`, `render`, `render-core`, `export-gpu`, `export-parity`, `export-parity-mixed`, `decode`,
   `decode-compare`, `composite-pool`, `scrub`, `encode`,
   `mux`, `list-sources`, `audio`, `mic`, `system-audio`,
   `list-audio-devices`) run with a locked desktop; rows marked `desktop` need an
@@ -199,7 +199,11 @@ run without BUI, MSVC, a GPU or a window.
   `shot-composite-mixed` is the same loop over the mixed-res project (320x180
   program, 1080p60 upper layer) gating composite scrub at ≥1080p.
   `proxy-gen` copies the tiny fixture without sidecars and proves the
-  Missing→generate→stamp→frame lifecycle end to end. `proxy-quality`
+  Missing→generate→stamp→frame lifecycle end to end; under the default
+  config it now generates via ffmpeg libx264 (`CAP_PROXY_ENCODER=mf` selects
+  the hardware encoder and stamps `mf` instead). `proxy-quality-x264` is the
+  same quality check through libx264, gating `proxy_psnr_db>=42.8`, and
+  needs only ffmpeg/ffprobe with libx264 (no hardware encoder). `proxy-quality`
   synthesizes a 640x360@30 long-GOP source, generates the 320x180 proxy and
   gates all-intra plus `proxy_psnr_db>=30.4` (the same floor as the
   `proxy_gpu` package test); it skips when no hardware H.264 encoder or

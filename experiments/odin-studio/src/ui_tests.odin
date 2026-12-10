@@ -15,6 +15,8 @@ import "harness"
 import "preview_policy"
 import "proc_metrics"
 import "project_io"
+import "proxy_gpu"
+import "proxy_gpu/policy"
 import "scene"
 import "scrub_bench"
 import "testargs"
@@ -468,7 +470,11 @@ run_proxy_gen_test :: proc(args: ^testargs.Args, _: ^bui.BKWindow) {
 	stamp, stamp_ok := project_io.read_proxy_stamp(copy_path)
 	decision := project_io.Proxy_State.Missing
 	if stamp_ok {
-		decision = project_io.proxy_decision(copy_path, stamp.proxy_width)
+		decision = project_io.proxy_decision(
+			copy_path,
+			stamp.proxy_width,
+			policy.proxy_encoder_name(proxy_gpu.configured_encoder()),
+		)
 	}
 	expected := project_io.proxy_path(copy_path, context.temp_allocator)
 	defer delete(expected, context.temp_allocator)

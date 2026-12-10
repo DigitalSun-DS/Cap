@@ -9,9 +9,7 @@ import d3d11 "vendor:directx/d3d11"
 
 import "../child"
 import "../export"
-import "../ffmpeg"
 import "../mf"
-import "../options"
 import "policy"
 
 Quality_Result :: struct {
@@ -31,11 +29,12 @@ Quality_Failure :: enum u8 {
 	Failed,
 }
 
-run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Quality_Failure, err: string) {
+run_quality_check :: proc(dir: string, encoder: policy.Proxy_Encoder) -> (result: Quality_Result, failure: Quality_Failure, err: string) {
 	if dir == "" {
 		return {}, .Failed, fmt.aprintf("proxy quality check needs a working directory")
 	}
-	resolved_ffmpeg := ffmpeg_tool()
+	resolved_ffmpeg := ffmpeg_tool_owned()
+	defer delete(resolved_ffmpeg)
 	switch tool_check(resolved_ffmpeg) {
 	case .Missing_Bare_Name:
 		return {}, .Failed, fmt.aprintf("ffmpeg (%s) is not on PATH", resolved_ffmpeg)
@@ -43,7 +42,8 @@ run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Qual
 		return {}, .Unavailable, fmt.aprintf("ffmpeg (%s) cannot be resolved", resolved_ffmpeg)
 	case .Resolved:
 	}
-	resolved_ffprobe := ffprobe_tool()
+	resolved_ffprobe := ffprobe_tool_owned()
+	defer delete(resolved_ffprobe)
 	switch tool_check(resolved_ffprobe) {
 	case .Missing_Bare_Name:
 		return {}, .Failed, fmt.aprintf("ffprobe (%s) is not on PATH", resolved_ffprobe)
@@ -51,8 +51,14 @@ run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Qual
 		return {}, .Unavailable, fmt.aprintf("ffprobe (%s) cannot be resolved", resolved_ffprobe)
 	case .Resolved:
 	}
-	if hardware_failure, hardware_err := hardware_h264_available(); hardware_failure != .None {
-		return {}, hardware_failure, hardware_err
+	if encoder == .MF {
+		if hardware_failure, hardware_err := hardware_h264_available(); hardware_failure != .None {
+			return {}, hardware_failure, hardware_err
+		}
+	} else {
+		if x264_failure, x264_err := x264_available(resolved_ffmpeg); x264_failure != .None {
+			return {}, x264_failure, x264_err
+		}
 	}
 
 	source := filepath.join([]string{dir, "source-640x360.mp4"}) or_else "source-640x360.mp4"
@@ -62,7 +68,13 @@ run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Qual
 	staging := strings.concatenate({proxy, ".partial.mp4"})
 	defer delete(staging)
 
-	synth_ok, synth_err := synthesize_long_gop(source)
+	synth_ok: bool
+	synth_err: string
+	if encoder == .MF {
+		synth_ok, synth_err = synthesize_long_gop(source)
+	} else {
+		synth_ok, synth_err = synthesize_long_gop_x264(source, resolved_ffmpeg)
+	}
 	if !synth_ok {
 		return {}, .Failed, synth_err
 	}
@@ -78,7 +90,7 @@ run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Qual
 	}
 
 	control: export.Render_Control
-	gen_ok, gen_err := generate(source, proxy, staging, 320, 180, 30, 1, 0, &control)
+	gen_ok, gen_err := generate(source, proxy, staging, 320, 180, 30, 1, 0, encoder, &control)
 	result.progress = export.control_progress(&control)
 	result.staging_gone = !os.exists(staging)
 	if !gen_ok {
@@ -101,7 +113,15 @@ run_quality_check :: proc(dir: string) -> (result: Quality_Result, failure: Qual
 		return result, .Failed, psnr_err
 	}
 
-	result.seek_ok = seek_and_decode(proxy)
+	if encoder == .MF {
+		result.seek_ok = seek_and_decode(proxy)
+	} else {
+		seek_ok, seek_err := seek_and_decode_ffmpeg(proxy, resolved_ffmpeg)
+		result.seek_ok = seek_ok
+		if seek_err != "" {
+			return result, .Failed, seek_err
+		}
+	}
 	return result, .None, ""
 }
 
@@ -153,20 +173,10 @@ hardware_h264_available :: proc() -> (failure: Quality_Failure, err: string) {
 	if !device_ok {
 		return .Unavailable, fmt.aprintf("the opened device has no DXGI adapter LUID")
 	}
-	choices, choices_err := mf.encoder_choices(
-		mf.MFT_CATEGORY_VIDEO_ENCODER,
-		mf.MFT_ENUM_FLAG_ALL,
-		mf.MFT_REGISTER_TYPE_INFO{guidMajorType = mf.MFMediaType_Video, guidSubtype = mf.MFVideoFormat_NV12},
-		mf.MFT_REGISTER_TYPE_INFO{guidMajorType = mf.MFMediaType_Video, guidSubtype = mf.MFVideoFormat_H264},
-		luid,
-	)
-	if choices_err != "" {
-		err_str := fmt.aprintf("%s", choices_err)
-		delete(choices_err)
-		return .Failed, err_str
+	hardware, hardware_err := hardware_h264_count(u32(luid.HighPart), luid.LowPart)
+	if hardware_err != "" {
+		return .Failed, hardware_err
 	}
-	hardware := mf.count_hardware(choices[:])
-	mf.encoder_choices_destroy(&choices)
 	if hardware == 0 {
 		return .Unavailable, fmt.aprintf(
 			"no hardware H.264 encoder on adapter (luid %d:%d)",
@@ -175,6 +185,77 @@ hardware_h264_available :: proc() -> (failure: Quality_Failure, err: string) {
 		)
 	}
 	return .None, ""
+}
+
+x264_available :: proc(tool: string) -> (failure: Quality_Failure, err: string) {
+	args := []string {
+		tool,
+		"-v", "error",
+		"-f", "lavfi",
+		"-i", "nullsrc=s=64x64",
+		"-frames:v", "1",
+		"-c:v", "libx264",
+		"-f", "null",
+		"-",
+	}
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		tool_err := fmt.aprintf("ffmpeg (%s) libx264 probe could not run: %s", tool, run_err)
+		delete(run_err)
+		return .Failed, tool_err
+	}
+	if captured.state.exited && captured.state.exit_code == 0 {
+		return .None, ""
+	}
+	if policy.libx264_missing(string(captured.stderr)) {
+		return .Unavailable, fmt.aprintf("ffmpeg (%s) has no libx264 encoder", tool)
+	}
+	return .Failed, fmt.aprintf(
+		"ffmpeg (%s) libx264 probe failed with code %d: %s",
+		tool,
+		captured.state.exit_code,
+		string(captured.stderr),
+	)
+}
+
+synthesize_long_gop_x264 :: proc(path, tool: string) -> (ok: bool, err: string) {
+	crf_text := fmt.aprintf("%d", policy.PROXY_X264_CRF)
+	defer delete(crf_text)
+	args := []string {
+		tool,
+		"-y",
+		"-v", "error",
+		"-f", "lavfi",
+		"-i", "testsrc2=size=640x360:rate=30",
+		"-frames:v", "30",
+		"-an",
+		"-vf", "format=yuv420p",
+		"-c:v", "libx264",
+		"-preset", policy.PROXY_X264_PRESET,
+		"-crf", crf_text,
+		"-g", "30",
+		"-pix_fmt", "yuv420p",
+		path,
+	}
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		tool_err := fmt.aprintf("ffmpeg (%s) could not run: %s", tool, run_err)
+		delete(run_err)
+		return false, tool_err
+	}
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return false, fmt.aprintf(
+			"ffmpeg (%s) synthetic source failed with code %d: %s",
+			tool,
+			captured.state.exit_code,
+			string(captured.stderr),
+		)
+	}
+	return true, ""
 }
 
 synthesize_long_gop :: proc(path: string) -> (ok: bool, err: string) {
@@ -239,7 +320,8 @@ synthesize_long_gop :: proc(path: string) -> (ok: bool, err: string) {
 }
 
 probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
-	tool := ffprobe_tool()
+	tool := ffprobe_tool_owned()
+	defer delete(tool)
 	args := []string{
 		tool,
 		"-hide_banner",
@@ -270,23 +352,9 @@ probe_keyframes :: proc(path: string) -> (total, keyframes: int, err: string) {
 	return total, keyframes, ""
 }
 
-ffmpeg_tool :: proc() -> string {
-	if configured := os.get_env("CAP_FFMPEG"); configured != "" {
-		defer delete(configured)
-		return strings.clone(configured)
-	}
-	bundled := "C:/development/projects/cap/target/ffmpeg/bin/ffmpeg.exe"
-	if os.exists(bundled) {
-		return bundled
-	}
-	opts := options.from_env()
-	defer options.destroy(&opts)
-	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
-	return ffmpeg.ffmpeg_path()
-}
-
 probe_psnr :: proc(proxy, source: string) -> (value: f64, err: string) {
-	tool := ffmpeg_tool()
+	tool := ffmpeg_tool_owned()
+	defer delete(tool)
 	filter := "[0:v]scale=320:180:flags=bicubic,settb=1/30,setpts=N[p];[1:v]scale=320:180:flags=bicubic,settb=1/30,setpts=N[r];[p][r]psnr"
 	args := []string{
 		tool,
@@ -328,19 +396,33 @@ probe_psnr :: proc(proxy, source: string) -> (value: f64, err: string) {
 	return 0, ""
 }
 
-ffprobe_tool :: proc() -> string {
-	if configured := os.get_env("CAP_FFPROBE"); configured != "" {
-		defer delete(configured)
-		return strings.clone(configured)
+seek_and_decode_ffmpeg :: proc(path, tool: string) -> (ok: bool, err: string) {
+	args := []string {
+		tool,
+		"-v", "error",
+		"-ss", "0.5",
+		"-i", path,
+		"-frames:v", "1",
+		"-f", "null",
+		"-",
 	}
-	bundled := "C:/development/projects/cap/target/ffmpeg/bin/ffprobe.exe"
-	if os.exists(bundled) {
-		return bundled
+	captured, run_err := child.run_capture(args)
+	defer delete(captured.stdout)
+	defer delete(captured.stderr)
+	if run_err != "" {
+		tool_err := fmt.aprintf("ffmpeg (%s) could not run: %s", tool, run_err)
+		delete(run_err)
+		return false, tool_err
 	}
-	opts := options.from_env()
-	defer options.destroy(&opts)
-	ffmpeg.configure(opts.ffmpeg, opts.ffprobe, opts.encoder)
-	return ffmpeg.ffprobe_path()
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return false, fmt.aprintf(
+			"ffmpeg (%s) seek decode failed with code %d: %s",
+			tool,
+			captured.state.exit_code,
+			string(captured.stderr),
+		)
+	}
+	return true, ""
 }
 
 seek_and_decode :: proc(path: string) -> bool {

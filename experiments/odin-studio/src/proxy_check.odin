@@ -6,10 +6,23 @@ import "core:time"
 
 import "harness"
 import "proxy_gpu"
+import "proxy_gpu/policy"
 import "testargs"
 
 proxy_quality_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
-	harness.test_begin(args.name, .Hardware)
+	return proxy_quality_run(args, .MF, .Hardware)
+}
+
+proxy_quality_x264_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
+	return proxy_quality_run(args, .X264, .Software)
+}
+
+proxy_quality_run :: proc(
+	args: ^testargs.Args,
+	encoder: policy.Proxy_Encoder,
+	tier: harness.Test_Tier,
+) -> harness.Runner_Result {
+	harness.test_begin(args.name, tier)
 
 	dir := harness.test_path(fmt.tprintf("proxy-quality-%d", time.time_to_unix_nano(time.now())))
 	defer delete(dir)
@@ -19,7 +32,7 @@ proxy_quality_runner :: proc(args: ^testargs.Args) -> harness.Runner_Result {
 		return .Done
 	}
 
-	result, failure, err := proxy_gpu.run_quality_check(dir)
+	result, failure, err := proxy_gpu.run_quality_check(dir, encoder)
 	if failure == .Unavailable {
 		reason := err
 		if reason == "" {

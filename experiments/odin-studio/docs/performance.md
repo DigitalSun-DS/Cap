@@ -201,7 +201,19 @@ The default backend is one warm `IMFSourceReader` per source:
   testsrc2 was representative. The floor now gates in the standing ladder:
   pure bitrate/probe parsing runs in tier 0 (`proxy-policy`), and the
   hardware check runs as the windowless `proxy-quality` suite row
-  (33.415 dB on the synthetic source).
+  (33.415 dB on the synthetic source). Follow-up slice (plan §4.8): proxy
+  generation defaults to the offline x264 branch (ffmpeg child, libx264
+  `veryfast`/crf 18/GOP 1, `CAP_PROXY_ENCODER=mf` reselects the hardware
+  SinkWriter). The preset was measured on the i5-7640X against the same
+  10 s real-footage leg: medium 42.20 dB @ 21.55 Mbps / 157 fps, veryfast
+  41.72 dB @ 21.25 Mbps / 224 fps, superfast 43.42 dB @ 25.74 Mbps /
+  279 fps, ultrafast 45.34 dB @ 36.25 Mbps / 382 fps — veryfast was chosen
+  (within 0.5 dB of medium at the same bitrate, ~1.4x the encode rate;
+  ultrafast's extra fidelity costs nearly double the bytes). Synthetic
+  check on the branch measures 45.813 dB, gated at 42.8 by the
+  `.Software` `proxy-quality-x264` row. Proxy stamps record the encoder
+  (legacy stamps read as `mf`), so existing MF proxies regenerate once
+  under the new default.
 - Measured on `.build\rust-social.mp4` (1080p60, 2 s GOP, Intel UHD 630), 30
   steps x 5 regions at 742 px wide, default 256 MiB / 256 frames: forward step-4
   p50 5.1 / p95 10.0 ms; backward step-4 p50 0.18 / p95 13.5 / p99 183 ms,
