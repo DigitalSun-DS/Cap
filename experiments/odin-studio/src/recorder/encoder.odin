@@ -137,13 +137,9 @@ encoder_start :: proc(
 		append(&args, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20")
 	}
 
-	append(
-		&args,
-		"-g", gop_arg,
-		"-pix_fmt", "yuv420p",
-		"-movflags", "+faststart",
-		"-y", path,
-	)
+	append(&args, "-g", gop_arg, "-pix_fmt", "yuv420p")
+	ffmpeg.append_fragmented_flags(&args)
+	append(&args, "-y", path)
 
 	spawned, stdin, started, start_err := child.spawn_stdin(args[:], log_file)
 	delete(args)
@@ -278,8 +274,26 @@ encoder_close_stdin :: proc(enc: ^Encoder) {
 	}
 }
 
+run_ffmpeg_finalize :: proc(args: []string, label: string) -> (ok: bool, err: string) {
+	captured, run_err := child.run_capture_deadline(args, 2 * time.Minute)
+	delete(captured.stdout)
+	delete(captured.stderr)
+	if run_err != "" {
+		text := fmt.tprintf("ffmpeg %s: %s", label, run_err)
+		delete(run_err)
+		return false, text
+	}
+	if !captured.state.exited || captured.state.exit_code != 0 {
+		return false, fmt.tprintf("ffmpeg %s exited with %d", label, captured.state.exit_code)
+	}
+	return true, ""
+}
+
 mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, err: string) {
-	args := []string{
+	args: [dynamic]string
+	defer delete(args)
+	append(
+		&args,
 		ffmpeg.ffmpeg_path(),
 		"-hide_banner",
 		"-loglevel", "warning",
@@ -290,16 +304,25 @@ mux_audio :: proc(video: string, audio: string, output: string) -> (ok: bool, er
 		"-c:v", "copy",
 		"-c:a", "aac",
 		"-b:a", "160k",
-		"-movflags", "+faststart",
-		"-y", output,
-	}
-	captured, run_err := child.run_capture_deadline(args, 2 * time.Minute)
-	delete(captured.stdout)
-	if run_err != "" {
-		return false, fmt.tprintf("ffmpeg mux: %s", run_err)
-	}
-	if !captured.state.exited || captured.state.exit_code != 0 {
-		return false, fmt.tprintf("ffmpeg mux exited with %d", captured.state.exit_code)
-	}
-	return true, ""
+	)
+	ffmpeg.append_faststart_flags(&args)
+	append(&args, "-y", output)
+	return run_ffmpeg_finalize(args[:], "mux")
+}
+
+remux_video :: proc(video: string, output: string) -> (ok: bool, err: string) {
+	args: [dynamic]string
+	defer delete(args)
+	append(
+		&args,
+		ffmpeg.ffmpeg_path(),
+		"-hide_banner",
+		"-loglevel", "warning",
+		"-i", video,
+		"-map", "0:v:0",
+		"-c:v", "copy",
+	)
+	ffmpeg.append_faststart_flags(&args)
+	append(&args, "-y", output)
+	return run_ffmpeg_finalize(args[:], "remux")
 }

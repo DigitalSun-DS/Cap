@@ -9,10 +9,6 @@ stop_input :: proc() -> Stop_Input {
 		sample_rate = 48000,
 		mic_channels = 1,
 		system_channels = 2,
-		mic_samples = 1000,
-		system_samples = 0,
-		mic_limit = 28_800_000,
-		system_limit = 57_600_000,
 		mic_aligned_samples = 1000,
 		system_aligned_samples = 0,
 	}
@@ -128,7 +124,6 @@ test_stop_plan_mic_only_uses_mono_channels :: proc(t: ^testing.T) {
 @(test)
 test_stop_plan_system_audio_uses_system_channels :: proc(t: ^testing.T) {
 	input := stop_input()
-	input.system_samples = 2000
 	input.system_aligned_samples = 2000
 	plan := stop_plan(input)
 
@@ -144,7 +139,6 @@ test_stop_plan_one_sample_is_not_audio :: proc(t: ^testing.T) {
 	sample_counts := [?]int{0, 1}
 	for samples in sample_counts {
 		input := stop_input()
-		input.mic_samples = samples
 		input.mic_aligned_samples = samples
 		plan := stop_plan(input)
 		testing.expectf(t, !plan.has_audio, "%d mic samples planned as audio", samples)
@@ -155,7 +149,6 @@ test_stop_plan_one_sample_is_not_audio :: proc(t: ^testing.T) {
 test_stop_plan_mix_length_follows_longer_source :: proc(t: ^testing.T) {
 	input := stop_input()
 	input.mic_aligned_samples = 10
-	input.system_samples = 400
 	input.system_aligned_samples = 400
 	plan := stop_plan(input)
 
@@ -170,42 +163,30 @@ test_stop_plan_note_precedence :: proc(t: ^testing.T) {
 	capture.capture_error = "capture stopped"
 	testing.expect_value(t, stop_plan(capture).note, "capture stopped")
 
-	mic := stop_input()
-	mic.mic_samples = mic.mic_limit
-	testing.expect_value(t, stop_plan(mic).note, MIC_LIMIT_NOTE)
+	mic_only := stop_input()
+	mic_only.mic_error = "microphone audio write failed"
+	testing.expect_value(t, stop_plan(mic_only).note, "microphone audio write failed")
 
-	system := stop_input()
-	system.system_samples = system.system_limit
-	testing.expect_value(t, stop_plan(system).note, SYSTEM_LIMIT_NOTE)
+	system_only := stop_input()
+	system_only.system_error = "system audio write failed"
+	testing.expect_value(t, stop_plan(system_only).note, "system audio write failed")
 
-	both_limited := stop_input()
-	both_limited.mic_samples = both_limited.mic_limit
-	both_limited.system_samples = both_limited.system_limit
-	testing.expect_value(t, stop_plan(both_limited).note, SYSTEM_LIMIT_NOTE)
+	both_sources := stop_input()
+	both_sources.mic_error = "microphone audio write failed"
+	both_sources.system_error = "system audio write failed"
+	testing.expect_value(t, stop_plan(both_sources).note, "system audio write failed")
 
-	all_notes := stop_input()
-	all_notes.capture_error = "capture stopped"
-	all_notes.mic_samples = all_notes.mic_limit
-	all_notes.system_samples = all_notes.system_limit
-	testing.expect_value(t, stop_plan(all_notes).note, SYSTEM_LIMIT_NOTE)
-
-	capture_and_mic := stop_input()
-	capture_and_mic.capture_error = "capture stopped"
-	capture_and_mic.mic_samples = capture_and_mic.mic_limit
-	testing.expect_value(t, stop_plan(capture_and_mic).note, MIC_LIMIT_NOTE)
-}
-
-@(test)
-test_stop_plan_note_text_matches_the_ui :: proc(t: ^testing.T) {
-	testing.expect_value(t, MIC_LIMIT_NOTE, "microphone stopped at the 10-minute buffer limit")
-	testing.expect_value(t, SYSTEM_LIMIT_NOTE, "system audio stopped at the 10-minute buffer limit")
+	everything := stop_input()
+	everything.capture_error = "capture stopped"
+	everything.mic_error = "microphone audio write failed"
+	everything.system_error = "system audio write failed"
+	testing.expect_value(t, stop_plan(everything).note, "system audio write failed")
 }
 
 @(test)
 test_stop_plan_zero_encoded_frames_has_no_audio :: proc(t: ^testing.T) {
 	input := stop_input()
 	input.encoded_frames = 0
-	input.mic_samples = 0
 	input.mic_aligned_samples = 0
 	plan := stop_plan(input)
 

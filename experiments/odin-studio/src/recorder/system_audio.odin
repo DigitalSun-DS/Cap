@@ -1,30 +1,36 @@
 package recorder
 
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:time"
+
+import "base:runtime"
 
 import ma "vendor:miniaudio"
 
 import "audio_align"
+import "wav"
 
 SYSTEM_AUDIO_CHANNELS :: audio_align.SYSTEM_AUDIO_CHANNELS
-SYSTEM_AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * SYSTEM_AUDIO_CHANNELS * AUDIO_MAX_SECONDS
 
 System_Audio :: struct {
 	device:            ma.device,
 	keepalive:         ma.device,
-	buffer:            []i16,
-	captured:          u64,
+	writer:            wav.Stream_Writer,
+	writer_path:       string,
 	first_offset_ns:   i64,
 	origin:            time.Tick,
 	started:           bool,
 	keepalive_started: bool,
+	write_failed:      b32,
+	read_failed:       b32,
 }
 
 system_audio_callback :: proc "c" (device: ^ma.device, _, input: rawptr, frame_count: u32) {
+	context = runtime.default_context()
 	sa := cast(^System_Audio)device.pUserData
-	if sa == nil || input == nil || frame_count == 0 || sa.buffer == nil {
+	if sa == nil || input == nil || frame_count == 0 {
 		return
 	}
 	if sync.atomic_load(&sa.first_offset_ns) == 0 && sa.origin != (time.Tick{}) {
@@ -33,16 +39,22 @@ system_audio_callback :: proc "c" (device: ^ma.device, _, input: rawptr, frame_c
 			sync.atomic_store(&sa.first_offset_ns, offset)
 		}
 	}
-	written := sync.atomic_load(&sa.captured)
-	capacity := u64(len(sa.buffer))
-	if written >= capacity {
+	if sync.atomic_load(&sa.write_failed) != b32(0) {
 		return
 	}
-	requested := u64(frame_count) * SYSTEM_AUDIO_CHANNELS
-	n := min(requested, capacity - written)
 	src := cast([^]i16)input
-	copy(sa.buffer[int(written):int(written + n)], src[:int(n)])
-	sync.atomic_store(&sa.captured, written + n)
+	count := int(frame_count) * SYSTEM_AUDIO_CHANNELS
+	if !wav.stream_write(&sa.writer, src[:count]) {
+		sync.atomic_store(&sa.write_failed, b32(1))
+	}
+}
+
+system_audio_close_writer :: proc(sa: ^System_Audio) {
+	_ = wav.stream_close(&sa.writer)
+	if sa.writer_path != "" {
+		delete(sa.writer_path)
+		sa.writer_path = ""
+	}
 }
 
 silence_callback :: proc "c" (_: ^ma.device, output, _: rawptr, frame_count: u32) {
@@ -56,11 +68,29 @@ silence_callback :: proc "c" (_: ^ma.device, output, _: rawptr, frame_count: u32
 	}
 }
 
-system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: time.Tick = {}) -> string {
-	sa.buffer = make([]i16, SYSTEM_AUDIO_MAX_SAMPLES)
-	sa.captured = 0
+system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: time.Tick = {}, path: string = "") -> string {
 	sa.first_offset_ns = 0
 	sa.origin = origin
+	sync.atomic_store(&sa.write_failed, b32(0))
+	sync.atomic_store(&sa.read_failed, b32(0))
+	_ = wav.stream_close(&sa.writer)
+	if sa.writer_path != "" {
+		delete(sa.writer_path)
+		sa.writer_path = ""
+	}
+	effective_path := path
+	if effective_path == "" {
+		effective_path = diag_audio_path(".cap-diag-system.wav")
+		defer delete(effective_path)
+	}
+	sa.writer_path = strings.clone(effective_path)
+	writer, writer_err := wav.stream_open(sa.writer_path, SYSTEM_AUDIO_CHANNELS, AUDIO_SAMPLE_RATE)
+	if writer_err != nil {
+		delete(sa.writer_path)
+		sa.writer_path = ""
+		return fmt.tprintf("system audio: %v", writer_err)
+	}
+	sa.writer = writer
 
 	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.loopback)
@@ -81,16 +111,14 @@ system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: 
 
 	result := ma.device_init(shared_audio_context(), &config, &sa.device)
 	if result != .SUCCESS {
-		delete(sa.buffer)
-		sa.buffer = nil
+		system_audio_close_writer(sa)
 		return fmt.tprintf("system audio: %v", result)
 	}
 	if sa.device.sampleRate != AUDIO_SAMPLE_RATE ||
 	   sa.device.capture.channels != SYSTEM_AUDIO_CHANNELS ||
 	   sa.device.capture.capture_format != .s16 {
 		ma.device_uninit(&sa.device)
-		delete(sa.buffer)
-		sa.buffer = nil
+		system_audio_close_writer(sa)
 		return "system audio: the default output is not 48 kHz stereo s16"
 	}
 
@@ -119,8 +147,7 @@ system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: 
 			sa.keepalive_started = false
 		}
 		ma.device_uninit(&sa.device)
-		delete(sa.buffer)
-		sa.buffer = nil
+		system_audio_close_writer(sa)
 		return fmt.tprintf("system audio start: %v", start_result)
 	}
 	sa.started = true
@@ -128,11 +155,25 @@ system_audio_start :: proc(sa: ^System_Audio, device_name: string = "", origin: 
 }
 
 system_audio_samples :: proc(sa: ^System_Audio) -> []i16 {
-	if sa.buffer == nil {
+	if sa.writer_path == "" {
 		return nil
 	}
-	written := int(sync.atomic_load(&sa.captured))
-	return sa.buffer[:written]
+	samples, ok := wav.read_i16_file(sa.writer_path)
+	if !ok {
+		sync.atomic_store(&sa.read_failed, b32(1))
+		return nil
+	}
+	return samples
+}
+
+system_audio_source_error :: proc(sa: ^System_Audio) -> string {
+	if sync.atomic_load(&sa.write_failed) != b32(0) {
+		return "system audio write failed"
+	}
+	if sync.atomic_load(&sa.read_failed) != b32(0) {
+		return "system audio readback failed"
+	}
+	return ""
 }
 
 system_audio_stop :: proc(sa: ^System_Audio) {
@@ -146,13 +187,14 @@ system_audio_stop :: proc(sa: ^System_Audio) {
 		ma.device_uninit(&sa.device)
 		sa.started = false
 	}
+	_ = wav.stream_close(&sa.writer)
 }
 
 system_audio_free :: proc(sa: ^System_Audio) {
 	system_audio_stop(sa)
-	if sa.buffer != nil {
-		delete(sa.buffer)
-		sa.buffer = nil
+	if sa.writer_path != "" {
+		delete(sa.writer_path)
+		sa.writer_path = ""
 	}
 }
 
@@ -163,7 +205,9 @@ system_audio_test :: proc(device_name: string = "") -> (ok: bool, samples: int, 
 	}
 	defer system_audio_free(&sa)
 	time.sleep(1200 * time.Millisecond)
+	system_audio_stop(&sa)
 	captured := system_audio_samples(&sa)
+	defer delete(captured)
 	for sample in captured {
 		if sample != 0 {
 			nonzero += 1

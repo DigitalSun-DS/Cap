@@ -43,6 +43,10 @@ Session :: struct {
 	enc:            Encoder,
 	mic:            Mic,
 	system_audio:   System_Audio,
+	mic_back:       []i16,
+	system_back:    []i16,
+	mic_back_done:  bool,
+	system_back_done: bool,
 	capture:        Capture,
 	cursor:         cursor.Recorder,
 	loop:           loop.Loop,
@@ -333,16 +337,30 @@ session_destroy_loop :: proc(data: rawptr) {
 	loop.destroy(&s.loop)
 }
 
-session_start_audio :: proc(data: rawptr) -> (mic_err, system_err: string) {
+session_free_backs :: proc(s: ^Session) {
+	if s.mic_back != nil {
+		delete(s.mic_back)
+		s.mic_back = nil
+	}
+	if s.system_back != nil {
+		delete(s.system_back)
+		s.system_back = nil
+	}
+	s.mic_back_done = false
+	s.system_back_done = false
+}
+
+session_start_audio :: proc(data: rawptr, mic_path, system_path: string) -> (mic_err, system_err: string) {
 	s := cast(^Session)data
+	session_free_backs(s)
 	s.device_tick = time.tick_now()
 	mic_err = ""
 	if s.options.mic {
-		mic_err = mic_start(&s.mic, s.options.mic_device, s.device_tick)
+		mic_err = mic_start(&s.mic, s.options.mic_device, s.device_tick, mic_path)
 	}
 	system_err = ""
 	if s.options.system_audio {
-		system_err = system_audio_start(&s.system_audio, s.options.system_device, s.device_tick)
+		system_err = system_audio_start(&s.system_audio, s.options.system_device, s.device_tick, system_path)
 	}
 	return mic_err, system_err
 }
@@ -357,6 +375,12 @@ session_release_audio :: proc(data: rawptr) {
 	s := cast(^Session)data
 	mic_free(&s.mic)
 	system_audio_free(&s.system_audio)
+	session_free_backs(s)
+}
+
+session_audio_source_errors :: proc(data: rawptr) -> (mic_err, system_err: string) {
+	s := cast(^Session)data
+	return mic_source_error(&s.mic), system_audio_source_error(&s.system_audio)
 }
 
 session_audio_timing :: proc(data: rawptr) -> session_engine.Audio_Timing {
@@ -371,12 +395,20 @@ session_audio_timing :: proc(data: rawptr) -> session_engine.Audio_Timing {
 
 session_mic_samples :: proc(data: rawptr) -> []i16 {
 	s := cast(^Session)data
-	return mic_samples(&s.mic)
+	if !s.mic_back_done {
+		s.mic_back = mic_samples(&s.mic)
+		s.mic_back_done = true
+	}
+	return s.mic_back
 }
 
 session_system_samples :: proc(data: rawptr) -> []i16 {
 	s := cast(^Session)data
-	return system_audio_samples(&s.system_audio)
+	if !s.system_back_done {
+		s.system_back = system_audio_samples(&s.system_audio)
+		s.system_back_done = true
+	}
+	return s.system_back
 }
 
 session_spawn_encoder_worker :: proc(data: rawptr) -> bool {
@@ -432,12 +464,14 @@ session_mux :: proc(
 	return mux_audio(video, audio, final)
 }
 
-session_move_file :: proc(data: rawptr, from, to: string) -> string {
-	s := cast(^Session)data
-	if err := os.rename(from, to); err != nil {
-		return port_error_text(s, "%v", err)
-	}
-	return ""
+session_remux_video :: proc(
+	data: rawptr,
+	video, final: string,
+) -> (
+	ok: bool,
+	err: string,
+) {
+	return remux_video(video, final)
 }
 
 session_remove_file :: proc(data: rawptr, path: string) {
@@ -470,12 +504,13 @@ session_ports :: proc() -> session_engine.Ports {
 		stop_audio = session_stop_audio,
 		release_audio = session_release_audio,
 		audio_timing = session_audio_timing,
+		audio_source_errors = session_audio_source_errors,
 		mic_samples = session_mic_samples,
 		system_samples = session_system_samples,
 		write_wav = session_write_wav,
 		write_cursor = session_write_cursor,
 		mux = session_mux,
-		move_file = session_move_file,
+		remux_video = session_remux_video,
 		remove_file = session_remove_file,
 		clock_ns = session_clock_ns,
 	}
@@ -510,8 +545,6 @@ session_start :: proc(options: Start_Options) -> (path: string, err: string) {
 		sample_rate     = AUDIO_SAMPLE_RATE,
 		mic_channels    = AUDIO_CHANNELS,
 		system_channels = SYSTEM_AUDIO_CHANNELS,
-		mic_limit       = AUDIO_MAX_SAMPLES,
-		system_limit    = SYSTEM_AUDIO_MAX_SAMPLES,
 	}
 	if start_err := session_engine.start(&session.engine, &ports, engine_options, dir, stamp); start_err != "" {
 		return "", start_err

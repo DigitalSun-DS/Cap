@@ -25,11 +25,15 @@ The short version:
   the zoom milestone (see [`capture.md`](capture.md#cursor-track)).
 - **Encoder** is FFmpeg over a raw BGRA pipe. Capture requires a hardware H.264
   encoder (NVENC, Quick Sync or AMF) and fails with a clear error if none is
-  available; x264 is diagnostic only. Keyframes are every second.
-- **Audio** is microphone plus optional system audio: miniaudio capture → WAV →
-  AAC mux. System audio uses WASAPI loopback with a silent playback keepalive.
-  Selected capture/playback devices are persisted in
-  `%APPDATA%\CapOdin\settings.json`.
+  available; x264 is diagnostic only. Recording writes a fragmented MP4 partial
+  (playable after a stall abort or process kill); a graceful stop remuxes it to
+  the faststart final. GOP is fps/2.
+- **Audio** is microphone plus optional system audio: miniaudio capture streamed
+  per source to WAV partials (header re-patched periodically, no duration cap),
+  read back, aligned/mixed at stop, then AAC mux. A source whose writer or
+  readback failed is excluded; the survivor still muxes. System audio uses
+  WASAPI loopback with a silent playback keepalive. Selected capture/playback
+  devices are persisted in `%APPDATA%\CapOdin\settings.json`.
 - **Pacing** is CFR. Capture copies due frames into a bounded queue; a separate
   encoder worker repeats the newest frame for late ticks, and a full queue
   evicts its oldest frame, so an encoder stall never stalls capture. The queue,

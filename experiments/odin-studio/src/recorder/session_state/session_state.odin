@@ -2,9 +2,6 @@ package session_state
 
 SUITE_PATH :: "src/recorder/session_state"
 
-MIC_LIMIT_NOTE :: "microphone stopped at the 10-minute buffer limit"
-SYSTEM_LIMIT_NOTE :: "system audio stopped at the 10-minute buffer limit"
-
 Start_Input :: struct {
 	fps:        int,
 	max_height: int,
@@ -47,11 +44,9 @@ Stop_Input :: struct {
 	sample_rate:            int,
 	mic_channels:           int,
 	system_channels:        int,
-	mic_samples:            int,
-	system_samples:         int,
-	mic_limit:              int,
-	system_limit:           int,
 	capture_error:          string,
+	mic_error:              string,
+	system_error:           string,
 	mic_aligned_samples:    int,
 	system_aligned_samples: int,
 }
@@ -84,11 +79,8 @@ stop_plan :: proc(input: Stop_Input) -> Stop_Plan {
 	if input.capture_error != "" {
 		note = input.capture_error
 	}
-	if input.mic_samples >= input.mic_limit {
-		note = MIC_LIMIT_NOTE
-	}
-	if input.system_samples >= input.system_limit {
-		note = SYSTEM_LIMIT_NOTE
+	if source_note := start_note(input.mic_error, input.system_error); source_note != "" {
+		note = source_note
 	}
 
 	return {

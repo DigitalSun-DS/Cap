@@ -8,6 +8,21 @@ import "../child"
 
 SUITE_PATH :: "src/ffmpeg"
 
+FRAGMENTED_MOVFLAGS :: "+frag_keyframe+empty_moov+default_base_moof"
+FASTSTART_MOVFLAGS :: "+faststart"
+// 0.5s fragments match the capture GOP cadence (fps/2), so a killed encode
+// still ends on a playable fragment boundary.
+FRAG_DURATION_US :: 500_000
+FRAG_DURATION_ARG :: "500000"
+
+append_fragmented_flags :: proc(args: ^[dynamic]string) {
+	append(args, "-movflags", FRAGMENTED_MOVFLAGS, "-frag_duration", FRAG_DURATION_ARG)
+}
+
+append_faststart_flags :: proc(args: ^[dynamic]string) {
+	append(args, "-movflags", FASTSTART_MOVFLAGS)
+}
+
 Encoder_Kind :: enum u8 {
 	Auto,
 	NVENC,

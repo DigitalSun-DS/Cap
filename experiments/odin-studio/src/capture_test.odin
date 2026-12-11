@@ -149,6 +149,7 @@ run_mic_test :: proc() {
 	time.sleep(3 * time.Second)
 	recorder.mic_stop(&m)
 	samples := recorder.mic_samples(&m)
+	defer delete(samples)
 	wav_path := harness.test_path("mic-test.wav")
 	defer delete(wav_path)
 	defer os.remove(wav_path)

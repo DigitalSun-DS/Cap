@@ -1,5 +1,6 @@
 package app_actions
 
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -43,6 +44,81 @@ test_source_index_requires_a_selectable_source :: proc(t: ^testing.T) {
 
 	_, ok = source_index(.Area, 9, 0, 0, true)
 	testing.expect(t, ok, "a set area produces a source regardless of counts")
+}
+
+@(test)
+test_recording_stats_text_shows_elapsed_and_counts :: proc(t: ^testing.T) {
+	buf: [128]u8
+	stats := Recording_Stats{captured_frames = 100, encoded_frames = 98, queue_drops = 2}
+	text := recording_stats_text(buf[:], true, 65, stats)
+	testing.expect(
+		t,
+		text == "Recording 01:05 · captured 100 · encoded 98 · drops 2",
+		"an active recording shows elapsed, captured, encoded and drops",
+	)
+
+	text = recording_stats_text(buf[:], false, 65, stats)
+	testing.expect(t, text == "Idle", "an inactive recording is idle regardless of stale counts")
+
+	text = recording_stats_text(buf[:], true, 0, Recording_Stats{})
+	testing.expect(
+		t,
+		text == "Recording 00:00 · captured 0 · encoded 0 · drops 0",
+		"zero stats still render a readout",
+	)
+
+	negative := Recording_Stats{captured_frames = -3, encoded_frames = -1}
+	text = recording_stats_text(buf[:], true, -5, negative)
+	testing.expect(
+		t,
+		text == "Recording 00:00 · captured 0 · encoded 0 · drops 0",
+		"negative values clamp to zero",
+	)
+}
+
+@(test)
+test_capture_note_text_surfaces_failure_and_note :: proc(t: ^testing.T) {
+	buf: [256]u8
+	note := "partial recording preserved: C:\\recordings\\capture-1.mp4"
+	text := capture_note_text(buf[:], "encoder stalled", note)
+	testing.expect(t, strings.contains(text, "encoder stalled"), "the failure stays visible beside the note")
+	testing.expect(t, strings.contains(text, note), "the preserved-path note stays visible beside the failure")
+	testing.expect(
+		t,
+		text == "Recording failed: encoder stalled — partial recording preserved: C:\\recordings\\capture-1.mp4",
+		"failure and note render together on one line",
+	)
+
+	text = capture_note_text(buf[:], "boom", "")
+	testing.expect(t, text == "Recording failed: boom", "a lone failure renders the failure text")
+
+	text = capture_note_text(buf[:], "", "a note")
+	testing.expect(t, text == "a note", "a note shows verbatim when there is no failure")
+
+	text = capture_note_text(buf[:], "", "")
+	testing.expect(t, text == "", "no failure and no note renders empty")
+}
+
+@(test)
+test_device_refresh_choice_clamps_and_keeps :: proc(t: ^testing.T) {
+	names := []string{"Mic A", "Mic B"}
+
+	index, keep_current := device_refresh_choice("mic b", names)
+	testing.expect(t, !keep_current, "a surviving device refreshes")
+	testing.expect(t, index == 2, "a surviving device keeps its slot past the default entry")
+
+	index, keep_current = device_refresh_choice("Mic C", names)
+	testing.expect(t, !keep_current, "a vanished device still refreshes")
+	testing.expect(t, index == 0, "a vanished device falls back to the system default")
+
+	index, keep_current = device_refresh_choice("", names)
+	testing.expect(t, !keep_current, "the system default refreshes")
+	testing.expect(t, index == 0, "the system default stays at zero")
+
+	index, keep_current = device_refresh_choice("Mic A", nil)
+	testing.expect(t, keep_current, "an empty enumeration keeps the current selection")
+	testing.expect(t, index == 0, "an empty enumeration reports zero")
+	testing.expect(t, NO_AUDIO_DEVICES != "", "the empty enumeration has a status")
 }
 
 @(test)

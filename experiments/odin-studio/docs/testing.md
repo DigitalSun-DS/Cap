@@ -93,7 +93,9 @@ run without BUI, MSVC, a GPU or a window.
   unlocked interactive desktop. `audio`, `mic`, `system-audio` and
   `list-audio-devices` still need a real device, and report `SKIP` instead of a
   failure when the device is missing. `encode` and `record` need a hardware H.264
-  encoder and also report `SKIP` when none is available. `lifecycle` opens and unloads a project
+  encoder and also report `SKIP` when none is available. The `record` row gates
+  `captured`/`encoded`/`drops`/`cursor_samples` on its pinned 1 s @ 30 fps shape
+  (see [`capture.md`](capture.md)). `lifecycle` opens and unloads a project
   repeatedly after a warmup and gates on live media, player, scrub and
   thumbnail resources returning to zero. `lifecycle-multi` is the windowed
   sibling: it plays the two-media-track project until the compositor pool opens

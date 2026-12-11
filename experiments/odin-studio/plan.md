@@ -407,18 +407,34 @@ drops=5 at the <=5 gate, record drops=0). Raw
 real-footage legs: `.build/measure-48-real/` and
 `.build/measure-48-presets/` (scratch, not committed).
 
-### 5. Capture polish
+### 5. Capture polish (done)
 
 Capture is hardware-only: `encoder_pick_capture` accepts NVENC, Quick Sync or
 AMF and rejects `h264_mf`/x264; no hardware encoder is a clear error.
 
-- Crash-safe fragmented output and cleanup, plus a streaming audio writer.
-- Finish the audio-source seam: mic/system start, stop and offset behind ports.
-- UI pass on the source picker, devices, recording state and errors.
-- Capture performance gates on the `record` row.
+Done 2026-12-10: the encoder writes a fragmented MP4 partial
+(`frag_keyframe+empty_moov+default_base_moof`, 0.5 s fragments); graceful stop
+remuxes to the faststart final (video copy, AAC with audio), and stall-abort,
+finish, mux and remux failures preserve the playable partial plus the streamed
+per-source WAVs and name them in the session note. Mic/system callbacks stream
+to per-source WAV partials (header re-patched every 65,536 frames; the 10-minute
+in-memory caps and limit notes are gone), read back at stop behind the existing
+slice ports; a source whose writer or readback failed is excluded and the
+survivor still muxes. The capture panel shows live captured/encoded/drops, a
+persistent failure/note label (failure and preserved-part note together), and a
+device Refresh that persists a vanished device's fallback to the system default.
+The `record` row gates `captured>=15`, `encoded>=29`, `drops<=5` and
+`cursor_samples>=1` on its pinned 1 s @ 30 fps shape.
 
-Done when a long recording survives an induced stall and a process kill with a
-playable file, and the record row has a committed gate.
+Evidence: `CAP_RECORD_ENCODER_STALL_MS=2500` on a 6 s hardware recording
+captured 179 / encoded 180 with 80 evictions and probed exactly 180 frames /
+6.000 s; a hard kill at ~1.5 s left a `.part.mp4` probing h264 47 frames /
+1.567 s and a valid streamed mic WAV (see `docs/capture.md`).
+
+Residuals: stop-time readback still materializes each source (multi-hour stop
+peak), callbacks write chunks directly with no writer-thread ring, mic/system
+adapter duplication and diagnostic temp WAVs remain, and `first_offset_ns == 0`
+still conflates no samples with zero lead.
 
 ### 6. UI polish
 

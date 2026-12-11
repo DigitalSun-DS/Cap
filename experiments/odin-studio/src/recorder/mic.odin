@@ -1,17 +1,32 @@
 package recorder
 
 import "core:fmt"
+import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:time"
+
+import "base:runtime"
 
 import ma "vendor:miniaudio"
 
 import "audio_align"
+import "wav"
 
 AUDIO_SAMPLE_RATE :: audio_align.AUDIO_SAMPLE_RATE
 AUDIO_CHANNELS :: 1
-AUDIO_MAX_SECONDS :: 10 * 60
-AUDIO_MAX_SAMPLES :: AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * AUDIO_MAX_SECONDS
+
+diag_audio_path :: proc(name: string) -> string {
+	base := os.get_env("TEMP")
+	if base == "" {
+		base = os.get_env("TMP")
+	}
+	defer delete(base)
+	if base == "" {
+		return strings.clone(name)
+	}
+	return fmt.aprintf("%s/%s", base, name)
+}
 
 Audio_Context_Provider :: proc() -> ^ma.context_type
 Device_Lookup :: proc(playback: bool, name: string) -> (id: ma.device_id, found: bool)
@@ -41,15 +56,18 @@ resolve_device :: proc(name: string, playback: bool) -> (id: ma.device_id, found
 
 Mic :: struct {
 	device:          ma.device,
-	buffer:          []i16,
-	captured:        u64,
+	writer:          wav.Stream_Writer,
+	writer_path:     string,
 	first_offset_ns: i64,
 	origin:          time.Tick,
 	started:         bool,
 	warned:          bool,
+	write_failed:    b32,
+	read_failed:     b32,
 }
 
 mic_callback :: proc "c" (device: ^ma.device, _output, input: rawptr, frame_count: u32) {
+	context = runtime.default_context()
 	m := cast(^Mic)device.pUserData
 	if m == nil || input == nil || frame_count == 0 {
 		return
@@ -62,23 +80,46 @@ mic_callback :: proc "c" (device: ^ma.device, _output, input: rawptr, frame_coun
 		}
 	}
 
-	written := sync.atomic_load(&m.captured)
-	capacity := u64(len(m.buffer))
-	if written >= capacity {
+	if sync.atomic_load(&m.write_failed) != b32(0) {
 		return
 	}
-
-	n := min(u64(frame_count), capacity - written)
 	src := cast([^]i16)input
-	copy(m.buffer[int(written):int(written + n)], src[:int(n)])
-	sync.atomic_store(&m.captured, written + n)
+	if !wav.stream_write(&m.writer, src[:int(frame_count)]) {
+		sync.atomic_store(&m.write_failed, b32(1))
+	}
 }
 
-mic_start :: proc(m: ^Mic, device_name: string = "", origin: time.Tick = {}) -> string {
-	m.buffer = make([]i16, AUDIO_MAX_SAMPLES)
-	m.captured = 0
+mic_close_writer :: proc(m: ^Mic) {
+	_ = wav.stream_close(&m.writer)
+	if m.writer_path != "" {
+		delete(m.writer_path)
+		m.writer_path = ""
+	}
+}
+
+mic_start :: proc(m: ^Mic, device_name: string = "", origin: time.Tick = {}, path: string = "") -> string {
 	m.first_offset_ns = 0
 	m.origin = origin
+	sync.atomic_store(&m.write_failed, b32(0))
+	sync.atomic_store(&m.read_failed, b32(0))
+	_ = wav.stream_close(&m.writer)
+	if m.writer_path != "" {
+		delete(m.writer_path)
+		m.writer_path = ""
+	}
+	effective_path := path
+	if effective_path == "" {
+		effective_path = diag_audio_path(".cap-diag-mic.wav")
+		defer delete(effective_path)
+	}
+	m.writer_path = strings.clone(effective_path)
+	writer, writer_err := wav.stream_open(m.writer_path, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE)
+	if writer_err != nil {
+		delete(m.writer_path)
+		m.writer_path = ""
+		return fmt.tprintf("microphone audio: %v", writer_err)
+	}
+	m.writer = writer
 
 	device_id: ma.device_id
 	config := ma.device_config_init(ma.device_type.capture)
@@ -95,16 +136,14 @@ mic_start :: proc(m: ^Mic, device_name: string = "", origin: time.Tick = {}) -> 
 
 	result := ma.device_init(shared_audio_context(), &config, &m.device)
 	if result != .SUCCESS {
-		delete(m.buffer)
-		m.buffer = nil
+		mic_close_writer(m)
 		return fmt.tprintf("microphone: %v", result)
 	}
 
 	result = ma.device_start(&m.device)
 	if result != .SUCCESS {
 		ma.device_uninit(&m.device)
-		delete(m.buffer)
-		m.buffer = nil
+		mic_close_writer(m)
 		return fmt.tprintf("microphone start: %v", result)
 	}
 
@@ -113,11 +152,25 @@ mic_start :: proc(m: ^Mic, device_name: string = "", origin: time.Tick = {}) -> 
 }
 
 mic_samples :: proc(m: ^Mic) -> []i16 {
-	if m.buffer == nil {
+	if m.writer_path == "" {
 		return nil
 	}
-	written := int(sync.atomic_load(&m.captured))
-	return m.buffer[:written]
+	samples, ok := wav.read_i16_file(m.writer_path)
+	if !ok {
+		sync.atomic_store(&m.read_failed, b32(1))
+		return nil
+	}
+	return samples
+}
+
+mic_source_error :: proc(m: ^Mic) -> string {
+	if sync.atomic_load(&m.write_failed) != b32(0) {
+		return "microphone audio write failed"
+	}
+	if sync.atomic_load(&m.read_failed) != b32(0) {
+		return "microphone audio readback failed"
+	}
+	return ""
 }
 
 mic_stop :: proc(m: ^Mic) {
@@ -126,12 +179,13 @@ mic_stop :: proc(m: ^Mic) {
 		ma.device_uninit(&m.device)
 		m.started = false
 	}
+	_ = wav.stream_close(&m.writer)
 }
 
 mic_free :: proc(m: ^Mic) {
 	mic_stop(m)
-	if m.buffer != nil {
-		delete(m.buffer)
-		m.buffer = nil
+	if m.writer_path != "" {
+		delete(m.writer_path)
+		m.writer_path = ""
 	}
 }

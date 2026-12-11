@@ -12,17 +12,15 @@ import "../session_state"
 SUITE_PATH :: "src/recorder/session_engine"
 
 CAPTURE_READY_TIMEOUT :: 5 * time.Second
-NOTE_MAX :: 256
+NOTE_MAX :: 512
 ERROR_MAX :: 256
 
 Options :: struct {
-	fps:              int,
-	max_height:       int,
-	sample_rate:      int,
-	mic_channels:     int,
-	system_channels:  int,
-	mic_limit:        int,
-	system_limit:     int,
+	fps:             int,
+	max_height:      int,
+	sample_rate:     int,
+	mic_channels:    int,
+	system_channels: int,
 }
 
 Size :: struct {
@@ -31,9 +29,11 @@ Size :: struct {
 }
 
 Paths :: struct {
-	video: string,
-	final: string,
-	audio: string,
+	video:        string,
+	final:        string,
+	audio:        string,
+	mic_audio:    string,
+	system_audio: string,
 }
 
 Ready :: enum u8 {
@@ -75,17 +75,18 @@ Ports :: struct {
 	finish_loop:          proc(data: rawptr, final_frames: int),
 	destroy_loop:         proc(data: rawptr),
 
-	start_audio:          proc(data: rawptr) -> (mic_err, system_err: string),
+	start_audio:          proc(data: rawptr, mic_path, system_path: string) -> (mic_err, system_err: string),
 	stop_audio:           proc(data: rawptr),
 	release_audio:        proc(data: rawptr),
 	audio_timing:         proc(data: rawptr) -> Audio_Timing,
+	audio_source_errors:  proc(data: rawptr) -> (mic_err, system_err: string),
 	mic_samples:          proc(data: rawptr) -> []i16,
 	system_samples:       proc(data: rawptr) -> []i16,
 
 	write_wav:            proc(data: rawptr, path: string, samples: []i16, channels, rate: int) -> string,
 	write_cursor:         proc(data: rawptr, video: string) -> string,
 	mux:                  proc(data: rawptr, video, audio, final: string) -> (ok: bool, err: string),
-	move_file:            proc(data: rawptr, from, to: string) -> string,
+	remux_video:          proc(data: rawptr, video, final: string) -> (ok: bool, err: string),
 	remove_file:          proc(data: rawptr, path: string),
 
 	clock_ns:             proc(data: rawptr) -> time.Tick,
@@ -133,6 +134,53 @@ set_error :: proc(s: ^State, format: string, args: ..any) {
 	s.error_len = len(text)
 }
 
+append_note :: proc(s: ^State, text: string) -> bool {
+	if s.note_len + len(text) > len(s.note) {
+		return false
+	}
+	copy(s.note[s.note_len:s.note_len + len(text)], text)
+	s.note_len += len(text)
+	return true
+}
+
+set_preserved_note :: proc(s: ^State, include_audio := false) {
+	s.note_len = 0
+	items: [4]string
+	count := 0
+	items[count] = s.paths.video
+	count += 1
+	if include_audio && s.paths.audio != "" {
+		items[count] = s.paths.audio
+		count += 1
+	}
+	if s.paths.mic_audio != "" {
+		items[count] = s.paths.mic_audio
+		count += 1
+	}
+	if s.paths.system_audio != "" {
+		items[count] = s.paths.system_audio
+		count += 1
+	}
+	append_note(s, "partial recording preserved: ")
+	for index in 0 ..< count {
+		before := s.note_len
+		separator := ""
+		if index == count - 1 && count > 1 {
+			separator = " and "
+		} else if index > 0 {
+			separator = ", "
+		}
+		if !append_note(s, separator) || !append_note(s, items[index]) {
+			s.note_len = before
+			break
+		}
+	}
+	if s.note_len == len("partial recording preserved: ") {
+		base := filepath.base(s.paths.video)
+		append_note(s, base)
+	}
+}
+
 clear_error :: proc(s: ^State) {
 	s.error_len = 0
 }
@@ -144,6 +192,10 @@ build_paths :: proc(dir, stamp: string) -> (paths: Paths, ok: bool) {
 	defer delete(final_name)
 	audio_name := fmt.aprintf(".recording-%s.part.wav", stamp)
 	defer delete(audio_name)
+	mic_name := fmt.aprintf(".recording-%s.part-mic.wav", stamp)
+	defer delete(mic_name)
+	system_name := fmt.aprintf(".recording-%s.part-system.wav", stamp)
+	defer delete(system_name)
 
 	video, video_err := filepath.join({dir, video_name})
 	if video_err != nil {
@@ -160,7 +212,22 @@ build_paths :: proc(dir, stamp: string) -> (paths: Paths, ok: bool) {
 		delete(final)
 		return {}, false
 	}
-	return {video = video, final = final, audio = audio}, true
+	mic_audio, mic_err := filepath.join({dir, mic_name})
+	if mic_err != nil {
+		delete(video)
+		delete(final)
+		delete(audio)
+		return {}, false
+	}
+	system_audio, system_err := filepath.join({dir, system_name})
+	if system_err != nil {
+		delete(video)
+		delete(final)
+		delete(audio)
+		delete(mic_audio)
+		return {}, false
+	}
+	return {video = video, final = final, audio = audio, mic_audio = mic_audio, system_audio = system_audio}, true
 }
 
 free_paths :: proc(s: ^State) {
@@ -172,6 +239,12 @@ free_paths :: proc(s: ^State) {
 	}
 	if s.paths.audio != "" {
 		delete(s.paths.audio)
+	}
+	if s.paths.mic_audio != "" {
+		delete(s.paths.mic_audio)
+	}
+	if s.paths.system_audio != "" {
+		delete(s.paths.system_audio)
 	}
 	s.paths = {}
 }
@@ -226,6 +299,12 @@ release_partial :: proc(s: ^State, ports: ^Ports) {
 	if s.paths.audio != "" {
 		ports.remove_file(ports.data, s.paths.audio)
 	}
+	if s.paths.mic_audio != "" {
+		ports.remove_file(ports.data, s.paths.mic_audio)
+	}
+	if s.paths.system_audio != "" {
+		ports.remove_file(ports.data, s.paths.system_audio)
+	}
 	s.awaiting_capture = false
 	free_paths(s)
 }
@@ -253,6 +332,8 @@ start :: proc(s: ^State, ports: ^Ports, options: Options, dir, stamp: string) ->
 		delete(paths.video)
 		delete(paths.final)
 		delete(paths.audio)
+		delete(paths.mic_audio)
+		delete(paths.system_audio)
 		return "the recording path already exists"
 	}
 	s.paths = paths
@@ -311,7 +392,7 @@ poll :: proc(s: ^State, ports: ^Ports) -> (result: Poll, err: string) {
 	ports.init_loop(ports.data, src.w * src.h * 4, s.options.fps)
 	s.loop_ready = true
 
-	mic_err, system_err := ports.start_audio(ports.data)
+	mic_err, system_err := ports.start_audio(ports.data, s.paths.mic_audio, s.paths.system_audio)
 	s.audio_started = true
 	s.note_len = 0
 	set_note(s, session_state.start_note(mic_err, system_err))
@@ -359,8 +440,8 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 		}
 		ports.release_audio(ports.data)
 		s.audio_started = false
-		ports.remove_file(ports.data, s.paths.video)
 		s.active = false
+		set_preserved_note(s)
 		set_error(s, "%s", join_err)
 		return "", error_text(s)
 	}
@@ -370,14 +451,16 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 		set_error(s, "%s", encoder_err)
 		ports.release_audio(ports.data)
 		s.audio_started = false
-		ports.remove_file(ports.data, s.paths.video)
 		s.active = false
+		set_preserved_note(s)
 		return "", error_text(s)
 	}
 	if enc_frames == 0 {
 		ports.release_audio(ports.data)
 		s.audio_started = false
 		ports.remove_file(ports.data, s.paths.video)
+		ports.remove_file(ports.data, s.paths.mic_audio)
+		ports.remove_file(ports.data, s.paths.system_audio)
 		s.active = false
 		set_error(s, "no frames were captured")
 		return "", error_text(s)
@@ -390,6 +473,18 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 
 	mic_data := ports.mic_samples(ports.data)
 	system_data := ports.system_samples(ports.data)
+
+	mic_error := ""
+	system_error := ""
+	if ports.audio_source_errors != nil {
+		mic_error, system_error = ports.audio_source_errors(ports.data)
+	}
+	if mic_error != "" {
+		mic_data = nil
+	}
+	if system_error != "" {
+		system_data = nil
+	}
 
 	mic_aligned := mic_data
 	system_aligned := system_data
@@ -416,11 +511,9 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 		sample_rate = s.options.sample_rate,
 		mic_channels = s.options.mic_channels,
 		system_channels = s.options.system_channels,
-		mic_samples = len(mic_data),
-		system_samples = len(system_data),
-		mic_limit = s.options.mic_limit,
-		system_limit = s.options.system_limit,
 		capture_error = capture_note,
+		mic_error = mic_error,
+		system_error = system_error,
 		mic_aligned_samples = len(mic_aligned),
 		system_aligned_samples = len(system_aligned),
 	})
@@ -468,20 +561,35 @@ stop :: proc(s: ^State, ports: ^Ports) -> (path: string, err: string) {
 
 	if has_audio {
 		ok, mux_err := ports.mux(ports.data, s.paths.video, s.paths.audio, s.paths.final)
-		ports.remove_file(ports.data, s.paths.audio)
-		ports.remove_file(ports.data, s.paths.video)
 		if !ok {
+			ports.remove_file(ports.data, s.paths.final)
 			s.active = false
+			set_preserved_note(s, true)
 			set_error(s, "%s", mux_err)
 			return "", error_text(s)
 		}
+		ports.remove_file(ports.data, s.paths.audio)
+		ports.remove_file(ports.data, s.paths.video)
+		ports.remove_file(ports.data, s.paths.mic_audio)
+		ports.remove_file(ports.data, s.paths.system_audio)
+	} else if ports.remux_video == nil {
+		s.active = false
+		set_preserved_note(s)
+		set_error(s, "remux step is not wired")
+		return "", error_text(s)
 	} else {
 		ports.remove_file(ports.data, s.paths.audio)
-		if rename_err := ports.move_file(ports.data, s.paths.video, s.paths.final); rename_err != "" {
+		ok, remux_err := ports.remux_video(ports.data, s.paths.video, s.paths.final)
+		if !ok {
+			ports.remove_file(ports.data, s.paths.final)
 			s.active = false
-			set_error(s, "rename: %s", rename_err)
+			set_preserved_note(s)
+			set_error(s, "%s", remux_err)
 			return "", error_text(s)
 		}
+		ports.remove_file(ports.data, s.paths.video)
+		ports.remove_file(ports.data, s.paths.mic_audio)
+		ports.remove_file(ports.data, s.paths.system_audio)
 	}
 
 	if note := ports.write_cursor(ports.data, s.paths.final); note != "" {

@@ -1,5 +1,7 @@
 package ffmpeg
 
+import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -65,6 +67,35 @@ test_parse_rate_accepts_fractions_and_numbers :: proc(t: ^testing.T) {
 		_, invalid := parse_rate(text)
 		testing.expectf(t, !invalid, "%q is rejected", text)
 	}
+}
+
+@(test)
+test_fragmented_capture_flags :: proc(t: ^testing.T) {
+	args: [dynamic]string
+	defer delete(args)
+	append_fragmented_flags(&args)
+	testing.expect(t, len(args) == 4, "the fragmented flags are two pairs")
+	testing.expect(t, args[0] == "-movflags", "movflags first")
+	testing.expect(t, args[1] == FRAGMENTED_MOVFLAGS, "the fragmented movflags value")
+	for token in ([]string{"frag_keyframe", "empty_moov", "default_base_moof"}) {
+		testing.expectf(t, strings.contains(args[1], token), "movflags contain %s", token)
+	}
+	testing.expect(t, !strings.contains(args[1], "faststart"), "the encode leg never asks for faststart")
+	testing.expect(t, args[2] == "-frag_duration", "frag_duration follows movflags")
+	testing.expectf(t, args[3] == fmt.tprintf("%d", FRAG_DURATION_US), "frag_duration %q is FRAG_DURATION_US %d", args[3], FRAG_DURATION_US)
+	testing.expect(t, FRAG_DURATION_US == 500_000, "fragments are half a second in microseconds")
+}
+
+@(test)
+test_final_faststart_flags :: proc(t: ^testing.T) {
+	args: [dynamic]string
+	defer delete(args)
+	append_faststart_flags(&args)
+	testing.expect(t, len(args) == 2, "the final flags are one pair")
+	testing.expect(t, args[0] == "-movflags", "movflags first")
+	testing.expect(t, args[1] == FASTSTART_MOVFLAGS, "the final movflags value")
+	testing.expect(t, args[1] == "+faststart", "final files stay faststart")
+	testing.expect(t, FRAGMENTED_MOVFLAGS != FASTSTART_MOVFLAGS, "encode and final movflags differ")
 }
 
 @(test)

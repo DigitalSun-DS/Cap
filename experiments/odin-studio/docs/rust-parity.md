@@ -45,9 +45,9 @@ tracks, per-track data, a compositor-based export and camera.
 | Cursor | Separate cursor timeline/metadata for Studio; optional burned cursor | WGC cursor for window; GDI-composited cursor for display/area | Usable burned cursor; no cursor metadata/effects |
 | Frame delivery | On-change + frame pacer repeats last frame | CFR loop repeats last frame | Same user-visible result |
 | Backpressure | Bounded 300-frame channel, 50 ms stall budget, drop | Bounded 4-ready + 2-held frame queue, encoder worker, oldest-frame eviction, CFR repeats | 30 s stall test keeps 900/900 frames at 30.000 s; no capture-thread stall |
-| Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → `libx264` | Comparable hardware path; no zero-copy texture upload |
-| Keyframes | Fragmented 2 s segments / encoder GOP | `-g fps` (1 s) | Better for editor seeks |
-| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo, equal-gain mix at stop, first-callback start alignment, stereo AAC; 10 min buffers; selectable devices | Core capture done; no per-app capture or streaming writer |
+| Encoder | Media Foundation H.264 MFT, GPU NV12; FFmpeg fallback | FFmpeg hardware only: `h264_nvenc` → `h264_qsv` → `h264_amf`; `h264_mf`/x264 rejected for capture | Comparable hardware path; no zero-copy texture upload |
+| Keyframes | Fragmented 2 s segments / encoder GOP | GOP fps/2 (0.5 s); fragmented `.part.mp4` while recording, faststart final on graceful stop | Crash-safe partials; better for editor seeks |
+| Audio | Mic + system audio, AAC, A/V clock, gaps/padding | Mic mono + WASAPI loopback stereo streamed to per-source WAVs (no duration cap), read back and equal-gain mixed at stop, first-callback start alignment, stereo AAC; selectable devices | Core capture done; no per-app capture |
 | Capture loss | Health events, restart policy, keep media | Window close/minimize sets a note, keeps recorded media | Basic behavior |
 | Permissions | macOS TCC + Windows privacy settings messaging | WGC/desktop errors surfaced as text | Gap |
 

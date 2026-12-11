@@ -42,6 +42,7 @@ App :: struct {
 	status:         ^bui.BKNode,
 	version:        ^bui.BKNode,
 	timer_label:    ^bui.BKNode,
+	capture_note:   ^bui.BKNode,
 	record_button:  ^bui.BKNode,
 	capture_panel:  ^bui.BKNode,
 	export_panel:   ^bui.BKNode,
@@ -57,6 +58,7 @@ App :: struct {
 	follow_toggle:  ^bui.BKNode,
 	mic_dropdown:   ^bui.BKNode,
 	system_dropdown: ^bui.BKNode,
+	device_refresh:  ^bui.BKNode,
 	output_dropdown: ^bui.BKNode,
 	quality:        ^bui.BKNode,
 	fps:            ^bui.BKNode,
@@ -240,18 +242,32 @@ set_status :: proc(format: string, args: ..any) {
 	bui.set_str(app.status, "text", cstring(&scratch[0]))
 }
 
+set_capture_note :: proc(text: string) {
+	if app.capture_note == nil {
+		return
+	}
+	buf: [1024]u8
+	s := fmt.bprintf(buf[:len(buf) - 1], "%s", text)
+	buf[len(s)] = 0
+	bui.set_str(app.capture_note, "text", cstring(&buf[0]))
+}
+
 update_clock :: proc() {
 	if app.timer_label == nil {
 		return
 	}
-	text: string
-	buf: [64]u8
-	if recorder.session_active() {
-		seconds := recorder.session_seconds()
-		text = fmt.bprintf(buf[:len(buf) - 1], "Recording %02d:%02d", seconds / 60, seconds % 60)
-	} else {
-		text = "Idle"
-	}
+	buf: [192]u8
+	stats := recorder.session_stats()
+	text := app_actions.recording_stats_text(
+		buf[:],
+		recorder.session_active(),
+		recorder.session_seconds(),
+		app_actions.Recording_Stats {
+			captured_frames = stats.captured_frames,
+			encoded_frames = stats.encoded_frames,
+			queue_drops = stats.queue_drops,
+		},
+	)
 	buf[len(text)] = 0
 	bui.set_str(app.timer_label, "text", cstring(&buf[0]))
 }
@@ -314,6 +330,9 @@ build_capture :: proc() -> ^bui.BKNode {
 	app.system_dropdown = audio_dropdown("System", .Playback, settings.app_settings.system_device)
 	bui.set_num(app.system_dropdown, "weight", 1)
 	bui.add(audio_row, app.system_dropdown)
+	app.device_refresh = button("Refresh")
+	bui.set_num(app.device_refresh, "weight", 0)
+	bui.add(audio_row, app.device_refresh)
 	bui.add(body, audio_row)
 
 	bui.add(body, bui.node("separator"))
@@ -331,6 +350,9 @@ build_capture :: proc() -> ^bui.BKNode {
 
 	app.timer_label = label("Idle")
 	bui.add(body, app.timer_label)
+
+	app.capture_note = label("")
+	bui.add(body, app.capture_note)
 
 	return p
 }
@@ -835,6 +857,15 @@ set_dropdown_items :: proc(node: ^bui.BKNode, labels: []string) {
 	delete(cstrs)
 }
 
+audio_dropdown_items :: proc(devices: []Audio_Device) -> []string {
+	labels := make([]string, len(devices) + 1, context.temp_allocator)
+	labels[0] = "System default"
+	for device, index in devices {
+		labels[index + 1] = device.name
+	}
+	return labels
+}
+
 populate_audio_dropdown :: proc(node: ^bui.BKNode, kind: Audio_Device_Kind, selected: string) -> int {
 	if node == nil {
 		return 0
@@ -843,15 +874,8 @@ populate_audio_dropdown :: proc(node: ^bui.BKNode, kind: Audio_Device_Kind, sele
 	devices := audio_devices_list(kind)
 	defer audio_devices_free(devices)
 
-	labels := make([]string, len(devices) + 1, context.temp_allocator)
-	labels[0] = "System default"
-	selected_index := 0
-	for device, index in devices {
-		labels[index + 1] = device.name
-		if selected != "" && strings.equal_fold(device.name, selected) {
-			selected_index = index + 1
-		}
-	}
+	labels := audio_dropdown_items(devices)
+	selected_index, _ := app_actions.device_refresh_choice(selected, labels[1:])
 	set_dropdown_items(node, labels)
 	return selected_index
 }
@@ -860,6 +884,46 @@ audio_dropdown :: proc(text: cstring, kind: Audio_Device_Kind, selected: string)
 	node := dropdown(text, nil, 0)
 	bui.set_num(node, "value", f64(populate_audio_dropdown(node, kind, selected)))
 	return node
+}
+
+refresh_audio_dropdown :: proc(node: ^bui.BKNode, kind: Audio_Device_Kind, selected: string) -> bool {
+	if node == nil {
+		return false
+	}
+
+	devices := audio_devices_list(kind)
+	defer audio_devices_free(devices)
+
+	labels := audio_dropdown_items(devices)
+	index, keep_current := app_actions.device_refresh_choice(selected, labels[1:])
+	if keep_current {
+		return false
+	}
+	set_dropdown_items(node, labels)
+	bui.set_num(node, "value", f64(index))
+	resolved := index == 0 ? "" : labels[index]
+	if !strings.equal_fold(resolved, selected) {
+		if kind == .Capture {
+			_ = settings.settings_set_mic(resolved)
+		} else {
+			_ = settings.settings_set_system(resolved)
+		}
+	}
+	return true
+}
+
+refresh_audio_devices :: proc() {
+	mic_refreshed := refresh_audio_dropdown(app.mic_dropdown, .Capture, settings.app_settings.mic_device)
+	system_refreshed := refresh_audio_dropdown(
+		app.system_dropdown,
+		.Playback,
+		settings.app_settings.system_device,
+	)
+	if !mic_refreshed && !system_refreshed {
+		set_status("%s", app_actions.NO_AUDIO_DEVICES)
+	} else {
+		set_status("Audio devices refreshed")
+	}
 }
 
 audio_choice_name :: proc(kind: Audio_Device_Kind, index: int) -> string {
@@ -1159,10 +1223,14 @@ apply_recording_result :: proc(path, err: string) {
 	defer delete(path)
 	defer delete(err)
 	bui.set_str(app.record_button, "text", "Record")
+	note := recorder.session_note()
+	if err != "" || path != "" {
+		note_buf: [1024]u8
+		set_capture_note(app_actions.capture_note_text(note_buf[:], err, note))
+	}
 	if err != "" {
 		set_status("Recording failed: %s", err)
 	} else if path != "" {
-		note := recorder.session_note()
 		if editor.dirty && !confirm_discard() {
 			set_status("Saved %s; kept the current project", string(filepath.base(path)))
 			update_clock()
@@ -1187,8 +1255,11 @@ poll_recording :: proc() {
 			error_text := recorder.session_capture_error_text()
 			if error_text != "" {
 				set_status("Capture stopped: %s", error_text)
+				note_buf: [1024]u8
+				set_capture_note(fmt.bprintf(note_buf[:len(note_buf) - 1], "Capture stopped: %s", error_text))
 			} else {
 				set_status("Capture stopped")
+				set_capture_note("Capture stopped")
 			}
 		} else {
 			path, err := recorder.session_stop()
@@ -1222,6 +1293,7 @@ toggle_recording :: proc() {
 		source, source_ok := selected_source()
 		if !source_ok {
 			set_status("%s", app_actions.missing_source_status(app.source_mode))
+			set_capture_note(app_actions.missing_source_status(app.source_mode))
 			return
 		}
 
@@ -1252,9 +1324,12 @@ toggle_recording :: proc() {
 		_, err := recorder.session_start(record_options)
 		if err != "" {
 			set_status("Record failed: %s", err)
+			note_buf: [1024]u8
+			set_capture_note(fmt.bprintf(note_buf[:len(note_buf) - 1], "Record failed: %s", err))
 			update_clock()
 			return
 		}
+		set_capture_note("")
 		bui.set_str(app.record_button, "text", "Stop")
 		width, height := recorder.session_size()
 		set_status(
@@ -1446,6 +1521,8 @@ on_click :: proc(node: ^bui.BKNode) {
 		toggle_theme()
 	} else if node == app.source_refresh {
 		refresh_sources()
+	} else if node == app.device_refresh {
+		refresh_audio_devices()
 	} else if node == app.area_button {
 		choose_area()
 	} else if node == app.open_button {

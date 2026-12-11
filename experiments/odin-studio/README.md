@@ -170,8 +170,9 @@ adapter; they cover layout, not playback. Export
 fills missing source audio with silence; transitions, overlays, camera and
 cursor compositing are not implemented; WGC window capture needs Windows 10
 1903+ and an allowed screen capture policy (the free-threaded frame pool needs
-2004+); audio buffers are capped at 10 minutes; system audio records the
-selected output or the default, with no per-app capture. Window capture errors
+2004+); audio streams to per-source WAV files during recording with no
+duration cap; system audio records the selected output or the default, with no
+per-app capture. Window capture errors
 instead of silently falling back when WGC is unavailable; turn **Follow window**
 off to use the screen region. Capture is blocked by the OS (`E_ACCESSDENIED`)
 while the desktop shows protected/DRM content, and the recorder wakes the display

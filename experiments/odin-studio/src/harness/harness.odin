@@ -162,7 +162,7 @@ TEST_CONFIGS := [?]Test_Config {
 	{name = "preview-audio-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "position_s>=0.7;max_clock_error_ms=100;activated>=1;buffered_s>=0.001"},
 	{name = "record-engine", preferred = true, bench_runner = .App, timeout = "60", gates = "base_frames>=300;base_repeats=0;base_drops=0;stall_frames>=300;stall_drops>=1;stall_repeats>=1"},
 	{name = "multi-track", timeout = "60", preferred = true, gates = "sources=2;tracks=4;media_tracks=2;audio_tracks=2;clips=4;layers>=2;duration_s>=2;audio_tracks_roundtrip=2;cursor_samples>=10;cursor_clicks>=1;zoom_regions>=1;zoom_scale>=1.5"},
-	{name = "record", desktop = true, realtime = true, timeout = "120"},
+	{name = "record", desktop = true, realtime = true, timeout = "120", args = "--record-seconds 1 --record-fps 30", gates = "captured>=15;encoded>=29;drops=5;cursor_samples>=1"},
 	{name = "encode", timeout = "60", gates = "keyframes>=6"},
 	{name = "mic", timeout = "60"},
 	{name = "mux", timeout = "60"},

@@ -161,10 +161,13 @@ accepted for capture (MF can resolve to a software MFT; x264 is diagnostic
 only). The hardware encoder is chosen once per process and reported in
 the UI.
 Quality is a maximum output height; FFmpeg scales only when the source is
-larger. Keyframes are emitted every second so paused seeks and final scrub
-commits decode at most one second of video. The output carries a 1:1 sample
-aspect ratio (`setsar=1`) and uses `+faststart`; Media Foundation reads these
-files without a remux step.
+larger. The GOP is fps/2 (0.5 s keyframe cadence). During recording the encoder
+writes a fragmented MP4 (`frag_keyframe+empty_moov+default_base_moof`, 0.5 s
+fragments) to the `.part.mp4` partial, so a recording interrupted by a stall
+abort or process kill stays playable in place; on a graceful stop the partial is
+remuxed (video copy, plus AAC when audio was captured) into the final file with
+`+faststart`. The output carries a 1:1 sample aspect ratio (`setsar=1`); Media
+Foundation reads the faststart finals without a remux step.
 
 The capture loop is constant-rate. Due frames are copied into a bounded queue
 (`src/recorder/queue/frame_queue.odin`): four ready slots plus two buffers owned
@@ -187,22 +190,36 @@ frames with zero drops; a 30 s run with one 1000 ms stall captured 889 and
 encoded 900 frames with 30 drops. Both files measured exactly 300/300 and
 900/900 frames at 10.000/30.000 s.
 
-Audio is captured with miniaudio, written as a WAV next to the recording and
-muxed into AAC on stop. The microphone is 48 kHz mono; optional **System audio**
-records the selected output endpoint through WASAPI loopback at 48 kHz stereo and
-runs a silent playback keepalive so packets flow during silence. Each callback
-stores the first sample's QPC offset from the session device-start tick. At stop,
-the later-starting stream gets leading silence (or the earlier one is trimmed)
+Measured 2026-12-10 on the suite host: a 6 s hardware-encoder recording with a
+2500 ms injected encoder stall captured 179 and encoded 180 frames (80 queue
+evictions during the stall) and the final file probed at exactly 180 frames /
+6.000 s. A 30 fps recording hard-killed at ~1.5 s left a `.part.mp4` probing as
+h264 with 47 frames / 1.567 s and a streamed microphone WAV probing as valid
+pcm_s16le (48 kHz mono, 1.365 s) in place.
+
+Audio is captured with miniaudio, streamed per source to WAV partials during
+recording and muxed into AAC on stop. The microphone is 48 kHz mono; optional
+**System audio** records the selected output endpoint through WASAPI loopback at
+48 kHz stereo and runs a silent playback keepalive so packets flow during
+silence. Each callback appends its chunk to the source's streaming WAV writer
+(the header is re-patched every 65,536 frames, so a killed recording leaves a
+readable WAV) and stores the first sample's QPC offset from the session
+device-start tick; there is no in-memory duration cap. Both devices start before
+the first video frame. At stop the streamed WAVs are read back, the
+later-starting stream gets leading silence (or the earlier one is trimmed)
 before mixing, so microphone and loopback stay aligned relative to the CFR video
-clock; callback quantization is one WASAPI period (~10 ms). Both devices start
-before the first video frame. The buffers are averaged into stereo (matching
-Cap's `amix` normalization), trimmed to the encoded video frame count, and muxed
-as stereo AAC. `-shortest` is deliberately not used, so an audio buffer that
-reaches its limit does not truncate the video. Each buffer is currently capped
-at ten minutes in memory; system audio records one selected endpoint, with no
-per-app capture. The microphone uses the selected capture device, or the system
-default when enumeration flags none. No capture devices or zero captured samples
-means the device is unavailable, muted or access is denied.
+clock; callback quantization is one WASAPI period (~10 ms). The streams are
+averaged into stereo (matching Cap's `amix` normalization), trimmed to the
+encoded video frame count, and muxed as stereo AAC. `-shortest` is deliberately
+not used. A source whose writer or readback failed is excluded and the surviving
+source is still muxed (note precedence: system, then microphone); both failing
+records video only. System audio records one selected endpoint, with no per-app
+capture. The microphone uses the selected capture device, or the system default
+when enumeration flags none. No capture devices or zero captured samples means
+the device is unavailable, muted or access is denied. Stop-time readback still
+materializes each source in memory, and callbacks write chunks directly (no
+writer-thread ring), so multi-hour recordings peak at stop and a stalling disk
+can glitch the callback.
 
 ## Headless checks
 
@@ -210,8 +227,9 @@ The full command catalogue is in [`../README.md`](../README.md). `--record-test`
 prints captured/encoded frames, queue drops and the microphone/system start
 offsets; `CAP_RECORD_ENCODER_STALL_MS` injects one stall before the first write.
 Capture and audio behaviour is covered by the `record`, `mic`, `list-sources` and
-`list-audio-devices` registry cases; the standalone hardware probes were
-retired.
+`list-audio-devices` registry cases; the `record` row additionally gates
+`captured>=15`, `encoded>=29`, `drops<=5` and `cursor_samples>=1` on its pinned
+1 s @ 30 fps shape. The standalone hardware probes were retired.
 
 ## Current limits
 
